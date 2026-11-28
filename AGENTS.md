@@ -21,4 +21,5 @@
 - Scratch, temp files, logs, and evidence go in `.scratch/` (git-ignored), never system temp.
 - Governance policy: `.deepmodebot/policy.xml` (containment, CI gate, UI gate, hard stops).
 - Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5); recall compact XML via `project_memory.py recall --format xml --budget-tokens 800`.
+- Self-Improvement Memory (arXiv:2611.18856): before editing harness files (agent instructions, skills, hooks, gates, policy), run `<deepmodebot skill>/assets/sim/sim.py read`, cite or open a problem with `sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks harness edits without a new attempt.
 <!-- deepmodebot:end -->

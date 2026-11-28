@@ -191,6 +191,15 @@ elif action == "sprint1-done":
 elif action == "sprint2-done":
     open("s2.txt", "w").close()
     open("ok.txt", "w").close()
+elif action in ("sim-unrecorded", "sim-recorded"):
+    if action == "sim-recorded":
+        subprocess.run([sys.executable, "-B", os.environ["FAKE_SIM"], "propose", "--root", ".",
+                        "--root-cause", "completion claimed without executed evidence",
+                        "--what", "Require executed commands before the agent may claim completion.",
+                        "--files", "AGENTS.md", "--predicted", "ok-check", "--domain", "demo",
+                        "--policy", "fake-model", "--round", "1"], check=True, capture_output=True, timeout=60)
+    open("AGENTS.md", "w", encoding="utf-8").write("# Rules\\n- Run the check before claiming done.\\n")
+    open("ok.txt", "w").close()
 if action == "fail":
     sys.exit(3)
 """
@@ -1538,5 +1547,43 @@ class ScanTextSlopCase(unittest.TestCase):
             )
             cfg_proc = subprocess.run([sys.executable, "-B", str(LOOP), "run", "goals/cfg.md", "--harness", "omp"], cwd=str(root), capture_output=True, text=True, env=env)
             self.assertEqual(cfg_proc.returncode, 4, cfg_proc.stdout + cfg_proc.stderr)
+
+
+class SelfImprovementMemory(unittest.TestCase):
+    SIM = LOOP.parent.parent / "sim" / "sim.py"
+    goal, loop = LoopCase.goal, LoopCase.loop
+
+    def setUp(self):
+        LoopCase.setUp(self)
+        (self.repo / ".deepmodebot").mkdir()
+        subprocess.run([sys.executable, "-B", str(self.SIM), "init", "--root", str(self.repo)], check=True, capture_output=True)
+        (self.repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "sim")
+        self.goal(max_iterations=1)
+
+    def test_dry_run_shows_the_record_and_writes_nothing(self):
+        run = self.loop("run", "goals/g.md", "--dry-run")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("<self-improvement-memory", run.stdout)
+        self.assertFalse((self.repo / ".scratch").exists())
+
+    def test_harness_edit_without_a_proposal_fails_the_sim_guard(self):
+        run = self.loop("run", "goals/g.md", action="sim-unrecorded")
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("(sim_guard)", run.stdout)
+        self.assertEqual(json.loads((self.repo / ".deepmodebot/sim.json").read_text(encoding="utf-8"))["problems"], [])
+
+    def test_staged_proposal_is_recorded_with_the_measured_outcome(self):
+        record = self.tmp / "record.json"
+        run = self.loop("run", "goals/g.md", action="sim-recorded", FAKE_SIM=str(self.SIM), FAKE_RECORD=str(record))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("<self-improvement-memory", json.loads(record.read_text(encoding="utf-8"))["stdin"])
+        prob = json.loads((self.repo / ".deepmodebot/sim.json").read_text(encoding="utf-8"))["problems"][0]
+        self.assertEqual(prob["name"], "completion claimed without executed evidence")
+        att = prob["attempts"][0]
+        self.assertEqual((att["files"], att["fixed"], att["missed"], att["passed"], att["total"]), (["AGENTS.md"], ["ok-check"], [], 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

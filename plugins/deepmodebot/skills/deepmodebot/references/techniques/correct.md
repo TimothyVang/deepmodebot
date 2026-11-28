@@ -14,6 +14,7 @@
 3. Fix the most frequent classes now, one unit per class (one commit each). Prove each new check fails on a real past mistake. Same command locally and in CI. Exceptions go on the offending line with reason, expiry, and a decision-trail row.
    Done when each fixed class has its own commit and a run showing its check failing on a past mistake.
 4. Keep a rule table in the agent instruction file pairing each rule with its enforcer. On a correction: fix the mistake, add the rule; an existing unenforced rule is a repeat → enforce it at the highest level in the same change. Drop rules whose mistake can no longer happen.
+   Before changing the instruction file or an enforcer, read Self-Improvement Memory (**sim**, `references/techniques/sim.md`): an earlier attempt at the same class may already explain it. Record the new attempt with the past mistakes it should catch as predictions.
    Done when every rule in the table names an enforcer, or is a judgment call marked as docs-only.
 
 **Output:** each class with its evidence, the level picked, and why a higher level didn't work.

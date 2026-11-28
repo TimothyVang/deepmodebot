@@ -96,6 +96,7 @@ def _synthesize_policy_xml(repo_name: str) -> str:
         '      Run local CI (`local_ci.py run --cached`) before reporting done or opening a PR.\n'
         '    </ci>\n'
         '    <instructions source="AGENTS.md" claude="CLAUDE.md"/>\n'
+        '    <sim required="true" file=".deepmodebot/sim.json" paper="https://arxiv.org/abs/2611.18856"/>\n'
         '    <ui-gate viewports="1440x900,390x844" rounds="2"/>\n'
         '  </enforcement>\n'
         '  <containment scratch=".scratch" temp=".scratch/tmp" worktrees=".worktrees" bytecode="off"/>\n'
@@ -156,6 +157,8 @@ def check_setup(root: Path) -> dict:
         missing.append(".deepmodebot/policy.xml")
     if not mem_mod.db_path_for(r).is_file():
         missing.append(".scratch/deepmode-memory.db")
+    if not (r / ".deepmodebot/sim.json").is_file():
+        missing.append(".deepmodebot/sim.json")
     plan = agents_mod.planned(str(r), False)
     for name, (_, cur, wanted) in plan.items():
         if cur != wanted:
@@ -247,6 +250,10 @@ def bootstrap_project(root: Path, *, with_dependabot: bool = False, install_hook
         note = _rule_write(rules_mod, r, approval, ".deepmodebot/policy.xml", policy,
                            lambda: pol_path.write_text(policy, encoding="utf-8", newline="\n"))
         actions.append(note or "created .deepmodebot/policy.xml")
+
+    sim_mod = _load("dmb_sim", "sim/sim.py")
+    if sim_mod.init_store(r)["created"]:
+        actions.append("created .deepmodebot/sim.json")
 
     dbf = mem_mod.db_path_for(r)
     was_new_db = not dbf.is_file()

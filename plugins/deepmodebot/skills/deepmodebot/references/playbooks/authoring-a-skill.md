@@ -7,7 +7,7 @@ Use when: creating or modifying a skill (`SKILL.md` plus references). You own th
 1. Read the **writing-for-agents** technique (`references/techniques/writing-for-agents.md`) before writing. Done when you have read it end to end in this session.
 2. Before adding prose, check the ladder: can architecture/data structures prevent the mistake? Then a lint rule or test? Only then a skill/rule; human review last (`references/principles/encode-lessons-in-structure.md`).
    Done when each new rule names its rung (structure, lint, test, or prose) and why no lower rung fits.
-3. Write or edit the skill:
+3. Write or edit the skill. First run **sim** (`references/techniques/sim.md`): `sim.py read`, then `sim.py propose` the edit with its rationale and predicted fixes; `sim.py record` the outcome of step 5's checks.
    - When in doubt, delete. Keep only prose that changes a decision.
    - Tell it to do the thing; skip the reason unless the rule is confusing without one.
    - Match tone to scope.

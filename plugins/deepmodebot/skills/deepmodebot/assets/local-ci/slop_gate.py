@@ -9,6 +9,7 @@ Runs deterministically on changed files/lines only (0 LLM tokens, <1s typical):
 - AST-checks changed Python tests for 0-assertion/tautological test theater and new functions for god-function bloat.
 - Auto-dispatches installed fast linters (ruff, shellcheck, node --check, oxlint, biome) on changed files only.
 - Enforces .deepmodebot/policy.xml <boundaries> (import layer rules) and <budgets> (file byte/line ceilings).
+- Enforces Self-Improvement Memory (assets/sim/sim.py): harness edits need a new recorded SIM attempt.
 """
 
 from __future__ import annotations
@@ -610,6 +611,10 @@ def run_slop_gate(
     rules_path = ASSETS_DIR / "rules" / "rule_ledger.py"
     if rules_path.is_file():
         findings.extend(_load_mod("dmb_rule_ledger", rules_path).check(resolved_root, staged=staged)["findings"])
+    sim_path = ASSETS_DIR / "sim" / "sim.py"
+    if sim_path.is_file():
+        sim_changed = changed if explicit_files else None
+        findings.extend(_load_mod("dmb_sim", sim_path).check_repo(resolved_root, changed=sim_changed, staged=staged)["findings"])
 
     counts = {"P0": 0, "P1": 0, "P2": 0}
     for f in findings:

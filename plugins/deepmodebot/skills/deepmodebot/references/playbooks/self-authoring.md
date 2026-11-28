@@ -59,7 +59,7 @@ Within an approved task, deepmodebot may author and revise its own bounded loop 
 7. **Promote in order.** Project-local, committed through a PR only after the skill gate passes. Then deepmodebot itself: a PR via authoring-a-skill and Eval. Use authoring-a-skill's writing/validation steps first; defer its PR step until this gate.
    User-level folders (`~/.omp/agent/`, omp `manage_skill`, `~/.claude/`, `~/.agents/`, `~/.gemini/`) only with the user's yes, because they are outside the root.
    Done when the PR for the level reached is open, its own merge gate is satisfied before merging, and any user-level write has the user's yes on record. Local skill approval does not replace PR approval.
-8. **Log and prune.** Use the show-me-your-work trail (`references/techniques/show-me-your-work.md`): what changed, why, evidence and removal path. Route observed recurring failures through correct/reflect/retro rather than appending another instruction layer.
+8. **Log and prune.** Use the show-me-your-work trail (`references/techniques/show-me-your-work.md`): what changed, why, evidence and removal path. Record the promoted artifact's attempt in Self-Improvement Memory (**sim**, `references/techniques/sim.md`), misses included. Route observed recurring failures through correct/reflect/retro rather than appending another instruction layer.
    Done when the trail holds all four, superseded instructions are removed, and the report separates authored, executed, reviewed and promoted states.
 
 ## Authored-skill acceptance packet
