@@ -21,11 +21,13 @@ SPEC.loader.exec_module(ps)
 
 class ProjectSetupTests(unittest.TestCase):
     def setUp(self):
-        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-        env.start()
-        self.addCleanup(env.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix="dmb-setup-test-")
         self.addCleanup(self.tmp.cleanup)
+        # Rule approval registers repos under the home folder: keep that out of the real one.
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                                           "HOME": self.tmp.name, "USERPROFILE": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
         self.repo = Path(self.tmp.name) / "demo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, check=True)
@@ -79,9 +81,8 @@ class ProjectSetupTests(unittest.TestCase):
 
     def test_with_owner_rule_approval_on_managed_rule_files_are_proposed_not_written(self):
         rl = ps._load("dmb_rule_ledger", "rules/rule_ledger.py")
-        rl.KDF_ITERATIONS = 1_000
         (self.repo / "AGENTS.md").write_text("# Team rules\n- Small PRs.\n", encoding="utf-8")
-        rl.init_ledger(self.repo, "owner passphrase")
+        rl.init_ledger(self.repo)
         res = ps.bootstrap_project(self.repo)
         self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"), "# Team rules\n- Small PRs.\n")
         self.assertFalse((self.repo / ".deepmodebot/policy.xml").exists())

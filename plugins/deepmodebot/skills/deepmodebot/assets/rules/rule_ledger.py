@@ -4,9 +4,9 @@
 Rules are the instruction and permission files coding agents load (AGENTS.md, CLAUDE.md, .cursor/rules/, skills,
 agent settings; the full list is rule-paths.json) plus `convention` records in the deepmodebot project memory.
 .deepmodebot/rules/ledger.json pins the approved SHA-256 of each rule, .deepmodebot/rules/approved/<sha256> keeps the
-approved bytes, and the history logs every decision. The ledger is signed with an Ed25519 key derived from a passphrase
-only the owner knows: agents can read, review and propose, but approving, rejecting and re-keying need the passphrase.
-Trust is anchored on the committed ledger at HEAD and at the merge-base with the remote default branch.
+approved bytes, and the history logs every decision. Agents can read, review and propose; only the owner approves or
+rejects, with a yes/no in their own terminal. The hooks block agents from running those commands and from writing the
+ledger. Trust is anchored on the committed ledger at HEAD and at the merge-base with the remote default branch.
 
 With `--user` the same ledger covers user-level agent rules: files under the home folder that every session of a
 harness loads (`user` in rule-paths.json: ~/.omp/agent hooks and skills, ~/.claude settings, ~/.codex config, ...).
@@ -19,11 +19,10 @@ user rule once. The hooks deny agent writes to those paths and `rules_watch.py` 
     python -B rule_ledger.py propose --item AGENTS.md --file .scratch/AGENTS.draft.md --reason "why" [--by NAME] [--root R | --user]
     python -B rule_ledger.py check   [--root R] [--staged] [--base REF] [--json]
     python -B rule_ledger.py guard   (hook helper: JSON {"cwd", "paths", "command"} on stdin, JSON verdict out)
-  Owner only; each asks for the owner passphrase on the terminal:
-    python -B rule_ledger.py init    [--root R | --user [--accept-current]] [--yes] [--reset]
-    python -B rule_ledger.py approve (ID ... | --all) [--root R | --user] [--yes]
-    python -B rule_ledger.py reject  (ID ... | --all) [--root R | --user] [--yes]
-    python -B rule_ledger.py rotate  [--root R | --user]
+  Owner only; each asks for a yes/no on the owner's own terminal:
+    python -B rule_ledger.py init    [--root R | --user [--accept-current]]
+    python -B rule_ledger.py approve (ID ... | --all) [--root R | --user]
+    python -B rule_ledger.py reject  (ID ... | --all) [--root R | --user]
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ import argparse
 import datetime
 import difflib
 import fnmatch
-import getpass
 import glob
 import hashlib
 import importlib.util
@@ -40,7 +38,6 @@ import json
 import os
 import posixpath
 import re
-import secrets
 import shlex
 import sqlite3
 import stat
@@ -61,13 +58,9 @@ PROPOSALS_REL = STORE_REL + "/proposals"
 REGISTRY_REL = STORE_REL + "/repos.json"
 USER_BLOB_MAX = 1 << 20
 MEMORY_PREFIX = "memory:"
-LEDGER_VERSION = 1
-KDF_ITERATIONS = 600_000
-MAX_KDF_ITERATIONS = 20_000_000
-MIN_PASSPHRASE = 8
-ROTATE_TAG = b"deepmodebot-rules-rotate:"
-SUBCOMMANDS = frozenset({"status", "review", "log", "propose", "check", "guard", "init", "approve", "reject", "rotate"})
-OWNER_COMMANDS = frozenset({"init", "approve", "reject", "rotate"})
+LEDGER_VERSION = 2
+SUBCOMMANDS = frozenset({"status", "review", "log", "propose", "check", "guard", "init", "approve", "reject"})
+OWNER_COMMANDS = frozenset({"init", "approve", "reject"})
 SKIP_SEGMENTS = frozenset({".git", "node_modules", ".scratch", ".worktrees"})
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DIFF_LINES_SHOWN = 40
@@ -409,101 +402,17 @@ def _asset_module(name: str, rel: str):
     return _MODULES[name]
 
 
-def _ed():
-    return _asset_module("dmb_reward_guard", "reward-guard/reward_guard.py")
-
-
-def _expand_seed(seed: bytes) -> tuple[int, bytes]:
-    h = hashlib.sha512(seed).digest()
-    scalar = int.from_bytes(h[:32], "little")
-    scalar &= (1 << 254) - 8
-    scalar |= 1 << 254
-    return scalar, h[32:]
-
-
-def _encode_point(point) -> bytes:
-    p = _ed()._ED_P
-    x, y, z, _ = point
-    zi = pow(z, p - 2, p)
-    x, y = x * zi % p, y * zi % p
-    return (y | ((x & 1) << 255)).to_bytes(32, "little")
-
-
-def public_key(seed: bytes) -> str:
-    ed = _ed()
-    scalar, _ = _expand_seed(seed)
-    return _encode_point(ed._ed_mul(ed._ED_B, scalar)).hex()
-
-
-def sign(seed: bytes, msg: bytes) -> str:
-    """RFC 8032 Ed25519 signature over msg with the 32-byte private seed."""
-    ed = _ed()
-    scalar, prefix = _expand_seed(seed)
-    pub = _encode_point(ed._ed_mul(ed._ED_B, scalar))
-    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % ed._ED_L
-    big_r = _encode_point(ed._ed_mul(ed._ED_B, r))
-    k = int.from_bytes(hashlib.sha512(big_r + pub + msg).digest(), "little") % ed._ED_L
-    return (big_r + ((r + k * scalar) % ed._ED_L).to_bytes(32, "little")).hex()
-
-
-def verify(pubkey_hex: str, msg: bytes, sig_hex: str) -> bool:
-    return bool(_ed().ed25519_verify(str(pubkey_hex), msg, str(sig_hex)))
-
-
-def derive_seed(passphrase: str, owner: dict) -> bytes:
-    return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), bytes.fromhex(owner["salt"]),
-                               int(owner["iterations"]), dklen=32)
-
-
-def _new_owner(passphrase: str) -> tuple[dict, bytes]:
-    if len(passphrase) < MIN_PASSPHRASE:
-        raise RuleError(f"pick a passphrase of at least {MIN_PASSPHRASE} characters")
-    owner = {"kdf": "pbkdf2-sha256", "salt": secrets.token_hex(16), "iterations": KDF_ITERATIONS}
-    seed = derive_seed(passphrase, owner)
-    owner["pubkey"] = public_key(seed)
-    return owner, seed
-
-
-def _owner_seed(ledger: dict, passphrase: str) -> bytes:
-    seed = derive_seed(passphrase, ledger["owner"])
-    if public_key(seed) != ledger["owner"]["pubkey"]:
-        raise RuleError("wrong passphrase: it does not match the owner key that signed this ledger")
-    return seed
-
-
-def _canonical(ledger: dict) -> bytes:
-    body = {k: v for k, v in ledger.items() if k != "signature"}
-    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
 def parse_ledger(raw: bytes) -> dict:
+    """The ledger JSON. Ledgers written before approval dropped its passphrase still carry `owner` and `signature`;
+    those fields are ignored and removed on the next save."""
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise RuleError(f"{LEDGER_REL} is not valid JSON: {exc}") from None
-    owner = data.get("owner") if isinstance(data, dict) else None
-    if (not isinstance(owner, dict) or not isinstance(data.get("approved"), dict)
-            or not isinstance(data.get("history"), list)
-            or not all(isinstance(owner.get(k), str) for k in ("pubkey", "salt"))
-            or not isinstance(owner.get("iterations"), int) or not 0 < owner["iterations"] <= MAX_KDF_ITERATIONS
-            or not isinstance(data.get("links", []), list)):
+    if (not isinstance(data, dict) or not isinstance(data.get("approved"), dict)
+            or not isinstance(data.get("history"), list) or not isinstance(data.get("links", []), list)):
         raise RuleError(f"{LEDGER_REL} is malformed")
     return data
-
-
-def signature_ok(ledger: dict) -> bool:
-    return verify(ledger["owner"]["pubkey"], _canonical(ledger), str(ledger.get("signature") or ""))
-
-
-def _key_chain_ok(start: str, entries: list, final: str) -> bool:
-    key = start
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("action") != "rotate" or entry.get("from") != key:
-            continue
-        nxt = str(entry.get("to") or "")
-        if verify(key, ROTATE_TAG + nxt.encode("utf-8"), str(entry.get("sig") or "")):
-            key = nxt
-    return key == final
 
 
 def _resolves(root: Path, ref: str) -> bool:
@@ -513,7 +422,7 @@ def _resolves(root: Path, ref: str) -> bool:
 def trust_bases(root: Path) -> list[str]:
     """Commits whose ledger the working one must extend: HEAD and the merge-base with the remote default branch.
 
-    The user ledger has none: it lives outside git, so its signature and the hooks are what protect it."""
+    The user ledger has none: it lives outside git, so the hooks are what protect it."""
     if is_user_root(root):
         return []
     bases = ["HEAD"] if _resolves(root, "HEAD") else []
@@ -529,7 +438,10 @@ def trust_bases(root: Path) -> list[str]:
 
 
 def _trust_problem(ledger: dict, committed_raw: bytes | None, base: str) -> tuple[str, str] | None:
-    """(rule, message) when a validly signed ledger does not extend the committed one at `base`, else None."""
+    """(rule, message) when the ledger does not extend the committed one at `base`, else None.
+
+    Every approval is recorded as a decision, so approvals that differ from `base` with no decision added were edited
+    into the ledger by hand."""
     try:
         committed = parse_ledger(committed_raw) if committed_raw is not None else None
     except RuleError:
@@ -537,12 +449,11 @@ def _trust_problem(ledger: dict, committed_raw: bytes | None, base: str) -> tupl
     if committed is None:
         return None
     n = len(committed["history"])
-    extends = ledger["history"][:n] == committed["history"]
-    if extends and _key_chain_ok(committed["owner"]["pubkey"], ledger["history"][n:], ledger["owner"]["pubkey"]):
-        return None
-    if ledger["owner"]["pubkey"] != committed["owner"]["pubkey"]:
-        return "rules-owner-key-changed", f"The owner key differs from {base} with no rotation signed by the old key."
-    return "rules-ledger-rollback", f"The rule ledger drops decisions recorded at {base} (an older ledger was restored)."
+    if ledger["history"][:n] != committed["history"]:
+        return "rules-ledger-rollback", f"The rule ledger drops decisions recorded at {base} (an older ledger was restored)."
+    if len(ledger["history"]) == n and ledger["approved"] != committed["approved"]:
+        return "rules-ledger-edited", f"The approvals differ from {base} with no decision recorded (the ledger was edited)."
+    return None
 
 
 def _committed(root: Path, bases: list[str]) -> list[tuple[str, bytes | None]]:
@@ -558,9 +469,9 @@ def _trust_warning(root: Path, ledger: dict) -> str:
 
 
 def trusted_approvals(root) -> dict | None:
-    """Approved item hashes from a signed ledger that extends the committed ones; None when approval is off.
+    """Approved item hashes from a ledger that extends the committed ones; None when approval is off.
 
-    A forged, rolled-back, re-keyed or deleted ledger yields {} so nothing it lists counts as approved.
+    A rolled-back or deleted ledger yields {} so nothing it lists counts as approved.
     """
     root = project_root(root)
     raw = Source(root).read(LEDGER_REL)
@@ -571,7 +482,7 @@ def trusted_approvals(root) -> dict | None:
         ledger = parse_ledger(raw)
     except RuleError:
         return {}
-    if not signature_ok(ledger) or any(_trust_problem(ledger, c, b) for b, c in committed):
+    if any(_trust_problem(ledger, c, b) for b, c in committed):
         return {}
     return dict(ledger["approved"])
 
@@ -580,11 +491,7 @@ def _require_ledger(root: Path) -> dict:
     raw = Source(root).read(LEDGER_REL)
     if raw is None:
         raise RuleError("rule approval is off in this repo; the owner turns it on with `deepmodebot rules init`")
-    ledger = parse_ledger(raw)
-    if not signature_ok(ledger):
-        raise RuleError(f"{LEDGER_REL} does not carry a valid owner signature. "
-                        f"Restore it from git (`git checkout HEAD -- {STORE_REL}`) before changing rules.")
-    return ledger
+    return parse_ledger(raw)
 
 
 def _target(root: Path, rel: str, *, final_link_ok: bool = False) -> Path:
@@ -830,10 +737,11 @@ def _forget(ledger: dict, item: str) -> None:
         ledger.pop("links", None)
 
 
-def _save(root: Path, ledger: dict, seed: bytes) -> None:
+def _save(root: Path, ledger: dict) -> None:
     folder = _target(root, APPROVED_REL)
     ledger["version"] = LEDGER_VERSION
-    ledger["signature"] = sign(seed, _canonical(ledger))
+    ledger.pop("owner", None)
+    ledger.pop("signature", None)
     _safe_write(root, LEDGER_REL, (json.dumps(ledger, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
     keep = set(ledger["approved"].values())
     for blob in folder.iterdir() if folder.is_dir() else []:
@@ -886,11 +794,10 @@ def _decide_item(root: Path, ledger: dict, item: str, group: list[dict], current
         _safe_unlink(root, prop["file"])
 
 
-def decide(root: Path, ids: list[str], *, approve: bool, passphrase: str, select_all: bool = False) -> list[dict]:
+def decide(root: Path, ids: list[str], *, approve: bool, select_all: bool = False) -> list[dict]:
     """Owner approves (or rejects) pending changes; rejecting puts the approved text back."""
     root = Path(root)
     ledger = _require_ledger(root)
-    seed = _owner_seed(ledger, passphrase)
     src = Source(root)
     changes = pending_changes(root, src, ledger)
     chosen = _select(changes, ids, select_all)
@@ -909,39 +816,30 @@ def decide(root: Path, ids: list[str], *, approve: bool, passphrase: str, select
     for item, group in by_item.items():
         _decide_item(root, ledger, item, group, current, kept, approve)
         ledger["history"] += [_history(at, "approve" if approve else "reject", c) for c in group]
-    _save(root, ledger, seed)
+    _save(root, ledger)
     return chosen
 
 
-def init_ledger(root: Path, passphrase: str, *, reset: bool = False, accept_current: bool = True) -> dict:
-    """Owner turns rule approval on: every rule present now becomes the signed, approved baseline.
+def init_ledger(root: Path, *, accept_current: bool = True) -> dict:
+    """Owner turns rule approval on: every rule present now becomes the approved baseline.
 
     With accept_current=False the baseline is empty, so every current rule waits for the owner's review."""
     root = Path(root)
     src = Source(root)
-    raw = src.read(LEDGER_REL)
-    history: list = []
-    if raw is not None:
-        if not reset:
-            raise RuleError("rule approval is already on here; `rotate` changes the passphrase")
-        try:
-            history = list(parse_ledger(raw)["history"])
-        except RuleError:
-            history = []
+    if src.read(LEDGER_REL) is not None:
+        raise RuleError("rule approval is already on here")
     links = untracked_links(src)
     if links:
         listed = ", ".join(f"{rel} -> {target}" for rel, target in links)
         raise RuleError(f"these rule symlinks point at files that are not rule paths, so their content could change "
                         f"unseen: {listed}. Replace each link with the real file (or link it to a rule path), then run init again.")
-    owner, seed = _new_owner(passphrase)
-    ledger = {"version": LEDGER_VERSION, "owner": owner, "approved": {}, "history": history}
+    ledger = {"version": LEDGER_VERSION, "approved": {}, "history": []}
     current, _ = _state(root, src, {}, memory=True)
     for item, data in sorted(current.items()) if accept_current else ():
         if data is not None:
             _approve_bytes(root, ledger, item, data, link=_is_link(root, item))
-    ledger["history"].append({"at": _now(), "action": "reset" if raw is not None else "init",
-                              "items": sorted(ledger["approved"])})
-    _save(root, ledger, seed)
+    ledger["history"].append({"at": _now(), "action": "init", "items": sorted(ledger["approved"])})
+    _save(root, ledger)
     if not is_user_root(root):
         register_repo(root)
     return ledger
@@ -963,18 +861,6 @@ def register_repo(root: Path) -> None:
         _safe_write(user_home(), REGISTRY_REL, body.encode("utf-8"))
     except (OSError, RuleError):
         pass
-
-
-def rotate_key(root: Path, old_passphrase: str, new_passphrase: str) -> dict:
-    root = Path(root)
-    ledger = _require_ledger(root)
-    old_seed = _owner_seed(ledger, old_passphrase)
-    owner, seed = _new_owner(new_passphrase)
-    ledger["history"].append({"at": _now(), "action": "rotate", "from": ledger["owner"]["pubkey"], "to": owner["pubkey"],
-                              "sig": sign(old_seed, ROTATE_TAG + owner["pubkey"].encode("utf-8"))})
-    ledger["owner"] = owner
-    _save(root, ledger, seed)
-    return ledger
 
 
 def propose(root: Path, item: str, content: bytes, reason: str, by: str = "agent") -> dict:
@@ -1003,7 +889,7 @@ def _finding(severity: str, rule: str, file: str, message: str, fix: str) -> dic
 
 
 def check(root: Path, *, staged: bool = False, base: str | None = None) -> dict:
-    """Gate: fail on unapproved rules, a forged, rolled-back or deleted ledger, or a swapped owner key.
+    """Gate: fail on unapproved rules, or a malformed, rolled-back or deleted ledger.
 
     Without `base` the ledger must extend the committed ones at HEAD and at the merge-base with the remote default
     branch; a CI run passes the protected branch it merges into.
@@ -1026,7 +912,7 @@ def check(root: Path, *, staged: bool = False, base: str | None = None) -> dict:
         for label, committed_raw in committed:
             if committed_raw is not None:
                 findings.append(_finding("P0", "rules-ledger-removed", LEDGER_REL,
-                                         f"The owner-signed rule ledger exists at {label[:12]} but is gone now.",
+                                         f"The rule ledger exists at {label[:12]} but is gone now.",
                                          f"Restore it: `git checkout {label} -- {STORE_REL}`."))
                 break
         return result(bool(findings))
@@ -1039,17 +925,12 @@ def check(root: Path, *, staged: bool = False, base: str | None = None) -> dict:
     try:
         ledger = parse_ledger(raw)
     except RuleError as exc:
-        findings.append(_finding("P0", "rules-ledger-forged", LEDGER_REL, str(exc), restore))
-        return result(True)
-    if not signature_ok(ledger):
-        findings.append(_finding("P0", "rules-ledger-forged", LEDGER_REL,
-                                 "The rule ledger was edited without the owner's passphrase (bad signature).", restore))
+        findings.append(_finding("P0", "rules-ledger-malformed", LEDGER_REL, str(exc), restore))
         return result(True)
     for label, committed_raw in committed:
         problem = _trust_problem(ledger, committed_raw, label[:12])
         if problem:
-            findings.append(_finding("P0", problem[0], LEDGER_REL, problem[1],
-                                     f"{restore} Owners change the passphrase with `deepmodebot rules rotate`."))
+            findings.append(_finding("P0", problem[0], LEDGER_REL, problem[1], restore))
             break
     approved = {i: s for i, s in ledger["approved"].items() if not (staged and i.startswith(MEMORY_PREFIX))}
     _, kept = _state(root, src, approved, memory=False)
@@ -1145,7 +1026,7 @@ def _scope_reason(root: Path, rel: str) -> str:
     return _user_reason(rel) if is_user_root(root) else _rule_reason(rel)
 
 
-STORE_REASON = (f"deepmodebot rule approval: {STORE_REL}/ holds the owner-signed rule ledger; agents may not write, "
+STORE_REASON = (f"deepmodebot rule approval: {STORE_REL}/ holds the owner's rule ledger; agents may not write, "
                 "move or delete anything in it.")
 HOOK_REASON = ("deepmodebot rule approval: skipping git hooks (`--no-verify`, `commit -n`, `core.hooksPath`) is blocked "
                "in a repo with owner rule approval, because those hooks run the rule gate.")
@@ -1155,7 +1036,7 @@ UNSEEN_REASON = ("deepmodebot rule approval: this command changes files chosen b
 
 def _owner_reason(sub: str) -> str:
     return (f"deepmodebot rule approval: `rules {sub}` is owner-only. Ask the owner to run `deepmodebot rules {sub}` in "
-            "their own terminal. Never ask for, store or type the owner's passphrase.")
+            "their own terminal.")
 
 
 def _path_reason(root: Path, rel: str) -> str | None:
@@ -1518,9 +1399,6 @@ def status(root: Path) -> dict:
         return {"enabled": True, "root": str(root), "problem": "the committed rule ledger was deleted from the working tree",
                 "items": [], "pending": 0, "proposals": []}
     ledger = parse_ledger(raw)
-    if not signature_ok(ledger):
-        return {"enabled": True, "root": str(root), "items": [], "pending": 0, "proposals": [],
-                "problem": "the ledger was edited without the owner passphrase (bad signature)"}
     problem = next((p[1] for p in (_trust_problem(ledger, c, b[:12]) for b, c in committed) if p), "")
     links = untracked_links(src)
     if links and not problem:
@@ -1539,7 +1417,7 @@ def status(root: Path) -> dict:
         state = mine[0]["kind"] if mine and mine[0]["kind"] in ("new", "removed") else ("changed" if mine else "approved")
         rows.append({"item": item, "state": state, "pending": len(mine), "approved_at": last.get(item, ""),
                      "ids": [c["id"] for c in mine]})
-    return {"enabled": True, "root": str(root), "problem": problem, "owner_key": ledger["owner"]["pubkey"],
+    return {"enabled": True, "root": str(root), "problem": problem,
             "items": rows, "pending": len(changes), "proposals": [c for c in changes if c["kind"] == "proposal"]}
 
 
@@ -1554,20 +1432,14 @@ def _print_changes(changes: list[dict]) -> None:
             print(f"    ... {len(c['diff']) - DIFF_LINES_SHOWN} more lines")
 
 
-def _confirm(question: str, yes: bool) -> bool:
-    if yes:
-        return True
+def _confirm(question: str) -> bool:
+    """The owner's yes/no. Only an interactive terminal can answer, so a piped `y` from a script does not count."""
+    if not sys.stdin.isatty():
+        raise RuleError("this asks the owner to confirm with y/N, so run it in your own terminal")
     try:
         return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         return False
-
-
-def _ask_new_passphrase() -> str:
-    first = getpass.getpass("New owner passphrase (8+ characters; never give it to an AI agent): ")
-    if getpass.getpass("Repeat the passphrase: ") != first:
-        raise RuleError("the two passphrases differ")
-    return first
 
 
 def _warn_untrusted(root: Path, ledger: dict) -> None:
@@ -1599,7 +1471,7 @@ def _cmd_status(root: Path, as_json: bool) -> int:
         if not res["items"]:
             return 1
     approved = sum(1 for r in res["items"] if r["state"] == "approved")
-    print(f"Rule ledger for {root}: {approved} approved, {res['pending']} pending (owner key {res['owner_key'][:16]})")
+    print(f"Rule ledger for {root}: {approved} approved, {res['pending']} pending")
     for row in res["items"]:
         note = f"  {row['pending']} unapproved change(s)" if row["state"] == "changed" else ""
         when = f"  approved {row['approved_at']}" if row["state"] == "approved" and row["approved_at"] else ""
@@ -1639,7 +1511,7 @@ def _cmd_log(root: Path, as_json: bool) -> int:
     for e in history:
         if e.get("action") in ("init", "reset"):
             print(f"{e.get('at')}  {e['action']:7} baseline of {len(e.get('items', []))} rule(s)")
-        elif e.get("action") == "rotate":
+        elif e.get("action") == "rotate":  # written by ledgers from before approval dropped its passphrase
             print(f"{e.get('at')}  rotate  owner key {str(e.get('from'))[:16]} -> {str(e.get('to'))[:16]}")
         else:
             by = f" (proposed by {e.get('by', 'agent')})" if e.get("kind") == "proposal" else ""
@@ -1648,7 +1520,7 @@ def _cmd_log(root: Path, as_json: bool) -> int:
     return 0
 
 
-def _cmd_decide(root: Path, ids: list[str], select_all: bool, approve: bool, yes: bool) -> int:
+def _cmd_decide(root: Path, ids: list[str], select_all: bool, approve: bool) -> int:
     ledger = _require_ledger(root)
     changes = pending_changes(root, Source(root), ledger)
     if select_all and not changes:
@@ -1658,10 +1530,10 @@ def _cmd_decide(root: Path, ids: list[str], select_all: bool, approve: bool, yes
     _warn_untrusted(root, ledger)
     _print_changes(chosen)
     verb = "Approve" if approve else "Reject"
-    if not _confirm(f"{verb} these {len(chosen)} change(s)?", yes):
+    if not _confirm(f"{verb} these {len(chosen)} change(s)?"):
         print("Nothing changed.")
         return 1
-    done = decide(root, [c["id"] for c in chosen], approve=approve, passphrase=getpass.getpass("Owner passphrase: "))
+    done = decide(root, [c["id"] for c in chosen], approve=approve)
     record = (f"Recorded in {root / STORE_REL}." if is_user_root(root)
               else f"Commit {STORE_REL}/ with the rule files to record it.")
     if approve:
@@ -1671,7 +1543,7 @@ def _cmd_decide(root: Path, ids: list[str], select_all: bool, approve: bool, yes
     return 0
 
 
-def _cmd_init(root: Path, yes: bool, reset: bool, accept_current: bool) -> int:
+def _cmd_init(root: Path, accept_current: bool) -> int:
     src = Source(root)
     items = [i for i, d in _state(root, src, {}, memory=True)[0].items() if d is not None]
     if is_user_root(root) and not accept_current:
@@ -1683,23 +1555,15 @@ def _cmd_init(root: Path, yes: bool, reset: bool, accept_current: bool) -> int:
         question = "Approve all of them exactly as they are now?"
     for item in sorted(items):
         print(f"  {_clean(item)}")
-    if not _confirm(question, yes):
+    if not _confirm(question):
         print("Nothing changed. Fix or remove unwanted rules first, then run init again.")
         return 1
-    init_ledger(root, _ask_new_passphrase(), reset=reset, accept_current=accept_current or not is_user_root(root))
+    init_ledger(root, accept_current=accept_current or not is_user_root(root))
     if is_user_root(root):
         print("User rule approval is on. Agents can no longer change these files; review the pending ones with "
               "`deepmodebot rules review --user`.")
     else:
         print(f"Rule approval is on. Commit {STORE_REL}/ so every clone and CI run enforces it.")
-    return 0
-
-
-def _cmd_rotate(root: Path) -> int:
-    old = getpass.getpass("Current owner passphrase: ")
-    _owner_seed(_require_ledger(root), old)
-    rotate_key(root, old, _ask_new_passphrase())
-    print(f"Owner key rotated. Commit {STORE_REL}/ to record it.")
     return 0
 
 
@@ -1743,14 +1607,14 @@ def notify_blocked(reason: str, cwd: str) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Owner-approved agent rules: track, review and sign off every rule AI agents load.")
+    p = argparse.ArgumentParser(description="Owner-approved agent rules: track, review and approve every rule AI agents load.")
     sub = p.add_subparsers(dest="cmd", required=True)
     def scoped(sp):
         sp.add_argument("--root", default=".")
         sp.add_argument("--user", action="store_true", help="The user-level agent rules in your home folder.")
     for name, text in (("status", "List tracked rules and what waits for approval."),
                        ("review", "Show every pending rule change with its id and diff."),
-                       ("log", "Show the signed decision history.")):
+                       ("log", "Show the decision history.")):
         sp = sub.add_parser(name, help=text)
         scoped(sp)
         sp.add_argument("--json", action="store_true")
@@ -1767,20 +1631,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Commit whose ledger this one must extend (default: HEAD and the merge-base with origin's default branch).")
     sp.add_argument("--json", action="store_true")
     sub.add_parser("guard", help="Hook helper: JSON request on stdin, JSON verdict on stdout.")
-    sp = sub.add_parser("init", help="Owner: turn approval on; current rules become the signed baseline.")
+    sp = sub.add_parser("init", help="Owner: turn approval on; current rules become the approved baseline.")
     scoped(sp)
     sp.add_argument("--accept-current", action="store_true",
                     help="With --user: approve every current user rule instead of reviewing each one.")
-    sp.add_argument("--yes", action="store_true")
-    sp.add_argument("--reset", action="store_true", help="Replace a ledger whose passphrase is lost (history kept).")
     for name in ("approve", "reject"):
         sp = sub.add_parser(name, help=f"Owner: {name} pending changes by id.")
         sp.add_argument("ids", nargs="*")
         sp.add_argument("--all", action="store_true")
         scoped(sp)
-        sp.add_argument("--yes", action="store_true")
-    sp = sub.add_parser("rotate", help="Owner: change the passphrase (signed by the old key).")
-    scoped(sp)
     return p
 
 
@@ -1801,15 +1660,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check":
             return _cmd_check(root, args.staged, args.base, args.json)
         if args.cmd == "init":
-            return _cmd_init(root, args.yes, args.reset, args.accept_current)
-        if args.cmd in ("approve", "reject"):
-            return _cmd_decide(root, args.ids, args.all, args.cmd == "approve", args.yes)
-        return _cmd_rotate(root)
+            return _cmd_init(root, args.accept_current)
+        return _cmd_decide(root, args.ids, args.all, args.cmd == "approve")
     except (RuleError, OSError) as exc:
         print(f"rules: {exc}", file=sys.stderr)
-        return 1
-    except EOFError:
-        print("rules: the owner passphrase must be typed on a terminal", file=sys.stderr)
         return 1
 
 

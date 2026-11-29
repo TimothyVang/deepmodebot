@@ -18,7 +18,7 @@ Claude Code's own plan and project-memory dirs, and any `extraWriteRoots` listed
 Rule approval (../rules/rule_ledger.py) runs in every PreToolUse mode, active session or not: in a repo whose owner
 turned it on, and for the user-level rules once `deepmodebot rules init --user` ran, Write/Edit/NotebookEdit on agent
 rule files or the ledger are denied, and so are Bash commands that write them; the owner-only
-`rules init|approve|reject|rotate` commands are denied everywhere. Each denial also notifies the owner.
+`rules init|approve|reject` commands are denied everywhere. Each denial also notifies the owner.
 Other Bash, MCP tools and hook programs are not covered here.
 """
 import importlib.util
