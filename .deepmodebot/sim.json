@@ -61,6 +61,68 @@
           "split": "evolve",
           "cause_key": "harness edits ship without a record of why they were made or how they performed, so later agents and model changes repeat or undo them blindly",
           "proposal_sha256": "c5d2453db538555b062f576eaf938ebefc728be27ec29cb92b53fb14c834ce77"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Port the SIM check into the native Rust dmb-gate (sim subcommand, folded into dmb-gate slop) so calling the binary directly no longer skips SIM; drop the JS wrapper that ran the Python check beside it",
+          "files": [
+            "native/dmb-gate/src/sim.rs",
+            "native/dmb-gate/src/slop.rs",
+            "native/dmb-gate/src/main.rs",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/sim.md"
+          ],
+          "predicted": [
+            "rust-sim-unit-tests",
+            "python-rust-parity-test",
+            "native-slop-blocks-unrecorded-edit",
+            "local-ci"
+          ],
+          "fixed": [
+            "rust-sim-unit-tests",
+            "python-rust-parity-test",
+            "native-slop-blocks-unrecorded-edit"
+          ],
+          "missed": [
+            "local-ci"
+          ],
+          "passed": 3,
+          "total": 4,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "P1",
+          "proposal_sha256": "ebb5a133842165d2c148e88bcef66e3c86563927d6eae9443bcb61403ff2f8b7"
+        },
+        {
+          "round": 2,
+          "sample": "s2",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Point the skill's gate list and the verify feature map at the native sim gate and its Python/Rust parity tests, so agents and verifiers use dmb-gate sim",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "check-py"
+          ],
+          "fixed": [
+            "check-py"
+          ],
+          "missed": [],
+          "passed": 1,
+          "total": 1,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "P1",
+          "proposal_sha256": "4ca694a21fd65c21f44805c055a9e82fe35b1b59c9e1c5913df0d829f328d589"
         }
       ]
     }

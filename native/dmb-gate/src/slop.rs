@@ -1143,6 +1143,8 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut findings: Vec<Finding> = per_file_findings.into_iter().flatten().collect();
     check_policy_xml(&root, &changed, &mut findings);
+    let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
+    findings.extend(crate::sim::check(&root, sim_changed, staged, None).findings);
 
     let linters = if no_linters {
         Vec::new()

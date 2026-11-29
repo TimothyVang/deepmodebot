@@ -63,7 +63,7 @@ Synthetic fake-harness unit tests in `test_loop.py` prove deterministic runner s
 
 ## Self-Improvement Memory (`sim.py`, arXiv:2611.18856)
 
-For changes to `assets/sim/sim.py`, the SIM wiring in `loop.py`, `slop_gate.py`, `project_setup.py`, `agents_md.py` or `bin/deepmodebot.mjs`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/sim -p "test_*.py"`.
+For changes to `assets/sim/sim.py`, `native/dmb-gate/src/sim.rs`, the SIM wiring in `loop.py`, `slop_gate.py`, `slop.rs`, `project_setup.py`, `agents_md.py` or `bin/deepmodebot.mjs`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/sim -p "test_*.py"` (its `NativeParity` cases build the release `dmb-gate` and require identical verdicts and rules from `sim.py check` and `dmb-gate sim`) and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
 In a disposable git repo under `.scratch/evidence/<slug>/`, run the real CLI: `deepmodebot init`, then edit `AGENTS.md` and confirm `deepmodebot gate sim` and `slop_gate.py` block it (`sim-missing-update`); `sim.py read`, `propose`, `record` and confirm both pass; then rewrite a committed attempt and confirm `sim-history-tamper`.
 Drive `loop.py run` with a live harness against a goal whose fix is a harness edit, and inspect the iteration prompt for the `<self-improvement-memory>` block and `.deepmodebot/sim.json` for the recorded attempt. Unit tests with a fake harness prove the runner wiring, not live model compliance.
 
