@@ -199,6 +199,49 @@
           "split": "evolve",
           "cause_key": "P2",
           "proposal_sha256": "0d0ccbfb06070921565d2e1d9ab66dc1ecfd7a34b5395c6a928b83cf44fd5617"
+        },
+        {
+          "round": 4,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Drop the owner passphrase from rule approval (repo and user scope): approve/reject/init confirm with an interactive y/N, rotate and the Ed25519 ledger signature go, the gate flags approvals edited into the ledger without a recorded decision, and setup tests stop registering repos in the real home",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/rules/rule_ledger.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/rules/rules_watch.py",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/hooks/hooks.json"
+          ],
+          "predicted": [
+            "check-py",
+            "rules-tests",
+            "rule-hooks-tests",
+            "setup-tests",
+            "local-ci"
+          ],
+          "fixed": [
+            "check-py",
+            "rules-tests",
+            "rule-hooks-tests",
+            "setup-tests"
+          ],
+          "missed": [
+            "local-ci"
+          ],
+          "passed": 4,
+          "total": 5,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "P2",
+          "proposal_sha256": "261daec54c3666d12e00c3f0d2000f718d26bd87cd72d57c5e4496e17f84b18b"
         }
       ]
     }

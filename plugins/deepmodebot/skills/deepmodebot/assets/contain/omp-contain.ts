@@ -8,7 +8,7 @@
 // Rule approval (../rules/rule_ledger.py): in a repo whose owner turned it on, and for the user-level agent rules
 // (~/.omp/agent hooks and skills, ~/.claude settings, ...) once the owner ran `deepmodebot rules init --user`,
 // write/edit/ast_edit on agent rule files or the ledger are blocked, and so are bash commands that write them; the
-// owner-only `rules init|approve|reject|rotate` commands are blocked everywhere. Other bash commands pass. Every block
+// owner-only `rules init|approve|reject` commands are blocked everywhere. Other bash commands pass. Every block
 // notifies the owner, and session_start shows the owner any rule changes they have not approved (../rules/rules_watch.py).
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";

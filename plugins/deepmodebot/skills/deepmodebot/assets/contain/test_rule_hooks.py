@@ -85,10 +85,9 @@ class RuleApprovalHooks(unittest.TestCase):
         rl = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = rl
         spec.loader.exec_module(rl)
-        rl.KDF_ITERATIONS = 1_000
         with mock.patch.dict(os.environ, cls.env):
-            rl.init_ledger(cls.proj, "owner passphrase")
-            rl.init_ledger(cls.home, "owner passphrase", accept_current=False)
+            rl.init_ledger(cls.proj)
+            rl.init_ledger(cls.home, accept_current=False)
 
     @classmethod
     def tearDownClass(cls):

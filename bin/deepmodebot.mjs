@@ -46,8 +46,8 @@ Usage: deepmodebot <command>
   sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
-             init | approve <id>|--all | reject <id>|--all | rotate
-                                              owner only: asks for the owner passphrase on this terminal
+             init | approve <id>|--all | reject <id>|--all
+                                              owner only: asks you to confirm y/N in this terminal
              --user                           the user-level rules in ~/.omp, ~/.claude, ~/.codex, ~/.gemini, ~/.agents
              watch [--notify toast,orca]      list rule changes you have not approved (the hourly task notifies)
   net [sub]          Run native concurrent Go engine (trending|pr-overlap|fetch-papers|webhook)
@@ -255,7 +255,7 @@ function gate() {
   return res.code;
 }
 
-// Interactive: the owner types the passphrase into this terminal, so the child shares our stdio.
+// Interactive: the owner answers the y/N prompt in this terminal, so the child shares our stdio.
 function rules() {
   const py = findPython();
   if (!py) {

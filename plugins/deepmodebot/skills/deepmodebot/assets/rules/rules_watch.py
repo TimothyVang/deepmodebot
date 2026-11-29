@@ -6,7 +6,7 @@
 
 Sources: the user rule ledger (~/.deepmodebot/rules, `deepmodebot rules init --user`), every repo registered by
 `deepmodebot rules init`, and the repo holding --cwd. A change is any rule file that is new, changed or removed
-against the owner-signed ledger, plus agent proposals waiting for a decision.
+against the owner's ledger, plus agent proposals waiting for a decision.
 
 Channels:
 - `--format claude|omp|agy` prints the notice for a harness session-start hook (Claude Code SessionStart,
@@ -138,9 +138,6 @@ def _user_entry() -> dict:
         ledger = rl.parse_ledger(raw)
     except rl.RuleError as exc:
         entry["problem"] = str(exc)
-        return entry
-    if not rl.signature_ok(ledger):
-        entry["problem"] = "the user rule ledger was edited without the owner passphrase (bad signature)"
         return entry
     cache_path = home / rl.STORE_REL / "hash-cache.json"
     cache = _load_json(cache_path)

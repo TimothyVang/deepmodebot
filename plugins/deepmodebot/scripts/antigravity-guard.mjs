@@ -9,7 +9,7 @@
 // every conversation: in a repo whose owner turned it on, and for the user-level agent rules once
 // the owner ran `deepmodebot rules init --user`, file writes to agent rule files or the ledger and
 // shell commands that write them are denied (and the owner is notified), and the owner-only
-// `rules init|approve|reject|rotate` commands are denied everywhere. The first PreInvocation of a
+// `rules init|approve|reject` commands are denied everywhere. The first PreInvocation of a
 // conversation also injects a notice of agent rule changes the owner has not approved
 // (rules/rules_watch.py). Other shell commands, workflows (run_workflow), and MCP tools are not
 // covered here. Always exits 0 because Antigravity treats non-zero hook exits as execution errors
