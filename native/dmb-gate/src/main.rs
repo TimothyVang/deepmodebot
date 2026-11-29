@@ -6,6 +6,7 @@ mod guard;
 mod map;
 mod perf;
 mod reward;
+mod sim;
 mod skill_check;
 mod slop;
 mod ui;
@@ -16,10 +17,11 @@ use std::process::ExitCode;
 
 fn print_help() {
     println!(
-        "dmb-gate 0.3.0 — zero-dependency parallel Rust engine (11 tools)\n\
+        "dmb-gate 0.4.0 — zero-dependency parallel Rust engine (12 tools)\n\
          Usage:\n\
            dmb-gate slop [--root DIR] [--staged] [--files ...] [--no-linters] [--allow-config-change] [--json]\n\
            dmb-gate reward [scan] [--root DIR] [--base REF] [--staged] [--files ...] [--allow-primitives] [--no-scratch] [--advisory] [--json]\n\
+           dmb-gate sim [check] [--root DIR] [--base REF] [--staged] [--files ...] [--advisory] [--json]\n\
            dmb-gate ci [run] [--root DIR] [--cached] [--jobs a,b] [--json]\n\
            dmb-gate perf [--root DIR] [--files ...] [--fail-on-high] [--json]\n\
            dmb-gate ui [PATH] [--fail-on-p1] [--json]\n\
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "-V" | "--version" => {
-            println!("dmb-gate 0.3.0");
+            println!("dmb-gate 0.4.0");
             ExitCode::SUCCESS
         }
         "slop" => slop::run(&args[1..]),
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
         "guard" => guard::run(&args[1..]),
         "gap" => gap::run(&args[1..]),
         "reward" => reward::run(&args[1..]),
+        "sim" => sim::run(&args[1..]),
         _ => slop::run(&args),
     }
 }

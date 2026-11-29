@@ -291,5 +291,76 @@ class LoopGate(SimCase):
         self.assertIn("sim-missing-update", notes)
 
 
+REPO_ROOT = HERE.parents[5]
+NATIVE_DIR = REPO_ROOT / "native" / "dmb-gate"
+NATIVE_BIN = NATIVE_DIR / "target" / "release" / ("dmb-gate.exe" if os.name == "nt" else "dmb-gate")
+
+
+def native_gate():
+    """The release dmb-gate, built from this checkout when cargo is available and the binary is missing or older."""
+    sources = [NATIVE_DIR / "Cargo.toml", *(NATIVE_DIR / "src").glob("*.rs")]
+    stale = not NATIVE_BIN.is_file() or NATIVE_BIN.stat().st_mtime < max(p.stat().st_mtime for p in sources)
+    if stale and shutil.which("cargo"):
+        subprocess.run(["cargo", "build", "--release", "-q", "--manifest-path", str(NATIVE_DIR / "Cargo.toml")],
+                       check=True, capture_output=True, timeout=900)
+    return NATIVE_BIN if NATIVE_BIN.is_file() else None
+
+
+@unittest.skipUnless(native_gate(), "needs cargo or a built native/dmb-gate release binary")
+class NativeParity(SimCase):
+    """`dmb-gate sim` must reach the same verdict and rules as `sim.py check` on the same repo state."""
+
+    def both(self):
+        py = sim.check_repo(self.repo)
+        proc = subprocess.run([str(NATIVE_BIN), "sim", "--root", str(self.repo), "--json"], capture_output=True,
+                              text=True, timeout=60)
+        native = json.loads(proc.stdout)
+        self.assertEqual(proc.returncode, 0 if native["ok"] else 1, proc.stdout + proc.stderr)
+        for key in ("ok", "enforced", "harness_files_changed"):
+            self.assertEqual(native[key], py[key], key)
+        self.assertEqual(sorted(f["rule"] for f in native["findings"]), sorted(f["rule"] for f in py["findings"]))
+        return native
+
+    def rewrite(self, mutate):
+        store = self.repo / sim.SIM_REL
+        data = json.loads(store.read_text(encoding="utf-8"))
+        mutate(data)
+        store.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def test_same_verdicts_across_the_sim_lifecycle(self):
+        self.edit_agents()
+        self.assertFalse(self.both()["enforced"])
+        git(self.repo, "checkout", "--", "AGENTS.md")
+        self.enforce()
+        self.edit_agents()
+        self.assertIn("sim-missing-update", rules(self.both()))
+        self.accepted_attempt(what="Gate completion on évidence — executed commands only.")
+        self.assertTrue(self.both()["ok"])
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "p1")
+        self.assertTrue(self.both()["ok"])
+
+        def forge(d):
+            d["problems"][0]["attempts"][0]["fixed"] = ["git-webserver", "fibsqrt"]
+            d["problems"][0]["attempts"][0]["missed"] = []
+        self.rewrite(forge)
+        self.assertIn("sim-history-tamper", rules(self.both()))
+        git(self.repo, "checkout", "--", sim.SIM_REL)
+        self.rewrite(lambda d: d["problems"][0]["attempts"][0].update(split="held_out"))
+        self.assertIn("sim-holdout-leakage", rules(self.both()))
+        self.rewrite(lambda d: d.update(problems=[]))
+        self.both()
+        (self.repo / sim.SIM_REL).write_text("{not json", encoding="utf-8")
+        self.assertIn("sim-schema-invalid", rules(self.both()))
+
+    def test_native_slop_gate_enforces_sim(self):
+        self.enforce()
+        self.edit_agents()
+        proc = subprocess.run([str(NATIVE_BIN), "slop", "--root", str(self.repo), "--no-linters", "--json"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("sim-missing-update", {f["rule"] for f in json.loads(proc.stdout)["findings"]})
+
+
 if __name__ == "__main__":
     unittest.main()

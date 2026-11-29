@@ -27,7 +27,7 @@ Tool: `python -B "<this skill>/assets/sim/sim.py"` (`py -3 -B` on Windows), also
 
 ## Enforcement
 
-`sim.py check` runs inside `slop_gate.py`, local CI, the pre-commit hook, and `deepmodebot gate slop|sim`. It is active when `.deepmodebot/sim.json` exists, existed at the base ref, or `policy.xml` has `<sim required="true"/>` (`deepmodebot init` sets both). Coverage and immutability apply once the store exists at the base ref; the diff that introduces it is bootstrap. Repo-specific harness code is declared in `<sim paths="..."/>`. It blocks:
+`sim.py check` runs inside `slop_gate.py`, local CI and the pre-commit hook; its native twin `dmb-gate sim` also runs inside `dmb-gate slop`, so `deepmodebot gate slop|sim` enforce it with or without Python. It is active when `.deepmodebot/sim.json` exists, existed at the base ref, or `policy.xml` has `<sim required="true"/>` (`deepmodebot init` sets both). Coverage and immutability apply once the store exists at the base ref; the diff that introduces it is bootstrap. Repo-specific harness code is declared in `<sim paths="..."/>`. It blocks:
 
 - `sim-missing-update`: a changed harness file not covered by a new attempt's `files`.
 - `sim-history-tamper`: a committed problem or attempt deleted or rewritten, or `next_id` moved backwards.

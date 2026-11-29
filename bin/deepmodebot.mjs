@@ -207,43 +207,18 @@ function findNativeGate() {
 
 const SIM_SCRIPT = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "sim", "sim.py");
 
-// The native slop engine has no SIM check, so the SIM gate runs beside it and its findings are merged in.
-function withSimCheck(passArgs, nativeRes) {
-  const py = findPython();
-  if (!py) {
-    console.error("python 3 not found on PATH: the Self-Improvement Memory gate could not run");
-    return { code: 1, out: nativeRes.out };
-  }
-  const simArgs = ["check"];
-  const rootAt = passArgs.indexOf("--root");
-  if (rootAt >= 0 && passArgs[rootAt + 1]) simArgs.push("--root", passArgs[rootAt + 1]);
-  if (passArgs.includes("--staged")) simArgs.push("--staged");
-  const json = passArgs.includes("--json");
-  if (json) simArgs.push("--json");
-  const [exe, prefix] = py;
-  const sim = run(exe, [...prefix, SIM_SCRIPT, ...simArgs]);
-  const code = nativeRes.code || sim.code;
-  if (!json) return { code, out: [nativeRes.out.trim(), sim.out.trim()].filter(Boolean).join("\n") };
-  const merged = parseJson(nativeRes.stdout);
-  const extra = parseJson(sim.stdout);
-  if (!merged || !extra) return { code: code || 1, out: [nativeRes.out.trim(), sim.out.trim()].filter(Boolean).join("\n") };
-  merged.findings = [...(merged.findings || []), ...extra.findings];
-  merged.counts = merged.counts || {};
-  for (const [sev, n] of Object.entries(extra.counts)) merged.counts[sev] = (merged.counts[sev] || 0) + n;
-  merged.ok = Boolean(merged.ok) && extra.ok;
-  merged.sim = { enforced: extra.enforced, harness_files_changed: extra.harness_files_changed };
-  return { code, out: JSON.stringify(merged, null, 2) };
-}
+// sim.py owns the store-writing subcommands; the native gate runs `sim check` and folds SIM into `slop`.
+const SIM_PY_ONLY = ["init", "read", "propose", "record", "transfer", "status"];
 
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["seo", "docs", "sec", "rules", "sim"]);
+  const pyOnly = new Set(["seo", "docs", "sec", "rules"]);
   const rewardLedger = sub === "reward" && passArgs.some((a) => ["lock-contract", "record-provenance", "run-judge", "verdict"].includes(a));
-  const nativeBin = pyOnly.has(sub) || rewardLedger ? null : findNativeGate();
+  const simStore = sub === "sim" && passArgs.some((a) => SIM_PY_ONLY.includes(a));
+  const nativeBin = pyOnly.has(sub) || rewardLedger || simStore ? null : findNativeGate();
   if (nativeBin) {
-    let res = run(nativeBin, passArgs);
-    if (sub === "slop") res = withSimCheck(passArgs, res);
+    const res = run(nativeBin, passArgs);
     if (res.out.trim()) console.log(res.out.trim());
     return res.code;
   }
