@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "Deepmodebot",
     "shortDescription": "Hardcore engineering mode, gates, and PR review",
-    "longDescription": "Routes tasks to 30 engineering playbooks and 70 techniques, enforces Full-Scope Completion, zero-token anti-slop and UI/security gates, real-artifact rehearsal proof, and verifier-gated PR review.",
+    "longDescription": "Routes tasks to 30 engineering playbooks and 71 techniques, enforces Full-Scope Completion, Self-Improvement Memory for harness edits, zero-token anti-slop and UI/security gates, real-artifact rehearsal proof, and verifier-gated PR review.",
     "developerName": "Timothy Vang",
     "category": "Developer Tools",
     "capabilities": [

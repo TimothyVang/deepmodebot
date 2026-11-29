@@ -42,7 +42,8 @@ Usage: deepmodebot <command>
              --check                          exit 1 if project setup is incomplete
     --install-hooks  install <1s .git/hooks/pre-commit running zero-token slop gate
     --dependabot     also generate .github/dependabot.yml with 7-day cooldown
-  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules)
+  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim)
+  sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
              init | approve <id>|--all | reject <id>|--all | rotate
@@ -204,14 +205,45 @@ function findNativeGate() {
   return null;
 }
 
+const SIM_SCRIPT = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "sim", "sim.py");
+
+// The native slop engine has no SIM check, so the SIM gate runs beside it and its findings are merged in.
+function withSimCheck(passArgs, nativeRes) {
+  const py = findPython();
+  if (!py) {
+    console.error("python 3 not found on PATH: the Self-Improvement Memory gate could not run");
+    return { code: 1, out: nativeRes.out };
+  }
+  const simArgs = ["check"];
+  const rootAt = passArgs.indexOf("--root");
+  if (rootAt >= 0 && passArgs[rootAt + 1]) simArgs.push("--root", passArgs[rootAt + 1]);
+  if (passArgs.includes("--staged")) simArgs.push("--staged");
+  const json = passArgs.includes("--json");
+  if (json) simArgs.push("--json");
+  const [exe, prefix] = py;
+  const sim = run(exe, [...prefix, SIM_SCRIPT, ...simArgs]);
+  const code = nativeRes.code || sim.code;
+  if (!json) return { code, out: [nativeRes.out.trim(), sim.out.trim()].filter(Boolean).join("\n") };
+  const merged = parseJson(nativeRes.stdout);
+  const extra = parseJson(sim.stdout);
+  if (!merged || !extra) return { code: code || 1, out: [nativeRes.out.trim(), sim.out.trim()].filter(Boolean).join("\n") };
+  merged.findings = [...(merged.findings || []), ...extra.findings];
+  merged.counts = merged.counts || {};
+  for (const [sev, n] of Object.entries(extra.counts)) merged.counts[sev] = (merged.counts[sev] || 0) + n;
+  merged.ok = Boolean(merged.ok) && extra.ok;
+  merged.sim = { enforced: extra.enforced, harness_files_changed: extra.harness_files_changed };
+  return { code, out: JSON.stringify(merged, null, 2) };
+}
+
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["seo", "docs", "sec", "rules"]);
+  const pyOnly = new Set(["seo", "docs", "sec", "rules", "sim"]);
   const rewardLedger = sub === "reward" && passArgs.some((a) => ["lock-contract", "record-provenance", "run-judge", "verdict"].includes(a));
   const nativeBin = pyOnly.has(sub) || rewardLedger ? null : findNativeGate();
   if (nativeBin) {
-    const res = run(nativeBin, passArgs);
+    let res = run(nativeBin, passArgs);
+    if (sub === "slop") res = withSimCheck(passArgs, res);
     if (res.out.trim()) console.log(res.out.trim());
     return res.code;
   }
@@ -222,6 +254,7 @@ function gate() {
   }
   const rest = passArgs[0] === sub ? passArgs.slice(1) : passArgs;
   if (sub === "rules" && rest[0] !== "check") rest.unshift("check");
+  if (sub === "sim" && !["init", "read", "propose", "record", "transfer", "status", "check"].includes(rest[0])) rest.unshift("check");
   const map = {
     slop: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "local-ci", "slop_gate.py"),
     reward: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "reward-guard", "reward_guard.py"),
@@ -235,6 +268,7 @@ function gate() {
     agents: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "agents-md", "agents_md.py"),
     gap: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "gap-audit", "gap_audit.py"),
     rules: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "rules", "rule_ledger.py"),
+    sim: SIM_SCRIPT,
   };
   const script = map[sub] || map.slop;
   const [exe, prefix] = py;
@@ -254,6 +288,18 @@ function rules() {
   const passArgs = args.slice(1);
   const [exe, prefix] = py;
   const res = spawnSync(exe, [...prefix, script, ...(passArgs.length ? passArgs : ["status"])], { stdio: "inherit", windowsHide: true });
+  return res.status ?? 1;
+}
+
+function sim() {
+  const py = findPython();
+  if (!py) {
+    console.error("python 3 not found on PATH");
+    return 1;
+  }
+  const passArgs = args.slice(1);
+  const [exe, prefix] = py;
+  const res = spawnSync(exe, [...prefix, SIM_SCRIPT, ...(passArgs.length ? passArgs : ["status"])], { stdio: "inherit", windowsHide: true });
   return res.status ?? 1;
 }
 
@@ -390,7 +436,7 @@ function uninstall() {
   return 0;
 }
 
-const commands = { setup, init, gate, rules, net, "build-native": buildNative, update, doctor, uninstall, version: () => (console.log(version), 0), help: () => (console.log(HELP), 0) };
+const commands = { setup, init, gate, rules, sim, net, "build-native": buildNative, update, doctor, uninstall, version: () => (console.log(version), 0), help: () => (console.log(HELP), 0) };
 const handler = flag("version") ? commands.version : flag("help") || flag("h") ? commands.help : commands[cmd];
 if (!handler) {
   console.error(`Unknown command: ${cmd}\n\n${HELP}`);

@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "paper": "https://arxiv.org/abs/2611.18856",
+  "next_id": 2,
+  "carried_from": null,
+  "aliases": {},
+  "problems": [
+    {
+      "id": "P1",
+      "name": "harness edits ship without a record of why they were made or how they performed, so later agents and model changes repeat or undo them blindly",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add Self-Improvement Memory (arXiv:2611.18856): sim.py store and CLI, slop/loop/CLI/CI gates that block unrecorded harness edits, history tampering and held-out leakage; SIM read before proposing, predictions staged before evaluation, outcomes recorded after",
+          "files": [
+            ".deepmodebot/ci.yml",
+            ".deepmodebot/policy.xml",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "AGENTS.md",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/sim/sim.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/authoring-a-skill.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/hillclimb.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/correct.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/sim.md"
+          ],
+          "predicted": [
+            "sim-unit-tests",
+            "loop-tests",
+            "setup-tests",
+            "slop-gate-tests",
+            "agents-md-tests",
+            "check-py"
+          ],
+          "fixed": [
+            "sim-unit-tests",
+            "loop-tests",
+            "setup-tests",
+            "slop-gate-tests",
+            "agents-md-tests"
+          ],
+          "missed": [
+            "check-py"
+          ],
+          "passed": 5,
+          "total": 6,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "harness edits ship without a record of why they were made or how they performed, so later agents and model changes repeat or undo them blindly",
+          "proposal_sha256": "c5d2453db538555b062f576eaf938ebefc728be27ec29cb92b53fb14c834ce77"
+        }
+      ]
+    }
+  ]
+}

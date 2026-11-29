@@ -20,6 +20,10 @@ HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parents[3]
 OMP_HOOK = HERE / "omp-contain.ts"
 AGY_GUARD = PLUGIN / "scripts" / "antigravity-guard.mjs"
+_CONTAIN_SPEC = importlib.util.spec_from_file_location("test_contain_for_rule_hooks", HERE / "test_contain.py")
+_contain = importlib.util.module_from_spec(_CONTAIN_SPEC)
+_CONTAIN_SPEC.loader.exec_module(_contain)
+BASH = _contain.find_bash()
 
 OMP_DRIVER = """
 const [hookUrl, casesPath] = process.argv.slice(2);
@@ -77,7 +81,7 @@ class RuleApprovalHooks(unittest.TestCase):
             with self.subTest(tool=case[0], value=case[3]):
                 self.assertEqual(decision, case[4])
 
-    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    @unittest.skipUnless(BASH, "needs bash (on Windows, Git Bash; System32 bash is WSL)")
     def test_claude_plugin_hook_outside_a_deepmodebot_session(self):
         pre = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         env = {**self.env, "CLAUDE_PLUGIN_ROOT": PLUGIN.as_posix(), "CLAUDE_PLUGIN_DATA": (self.tmp / "claude-data").as_posix()}
@@ -85,7 +89,7 @@ class RuleApprovalHooks(unittest.TestCase):
         for tool, _, _, value, _ in CASES:
             key = "command" if tool == "Bash" else "file_path"
             event = {"tool_name": tool, "tool_input": {key: value}, "cwd": str(self.proj), "session_id": "never-activated"}
-            proc = subprocess.run([shutil.which("bash"), "-c", pre], input=json.dumps(event), capture_output=True, text=True,
+            proc = subprocess.run([BASH, "-c", pre], input=json.dumps(event), capture_output=True, text=True,
                                   env=env, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got.append("deny" if '"permissionDecision": "deny"' in proc.stdout else "allow")

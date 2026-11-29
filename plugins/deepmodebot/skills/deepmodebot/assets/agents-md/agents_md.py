@@ -86,6 +86,12 @@ def repo_block(report, root=None):
     if has_ci or has_policy:
         lines.append("- Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5); recall compact XML via "
                      "`project_memory.py recall --format xml --budget-tokens 800`.")
+    if root and os.path.isfile(os.path.join(root, ".deepmodebot", "sim.json")):
+        lines.append("- Self-Improvement Memory (arXiv:2611.18856): before editing harness files (agent instructions, skills, "
+                     "hooks, gates, policy), run `<deepmodebot skill>/assets/sim/sim.py read`, cite or open a problem with "
+                     "`sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the "
+                     "evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks "
+                     "harness edits without a new attempt.")
     lines.append("")
     return "\n".join(lines)
 def wrap(body):
