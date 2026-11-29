@@ -67,6 +67,11 @@ For changes to `assets/sim/sim.py`, `native/dmb-gate/src/sim.rs`, the SIM wiring
 In a disposable git repo under `.scratch/evidence/<slug>/`, run the real CLI: `deepmodebot init`, then edit `AGENTS.md` and confirm `deepmodebot gate sim` and `slop_gate.py` block it (`sim-missing-update`); `sim.py read`, `propose`, `record` and confirm both pass; then rewrite a committed attempt and confirm `sim-history-tamper`.
 Drive `loop.py run` with a live harness against a goal whose fix is a harness edit, and inspect the iteration prompt for the `<self-improvement-memory>` block and `.deepmodebot/sim.json` for the recorded attempt. Unit tests with a fake harness prove the runner wiring, not live model compliance.
 
+## Rule approval and unapproved-rule notices (`rule_ledger.py`, `rules_watch.py`)
+
+For changes to `assets/rules/`, the rule logic in `omp-contain.ts`, `claude_guard.py`, `claude-guard.sh`, `hooks/hooks.json` or `antigravity-guard.mjs`, or `deepmodebot rules`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/rules -p "test_*.py"` and `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_rule_hooks.py"` (real hooks with `HOME`/`USERPROFILE` and `DEEPMODEBOT_NOTIFY_SINK` pointed at a temp folder, so nothing touches the real home or pops a notification).
+On the machine, with a throwaway `USERPROFILE` under `.scratch/evidence/<slug>/`: `rule_ledger.py init --user`, then `deepmodebot rules watch` lists every user rule; edit one and confirm a new omp, Claude Code or Antigravity session shows the warning; run `rules_watch.py check --notify toast,orca` and confirm the toast appears once and the Orca workspace comment is set, then clears after `approve --user --all`.
+
 ## Anti-reward-hacking gate (`reward_guard.py` and `dmb-gate reward`)
 
 For changes to `plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/reward_guard.py`, `native/dmb-gate/src/reward.rs`, or `no-reward-hacking.md`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.

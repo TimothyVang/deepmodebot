@@ -8,14 +8,17 @@ Modes (first argument):
   activate <data-dir>  UserPromptSubmit: mark the session active when the prompt runs a /deepmodebot: command.
                        The mark outlives the process, so a resumed session (same session id) stays guarded;
                        marks older than 30 days are pruned here.
+  session-notice       SessionStart: show the owner any agent rule changes they have not approved
+                       (../rules/rules_watch.py), as a systemMessage plus context for the agent.
 
 The allowed roots are the worktree holding the session's cwd and its main checkout (they differ in a linked
 worktree, e.g. one under <root>/.worktrees/ or an Orca workspace), or the cwd itself outside git. Also allowed:
 Claude Code's own plan and project-memory dirs, and any `extraWriteRoots` listed in a root's .deepmodebot.json
 (only paths the user named).
 Rule approval (../rules/rule_ledger.py) runs in every PreToolUse mode, active session or not: in a repo whose owner
-turned it on, Write/Edit/NotebookEdit on agent rule files or the ledger are denied, and so are Bash commands that
-write them; the owner-only `rules init|approve|reject|rotate` commands are denied everywhere.
+turned it on, and for the user-level rules once `deepmodebot rules init --user` ran, Write/Edit/NotebookEdit on agent
+rule files or the ledger are denied, and so are Bash commands that write them; the owner-only
+`rules init|approve|reject|rotate` commands are denied everywhere. Each denial also notifies the owner.
 Other Bash, MCP tools and hook programs are not covered here.
 """
 import importlib.util
@@ -141,7 +144,30 @@ def rule_hints():
         return []
     dirs = [str(d).lower().strip("/") for d in spec.get("dirs", [])]
     named = [str(n).lower() for n in spec.get("names", []) + spec.get("files", [])]
+    user = spec.get("user") or {}
+    named += [str(f).lower() for f in user.get("files", [])]
+    dirs += [str(d).lower().strip("/") for d in user.get("dirs", [])]
     return named + dirs + [d.split("/")[0] for d in dirs] + ["deepmodebot", "rule_ledger"]
+
+
+def load_asset(name, path):
+    mod = sys.modules.get(name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def session_notice(event):
+    """SessionStart output: the unapproved-rules notice for this session, or "" when nothing is pending."""
+    watch = os.path.join(os.path.dirname(RULE_LEDGER), "rules_watch.py")
+    if not os.path.isfile(watch):
+        return ""
+    mod = load_asset("dmb_rules_watch", watch)
+    cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    return mod.render(mod.check(cwd, set()), "claude")
 
 
 def ledger_near(folder):
@@ -177,13 +203,11 @@ def rule_guard_reason(event, tool_name, tool_input):
     needed = any(h in text for h in rule_hints()) or (tool_name == "Bash" and ledger_near(cwd))
     if not os.path.isfile(RULE_LEDGER) or not needed:
         return None
-    mod = sys.modules.get("dmb_rule_ledger")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("dmb_rule_ledger", RULE_LEDGER)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
-        spec.loader.exec_module(mod)
-    return mod.guard(cwd, paths=paths, command=command)
+    mod = load_asset("dmb_rule_ledger", RULE_LEDGER)
+    reason = mod.guard(cwd, paths=paths, command=command)
+    if reason:
+        mod.notify_blocked(reason, str(cwd))
+    return reason
 
 
 def deny(reason):
@@ -206,6 +230,11 @@ def main():
     if not isinstance(event, dict):
         return 0
     mark = session_mark(sys.argv[2] if len(sys.argv) > 2 else "", event)
+    if mode == "session-notice":
+        notice = session_notice(event)
+        if notice:
+            print(notice)
+        return 0
     if mode == "activate":
         if mark and re.match(r"\s*/(?:deepmodebot:|(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b)", str(event.get("prompt") or "")):
             folder = os.path.dirname(mark)

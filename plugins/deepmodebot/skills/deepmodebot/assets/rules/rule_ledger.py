@@ -8,17 +8,22 @@ approved bytes, and the history logs every decision. The ledger is signed with a
 only the owner knows: agents can read, review and propose, but approving, rejecting and re-keying need the passphrase.
 Trust is anchored on the committed ledger at HEAD and at the merge-base with the remote default branch.
 
-    python -B rule_ledger.py status  [--root R] [--json]
-    python -B rule_ledger.py review  [--root R] [--json]
-    python -B rule_ledger.py log     [--root R] [--json]
-    python -B rule_ledger.py propose --item AGENTS.md --file .scratch/AGENTS.draft.md --reason "why" [--by NAME] [--root R]
+With `--user` the same ledger covers user-level agent rules: files under the home folder that every session of a
+harness loads (`user` in rule-paths.json: ~/.omp/agent hooks and skills, ~/.claude settings, ~/.codex config, ...).
+That ledger lives in ~/.deepmodebot/rules/, has no git anchor, and starts empty, so the owner reviews every current
+user rule once. The hooks deny agent writes to those paths and `rules_watch.py` notifies the owner about drift.
+
+    python -B rule_ledger.py status  [--root R | --user] [--json]
+    python -B rule_ledger.py review  [--root R | --user] [--json]
+    python -B rule_ledger.py log     [--root R | --user] [--json]
+    python -B rule_ledger.py propose --item AGENTS.md --file .scratch/AGENTS.draft.md --reason "why" [--by NAME] [--root R | --user]
     python -B rule_ledger.py check   [--root R] [--staged] [--base REF] [--json]
     python -B rule_ledger.py guard   (hook helper: JSON {"cwd", "paths", "command"} on stdin, JSON verdict out)
   Owner only; each asks for the owner passphrase on the terminal:
-    python -B rule_ledger.py init    [--root R] [--yes] [--reset]
-    python -B rule_ledger.py approve (ID ... | --all) [--root R] [--yes]
-    python -B rule_ledger.py reject  (ID ... | --all) [--root R] [--yes]
-    python -B rule_ledger.py rotate  [--root R]
+    python -B rule_ledger.py init    [--root R | --user [--accept-current]] [--yes] [--reset]
+    python -B rule_ledger.py approve (ID ... | --all) [--root R | --user] [--yes]
+    python -B rule_ledger.py reject  (ID ... | --all) [--root R | --user] [--yes]
+    python -B rule_ledger.py rotate  [--root R | --user]
 """
 
 from __future__ import annotations
@@ -53,6 +58,8 @@ STORE_REL = ".deepmodebot/rules"
 LEDGER_REL = STORE_REL + "/ledger.json"
 APPROVED_REL = STORE_REL + "/approved"
 PROPOSALS_REL = STORE_REL + "/proposals"
+REGISTRY_REL = STORE_REL + "/repos.json"
+USER_BLOB_MAX = 1 << 20
 MEMORY_PREFIX = "memory:"
 LEDGER_VERSION = 1
 KDF_ITERATIONS = 600_000
@@ -124,6 +131,28 @@ def norm_rel(raw: str) -> str:
     return s.rstrip("/")
 
 
+def _load_user_spec() -> tuple[tuple, tuple]:
+    user = json.loads((HERE / "rule-paths.json").read_text(encoding="utf-8")).get("user") or {}
+    return (tuple(norm_rel(f) for f in user.get("files", [])),
+            tuple(norm_rel(d).strip("/") for d in user.get("dirs", [])))
+
+
+USER_FILE_PATHS, USER_DIR_PATHS = _load_user_spec()
+USER_FILES = frozenset(f.lower() for f in USER_FILE_PATHS)
+USER_DIRS = tuple(d.lower() + "/" for d in USER_DIR_PATHS)
+
+
+def user_home() -> Path:
+    return Path.home().resolve()
+
+
+def is_user_root(root) -> bool:
+    try:
+        return Path(root).resolve() == user_home()
+    except (OSError, RuntimeError):
+        return False
+
+
 def is_store_path(rel: str) -> bool:
     low = norm_rel(rel).lower()
     return low == STORE_REL or low.startswith(STORE_REL + "/")
@@ -140,6 +169,21 @@ def is_rule_path(rel: str) -> bool:
         return True
     padded = "/" + low
     return any(d in padded for d in RULE_DIRS)
+
+
+def is_user_rule_path(rel: str) -> bool:
+    """A home-relative path that a harness loads into every session (`user` in rule-paths.json)."""
+    low = norm_rel(rel).lower()
+    if not low or low.startswith("/") or is_store_path(low):
+        return False
+    parts = low.split("/")
+    if ".." in parts or any(p in SKIP_SEGMENTS for p in parts[:-1]):
+        return False
+    return low in USER_FILES or low.startswith(USER_DIRS)
+
+
+def rule_path_in(root, rel: str) -> bool:
+    return is_user_rule_path(rel) if is_user_root(root) else is_rule_path(rel)
 
 
 def _rule_ish(rel: str) -> bool:
@@ -213,11 +257,16 @@ def _cat_blobs(root: Path, specs: list[str]) -> dict[str, bytes | None]:
 class Source:
     """Rule bytes from the working tree ("work"), the git index ("index", pre-commit), or a commit ("ref").
 
-    Symlinks read as their link text in every mode, the way git stores them.
+    Symlinks read as their link text in every mode, the way git stores them. A working-tree Source rooted at the home
+    folder is the user scope: it lists only the user rule paths, never the whole home folder.
     """
 
     def __init__(self, root: Path, mode: str = "work", ref: str = ""):
         self.root, self.mode, self.ref = Path(root), mode, ref
+        self.user = mode == "work" and is_user_root(root)
+
+    def is_rule(self, rel: str) -> bool:
+        return is_user_rule_path(rel) if self.user else is_rule_path(rel)
 
     def read_many(self, rels: list[str]) -> dict[str, bytes | None]:
         if self.mode != "work":
@@ -241,6 +290,8 @@ class Source:
 
     def paths(self) -> list[str]:
         """Every file git tracks or would track; gitignored files are personal and stay out of the ledger."""
+        if self.user:
+            return self._user_paths()
         if self.mode == "index":
             return self._git_list("ls-files", "-z", "--cached") or []
         if self.mode == "ref":
@@ -254,13 +305,35 @@ class Source:
                 listed += [(base / n).as_posix() for n in filenames]
         return sorted({p for p in listed if os.path.lexists(self.root / p)})
 
+    def _user_paths(self) -> list[str]:
+        """User rule files, plus symlinked folders inside the rule folders (tracked as their link text)."""
+        found = [f for f in USER_FILE_PATHS if os.path.lexists(self.root / f) and not (self.root / f).is_dir()]
+        for top in USER_DIR_PATHS:
+            base = self.root / top
+            if base.is_symlink():
+                found.append(top)
+                continue
+            for folder, dirnames, filenames in os.walk(base):
+                rel_dir = Path(folder).relative_to(self.root).as_posix()
+                keep = []
+                for name in dirnames:
+                    if name in SKIP_SEGMENTS:
+                        continue
+                    if os.path.islink(os.path.join(folder, name)):
+                        found.append(f"{rel_dir}/{name}")
+                    else:
+                        keep.append(name)
+                dirnames[:] = keep
+                found += [f"{rel_dir}/{name}" for name in filenames]
+        return sorted(set(found))
+
     def links(self) -> dict[str, str]:
         """Symlinked rule paths and rule folders: {repo path: link target}."""
         if self.mode == "work":
             out = {}
             for rel in self.paths():
                 path = self.root / rel
-                if _rule_ish(rel) and path.is_symlink():
+                if (self.is_rule(rel) if self.user else _rule_ish(rel)) and path.is_symlink():
                     out[rel] = os.readlink(path)
             return out
         args = ("ls-files", "-s", "-z") if self.mode == "index" else ("ls-tree", "-r", "-z", self.ref)
@@ -281,11 +354,16 @@ class Source:
 
 
 def rule_files(src: Source) -> list[str]:
-    return sorted(p for p in src.paths() if is_rule_path(p))
+    return sorted(p for p in src.paths() if src.is_rule(p))
 
 
 def untracked_links(src: Source) -> list[tuple[str, str]]:
-    """Symlinked rules whose target is not itself a rule path: the target's content could change unseen."""
+    """Symlinked rules whose target is not itself a rule path: the target's content could change unseen.
+
+    The user scope tracks a symlink by its link text (skills are often linked in from a checkout), so none count here.
+    """
+    if src.user:
+        return []
     bad = []
     for rel, target in sorted(src.links().items()):
         t = target.replace("\\", "/")
@@ -433,7 +511,11 @@ def _resolves(root: Path, ref: str) -> bool:
 
 
 def trust_bases(root: Path) -> list[str]:
-    """Commits whose ledger the working one must extend: HEAD and the merge-base with the remote default branch."""
+    """Commits whose ledger the working one must extend: HEAD and the merge-base with the remote default branch.
+
+    The user ledger has none: it lives outside git, so its signature and the hooks are what protect it."""
+    if is_user_root(root):
+        return []
     bases = ["HEAD"] if _resolves(root, "HEAD") else []
     head = _git_text(root, "rev-parse", "HEAD") if bases else None
     default = _git_text(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
@@ -588,7 +670,7 @@ def _state(root: Path, src: Source, approved: dict, *, memory: bool) -> tuple[di
     approved = {i: s for i, s in approved.items() if memory or not i.startswith(MEMORY_PREFIX)}
     files = set(rule_files(src)) | {i for i in approved if not i.startswith(MEMORY_PREFIX)}
     current = src.read_many(sorted(files))
-    if memory:
+    if memory and not src.user:
         mem = memory_rules(root)
         current.update(mem)
         current.update({i: None for i in approved if i.startswith(MEMORY_PREFIX) and i not in mem})
@@ -665,7 +747,7 @@ def load_proposals(root: Path) -> list[dict]:
             prop = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(prop, dict) and isinstance(prop.get("content"), str) and is_rule_path(str(prop.get("item", ""))):
+        if isinstance(prop, dict) and isinstance(prop.get("content"), str) and rule_path_in(root, str(prop.get("item", ""))):
             out.append({**prop, "file": f"{PROPOSALS_REL}/{path.name}"})
     return out
 
@@ -718,10 +800,14 @@ def _select(changes: list[dict], ids: list[str], select_all: bool) -> list[dict]
 
 
 def _approve_bytes(root: Path, ledger: dict, item: str, data: bytes, *, link: bool = False) -> None:
+    """Record `data` as the approved version of `item`, keeping a copy for diffs and rejects.
+
+    User-scope files over USER_BLOB_MAX (skill images, binaries) are pinned by hash only."""
     sha = _sha(data)
     blob = f"{APPROVED_REL}/{sha}"
     existing = _target(root, blob)
-    if not (existing.is_file() and _sha(_eol(existing.read_bytes())) == sha):
+    big = is_user_root(root) and len(data) > USER_BLOB_MAX
+    if not big and not (existing.is_file() and _sha(_eol(existing.read_bytes())) == sha):
         _safe_write(root, blob, data)
     ledger["approved"][item] = sha
     links = set(ledger.get("links") or [])
@@ -787,6 +873,9 @@ def _decide_item(root: Path, ledger: dict, item: str, group: list[dict], current
                 _approve_bytes(root, ledger, item, new, link=_is_link(root, item))
         else:
             if item in ledger["approved"] and old is None:
+                if is_user_root(root):
+                    raise RuleError(f"{item} was approved by hash only (user files over {USER_BLOB_MAX >> 20} MB keep no "
+                                    "copy), so it cannot be restored here; restore it yourself or approve the new version")
                 raise RuleError(f"the approved copy of {item} is missing, so it cannot be restored")
             _write_item(root, item, old, link=was_link)
     for prop in (c for c in group if c["kind"] == "proposal"):
@@ -824,8 +913,10 @@ def decide(root: Path, ids: list[str], *, approve: bool, passphrase: str, select
     return chosen
 
 
-def init_ledger(root: Path, passphrase: str, *, reset: bool = False) -> dict:
-    """Owner turns rule approval on: every rule present now becomes the signed, approved baseline."""
+def init_ledger(root: Path, passphrase: str, *, reset: bool = False, accept_current: bool = True) -> dict:
+    """Owner turns rule approval on: every rule present now becomes the signed, approved baseline.
+
+    With accept_current=False the baseline is empty, so every current rule waits for the owner's review."""
     root = Path(root)
     src = Source(root)
     raw = src.read(LEDGER_REL)
@@ -845,13 +936,33 @@ def init_ledger(root: Path, passphrase: str, *, reset: bool = False) -> dict:
     owner, seed = _new_owner(passphrase)
     ledger = {"version": LEDGER_VERSION, "owner": owner, "approved": {}, "history": history}
     current, _ = _state(root, src, {}, memory=True)
-    for item, data in sorted(current.items()):
+    for item, data in sorted(current.items()) if accept_current else ():
         if data is not None:
             _approve_bytes(root, ledger, item, data, link=_is_link(root, item))
     ledger["history"].append({"at": _now(), "action": "reset" if raw is not None else "init",
                               "items": sorted(ledger["approved"])})
     _save(root, ledger, seed)
+    if not is_user_root(root):
+        register_repo(root)
     return ledger
+
+
+def registered_repos() -> list[Path]:
+    """Repos whose owner turned rule approval on from this machine; `rules_watch.py` checks them for drift."""
+    try:
+        data = json.loads((user_home() / REGISTRY_REL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [Path(p) for p in data.get("repos", []) if isinstance(p, str)] if isinstance(data, dict) else []
+
+
+def register_repo(root: Path) -> None:
+    repos = {str(p) for p in registered_repos() if p.is_dir()} | {str(Path(root).resolve())}
+    body = json.dumps({"repos": sorted(repos)}, indent=2) + "\n"
+    try:
+        _safe_write(user_home(), REGISTRY_REL, body.encode("utf-8"))
+    except (OSError, RuleError):
+        pass
 
 
 def rotate_key(root: Path, old_passphrase: str, new_passphrase: str) -> dict:
@@ -870,10 +981,10 @@ def propose(root: Path, item: str, content: bytes, reason: str, by: str = "agent
     """Agent-facing: park a full new version of a rule file for the owner to approve. The rule file is untouched."""
     root = Path(root)
     rel = norm_rel(item)
-    if not is_rule_path(rel):
+    if not rule_path_in(root, rel):
         raise RuleError(f"{rel} is not an agent rule file (see rule-paths.json), so it needs no approval")
     if Source(root).read(LEDGER_REL) is None:
-        raise RuleError("rule approval is off in this repo, so there is nothing to propose to")
+        raise RuleError("rule approval is off here, so there is nothing to propose to")
     text = _text(content)
     if text is None:
         raise RuleError("a proposal must be UTF-8 text")
@@ -972,10 +1083,14 @@ def ledger_enabled(root: Path) -> bool:
 
 
 def _owning_root(full: str) -> Path | None:
-    """The repo (or ledger-holding folder) a path belongs to: nearest ancestor with .git or a rule ledger."""
+    """The repo (or ledger-holding folder) a path belongs to: nearest ancestor with .git or a rule ledger.
+
+    The home folder's user ledger does not make home a repo; `_locations` adds the user scope separately."""
+    home = os.path.normcase(str(user_home()))
     cur = full if os.path.isdir(full) else os.path.dirname(full)
     while True:
-        if os.path.lexists(os.path.join(cur, ".git")) or os.path.lexists(os.path.join(cur, LEDGER_REL)):
+        repo_ledger = os.path.lexists(os.path.join(cur, LEDGER_REL)) and os.path.normcase(os.path.abspath(cur)) != home
+        if os.path.lexists(os.path.join(cur, ".git")) or repo_ledger:
             return Path(cur)
         parent = os.path.dirname(cur)
         if parent == cur:
@@ -994,14 +1109,21 @@ def _locations(cwd: Path, raw: str, removes: bool) -> list[tuple[Path, str]]:
     if not removes:
         variants.append(os.path.realpath(joined))
     out = []
+    home = user_home()
+    user_on = os.path.lexists(home / LEDGER_REL)
     for full in dict.fromkeys(variants):
         root = _owning_root(full)
-        if root is None:
-            continue
-        rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
-        if rel == "..":
-            continue
-        out.append((root, "" if rel == "." else rel))
+        if root is not None:
+            rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
+            if rel != "..":
+                out.append((root, "" if rel == "." else rel))
+        if user_on:
+            try:
+                rel = os.path.relpath(full, str(home)).replace(os.sep, "/")
+            except ValueError:
+                continue
+            if rel != ".." and not rel.startswith("../"):
+                out.append((home, "" if rel == "." else rel))
     return out
 
 
@@ -1010,6 +1132,17 @@ def _rule_reason(rel: str) -> str:
             f"changes. Write your draft under .scratch/, run `\"{sys.executable or 'python3'}\" -B \"{SCRIPT}\" propose "
             f"--item {_clean(rel)} --file <draft> --reason \"<why>\"`, and tell the owner to review it with "
             "`deepmodebot rules review`.")
+
+
+def _user_reason(rel: str) -> str:
+    return (f"deepmodebot rule approval: `~/{_clean(rel)}` is a user-level agent rule (it loads into every agent "
+            "session), and only the owner approves those. Write your draft under .scratch/, run "
+            f"`\"{sys.executable or 'python3'}\" -B \"{SCRIPT}\" propose --user --item {_clean(rel)} --file <draft> "
+            "--reason \"<why>\"`, and tell the owner to review it with `deepmodebot rules review --user`.")
+
+
+def _scope_reason(root: Path, rel: str) -> str:
+    return _user_reason(rel) if is_user_root(root) else _rule_reason(rel)
 
 
 STORE_REASON = (f"deepmodebot rule approval: {STORE_REL}/ holds the owner-signed rule ledger; agents may not write, "
@@ -1025,10 +1158,10 @@ def _owner_reason(sub: str) -> str:
             "their own terminal. Never ask for, store or type the owner's passphrase.")
 
 
-def _path_reason(rel: str) -> str | None:
+def _path_reason(root: Path, rel: str) -> str | None:
     if is_store_path(rel):
         return STORE_REASON
-    return _rule_reason(rel) if is_rule_path(rel) else None
+    return _scope_reason(root, rel) if rule_path_in(root, rel) else None
 
 
 def _dir_has_rules(root: Path, rel: str) -> bool:
@@ -1040,10 +1173,10 @@ def _dir_has_rules(root: Path, rel: str) -> bool:
 
 def _literal_reason(cwd: Path, raw: str, removes: bool) -> str | None:
     for root, rel in _locations(cwd, raw, removes):
-        reason = _path_reason(rel) if rel else None
+        reason = _path_reason(root, rel) if rel else None
         if reason is None and removes and (root / rel).is_dir() and not (root / rel).is_symlink():
             if ledger_enabled(root) and _dir_has_rules(root, rel):
-                return STORE_REASON if (STORE_REL + "/").startswith(rel.lower().strip("/") + "/") else _rule_reason(rel or ".")
+                return STORE_REASON if (STORE_REL + "/").startswith(rel.lower().strip("/") + "/") else _scope_reason(root, rel or ".")
         if reason and ledger_enabled(root):
             return reason
     return None
@@ -1193,7 +1326,7 @@ def _find_reason(cwd: Path, args: list[str]) -> str | None:
                     continue
                 if paths and not any(fnmatch.fnmatchcase(shown, p) for p in paths):
                     continue
-                return _rule_reason(item)
+                return _scope_reason(root, item)
     return None
 
 
@@ -1404,7 +1537,8 @@ def status(root: Path) -> dict:
     for item in sorted(set(ledger["approved"]) | {c["item"] for c in drift}):
         mine = [c for c in drift if c["item"] == item]
         state = mine[0]["kind"] if mine and mine[0]["kind"] in ("new", "removed") else ("changed" if mine else "approved")
-        rows.append({"item": item, "state": state, "pending": len(mine), "approved_at": last.get(item, "")})
+        rows.append({"item": item, "state": state, "pending": len(mine), "approved_at": last.get(item, ""),
+                     "ids": [c["id"] for c in mine]})
     return {"enabled": True, "root": str(root), "problem": problem, "owner_key": ledger["owner"]["pubkey"],
             "items": rows, "pending": len(changes), "proposals": [c for c in changes if c["kind"] == "proposal"]}
 
@@ -1443,16 +1577,21 @@ def _warn_untrusted(root: Path, ledger: dict) -> None:
               f"Restore it with `git checkout HEAD -- {STORE_REL}`.")
 
 
+def _flag(root: Path) -> str:
+    return " --user" if is_user_root(root) else ""
+
+
 def _cmd_status(root: Path, as_json: bool) -> int:
     res = status(root)
     if as_json:
         print(json.dumps(res, indent=2))
         return 0
+    flag = _flag(root)
     if not res["enabled"]:
         print(f"Rule approval is off in {root}. Rule files agents load here ({len(res['rule_files'])}):")
         for item in res["rule_files"]:
             print(f"  {_clean(item)}")
-        print("The owner turns approval on with `deepmodebot rules init`.")
+        print(f"The owner turns approval on with `deepmodebot rules init{flag}`.")
         return 0
     if res["problem"]:
         print(f"WARNING: {LEDGER_REL} cannot be trusted: {_clean(res['problem']).rstrip('.')}. "
@@ -1468,7 +1607,8 @@ def _cmd_status(root: Path, as_json: bool) -> int:
     for prop in res["proposals"]:
         print(f"  PROPOSAL  {_clean(prop['item'])}  [{prop['id']}] by {prop['by']}: {prop['reason']}")
     if res["pending"]:
-        print("Review with `deepmodebot rules review`; decide with `deepmodebot rules approve <id>` or `reject <id>`.")
+        print(f"Review with `deepmodebot rules review{flag}`; decide with `deepmodebot rules approve{flag} <id>` "
+              f"or `reject{flag} <id>`.")
     return 0
 
 
@@ -1483,8 +1623,9 @@ def _cmd_review(root: Path, as_json: bool) -> int:
         print("No pending rule changes.")
     else:
         _print_changes(changes)
-        print(f"{len(changes)} pending. Owner: `deepmodebot rules approve <id> ...` or `deepmodebot rules reject <id> ...` "
-              "(`--all` for everything).")
+        flag = _flag(root)
+        print(f"{len(changes)} pending. Owner: `deepmodebot rules approve{flag} <id> ...` or "
+              f"`deepmodebot rules reject{flag} <id> ...` (`--all` for everything).")
     return 0
 
 
@@ -1521,24 +1662,36 @@ def _cmd_decide(root: Path, ids: list[str], select_all: bool, approve: bool, yes
         print("Nothing changed.")
         return 1
     done = decide(root, [c["id"] for c in chosen], approve=approve, passphrase=getpass.getpass("Owner passphrase: "))
+    record = (f"Recorded in {root / STORE_REL}." if is_user_root(root)
+              else f"Commit {STORE_REL}/ with the rule files to record it.")
     if approve:
-        print(f"Approved {len(done)} change(s). Commit {STORE_REL}/ with the rule files to record it.")
+        print(f"Approved {len(done)} change(s). {record}")
     else:
-        print(f"Rejected {len(done)} change(s); the rules are back to their approved text. Commit {STORE_REL}/ to record it.")
+        print(f"Rejected {len(done)} change(s); the rules are back to their approved text. {record}")
     return 0
 
 
-def _cmd_init(root: Path, yes: bool, reset: bool) -> int:
+def _cmd_init(root: Path, yes: bool, reset: bool, accept_current: bool) -> int:
     src = Source(root)
     items = [i for i, d in _state(root, src, {}, memory=True)[0].items() if d is not None]
-    print(f"Turning on rule approval in {root}. These {len(items)} rules become the approved baseline:")
+    if is_user_root(root) and not accept_current:
+        print(f"Turning on approval for the user-level agent rules in {root}. Nothing is approved yet: these "
+              f"{len(items)} files will each wait for your review (`deepmodebot rules review --user`):")
+        question = "Turn it on and review them next?"
+    else:
+        print(f"Turning on rule approval in {root}. These {len(items)} rules become the approved baseline:")
+        question = "Approve all of them exactly as they are now?"
     for item in sorted(items):
         print(f"  {_clean(item)}")
-    if not _confirm("Approve all of them exactly as they are now?", yes):
+    if not _confirm(question, yes):
         print("Nothing changed. Fix or remove unwanted rules first, then run init again.")
         return 1
-    init_ledger(root, _ask_new_passphrase(), reset=reset)
-    print(f"Rule approval is on. Commit {STORE_REL}/ so every clone and CI run enforces it.")
+    init_ledger(root, _ask_new_passphrase(), reset=reset, accept_current=accept_current or not is_user_root(root))
+    if is_user_root(root):
+        print("User rule approval is on. Agents can no longer change these files; review the pending ones with "
+              "`deepmodebot rules review --user`.")
+    else:
+        print(f"Rule approval is on. Commit {STORE_REL}/ so every clone and CI run enforces it.")
     return 0
 
 
@@ -1572,22 +1725,38 @@ def _cmd_guard() -> int:
     cwd = req.get("cwd") or os.getcwd()
     paths = [p for p in req.get("paths") or [] if isinstance(p, str)]
     reason = guard(cwd, paths=paths, command=str(req.get("command") or ""))
+    if reason:
+        notify_blocked(reason, str(cwd))
     print(json.dumps({"block": bool(reason), "reason": reason or ""}))
     return 0
+
+
+def notify_blocked(reason: str, cwd: str) -> None:
+    """Tell the owner a guard just denied an agent's rule write (rules_watch.py: log + desktop notification)."""
+    try:
+        spec = importlib.util.spec_from_file_location("dmb_rules_watch", HERE / "rules_watch.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.notify_blocked(reason, cwd)
+    except (OSError, ImportError, ValueError):
+        pass
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Owner-approved agent rules: track, review and sign off every rule AI agents load.")
     sub = p.add_subparsers(dest="cmd", required=True)
+    def scoped(sp):
+        sp.add_argument("--root", default=".")
+        sp.add_argument("--user", action="store_true", help="The user-level agent rules in your home folder.")
     for name, text in (("status", "List tracked rules and what waits for approval."),
                        ("review", "Show every pending rule change with its id and diff."),
                        ("log", "Show the signed decision history.")):
         sp = sub.add_parser(name, help=text)
-        sp.add_argument("--root", default=".")
+        scoped(sp)
         sp.add_argument("--json", action="store_true")
     sp = sub.add_parser("propose", help="Agents: park a new version of a rule file for the owner.")
-    sp.add_argument("--root", default=".")
-    sp.add_argument("--item", required=True, help="Repo-relative rule file, e.g. AGENTS.md.")
+    scoped(sp)
+    sp.add_argument("--item", required=True, help="Rule file relative to the repo (or home with --user), e.g. AGENTS.md.")
     sp.add_argument("--file", required=True, help="Draft holding the full new file text.")
     sp.add_argument("--reason", required=True)
     sp.add_argument("--by", default="agent", help="Who proposes (harness or agent name).")
@@ -1599,17 +1768,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--json", action="store_true")
     sub.add_parser("guard", help="Hook helper: JSON request on stdin, JSON verdict on stdout.")
     sp = sub.add_parser("init", help="Owner: turn approval on; current rules become the signed baseline.")
-    sp.add_argument("--root", default=".")
+    scoped(sp)
+    sp.add_argument("--accept-current", action="store_true",
+                    help="With --user: approve every current user rule instead of reviewing each one.")
     sp.add_argument("--yes", action="store_true")
     sp.add_argument("--reset", action="store_true", help="Replace a ledger whose passphrase is lost (history kept).")
     for name in ("approve", "reject"):
         sp = sub.add_parser(name, help=f"Owner: {name} pending changes by id.")
         sp.add_argument("ids", nargs="*")
         sp.add_argument("--all", action="store_true")
-        sp.add_argument("--root", default=".")
+        scoped(sp)
         sp.add_argument("--yes", action="store_true")
     sp = sub.add_parser("rotate", help="Owner: change the passphrase (signed by the old key).")
-    sp.add_argument("--root", default=".")
+    scoped(sp)
     return p
 
 
@@ -1617,19 +1788,20 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "guard":
         return _cmd_guard()
-    root = project_root(args.root)
+    root = user_home() if getattr(args, "user", False) else project_root(args.root)
     try:
         if args.cmd in ("status", "review", "log"):
             return {"status": _cmd_status, "review": _cmd_review, "log": _cmd_log}[args.cmd](root, args.json)
         if args.cmd == "propose":
             prop = propose(root, args.item, Path(args.file).read_bytes(), args.reason, args.by)
+            flag = _flag(root)
             print(f"Proposed [{prop['id']}] for {prop['item']}. The rule file is unchanged until the owner runs "
-                  f"`deepmodebot rules review` and `deepmodebot rules approve {prop['id']}`.")
+                  f"`deepmodebot rules review{flag}` and `deepmodebot rules approve{flag} {prop['id']}`.")
             return 0
         if args.cmd == "check":
             return _cmd_check(root, args.staged, args.base, args.json)
         if args.cmd == "init":
-            return _cmd_init(root, args.yes, args.reset)
+            return _cmd_init(root, args.yes, args.reset, args.accept_current)
         if args.cmd in ("approve", "reject"):
             return _cmd_decide(root, args.ids, args.all, args.cmd == "approve", args.yes)
         return _cmd_rotate(root)

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -36,6 +37,13 @@ class LedgerCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name).resolve() / "proj"
         self.repo.mkdir()
+        # init registers the repo and guard denials notify the owner: keep both out of the real home.
+        home = Path(tmp.name).resolve() / "home"
+        home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home),
+                                           "DEEPMODEBOT_NOTIFY_SINK": str(home / "notify.jsonl")})
+        env.start()
+        self.addCleanup(env.stop)
         git(self.repo, "init", "-q", "-b", "main")
         self.write("AGENTS.md", "# Rules\n- Run the tests.\n- Keep diffs small.\n")
         self.write(".cursor/rules/style.mdc", "Use tabs.\n")

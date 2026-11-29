@@ -53,5 +53,48 @@
     ".gemini/settings.json",
     ".deepmodebot.json",
     ".deepmodebot/policy.xml"
-  ]
+  ],
+  "user": {
+    "_comment": "User-level agent rules, relative to the home folder: what every session of each harness loads. Tracked by the user rule ledger (~/.deepmodebot/rules/, `deepmodebot rules init --user`). Plugin caches and session data are not listed: the installer and the harnesses rewrite them.",
+    "files": [
+      ".omp/agent/AGENTS.md",
+      ".omp/agent/RULES.md",
+      ".omp/agent/SYSTEM.md",
+      ".omp/agent/APPEND_SYSTEM.md",
+      ".omp/agent/config.yml",
+      ".omp/agent/mcp.json",
+      ".claude/CLAUDE.md",
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".codex/AGENTS.md",
+      ".codex/config.toml",
+      ".codex/hooks.json",
+      ".gemini/GEMINI.md",
+      ".gemini/settings.json",
+      ".gemini/config/hooks.json",
+      ".gemini/config/mcp_config.json"
+    ],
+    "dirs": [
+      ".omp/agent/hooks",
+      ".omp/agent/rules",
+      ".omp/agent/skills",
+      ".omp/agent/commands",
+      ".omp/agent/agents",
+      ".omp/agent/extensions",
+      ".claude/hooks",
+      ".claude/rules",
+      ".claude/skills",
+      ".claude/agents",
+      ".claude/commands",
+      ".codex/rules",
+      ".codex/agents",
+      ".codex/prompts",
+      ".gemini/config/skills",
+      ".gemini/config/rules",
+      ".gemini/config/workflows",
+      ".agents/skills",
+      ".agents/rules",
+      ".agents/workflows"
+    ]
+  }
 }

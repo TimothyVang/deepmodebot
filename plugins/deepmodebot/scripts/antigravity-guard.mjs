@@ -6,11 +6,14 @@
 // injectSteps (deduplicated across tool-loop invocations and subsequent turns). PreToolUse blocks
 // file writes outside the project root once active (or unconditionally when invoked with CLI
 // argument "enforce"). Rule approval (skills/deepmodebot/assets/rules/rule_ledger.py) applies in
-// every conversation: in a repo whose owner turned it on, file writes to agent rule files or the
-// ledger and shell commands that write them are denied, and the owner-only
-// `rules init|approve|reject|rotate` commands are denied everywhere. Other shell commands,
-// workflows (run_workflow), and MCP tools are not covered here. Always exits 0 because
-// Antigravity treats non-zero hook exits as execution errors and fails open.
+// every conversation: in a repo whose owner turned it on, and for the user-level agent rules once
+// the owner ran `deepmodebot rules init --user`, file writes to agent rule files or the ledger and
+// shell commands that write them are denied (and the owner is notified), and the owner-only
+// `rules init|approve|reject|rotate` commands are denied everywhere. The first PreInvocation of a
+// conversation also injects a notice of agent rule changes the owner has not approved
+// (rules/rules_watch.py). Other shell commands, workflows (run_workflow), and MCP tools are not
+// covered here. Always exits 0 because Antigravity treats non-zero hook exits as execution errors
+// and fails open.
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -28,6 +31,7 @@ const WORKSPACE_MAP_SCRIPT = path.resolve(
 const caseless = process.platform === "win32" || process.platform === "darwin";
 const RULES_DIR = path.resolve(SCRIPT_DIR, "../skills/deepmodebot/assets/rules");
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
+const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const LEDGER_REL = path.join(".deepmodebot", "rules", "ledger.json");
 const PYTHONS =
   process.platform === "win32"
@@ -90,15 +94,31 @@ function loadRuleSpec() {
     const names = low(spec.names);
     const dirs = low(spec.dirs);
     const files = low(spec.files);
+    const userFiles = low(spec.user?.files);
+    const userDirs = low(spec.user?.dirs);
     return {
       names: new Set(names),
       dirs: dirs.map(d => `/${d}/`),
       files: files.map(f => `/${f}`),
-      hints: [...names, ...files, ...dirs, ...dirs.map(d => d.split("/")[0]), "deepmodebot", "rule_ledger"],
+      userFiles: new Set(userFiles),
+      userDirs: userDirs.map(d => `${d}/`),
+      hints: [
+        ...names, ...files, ...dirs, ...dirs.map(d => d.split("/")[0]),
+        ...userFiles, ...userDirs, "deepmodebot", "rule_ledger",
+      ],
     };
   } catch {
     return undefined;
   }
+}
+
+// A user-level agent rule: a `user` path of rule-paths.json under the home folder.
+function isUserRulePath(abs) {
+  const home = real(homeDirectory()).replace(/\\/g, "/").toLowerCase();
+  const p = abs.replace(/\\/g, "/").toLowerCase();
+  if (!RULES || !p.startsWith(`${home}/`)) return false;
+  const rel = p.slice(home.length + 1);
+  return RULES.userFiles.has(rel) || RULES.userDirs.some(d => rel.startsWith(d));
 }
 
 function mayBeRulePath(abs) {
@@ -108,7 +128,8 @@ function mayBeRulePath(abs) {
     RULES.names.has(p.slice(p.lastIndexOf("/") + 1)) ||
     p.includes("/.deepmodebot/rules") ||
     RULES.dirs.some(d => p.includes(d)) ||
-    RULES.files.some(f => p.endsWith(f))
+    RULES.files.some(f => p.endsWith(f)) ||
+    isUserRulePath(abs)
   );
 }
 
@@ -124,26 +145,49 @@ function ledgerNear(abs) {
   }
 }
 
-// rule_ledger.py guard verdict: a deny reason, "" to allow, or null when no Python could run it.
-function pythonGuard(request) {
+// Output of a Python helper, "" when it failed, or null when no Python could run it.
+function runPython(script, args, input, timeout) {
   for (const [exe, prefix] of PYTHONS) {
     try {
-      const out = execFileSync(exe, [...prefix, RULE_LEDGER, "guard"], {
-        input: JSON.stringify(request),
+      return execFileSync(exe, [...prefix, script, ...args], {
+        input,
         encoding: "utf8",
-        timeout: 8_000,
+        timeout,
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
       });
-      const verdict = JSON.parse(out);
-      return verdict && verdict.block ? String(verdict.reason) : "";
     } catch (err) {
       if (err && err.code === "ENOENT") continue;
       return "";
     }
   }
   return null;
+}
+
+// rule_ledger.py guard verdict: a deny reason, "" to allow, or null when no Python could run it.
+function pythonGuard(request) {
+  const out = runPython(RULE_LEDGER, ["guard"], JSON.stringify(request), 8_000);
+  if (out === null) return null;
+  try {
+    const verdict = JSON.parse(out);
+    return verdict && verdict.block ? String(verdict.reason) : "";
+  } catch {
+    return "";
+  }
+}
+
+// The unapproved-rules notice for this conversation as an injectSteps entry, or null when nothing is pending.
+function rulesNoticeStep(cwd) {
+  const out = runPython(RULES_WATCH, ["check", "--format", "agy", "--cwd", cwd], "", 8_000);
+  let notice;
+  try {
+    notice = out ? JSON.parse(out) : null;
+  } catch {
+    notice = { systemMessage: "deepmodebot: the agent rule check returned unreadable output; tell the user to run `deepmodebot rules watch`." };
+  }
+  if (!notice || !notice.systemMessage) return null;
+  return { systemMessage: { systemMessage: notice.systemMessage, metadata: { source: "deepmodebot", kind: "rules-notice" } } };
 }
 
 // Python runs only for shell commands in a ledger repo or naming a rule path or owner command, and for writes whose
@@ -156,7 +200,8 @@ function ruleDenyReason(cwd, paths, command) {
   if (candidates.length === 0 && !shell) return "";
   const verdict = pythonGuard({ cwd, paths: candidates, command: shell ? command : "" });
   if (verdict !== null) return verdict;
-  return candidates.some(p => ledgerNear(absolute(p, cwd)))
+  const userOn = fs.existsSync(path.join(homeDirectory(), LEDGER_REL));
+  return candidates.some(p => ledgerNear(absolute(p, cwd)) || (userOn && isUserRulePath(absolute(p, cwd))))
     ? "deepmodebot rule approval needs Python 3 on PATH to check rule files; install it, then retry."
     : "";
 }
@@ -366,13 +411,38 @@ function allowedRoots(roots, event) {
   return allowed.map(real);
 }
 
+function guardDataDir() {
+  return process.env.PLUGIN_DATA || path.join(homeDirectory(), ".gemini", "antigravity", "deepmodebot-guard");
+}
+
+function conversationId(event) {
+  return String(event.conversationId ?? event.session_id ?? "").replace(/[^A-Za-z0-9_-]/g, "");
+}
+
 function sessionMarkPath(event) {
-  const dataDir =
-    process.env.PLUGIN_DATA ||
-    path.join(homeDirectory(), ".gemini", "antigravity", "deepmodebot-guard");
-  const rawId = String(event.conversationId ?? event.session_id ?? "");
-  const cleanId = rawId.replace(/[^A-Za-z0-9_-]/g, "");
-  return cleanId ? path.join(dataDir, "active-sessions", cleanId) : null;
+  const id = conversationId(event);
+  return id ? path.join(guardDataDir(), "active-sessions", id) : null;
+}
+
+// Whether this conversation still needs its rules notice; marks it shown (marks older than 30 days are pruned).
+function claimRulesNotice(event) {
+  const id = conversationId(event);
+  if (!id) return typeof event.invocationNum !== "number" || event.invocationNum <= 1;
+  const folder = path.join(guardDataDir(), "rules-notice");
+  const mark = path.join(folder, id);
+  if (fs.existsSync(mark)) return false;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    const now = Date.now();
+    for (const entry of fs.readdirSync(folder)) {
+      const old = path.join(folder, entry);
+      if (now - fs.statSync(old).mtimeMs > MARK_MAX_AGE_MS) fs.unlinkSync(old);
+    }
+    fs.writeFileSync(mark, "");
+  } catch {
+    // Without a mark the notice may repeat; that is better than never showing it.
+  }
+  return true;
 }
 
 function readMarkState(markPath) {
@@ -468,6 +538,11 @@ function main() {
     (event.hookEventName == null && event.toolCall != null);
 
   if (!isPreToolUse) {
+    const steps = [];
+    if (claimRulesNotice(event)) {
+      const notice = rulesNoticeStep(resolveSessionCwd(event));
+      if (notice) steps.push(notice);
+    }
     if (ACTIVATION_RE.test(promptText)) {
       const prevState = markPath ? readMarkState(markPath) : null;
       if (markPath) {
@@ -491,24 +566,19 @@ function main() {
                 // Non-fatal: still return the overview for this invocation.
               }
             }
-            writeJsonAndExit({
-              injectSteps: [
-                {
-                  systemMessage: {
-                    systemMessage: `deepmodebot workspace-map (auto-injected):\n${overview}`,
-                    metadata: { source: "deepmodebot", kind: "workspace-map" },
-                  },
-                },
-              ],
+            steps.push({
+              systemMessage: {
+                systemMessage: `deepmodebot workspace-map (auto-injected):\n${overview}`,
+                metadata: { source: "deepmodebot", kind: "workspace-map" },
+              },
             });
-            return;
           }
         } catch {
           // Fail open cleanly if workspace-map overview cannot be generated.
         }
       }
     }
-    writeJsonAndExit({});
+    writeJsonAndExit(steps.length ? { injectSteps: steps } : {});
     return;
   }
 

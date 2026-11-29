@@ -5,9 +5,11 @@
 // under <root>/.worktrees/ or an Orca workspace), or the cwd outside git. Also allowed: omp session resources
 // (local://, artifact://, agent://, proc://, xd://, out://, conflict://, cfg://) and `extraWriteRoots` in a root's
 // .deepmodebot.json (only paths the user named). eval is not covered.
-// Rule approval (../rules/rule_ledger.py): in a repo whose owner turned it on, write/edit/ast_edit on agent rule
-// files or the ledger are blocked, and so are bash commands that write them; the owner-only
-// `rules init|approve|reject|rotate` commands are blocked everywhere. Other bash commands pass.
+// Rule approval (../rules/rule_ledger.py): in a repo whose owner turned it on, and for the user-level agent rules
+// (~/.omp/agent hooks and skills, ~/.claude settings, ...) once the owner ran `deepmodebot rules init --user`,
+// write/edit/ast_edit on agent rule files or the ledger are blocked, and so are bash commands that write them; the
+// owner-only `rules init|approve|reject|rotate` commands are blocked everywhere. Other bash commands pass. Every block
+// notifies the owner, and session_start shows the owner any rule changes they have not approved (../rules/rules_watch.py).
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -22,6 +24,7 @@ const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 const caseless = process.platform === "win32" || process.platform === "darwin";
 const RULES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "rules");
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
+const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const LEDGER_REL = path.join(".deepmodebot", "rules", "ledger.json");
 const PYTHONS: [string, string[]][] =
 	process.platform === "win32"
@@ -36,8 +39,14 @@ interface ToolCallEvent {
 
 type ToolCallResult = { block: true; reason: string } | undefined;
 
+interface HookContext {
+	cwd?: string;
+	ui?: { notify?(message: string, type?: string): void; setStatus?(key: string, text: string | undefined): void };
+}
+
 interface HookApi {
 	on(event: "tool_call", handler: (event: ToolCallEvent, ctx: { cwd?: string }) => Promise<ToolCallResult>): void;
+	on(event: "session_start", handler: (event: unknown, ctx: HookContext) => Promise<void>): void;
 }
 
 // Absolute form of a path as omp would open it: `~` is the home folder, anything relative hangs off cwd.
@@ -115,15 +124,31 @@ function loadRuleSpec() {
 		const names = low(spec.names);
 		const dirs = low(spec.dirs);
 		const files = low(spec.files);
+		const userFiles = low(spec.user?.files);
+		const userDirs = low(spec.user?.dirs);
 		return {
 			names: new Set(names),
 			dirs: dirs.map(d => `/${d}/`),
 			files: files.map(f => `/${f}`),
-			hints: [...names, ...files, ...dirs, ...dirs.map(d => d.split("/")[0]), "deepmodebot", "rule_ledger"],
+			userFiles: new Set(userFiles),
+			userDirs: userDirs.map(d => `${d}/`),
+			hints: [
+				...names, ...files, ...dirs, ...dirs.map(d => d.split("/")[0]),
+				...userFiles, ...userDirs, "deepmodebot", "rule_ledger",
+			],
 		};
 	} catch {
 		return undefined;
 	}
+}
+
+// A user-level agent rule: a `user` path of rule-paths.json under the home folder.
+function isUserRulePath(abs: string): boolean {
+	const home = real(os.homedir()).replace(/\\/g, "/").toLowerCase();
+	const p = abs.replace(/\\/g, "/").toLowerCase();
+	if (!RULES || !p.startsWith(`${home}/`)) return false;
+	const rel = p.slice(home.length + 1);
+	return RULES.userFiles.has(rel) || RULES.userDirs.some(d => rel.startsWith(d));
 }
 
 function mayBeRulePath(abs: string): boolean {
@@ -133,7 +158,8 @@ function mayBeRulePath(abs: string): boolean {
 		RULES.names.has(p.slice(p.lastIndexOf("/") + 1)) ||
 		p.includes("/.deepmodebot/rules") ||
 		RULES.dirs.some(d => p.includes(d)) ||
-		RULES.files.some(f => p.endsWith(f))
+		RULES.files.some(f => p.endsWith(f)) ||
+		isUserRulePath(abs)
 	);
 }
 
@@ -149,26 +175,36 @@ function ledgerNear(abs: string): boolean {
 	}
 }
 
-// rule_ledger.py guard verdict: a deny reason, "" to allow, or null when no Python could run it.
-function pythonGuard(request: { cwd: string; paths: string[]; command: string }): string | null {
+// Output of a Python helper, "" when it failed, or null when no Python could run it.
+function runPython(script: string, args: string[], input: string, timeout: number): string | null {
 	for (const [exe, prefix] of PYTHONS) {
 		try {
-			const out = execFileSync(exe, [...prefix, RULE_LEDGER, "guard"], {
-				input: JSON.stringify(request),
+			return execFileSync(exe, [...prefix, script, ...args], {
+				input,
 				encoding: "utf8",
-				timeout: 15_000,
+				timeout,
 				stdio: ["pipe", "pipe", "ignore"],
 				windowsHide: true,
 				env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
 			});
-			const verdict = JSON.parse(out);
-			return verdict && verdict.block ? String(verdict.reason) : "";
 		} catch (err) {
 			if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") continue;
 			return "";
 		}
 	}
 	return null;
+}
+
+// rule_ledger.py guard verdict: a deny reason, "" to allow, or null when no Python could run it.
+function pythonGuard(request: { cwd: string; paths: string[]; command: string }): string | null {
+	const out = runPython(RULE_LEDGER, ["guard"], JSON.stringify(request), 15_000);
+	if (out === null) return null;
+	try {
+		const verdict = JSON.parse(out);
+		return verdict && verdict.block ? String(verdict.reason) : "";
+	} catch {
+		return "";
+	}
 }
 
 // Python runs only for shell commands in a ledger repo or naming a rule path or owner command, and for writes whose
@@ -181,13 +217,26 @@ function ruleBlock(cwd: string, paths: string[], command: string): ToolCallResul
 	if (candidates.length === 0 && !shell) return undefined;
 	const verdict = pythonGuard({ cwd, paths: candidates, command: shell ? command : "" });
 	if (verdict === null) {
-		if (!candidates.some(p => ledgerNear(absolute(p, cwd)))) return undefined;
+		const userOn = fs.existsSync(path.join(os.homedir(), LEDGER_REL));
+		if (!candidates.some(p => ledgerNear(absolute(p, cwd)) || (userOn && isUserRulePath(absolute(p, cwd))))) return undefined;
 		return { block: true, reason: "deepmodebot rule approval needs Python 3 on PATH to check rule files; install it, then retry." };
 	}
 	return verdict ? { block: true, reason: verdict } : undefined;
 }
 
 export default function (pi: HookApi): void {
+	// Show the owner, once per session, any agent rule changes they have not approved (rules_watch.py).
+	pi.on("session_start", async (_event, ctx) => {
+		const out = runPython(RULES_WATCH, ["check", "--format", "omp", "--cwd", ctx?.cwd ?? process.cwd()], "", 30_000);
+		let notice: { message?: string; status?: string };
+		try {
+			notice = out ? JSON.parse(out) : {};
+		} catch {
+			notice = { message: "deepmodebot: the agent rule check returned unreadable output; run `deepmodebot rules watch`." };
+		}
+		ctx?.ui?.setStatus?.("deepmodebot-rules", notice.status || undefined);
+		if (notice.message) ctx?.ui?.notify?.(notice.message, "warning");
+	});
 	pi.on("tool_call", async (event, ctx) => {
 		const cwd = ctx?.cwd ?? process.cwd();
 		const input = event.input ?? {};
