@@ -7,6 +7,7 @@
 #   claude-guard.sh enforce               PreToolUse, always on (the deepmodebot skill's frontmatter hook)
 #   claude-guard.sh if-active <data-dir>  PreToolUse, only in sessions marked active (the plugin's hooks.json)
 #   claude-guard.sh activate <data-dir>   UserPromptSubmit: mark the session when the prompt runs /deepmodebot:
+#   claude-guard.sh session-notice        SessionStart: tell the owner about agent rule changes they have not approved
 # DEEPMODEBOT_GUARD_PYTHONS names the interpreters to try (default "python3 python"); the tests use it.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mode="${1:-enforce}"
@@ -29,6 +30,9 @@ input="$(cat)"
 session="$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tr -cd 'A-Za-z0-9_-')"
 mark="$data/active-sessions/$session"
 case "$mode" in
+  session-notice)
+    echo '{"systemMessage": "deepmodebot: no Python 3.8+ on PATH, so it cannot check your agent rules for changes you have not approved."}'
+    exit 0 ;;
   activate)
     if [ -n "$data" ] && [ -n "$session" ] &&
         printf '%s' "$input" | grep -Eq '"prompt"[[:space:]]*:[[:space:]]*"([[:space:]]|\\[nrt])*/deepmodebot:'; then

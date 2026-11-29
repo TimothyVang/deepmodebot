@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 2,
+  "next_id": 3,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -123,6 +123,82 @@
           "split": "evolve",
           "cause_key": "P1",
           "proposal_sha256": "4ca694a21fd65c21f44805c055a9e82fe35b1b59c9e1c5913df0d829f328d589"
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Agents change user-level agent rules and hooks (~/.omp/agent hooks, ~/.claude settings, skills) without the owner's approval or any notice",
+      "opened_round": 3,
+      "attempts": [
+        {
+          "round": 3,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Extend the owner-signed rule ledger to a --user scope over home-level harness rule paths, block agent writes to them in the omp/Claude/Antigravity guards, and notify the owner (Windows toast via the hourly task, session-start warning in each harness, Orca workspace comment) about unapproved rule changes",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/rules/rule-paths.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/rules/rule_ledger.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/rules/rules_watch.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude-guard.sh",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "bin/deepmodebot.mjs"
+          ],
+          "predicted": [
+            "check-py",
+            "npm-test",
+            "rules-tests",
+            "rule-hooks-tests",
+            "local-ci"
+          ],
+          "fixed": [
+            "check-py",
+            "npm-test",
+            "rules-tests",
+            "rule-hooks-tests"
+          ],
+          "missed": [
+            "local-ci"
+          ],
+          "passed": 4,
+          "total": 5,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "Agents change user-level agent rules and hooks (~/.omp/agent hooks, ~/.claude settings, skills) without the owner's approval or any notice",
+          "proposal_sha256": "480acd09e3a6d4bbc4c15adee0a78ad0390572b052a47a0319c3f13722877e38"
+        },
+        {
+          "round": 3,
+          "sample": "2",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Document user-level rule approval and the unapproved-rule notices in SKILL.md, references/rule-approval.md and the verify feature map, so agents propose user rule changes and verifiers know the checks",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "check-py"
+          ],
+          "fixed": [
+            "check-py"
+          ],
+          "missed": [],
+          "passed": 1,
+          "total": 1,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "anthropic/claude-opus-5-5",
+          "split": "evolve",
+          "cause_key": "P2",
+          "proposal_sha256": "0d0ccbfb06070921565d2e1d9ab66dc1ecfd7a34b5395c6a928b83cf44fd5617"
         }
       ]
     }

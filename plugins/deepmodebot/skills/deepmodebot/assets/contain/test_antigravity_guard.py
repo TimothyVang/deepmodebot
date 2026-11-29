@@ -92,6 +92,11 @@ class AntigravityGuardTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"Hook exited non-zero: {proc.stderr}")
         out = json.loads(proc.stdout.strip())
+        # The unapproved-rules notice (rules-notice steps) has its own tests in test_rule_hooks.py; these cover the rest.
+        steps = [s for s in out.get("injectSteps", []) if s["systemMessage"]["metadata"].get("kind") != "rules-notice"]
+        out.pop("injectSteps", None)
+        if steps:
+            out["injectSteps"] = steps
         return out, proc.stderr
 
     def pre_tool_payload(

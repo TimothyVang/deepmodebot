@@ -48,6 +48,8 @@ Usage: deepmodebot <command>
              status | review | log            what is approved, what waits, and every past decision
              init | approve <id>|--all | reject <id>|--all | rotate
                                               owner only: asks for the owner passphrase on this terminal
+             --user                           the user-level rules in ~/.omp, ~/.claude, ~/.codex, ~/.gemini, ~/.agents
+             watch [--notify toast,orca]      list rule changes you have not approved (the hourly task notifies)
   net [sub]          Run native concurrent Go engine (trending|pr-overlap|fetch-papers|webhook)
   build-native       Compile zero-dep Rust (dmb-gate) and Go (dmb-net) release binaries
   update             Upgrade this npm package, then re-sync the tools setup configured (--quiet for the hourly task)
@@ -206,6 +208,7 @@ function findNativeGate() {
 }
 
 const SIM_SCRIPT = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "sim", "sim.py");
+const RULES_DIR = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "rules");
 
 // sim.py owns the store-writing subcommands; the native gate runs `sim check` and folds SIM into `slop`.
 const SIM_PY_ONLY = ["init", "read", "propose", "record", "transfer", "status"];
@@ -242,7 +245,7 @@ function gate() {
     cleanup: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "cleanup", "self_cleanup.py"),
     agents: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "agents-md", "agents_md.py"),
     gap: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "gap-audit", "gap_audit.py"),
-    rules: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "rules", "rule_ledger.py"),
+    rules: join(RULES_DIR, "rule_ledger.py"),
     sim: SIM_SCRIPT,
   };
   const script = map[sub] || map.slop;
@@ -259,11 +262,23 @@ function rules() {
     console.error("python 3 not found on PATH");
     return 1;
   }
-  const script = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "rules", "rule_ledger.py");
   const passArgs = args.slice(1);
+  const watch = passArgs[0] === "watch";
+  const script = join(RULES_DIR, watch ? "rules_watch.py" : "rule_ledger.py");
+  const cmd = watch ? ["check", "--cwd", process.cwd(), ...passArgs.slice(1)] : passArgs.length ? passArgs : ["status"];
   const [exe, prefix] = py;
-  const res = spawnSync(exe, [...prefix, script, ...(passArgs.length ? passArgs : ["status"])], { stdio: "inherit", windowsHide: true });
+  const res = spawnSync(exe, [...prefix, script, ...cmd], { stdio: "inherit", windowsHide: true });
   return res.status ?? 1;
+}
+
+// Hourly task: toast and mark Orca when agent rules changed without the owner's approval.
+function notifyUnapprovedRules() {
+  const py = findPython();
+  if (!py) return;
+  const [exe, prefix] = py;
+  const r = run(exe, [...prefix, join(RULES_DIR, "rules_watch.py"), "check", "--notify", "toast,orca"]);
+  if (r.code !== 0) log(`rules watch failed: ${r.out.slice(-200)}`);
+  else if (r.out.trim() && !r.out.includes("nothing pending")) say(r.out.trim());
 }
 
 function sim() {
@@ -363,6 +378,7 @@ function update() {
     const ok = report(results);
     writeState({ ...state, version, lastResult: results, lastUpdate: new Date().toISOString() });
     log(`${version}: ${results.map((r) => `${r.id}=${r.ok ? "ok" : "FAIL"} (${r.detail})`).join("; ")}`);
+    notifyUnapprovedRules();
     return { code: ok ? 0 : 1 };
   });
   if (outcome.skipped) {
