@@ -294,6 +294,15 @@ After that:
 
 Never give the passphrase to an agent. Agents are blocked from `rules init`, `approve`, `reject` and `rotate`, and from skipping git hooks. Codex has no deepmodebot hook, so its rule edits are caught at commit time. [Limits](plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md#limits).
 
+Agents can also change the rules in your home folder that every session loads: `~/.omp/agent` hooks and skills, `~/.claude` settings and hooks, `~/.codex`, `~/.gemini`. Put those under review too:
+
+```bash
+deepmodebot rules init --user     # nothing approved yet: each current file waits for you
+deepmodebot rules review --user   # then approve --user <id> or reject --user <id>
+```
+
+deepmodebot then tells you whenever a rule changed without your approval: a desktop notification from the hourly update task, a warning when a Claude Code, omp or Antigravity session starts, and a comment on the Orca workspace. A hook that blocks an agent's rule write notifies you at once. `deepmodebot rules watch` lists what waits. [Details](plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md#notices).
+
 ## GitHub App bots
 
 A private GitHub App gives the bots their own name in threads (`<app>[bot]`). Owner-controlled work uses ACP agents through [acpx](https://github.com/openclaw/acpx), with omp as the default. Each harness needs its own subscription login. Outside-contributor reviews currently require omp's sealed, tool-free path. The poller runs on your machine; no public webhook server is required.
