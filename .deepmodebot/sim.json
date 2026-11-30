@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 3,
+  "next_id": 4,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -242,6 +242,47 @@
           "split": "evolve",
           "cause_key": "P2",
           "proposal_sha256": "261daec54c3666d12e00c3f0d2000f718d26bd87cd72d57c5e4496e17f84b18b"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Mixed Deepmode playbook, technique and skill namespaces were flattened or reconstructed from route names instead of executed as verified file targets.",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Return ordered read_targets from the live catalog, keep same-name techniques and sibling skills independently selectable, make /deep and the entry skill consume JSON read targets, and pin the visual E2E technique path.",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/test_autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/autoroute.md",
+            "plugins/deepmodebot/commands/deep.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "canonical-visual-route",
+            "companion-read-paths",
+            "research-name-collision"
+          ],
+          "fixed": [
+            "canonical-visual-route",
+            "companion-read-paths",
+            "research-name-collision"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "skill-routing",
+          "benchmark": "autoroute-cli",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "Mixed Deepmode playbook, technique and skill namespaces were flattened or reconstructed from route names instead of executed as verified file targets.",
+          "proposal_sha256": "a426d057ba891dbc40872e0788c0413190eab201a3f12ef320feb7100e26e851"
         }
       ]
     }

@@ -12,6 +12,9 @@ Run `python .omp/skills/verify-deepmodebot/control.py doctor` from the root firs
 
 ## Routing and tournament bracket
 
+For autoroute CLI changes, run `assets/autoroute/test_autoroute.py` under the Deepmode skill. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run its `autoroute.py menu --json` and `verify --strict --json` with explicit decisions.
+Verify `visual-e2e` as primary and as a companion, rejection of `references/playbooks/visual-e2e.md` with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
+
 For changes to `/deep` routing (`SKILL.md`, `evals/routing/cases.json`, `scripts/eval_routing.py`) or `assets/tournament/tournament.py`:
 Run `python plugins/deepmodebot/skills/deepmodebot/assets/tournament/test_tournament.py` with `TMPDIR`, `TMP` and `TEMP` inside `.scratch/tmp`.
 Exercise a real 12-entrant bracket CLI flow (`init`, `pitch`, `rebut`, `judge`, `status`, `render`) inside a disposable repo under `.scratch/` and inspect the generated `proposal.md`.

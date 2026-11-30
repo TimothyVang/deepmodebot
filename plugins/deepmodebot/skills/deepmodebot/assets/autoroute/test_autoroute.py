@@ -63,6 +63,124 @@ class AutoRouteLoopTests(unittest.TestCase):
         self.assertNotIn("Advisory heuristic prior", packet["llm_router_prompt"])
         self.assertIn("runtime-forensics", packet["advisory_prior"]["specialized_hints"])
 
+    def test_visual_e2e_primary_uses_technique_path_and_rejects_playbook_path(self):
+        prompt = "Record a visual E2E video of the invoice flow"
+        route = "references/techniques/visual-e2e.md"
+        decision = {
+            "decoded_intent": prompt,
+            "deliverables": ["Invoice flow recording"],
+            "primary_mode": "visual-e2e",
+            "route_file": route,
+            "secondary_techniques": ["visual-e2e"],
+            "size": "S",
+            "self_grill": "none",
+            "confidence": 0.95,
+        }
+        args = ("verify", "--root", str(self.repo), "--prompt", prompt, "--decision-stdin", "--strict", "--json")
+        code, raw = self.run_cli(*args, stdin_text=json.dumps(decision))
+        result = json.loads(raw)
+        self.assertEqual((code, result["status"]), (0, "APPROVED"), result["violations"])
+        self.assertEqual(result["locked_plan"]["route_file"], route)
+        self.assertEqual(result["locked_plan"]["read_targets"], [f"skill://deepmodebot/{route}"])
+
+        decision["route_file"] = "references/playbooks/visual-e2e.md"
+        code, raw = self.run_cli(*args, stdin_text=json.dumps(decision))
+        result = json.loads(raw)
+        self.assertEqual((code, result["status"]), (2, "REJECTED"))
+        self.assertIn(f"expected {route!r}", " ".join(result["violations"]))
+        self.assertIsNone(result["locked_plan"])
+
+    def test_read_targets_order_primary_companions_and_reference_skills(self):
+        prompt = "Build the invoice flow with a visual E2E recording"
+        decision = {
+            "decoded_intent": prompt,
+            "deliverables": ["Invoice flow with recording"],
+            "primary_mode": "feature",
+            "route_file": "references/playbooks/feature.md",
+            "secondary_techniques": ["visual-e2e"],
+            "reference_skills": ["skill://research"],
+            "size": "M",
+            "self_grill": "both",
+            "confidence": 0.95,
+        }
+        code, raw = self.run_cli(
+            "verify", "--root", str(self.repo), "--prompt", prompt, "--decision-stdin", "--strict", "--json",
+            stdin_text=json.dumps(decision),
+        )
+        result = json.loads(raw)
+        self.assertEqual((code, result["status"]), (0, "APPROVED"), result["violations"])
+        self.assertEqual(result["locked_plan"]["read_targets"], [
+            "skill://deepmodebot/references/playbooks/feature.md",
+            "skill://deepmodebot/references/techniques/no-comments.md",
+            "skill://deepmodebot/references/techniques/self-grill.md",
+            "skill://deepmodebot/references/techniques/visual-e2e.md",
+            "skill://research",
+        ])
+
+        skill_dir = Path(self.tmp.name) / "deepmodebot"
+        playbook = skill_dir / decision["route_file"]
+        playbook.parent.mkdir(parents=True)
+        playbook.write_text("# Feature\n", encoding="utf-8")
+        decision["secondary_techniques"] = []
+        with unittest.mock.patch.object(autoroute, "SKILL_DIR", skill_dir):
+            code, raw = self.run_cli(
+                "verify", "--root", str(self.repo), "--prompt", prompt, "--decision-stdin", "--strict", "--json",
+                stdin_text=json.dumps(decision),
+            )
+        result = json.loads(raw)
+        self.assertEqual((code, result["status"]), (2, "REJECTED"))
+        self.assertIn("unknown secondary_technique 'self-grill'", " ".join(result["violations"]))
+        self.assertIsNone(result["locked_plan"])
+
+    def test_same_stem_research_routes_are_distinct(self):
+        prompt = "Research library alternatives"
+        code, raw = self.run_cli("menu", "--root", str(self.repo), "--prompt", prompt, "--json")
+        self.assertEqual(code, 0)
+        menu = json.loads(raw)["llm_router_prompt"]
+        self.assertIn("\n- research (route_file: references/techniques/research.md):", menu)
+        self.assertIn("\n- skill://research (route_file: skill://research):", menu)
+        self.assertIn("\n- flows (route_file: references/flows.md):", menu)
+
+        technique = "references/techniques/research.md"
+        sibling = "skill://research"
+        for primary, route, expected in (
+            ("research", technique, f"skill://deepmodebot/{technique}"),
+            ("research", "", f"skill://deepmodebot/{technique}"),
+            (sibling, sibling, sibling),
+            (sibling, "", sibling),
+            ("research", sibling, sibling),
+            ("research", f"{sibling}/SKILL.md", f"{sibling}/SKILL.md"),
+        ):
+            with self.subTest(primary=primary, route=route):
+                decision = {
+                    "decoded_intent": prompt,
+                    "deliverables": ["Library alternatives"],
+                    "primary_mode": primary,
+                    "route_file": route,
+                    "size": "none",
+                    "self_grill": "none",
+                    "confidence": 0.95,
+                }
+                code, raw = self.run_cli(
+                    "verify", "--root", str(self.repo), "--prompt", prompt, "--decision-stdin", "--strict", "--json",
+                    stdin_text=json.dumps(decision),
+                )
+                result = json.loads(raw)
+                self.assertEqual((code, result["status"]), (0, "APPROVED"), result["violations"])
+                self.assertEqual(result["locked_plan"]["read_targets"], [expected])
+
+        for route, error in ((technique, f"expected {sibling!r}"), (f"{sibling}/../research.md", "escapes skill root")):
+            with self.subTest(route=route):
+                decision.update(primary_mode=sibling, route_file=route)
+                code, raw = self.run_cli(
+                    "verify", "--root", str(self.repo), "--prompt", prompt, "--decision-stdin", "--strict", "--json",
+                    stdin_text=json.dumps(decision),
+                )
+                result = json.loads(raw)
+                self.assertEqual((code, result["status"]), (2, "REJECTED"))
+                self.assertIn(error, " ".join(result["violations"]))
+                self.assertIsNone(result["locked_plan"])
+
     def test_verify_rejects_hallucinated_route_and_under_sized_sensitive_work(self):
         bad_decision = {
             "decoded_intent": "Fix OAuth login token check",
