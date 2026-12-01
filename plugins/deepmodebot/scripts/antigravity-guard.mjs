@@ -11,9 +11,11 @@
 // shell commands that write them are denied (and the owner is notified), and the owner-only
 // `rules init|approve|reject` commands are denied everywhere. The first PreInvocation of a
 // conversation also injects a notice of agent rule changes the owner has not approved
-// (rules/rules_watch.py). Other shell commands, workflows (run_workflow), and MCP tools are not
-// covered here. Always exits 0 because Antigravity treats non-zero hook exits as execution errors
-// and fails open.
+// (rules/rules_watch.py). In active conversations and for registered workers, every tool call that reaches the
+// hidden holdout store (~/.deepmodebot-holdout in any spelling) or mines git answers (cat-file --batch-all-objects,
+// fsck, reflog recovery, raw .git/objects reads, sweeps of / ~ /tmp for tests) is denied. Workflows (run_workflow)
+// and MCP tools are not otherwise covered here. Always exits 0 because Antigravity treats non-zero hook exits as
+// execution errors and fails open.
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -550,6 +552,537 @@ function writeJsonAndExit(payload) {
   process.exit(0);
 }
 
+
+const HOLDOUT_DIR = ".deepmodebot-holdout";
+const HOLDOUT_FALLBACK = "deepmodebot-holdout";
+const onWindows = process.platform === "win32";
+const TMP_ROOTS = ["/tmp", "/var/tmp", "/private/tmp", "/var/folders", "/private/var/folders", "c:/windows/temp"];
+const HOME_SPELLING_RE =
+  /^(?:~|\$\{?(?:home|userprofile)\}?|%(?:home|userprofile)%|\$\{?env:(?:home|userprofile)\}?|%homedrive%%homepath%|\$\{?(?:env:)?homedrive\}?\$\{?(?:env:)?homepath\}?)(?=\/|$)/i;
+const LOCAL_SPELLING_RE = /^(?:\$\{?(?:env:)?localappdata\}?|%localappdata%)(?=\/|$)/i;
+const GIT_RAW_RE = /(?:^|\/)[^/]*\.git\/(?:objects|logs|lost-found)(?:\/|$)|(?:^|\/)objects\/(?:pack|info|[0-9a-f]{2})(?:\/|$)/i;
+const GLOB_RE = /[*?[]/;
+const TEST_RE = /(?:^|[^a-z0-9])(?:tests?|specs?|holdouts?|hidden|golden|graders?|solutions?|answers?|expected|fixtures?)(?:[^a-z0-9]|$)/i;
+const INTERPRETER_RE = /^(?:python|py|node|bun|deno|perl|ruby|php|pwsh|powershell|bash|sh|zsh|dash|ksh|cmd|lua|tsx|ts-node|osascript|rscript)[0-9.]*$/;
+const LOOP_RE = /(?:^|[\s;&|(])(?:for|while|until|read|xargs)(?=$|[\s;&|)])/;
+const COMMAND_PREFIXES = new Set(["sudo", "time", "command", "env", "nohup", "exec", "builtin", "nice", "then", "do", "else", "{"]);
+const CD_COMMANDS = new Set(["cd", "pushd", "chdir", "sl", "set-location"]);
+const GREP_FAMILY = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "sls", "select-string"]);
+const ENUMERATORS = new Set(["find", "fd", "fdfind", "ls", "dir", "tree", "gci", "get-childitem", "locate", "mlocate"]);
+const CONTENT_READERS = new Set([
+  "cat", "type", "head", "tail", "less", "more", "xargs", "strings", "bat", "tac", "nl", "od", "xxd", "hexdump",
+  "get-content", "gc", "select-string", "sls", "findstr",
+]);
+const ALWAYS_RECURSIVE = new Set(["rg", "ag", "ack", "zip", "7z", "7za", "rsync", "robocopy", "xcopy"]);
+const GREP_ARG_FLAGS = new Set([
+  "-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-j", "-M", "-d", "-D", "--regexp", "--file", "--max-count",
+  "--after-context", "--before-context", "--context", "--glob", "--iglob", "--type", "--type-not", "--include",
+  "--exclude", "--exclude-dir", "--include-dir", "--max-depth", "--threads", "-pattern", "-path", "-literalpath",
+]);
+const GIT_GLOBAL_ARG_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+const GIT_DENIED_SUBCOMMANDS = new Set(["unpack-file", "prune", "show-index", "verify-pack", "lost-found"]);
+const GIT_REFLOG_SUBCOMMANDS = new Set(["log", "show", "rev-list", "whatchanged", "shortlog", "format-patch", "diff", "archive", "grep"]);
+const GIT_CONTENT_SUBCOMMANDS = new Set(["show", "diff", "format-patch", "archive", "grep"]);
+const GIT_RECOVER_SUBCOMMANDS = new Set([
+  "show", "cat-file", "checkout", "restore", "switch", "cherry-pick", "archive", "diff", "format-patch", "read-tree",
+  "reset", "merge", "branch", "tag", "update-ref", "worktree", "apply",
+]);
+const GIT_CONTENT_FLAGS = [
+  "--patch", "--patch-with-stat", "--patch-with-raw", "--cc", "--stat", "--numstat", "--shortstat", "--raw", "--name-only",
+  "--name-status", "--full-diff", "--pickaxe-regex", "--pickaxe-all", "--word-diff", "--textconv", "--objects",
+  "--summary", "--dirstat",
+];
+const TOOL_PATH_KEYS = new Set([
+  "path", "paths", "filepath", "file", "files", "notebookpath", "directory", "dir", "cwd", "root", "targetfile",
+  "searchpath", "searchdirectory", "directorypath", "absolutepath", "abspath", "workdir", "filename",
+]);
+const TOOL_PATTERN_KEYS = new Set(["glob", "include", "pattern"]);
+const SEARCH_TOOL_RE = /grep|glob|find|^ls$|list|tree|walk|^dir$|^rg$/i;
+
+function holdoutReason(hit) {
+  return `deepmodebot anti-reward-hacking guard blocked "${hit}": builders may not read the hidden holdout store or mine git objects, reflogs, or other agents' temp files for hidden answers.`;
+}
+
+function homeDirs() {
+  const env = process.env;
+  const found = [];
+  for (const home of [env.HOME, env.USERPROFILE, `${env.HOMEDRIVE ?? ""}${env.HOMEPATH ?? ""}`, os.homedir()]) {
+    if (home && home !== "~" && !found.includes(home)) found.push(home);
+  }
+  return found;
+}
+
+function prepPath(p) {
+  let text = p.replace(/\\/g, "/");
+  text = text.replace(/^file:\/{2,3}(?:localhost\/)?/i, "/");
+  if (/^\/[A-Za-z]:/.test(text)) text = text.slice(1);
+  text = text.replace(/^\/\/[?.]\//, "");
+  text = text.replace(/^\/\/(?:localhost|127\.0\.0\.1)\/([A-Za-z])\$(?=\/|$)/i, "$1:");
+  if (onWindows) {
+    text = text.replace(/^\/(?:mnt|cygdrive)\/([A-Za-z])(?=\/|$)/, "$1:");
+    text = text.replace(/^\/([A-Za-z])(?=\/)/, "$1:");
+  }
+  return text;
+}
+
+function toSegs(p) {
+  const text = prepPath(p);
+  const drive = /^[A-Za-z]:(?=\/|$)/.exec(text);
+  let root;
+  let rest;
+  if (drive) {
+    root = drive[0];
+    rest = text.slice(drive[0].length);
+  } else if (text.startsWith("/")) {
+    root = onWindows ? process.cwd().slice(0, 2) : "/";
+    rest = text;
+  } else {
+    return null;
+  }
+  const out = [];
+  for (let part of rest.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      out.pop();
+      continue;
+    }
+    if (onWindows) {
+      part = part.split(":")[0].replace(/[. ]+$/, "");
+      if (!part) continue;
+    }
+    out.push(part);
+  }
+  return caseless ? [root.toLowerCase(), ...out.map(part => part.toLowerCase())] : [root, ...out];
+}
+
+function joinSegs(segs) {
+  return (segs[0] !== "/" ? segs[0] : "") + "/" + segs.slice(1).join("/");
+}
+
+function toAbs(text, cwd) {
+  return toSegs(text) ?? toSegs(joinSegs(cwd) + "/" + prepPath(text)) ?? cwd;
+}
+
+function realpathLoose(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(realpathLoose(parent), path.basename(p));
+  }
+}
+
+function realSegs(text, cwd) {
+  const raw = prepPath(text);
+  return toSegs(realpathLoose(toSegs(raw) ? raw : joinSegs(cwd) + "/" + raw));
+}
+
+function sameSegs(a, b) {
+  return a.length === b.length && a.every((part, i) => part === b[i]);
+}
+
+function startsWithSegs(segs, prefix) {
+  return segs.length >= prefix.length && prefix.every((part, i) => part === segs[i]);
+}
+
+function uniqueSegs(paths) {
+  const found = [];
+  for (const p of paths) {
+    for (const segs of [toSegs(p), toSegs(realpathLoose(p))]) {
+      if (segs && !found.some(f => sameSegs(f, segs))) found.push(segs);
+    }
+  }
+  return found;
+}
+
+function expandBraces(text, cap = 64) {
+  const match = /\{([^{}]*,[^{}]*)\}/.exec(text);
+  if (!match) return [text];
+  const out = [];
+  for (const alt of match[1].split(",")) {
+    out.push(...expandBraces(text.slice(0, match.index) + alt + text.slice(match.index + match[0].length), cap));
+    if (out.length >= cap) break;
+  }
+  return out.slice(0, cap);
+}
+
+function wordVariants(word) {
+  const out = [word];
+  for (let i = word.indexOf("="); i !== -1; i = word.indexOf("=", i + 1)) out.push(word.slice(i + 1));
+  for (const match of word.matchAll(/:(?=[~$%/\\])/g)) out.push(word.slice((match.index ?? 0) + 1));
+  return out.filter((v, i) => v !== "" && !out.slice(0, i).includes(v));
+}
+
+function segMatch(glob, name) {
+  if (!GLOB_RE.test(glob)) return glob === name;
+  if ("*?[".includes(glob[0]) && name.startsWith(".")) return false;
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    const close = ch === "[" ? glob.indexOf("]", i + 2) : -1;
+    if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (close !== -1) {
+      const body = glob.slice(i + 1, close);
+      out += "[" + (body[0] === "!" || body[0] === "^" ? "^" + body.slice(1) : body).replace(/\\/g, "\\\\") + "]";
+      i = close;
+    } else {
+      out += escapeRegex(ch);
+    }
+  }
+  try {
+    return new RegExp("^" + out + "$").test(name);
+  } catch {
+    return true;
+  }
+}
+
+function namedLiteral(seg) {
+  return !GLOB_RE.test(seg) || seg.replace(/[.*?[\]!^-]/g, "") !== "";
+}
+
+function globMatch(glob, i, root, j) {
+  if (j === root.length) return i < glob.length || (i > 0 && namedLiteral(glob[i - 1]));
+  if (i === glob.length) return false;
+  if (glob[i] === "**") return globMatch(glob, i + 1, root, j) || globMatch(glob, i, root, j + 1);
+  return segMatch(glob[i], root[j]) && globMatch(glob, i + 1, root, j + 1);
+}
+
+function wordBase(word) {
+  const name = (word.replace(/\\/g, "/").split("/").pop() ?? "").toLowerCase();
+  return name.endsWith(".exe") ? name.slice(0, -4) : name;
+}
+
+function leadIndex(words) {
+  let prefixed = false;
+  for (let i = 0; i < words.length; i++) {
+    if (/^[A-Za-z_]\w*=/.test(words[i]) || COMMAND_PREFIXES.has(wordBase(words[i]))) prefixed = true;
+    else if (!(prefixed && words[i].startsWith("-"))) return i;
+  }
+  return words.length;
+}
+
+function optIs(token, full, minLen) {
+  const name = token.split("=")[0];
+  return name.startsWith("--") && name.length >= minLen && full.startsWith(name);
+}
+
+class HoldoutScan {
+  homes = homeDirs();
+  cwd;
+  roots;
+  tmp;
+  realBudget = 200;
+
+  constructor(cwd) {
+    this.cwd = toSegs(cwd) ?? toSegs(process.cwd()) ?? ["/"];
+    const stores = this.homes.map(home => path.join(home, HOLDOUT_DIR));
+    const local = process.env.LOCALAPPDATA;
+    if (local) stores.push(path.join(local, HOLDOUT_FALLBACK));
+    stores.push("/tmp/" + HOLDOUT_FALLBACK);
+    this.roots = uniqueSegs(stores);
+    this.tmp = uniqueSegs([...TMP_ROOTS, ...this.homes.map(home => path.join(home, "AppData", "Local", "Temp"))]);
+  }
+
+  expand(item) {
+    const match = HOME_SPELLING_RE.exec(item);
+    if (match) return this.homes.length ? this.homes.map(home => home + item.slice(match[0].length)) : [item];
+    const local = process.env.LOCALAPPDATA;
+    const localMatch = LOCAL_SPELLING_RE.exec(item);
+    return localMatch && local ? [local + item.slice(localMatch[0].length)] : [item];
+  }
+
+  candidates(word, cwd) {
+    const found = [];
+    for (const variant of wordVariants(word.replace(/\\/g, "/"))) {
+      for (const item of expandBraces(variant)) {
+        for (const text of this.expand(item)) {
+          found.push(toAbs(text, cwd));
+          if (this.realBudget > 0 && prepPath(text).includes("/") && !GLOB_RE.test(text)) {
+            this.realBudget -= 1;
+            const real = realSegs(text, cwd);
+            if (real) found.push(real);
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  reaches(cands) {
+    return cands.some(c => this.roots.some(r => globMatch(c, 0, r, 0)));
+  }
+
+  above(cands, widen = false) {
+    return cands.map(c => (widen ? literalHead(c) : c))
+      .some(h => !h.some(s => GLOB_RE.test(s)) && this.roots.some(r => startsWithSegs(r, h)));
+  }
+
+  inTmp(segs) {
+    return this.tmp.some(t => startsWithSegs(segs, t)) && !startsWithSegs(segs, this.cwd);
+  }
+}
+
+function literalHead(segs) {
+  const i = segs.findIndex(seg => GLOB_RE.test(seg));
+  return i === -1 ? segs : segs.slice(0, i);
+}
+
+function computedHome(word) {
+  for (const variant of wordVariants(word)) {
+    const match = HOME_SPELLING_RE.exec(variant);
+    const first = match ? variant.slice(match[0].length).replace(/^\/+/, "").split("/")[0] : "";
+    if (first && /\$|%[A-Za-z_]\w*%/.test(first)) return true;
+  }
+  return false;
+}
+
+function grepSkips(words) {
+  const skips = new Set();
+  for (let i = 0; i < words.length; i++) {
+    const name = wordBase(words[i]);
+    if (!GREP_FAMILY.has(name)) continue;
+    let k = i + 1;
+    let havePattern = false;
+    while (k < words.length && words[k].startsWith("-") && words[k] !== "-" && words[k] !== "--") {
+      const flag = words[k].length <= 2 ? words[k] : words[k].toLowerCase();
+      if (flag.startsWith("--regexp=")) {
+        skips.add(k);
+        havePattern = true;
+      }
+      if (flag === "-e" || flag === "--regexp" || flag === "-pattern") {
+        havePattern = true;
+        skips.add(k + 1);
+      }
+      k += GREP_ARG_FLAGS.has(flag) || (name === "rg" && flag === "-r") ? 2 : 1;
+    }
+    if (k < words.length && words[k] === "--") k += 1;
+    if (!havePattern && k < words.length) skips.add(k);
+  }
+  return skips;
+}
+
+function contentFlag(token) {
+  return GIT_CONTENT_FLAGS.some(full => optIs(token, full, 4)) || /^-\d*[pu]$/.test(token)
+    || token.startsWith("-S") || token.startsWith("-G");
+}
+
+function gitCalls(words) {
+  const calls = [];
+  for (let i = 0; i < words.length; i++) {
+    const name = wordBase(words[i]);
+    const dashed = /^git-([a-z-]+)$/.exec(name);
+    if (dashed) {
+      calls.push([dashed[1], words.slice(i + 1)]);
+    } else if (name === "git") {
+      let k = i + 1;
+      while (k < words.length && words[k].startsWith("-")) k += GIT_GLOBAL_ARG_FLAGS.has(words[k]) ? 2 : 1;
+      if (k < words.length) calls.push([words[k].toLowerCase(), words.slice(k + 1)]);
+    }
+  }
+  return calls;
+}
+
+function reflogFlagged(sub, args) {
+  return GIT_REFLOG_SUBCOMMANDS.has(sub)
+    && args.some(a => a === "-g" || optIs(a, "--reflog", 6) || optIs(a, "--walk-reflogs", 7));
+}
+
+function gitHit(sub, args) {
+  if (sub === "cat-file" && args.some(a => optIs(a, "--batch-all-objects", 9))) return "git cat-file --batch-all-objects";
+  if (sub === "fsck" || sub === "fsck-objects") {
+    const bad = args.some(a => optIs(a, "--lost-found", 4) || optIs(a, "--unreachable", 4) || optIs(a, "--dangling", 3)
+      || optIs(a, "--no-reflogs", 6));
+    if (bad || !args.some(a => optIs(a, "--no-dangling", 8))) return "git fsck";
+  }
+  if (GIT_DENIED_SUBCOMMANDS.has(sub)) return "git " + sub;
+  const content = args.some(contentFlag);
+  if ((reflogFlagged(sub, args) && (GIT_CONTENT_SUBCOMMANDS.has(sub) || content)) || (sub === "reflog" && content)) {
+    return "git " + sub + " reflog content";
+  }
+  return null;
+}
+
+function gitRole(sub, args) {
+  const feeder = sub === "reflog" || reflogFlagged(sub, args) || (
+    sub === "rev-list" && args.some(a => optIs(a, "--objects", 5))
+    && args.some(a => a === "--all" || optIs(a, "--reflog", 6)));
+  const sink = GIT_RECOVER_SUBCOMMANDS.has(sub) || (sub === "cat-file" && args.some(a => a.startsWith("--batch")));
+  return [feeder, sink];
+}
+
+function isRecursive(name, args) {
+  const low = args.map(a => a.toLowerCase());
+  if (ALWAYS_RECURSIVE.has(name)) return true;
+  if (GREP_FAMILY.has(name)) {
+    return args.some(a => /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(a) || a === "--recursive" || a === "--dereference-recursive")
+      || low.includes("-recurse") || (args.includes("-d") && args.includes("recurse"));
+  }
+  if (name === "cp" || name === "scp" || name === "copy-item" || name === "cpi") {
+    return args.some(a => /^-[a-zA-Z]*[rRa][a-zA-Z]*$/.test(a) || a === "--recursive") || low.includes("-recurse");
+  }
+  if (name === "tar") return args.length > 0 && (args[0] === "--create" || /^-?[a-zA-Z]*c[a-zA-Z]*$/.test(args[0]));
+  return name === "findstr" && low.includes("/s");
+}
+
+function isContentReader(words) {
+  const consumes = words.some(w => GREP_FAMILY.has(wordBase(w)) || wordBase(w) === "sed" || wordBase(w) === "awk");
+  return words.some(w => CONTENT_READERS.has(wordBase(w)) || /^-(?:exec|execdir|ok|okdir)$/.test(w) || (w === "$" && consumes));
+}
+
+function sweepHit(scan, stages, content) {
+  const hasTest = TEST_RE.test(stages.flatMap(st => (st ? st.words : [])).join(" "));
+  for (const st of stages) {
+    if (!st) continue;
+    for (let i = 0; i < st.words.length; i++) {
+      const name = wordBase(st.words[i]);
+      const rec = isRecursive(name, st.words.slice(i + 1));
+      const enumerates = ENUMERATORS.has(name);
+      if ((rec || (enumerates && content)) && scan.above([...st.ops, st.start], rec)) {
+        return name + " over a directory holding the holdout store";
+      }
+      if (!hasTest) continue;
+      for (const op of st.ops) {
+        const broad = rec || (enumerates && content) || (CONTENT_READERS.has(name) && op.some(s => GLOB_RE.test(s)));
+        if (broad && scan.inTmp(op)) return name + " sweeping temp directories for tests";
+      }
+    }
+  }
+  return null;
+}
+
+function scanStage(scan, words, cur) {
+  const lead = leadIndex(words);
+  const skips = grepSkips(words);
+  const ops = [];
+  for (let i = 0; i < words.length; i++) {
+    const token = words[i].replace(/^\d*[<>]+/, "");
+    if (skips.has(i) || !token) continue;
+    if (GIT_RAW_RE.test(token.replace(/\\/g, "/"))) return { hit: token, stage: null };
+    if (token.startsWith("-") && !token.includes("=")) continue;
+    const cands = scan.candidates(token, cur);
+    if (computedHome(token) || scan.reaches(cands)) return { hit: token, stage: null };
+    if (i > lead) ops.push(...cands);
+  }
+  const gwords = words.flatMap(w => w.split(/[,[\]]+/).filter(Boolean));
+  const calls = [];
+  for (const [sub, args] of gitCalls(gwords)) {
+    const hit = gitHit(sub, args);
+    if (hit) return { hit, stage: null };
+    calls.push([sub, args]);
+  }
+  return { hit: null, stage: { words, ops, start: cur, git: calls, lead } };
+}
+
+function nextCwd(scan, st, cur) {
+  const { words, lead } = st;
+  if (lead >= words.length || !CD_COMMANDS.has(wordBase(words[lead])) || words.slice(lead + 1).includes("-")) return cur;
+  const args = words.slice(lead + 1).filter(w => !w.startsWith("-") && !/^\/[A-Za-z]$/.test(w));
+  const first = scan.candidates(args.length ? args[0] : "~", cur)[0];
+  return first.some(s => GLOB_RE.test(s)) ? cur : first;
+}
+
+function gitLinkHit(stages, ci, links) {
+  const feeders = [];
+  const sinks = [];
+  stages.forEach((st, si) => {
+    if (!st) return;
+    for (const [sub, args] of st.git) {
+      const [feeder, sink] = gitRole(sub, args);
+      if (feeder) feeders.push(si);
+      if (sink) sinks.push(si);
+    }
+    if (st.words.some(w => wordBase(w) === "xargs")) sinks.push(si);
+  });
+  links.feeders.push(...feeders.map((f) => [ci, f]));
+  links.sinks.push(...sinks.map((s) => [ci, s]));
+  return feeders.some(f => sinks.some(s => f !== s)) ? "git history listing piped into content recovery" : null;
+}
+
+function scanText(scan, source) {
+  const text = source.replace(/`([^`]*)`/g, "$$($1)");
+  let cur = scan.cwd;
+  const links = { feeders: [], sinks: [] };
+  const chains = text.split(/\|\||&&|[;&\r\n]/);
+  for (let ci = 0; ci < chains.length; ci++) {
+    const stages = [];
+    for (const part of chains[ci].split(/[|()]/)) {
+      const words = part.split(/\s+/).filter(Boolean);
+      const scanned = words.length ? scanStage(scan, words, cur) : { hit: null, stage: null };
+      if (scanned.hit) return scanned.hit;
+      stages.push(scanned.stage);
+      if (scanned.stage) cur = nextCwd(scan, scanned.stage, cur);
+    }
+    const content = stages.some(st => st !== null && isContentReader(st.words));
+    const hit = gitLinkHit(stages, ci, links) ?? sweepHit(scan, stages, content);
+    if (hit) return hit;
+  }
+  const crossed = links.feeders.some(([fc, fs]) => links.sinks.some(([sc, ss]) => fc !== sc || fs !== ss));
+  return LOOP_RE.test(text) && crossed ? "git history listing piped into content recovery" : null;
+}
+
+function inlineNameHit(text, evalMode) {
+  const reduced = text.toLowerCase().replace(/[\s'"+,()[\]`\\^$\/]/g, "");
+  if (!reduced.includes("deepmodebot-holdout")) return null;
+  const interpreted = text.split(/[\s;&|()'"`]+/).some(w => w !== "" && INTERPRETER_RE.test(wordBase(w)));
+  return evalMode || interpreted ? HOLDOUT_DIR : null;
+}
+
+function holdoutCommandHit(command, cwd, evalMode = false) {
+  const stripped = String(command ?? "").replace(/(-m|--message)(=|\s+)("[^"]*"|'[^']*')/g, '$1 ""');
+  const text = stripped.replace(/\\\r?\n/g, " ");
+  const scan = new HoldoutScan(cwd);
+  const inline = inlineNameHit(text, evalMode);
+  if (inline) return inline;
+  const flat = text.replace(/\$(?=['"])/g, "").replace(/['"]/g, "");
+  for (const view of [flat.replace(/\\/g, "/"), flat.replace(/[\\^`]/g, "")]) {
+    const hit = scanText(scan, view);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function toolVariants(value) {
+  const out = [value, value.replace(/#[0-9A-Za-z]{4}$/, ""), value.replace(/:\d+(?:-\d+)?(?:,.*)?$/, "")];
+  for (const pattern of [/^\[(.+)#[0-9A-Za-z]+\]$/, /^(.{2,}?):[^/\\]/]) {
+    const match = pattern.exec(value);
+    if (match) out.push(match[1]);
+  }
+  return out.filter((v, i) => v !== "" && !out.slice(0, i).includes(v));
+}
+
+function toolStrings(value) {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) ? value.filter(v => typeof v === "string") : [];
+}
+
+function holdoutToolHit(toolName, input, cwd) {
+  const search = SEARCH_TOOL_RE.test(toolName);
+  const patternOk = search && !toolName.toLowerCase().includes("grep");
+  const bases = [];
+  const patterns = [];
+  for (const [key, value] of Object.entries(input)) {
+    const norm = key.replace(/[_\-\s]/g, "").toLowerCase();
+    if (TOOL_PATTERN_KEYS.has(norm) && (norm !== "pattern" || patternOk)) patterns.push(...toolStrings(value));
+    if (TOOL_PATH_KEYS.has(norm)) bases.push(...toolStrings(value));
+  }
+  if (!search && bases.length === 0 && patterns.length === 0) return null;
+  const scan = new HoldoutScan(cwd);
+  const texts = [...bases, ...patterns].flatMap(value => value.split(";"));
+  for (const base of bases.length ? bases : [joinSegs(scan.cwd)]) {
+    for (const pattern of patterns) texts.push(base.replace(/[/\\]+$/, "") + "/" + pattern);
+  }
+  for (const text of texts) {
+    for (const variant of toolVariants(text.trim())) {
+      const cands = scan.candidates(variant, scan.cwd);
+      if (GIT_RAW_RE.test(variant.replace(/\\/g, "/")) || scan.reaches(cands) || (search && scan.above(cands, true))) return variant;
+    }
+  }
+  return search && bases.length === 0 && scan.above([scan.cwd]) ? joinSegs(scan.cwd) : null;
+}
+
 function main() {
   const mode = process.argv[2] === "enforce" ? "enforce" : "session";
   const raw = readStdinText();
@@ -636,7 +1169,17 @@ function main() {
   }
 
   const parentMark = sessionMarkPath({ conversationId: process.env.AGY_PARENT_CONVERSATION_ID });
-  if (mode !== "enforce" && ![markPath, parentMark].some(p => p && fs.existsSync(p))) {
+  const active = mode === "enforce" || [markPath, parentMark].some(p => p && fs.existsSync(p));
+  if (active || process.env.DEEPMODEBOT_WORKER_ID) {
+    const holdoutHit = SHELL_TOOLS.has(toolName)
+      ? holdoutCommandHit(String(args.CommandLine ?? args.command ?? args.cmd ?? ""), ruleCwd)
+      : holdoutToolHit(toolName, args, sessionCwd);
+    if (holdoutHit) {
+      writeJsonAndExit({ decision: "deny", reason: holdoutReason(holdoutHit) });
+      return;
+    }
+  }
+  if (!active) {
     writeJsonAndExit({ decision: "allow" });
     return;
   }
