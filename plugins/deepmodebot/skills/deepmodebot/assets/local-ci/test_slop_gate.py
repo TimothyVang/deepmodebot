@@ -1,7 +1,9 @@
 """Behavioral red-to-green tests for assets/local-ci/slop_gate.py."""
 
+import contextlib
 import importlib.util
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,7 +106,12 @@ class SlopGateTests(unittest.TestCase):
         self.assertIn("budget-max-lines", rules)
         self.assertIn("reward-hack-threshold-zero", rules)
         self.assertIn("reward-hack-test-skip", rules)
-        self.assertTrue((self.repo / ".scratch/deepmode-memory.db").is_file())
+        db = self.repo / ".scratch/deepmode-memory.db"
+        self.assertTrue(db.is_file())
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            keys = [row[0] for row in conn.execute("SELECT key FROM memories WHERE kind = 'gotcha'")]
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0].startswith("slop-gotcha:"), keys)
 
     def test_blocks_suppression_committed_on_feature_branch_with_clean_worktree(self):
         _git(self.repo, "checkout", "-b", "feat")

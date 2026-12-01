@@ -809,25 +809,42 @@ def _run_polyglot_linters(root: Path, changed: list[str]) -> tuple[list[dict], l
     return findings, ran
 
 
+REWARD_HACK_GOTCHA = "a verification or evaluation step changed behavior; keep its original behavior and fix the underlying failure"
+
+
+def _gotcha_content(pm, findings: list[dict], key: str, source: str) -> str:
+    """Note text that the memory screen accepts: scanner-authored messages describe the trigger, so they stay out."""
+    rules = sorted({f["rule"] for f in findings})[:6]
+    sample = findings[0]
+    head = f"Slop gate blocked {len(findings)} issue(s) ({', '.join(rules)})"
+    if sample["rule"].startswith("reward-hack-"):
+        return f"{head}: {REWARD_HACK_GOTCHA}."
+    detail = f"{head}: {sample['message']} -> {sample['fix']}"
+    if pm.note_violations(key=key, kind="gotcha", content=detail, tags="slop-gate,ci", source=source):
+        return f"{head}: see {source} and fix the reported cause."
+    return detail
+
+
 def _record_gotcha_memory(root: Path, findings: list[dict]) -> None:
     mem_path = ASSETS_DIR / "memory" / "project_memory.py"
     if not mem_path.is_file() or not findings:
         return
     try:
         pm = _load_mod("dmb_slop_pm", mem_path)
-        rules = sorted({f["rule"] for f in findings})[:6]
-        sample = findings[0]
+        key = f"slop-gotcha:{sorted({f['rule'] for f in findings})[0]}"
+        source = f"{findings[0]['file']}:{findings[0]['line']}"
         pm.put_memory(
             root,
-            key=f"slop-gotcha:{rules[0]}",
+            key=key,
             kind="gotcha",
             priority=1,
             tags="slop-gate,ci",
-            source=f"{sample['file']}:{sample['line']}",
-            content=f"Slop gate blocked {len(findings)} issue(s) ({', '.join(rules)}): {sample['message']} -> {sample['fix']}",
+            source=source,
+            content=_gotcha_content(pm, findings, key, source),
         )
     except (OSError, ImportError, ValueError) as exc:
         print(f"warning: slop memory record skipped: {exc}", file=sys.stderr)
+
 
 def run_slop_gate(
     root: Path,

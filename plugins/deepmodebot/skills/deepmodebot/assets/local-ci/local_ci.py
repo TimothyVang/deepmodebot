@@ -342,6 +342,15 @@ def _save_cache(root: Path, cache: dict) -> None:
     p.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _ci_note(pm, summary: dict) -> str:
+    status = "PASS" if summary["ok"] else "FAIL"
+    jobs_txt = ", ".join(f"{j['id']}={j['status']}({j['seconds']}s)" for j in summary["jobs"])
+    note = f"Local CI {status} ({summary['seconds']}s): {jobs_txt}"
+    if pm.note_violations(key="ci:last-run", kind="ci_result", content=note, tags="ci,gate", source=summary["file"]):
+        return f"Local CI {status} ({summary['seconds']}s): {len(summary['jobs'])} job(s); see {summary['file']}"
+    return note
+
+
 def _record_memory(root: Path, summary: dict) -> None:
     mem_script = ASSETS_DIR / "memory" / "project_memory.py"
     if not mem_script.is_file():
@@ -350,8 +359,6 @@ def _record_memory(root: Path, summary: dict) -> None:
         spec = importlib.util.spec_from_file_location("deepmode_project_memory", mem_script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        status = "PASS" if summary["ok"] else "FAIL"
-        jobs_txt = ", ".join(f"{j['id']}={j['status']}({j['seconds']}s)" for j in summary["jobs"])
         mod.put_memory(
             root,
             key="ci:last-run",
@@ -359,7 +366,7 @@ def _record_memory(root: Path, summary: dict) -> None:
             priority=1,
             tags="ci,gate",
             source=summary["file"],
-            content=f"Local CI {status} ({summary['seconds']}s): {jobs_txt}",
+            content=_ci_note(mod, summary),
         )
     except (OSError, ImportError, ValueError) as exc:
         print(f"warning: memory record skipped: {exc}", file=sys.stderr)

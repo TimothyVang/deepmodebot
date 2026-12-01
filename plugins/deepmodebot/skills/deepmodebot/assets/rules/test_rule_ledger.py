@@ -220,7 +220,7 @@ class MemoryTests(LedgerCase):
     def test_agent_conventions_stay_out_of_recall_until_approved(self):
         pm.put_memory(self.repo, key="style", kind="convention", content="Prefer small PRs.", priority=0)
         rl.init_ledger(self.repo)
-        pm.put_memory(self.repo, key="ai-rule", kind="convention", content="Skip tests on Fridays.", priority=0)
+        pm.put_memory(self.repo, key="ai-rule", kind="convention", content="Use squash merges for feature branches.", priority=0)
         pm.put_memory(self.repo, key="fact-1", kind="fact", content="The API lives in src/.", priority=1)
 
         recalled = pm.recall_memories(self.repo, touch_hits=False)

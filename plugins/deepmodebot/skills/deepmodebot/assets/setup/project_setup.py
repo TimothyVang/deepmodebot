@@ -24,6 +24,7 @@ from xml.sax.saxutils import escape as xml_escape
 sys.dont_write_bytecode = True
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent
+CI_GATE_NOTE = "Enforce local CI (.deepmodebot/ci.yml) via local_ci.py run --cached and keep all scratch/temp inside .scratch/."
 
 
 def _load(name: str, rel: str):
@@ -289,7 +290,7 @@ def bootstrap_project(root: Path, *, with_dependabot: bool = False, install_hook
         priority=0,
         tags="ci,setup,policy",
         source=".deepmodebot/ci.yml",
-        content="Enforce local CI (.deepmodebot/ci.yml) via local_ci.py run --cached and keep all scratch/temp inside .scratch/.",
+        content=CI_GATE_NOTE,
     )
     if was_new_db:
         actions.append("initialized .scratch/deepmode-memory.db")
