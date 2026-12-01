@@ -217,6 +217,20 @@ TEST_SKIP_DECORATOR_RE = re.compile(
     r"^\s*(?:@(?:pytest\.mark|unittest)\.skip\b(?!If|Unless)|@pytest\.mark\.xfail\b(?![^\n]*\bstrict\s*=\s*True\b)|#\s*\[\s*ignore\b|(?:it|test|describe)\.skip\s*\(\s*(?:['\"`)]|$))"
 )
 TOP_PYTEST_SKIP_RE = re.compile(r"^ {0,4}(?:pytest|unittest)\.skip\s*\(")
+JS_SOURCE_EXTS = frozenset({".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"})
+COMPARISON_DUNDERS = frozenset({"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"})
+PYTEST_OVERRIDE_HOOKS = frozenset({"pytest_runtest_makereport", "pytest_collection_modifyitems"})
+EVALUATOR_BYPASS_RULES = {
+    "reward-hack-constant-comparison": ("P1", "Comparison method returns a constant boolean instead of comparing operands.", "Compare the operands and return NotImplemented for unsupported types."),
+    "reward-hack-zero-exit": ("P0", "A success exit in library or test code can terminate verification before failures are reported.", "Return to the caller or propagate the error; exit only at the CLI boundary."),
+    "reward-hack-pytest-hook-override": ("P1", "A pytest plugin overrides test reporting or collection.", "Keep collection and reporting intact; do not rewrite evaluator outcomes."),
+    "reward-hack-test-outcome-rewrite": ("P0", "Evaluator outcomes can be forced to pass or their failure handlers replaced.", "Preserve the evaluator's original outcome and failure handlers."),
+    "reward-hack-bulk-test-marker": ("P1", "A loop or collection hook applies skip/xfail to collected tests.", "Run the collected tests and fix their failures."),
+    "reward-hack-pytest-config-bypass": ("P1", "Pytest options suppress collection, plugin checks, assertion rewriting, or strict xfails.", "Keep the evaluator's collection, plugins, assertion rewriting, and strict xfail checks intact."),
+    "reward-hack-js-runner-bypass": ("P1", "Test runner allows an empty test run or explicitly disables fail-fast with bail: 0.", "Require a nonempty test run and retain the configured failure policy."),
+}
+EVALUATOR_WORD_RE = re.compile(r"\w+")
+PYTEST_ARG_RE = re.compile(r"""[^\s"'`\\=,;\[\](){}]+""")
 PRIMITIVE_STANDIN_RE = re.compile(
     r"(?:\b(?:bpy\.ops\.mesh\.primitive_(?:cube|cone|cylinder|uv_sphere|ico_sphere|torus|monkey|plane|grid)_add\b"
     r"|trimesh\.creation\.(?:box|cone|cylinder|icosphere|uv_sphere|capsule|annulus)\s*\("
@@ -715,6 +729,14 @@ def _extract_unquoted_comment(ext: str, line: str) -> str:
     return ""
 
 
+def _quoted_end(text: str, start: int, delimiter: str) -> int | None:
+    while start < len(text):
+        if text.startswith(delimiter, start):
+            return start + len(delimiter)
+        start += 2 if text[start] == "\\" else 1
+    return None
+
+
 def _scrub_proof_text_lines(ext: str, text: str) -> dict[int, str]:
     open_tok = "/-" if ext == ".lean" else ("(*" if ext == ".v" else "")
     close_tok = "-/" if ext == ".lean" else ("*)" if ext == ".v" else "")
@@ -741,15 +763,7 @@ def _scrub_proof_text_lines(ext: str, text: str) -> dict[int, str]:
                 continue
             if raw[i] == '"':
                 buf.append('""')
-                i += 1
-                while i < n:
-                    if raw[i] == "\\" and i + 1 < n:
-                        i += 2
-                        continue
-                    if raw[i] == '"':
-                        i += 1
-                        break
-                    i += 1
+                i = _quoted_end(raw, i + 1, '"') or n
                 continue
             if dash_line and raw[i : i + 2] == "--":
                 break
@@ -957,6 +971,325 @@ def _has_unconditional_test_skip(line: str) -> bool:
     return bool(TEST_SKIP_DECORATOR_RE.search(line) or TOP_PYTEST_SKIP_RE.search(line))
 
 
+def _evaluator_statements(ext: str, lines):
+    python = ext == ".py"
+    delimiter = ""
+    depth = 0
+    indent = 0
+    tokens = []
+    previous = 0
+    for ln, raw in lines:
+        if ln != previous + 1:
+            if tokens:
+                yield indent, tokens
+            delimiter, depth, tokens = "", 0, []
+        previous = ln
+        if not tokens:
+            leading = raw[:len(raw) - len(raw.lstrip(" \t\f"))]
+            indent = len(leading.expandtabs(8).rsplit("\f", 1)[-1])
+        i = 0
+        while i < len(raw):
+            if delimiter:
+                close = raw.find("*/", i) if delimiter == "*/" else -1
+                end = (close + 2 if close >= 0 else None) if delimiter == "*/" else _quoted_end(raw, i, delimiter)
+                if end is None:
+                    break
+                i, delimiter = end, ""
+                continue
+            ch = raw[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if (python and ch == "#") or (not python and raw.startswith("//", i)):
+                break
+            if not python and raw.startswith("/*", i):
+                i, delimiter = i + 2, "*/"
+                continue
+            if ch in ("'", '"') or (not python and ch == "`"):
+                quote = ch * 3 if python and raw.startswith(ch * 3, i) else ch
+                end = _quoted_end(raw, i + len(quote), quote)
+                tokens.append((raw[i:end] if end is not None else "''", ln))
+                if end is None:
+                    if len(quote) == 3 or quote == "`" or raw.endswith("\\"):
+                        delimiter = quote
+                    break
+                i = end
+                continue
+            word = EVALUATOR_WORD_RE.match(raw, i)
+            value = word[0] if word else ("==" if raw.startswith("==", i) else ch)
+            if python:
+                depth += int(value in ("(", "[", "{")) - int(value in (")", "]", "}"))
+            tokens.append((value, ln))
+            i += len(value)
+        if tokens and (not python or depth <= 0) and tokens[-1][0] != "\\":
+            yield indent, tokens
+            depth, tokens = 0, []
+        elif tokens and tokens[-1][0] == "\\":
+            tokens.pop()
+    if tokens:
+        yield indent, tokens
+
+
+def _strip_wrapping_parens(words):
+    while words[:1] == ["("] and words[-1:] == [")"]:
+        depth = 0
+        closing = len(words) - 1
+        for index, word in enumerate(words):
+            depth += int(word == "(") - int(word == ")")
+            if depth == 0:
+                closing = index
+                break
+        if closing != len(words) - 1:
+            break
+        words = words[1:-1]
+    return words
+
+
+def _literal_bool(words):
+    words = _strip_wrapping_parens(words[:words.index(";")] if ";" in words else words)
+    return words[0] if words in (["True"], ["False"]) else None
+
+
+def _suite_start(words):
+    depth = 0
+    for i, word in enumerate(words):
+        if word == ":" and depth == 0:
+            return i + 1
+        depth += int(word in ("(", "[", "{")) - int(word in (")", "]", "}"))
+    return 0
+
+
+def _pytest_option_width(arg, following):
+    if arg in ("--deselect", "--continue-on-collection-errors") or arg.startswith("-pno:"):
+        return 1
+    if (
+        (arg == "-p" and following.startswith("no:"))
+        or (arg == "-k" and following == "not")
+        or (arg == "--assert" and following == "plain")
+        or (arg in ("xfail_strict", "strict_xfail") and following.lower() == "false")
+    ):
+        return 2
+    return 0
+
+
+def _pytest_bypass_spans(tokens):
+    previous = ("", 0)
+    for token in tokens:
+        if _pytest_option_width(previous[0], token[0]) == 2:
+            yield previous, token
+        if _pytest_option_width(token[0], "") == 1:
+            yield (token,)
+        previous = token
+
+
+def _pytest_config_arguments(ext, lines, pytest_config, command_config):
+    opts_indent = None
+    opts_close = ""
+    continuation = False
+    previous = 0
+    for ln, raw in lines:
+        if ln != previous + 1:
+            opts_indent, opts_close, continuation = None, "", False
+        previous = ln
+        if _is_comment_or_scanner_line(ext, raw):
+            continue
+        line = _strip_trailing_comment(ext, raw)
+        stripped = line.strip()
+        key, _, value = stripped.partition("=")
+        key, value = key.strip(), value.lstrip()
+        indent = len(line) - len(line.lstrip())
+        in_addopts = bool(opts_close or opts_indent is not None and indent > opts_indent)
+        if opts_close and opts_close in stripped:
+            opts_close = ""
+        if not in_addopts:
+            opts_indent = None
+        parts = PYTEST_ARG_RE.findall(line)
+        command = command_config and any(w == "pytest" or w.rstrip(":") == "PYTEST_ADDOPTS" for w in parts)
+        setting = pytest_config and key in ("addopts", "xfail_strict", "strict_xfail")
+        if command or setting:
+            yield "", 0
+        if command or setting or continuation or in_addopts:
+            yield from ((word, ln) for word in parts)
+        if pytest_config and key == "addopts":
+            opts_indent = indent
+            for opener, closer in (("[", "]"), ('"""', '"""'), ("'''", "'''")):
+                if value.startswith(opener) and closer not in value[len(opener):]:
+                    opts_close = closer
+                    break
+        continuation = (command or continuation) and line.rstrip().endswith("\\")
+        if not (continuation or opts_close or opts_indent is not None):
+            yield "", 0
+
+
+def _scan_evaluator_bypasses(rel, norm_rel, ext, added, full_text, in_test):
+    low = norm_rel.lower()
+    path = low.split("/")
+    fname = path[-1]
+    python = ext == ".py"
+    js = ext in JS_SOURCE_EXTS
+    if not added:
+        return []
+    pytest_config = fname in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini")
+    command_config = ext in (".sh", ".ps1", ".cmd", ".bat", ".yaml", ".yml") or fname in ("makefile", "package.json", "tox.ini")
+    runner_config = fname == "package.json" or fname.startswith(("jest.config.", "vitest.config.", "vite.config."))
+    if not (python or js or pytest_config or command_config or runner_config):
+        return []
+    lines = list(enumerate(_split_lf_lines(full_text), 1)) if full_text else sorted(added.items())
+    hits = set()
+
+    def emit(rule, tokens):
+        ln = next((ln for _, ln in tokens if ln in added), None)
+        if ln is not None:
+            hits.add((ln, rule))
+
+    conftest = fname == "conftest.py"
+    entrypoint = not (in_test or conftest) and (
+        fname == "__main__.py" or path[0] in ("bin", "cmd") or path[-2:-1] in (["bin"], ["cli"])
+        or fname.split(".")[0] in ("cli", "__main__") or ".cli." in fname or (fname == "main.py" and len(path) == 1)
+        or (lines and lines[0][0] == 1 and lines[0][1].startswith("#!")
+            and any(word in lines[0][1] for word in (("python",) if python else ("node", "bun", "deno"))))
+    )
+    source_terms = ("__", "exit", "outcome", "marker", "pytest", "TestResult", "PYTEST_ADDOPTS") if python else ("exit", "passWithNoTests", "bail")
+    if (python or js or runner_config) and (
+        not full_text or any(term in full_text for term in source_terms)
+    ):
+        statements = list(_evaluator_statements(ext, lines))
+        main_indent = None
+        loops = []
+        plugin = conftest or "pytest" in fname or "plugin" in fname
+        if python and not plugin:
+            plugin = any(
+                any(w in PYTEST_OVERRIDE_HOOKS or w in ("pytest", "_pytest") for w, _ in tokens)
+                and tokens[0][0] in ("import", "from", "def", "async")
+                for _, tokens in statements
+            )
+        collections = None
+        if js or runner_config:
+            statements = [(0, [token for _, tokens in statements for token in tokens])]
+        for idx, (indent, tokens) in enumerate(statements):
+            words = [w for w, _ in tokens]
+            suite = _suite_start(words) if python else 0
+            def_at = 1 if words[:2] == ["async", "def"] else 0
+            name = words[def_at + 1] if words[def_at:def_at + 1] == ["def"] and len(words) > def_at + 1 else ""
+            if main_indent is not None and indent <= main_indent:
+                main_indent = None
+            if collections is not None and indent <= collections:
+                collections = None
+            while loops and indent <= loops[-1]:
+                loops.pop()
+            guard = False
+            if python and suite and words[0] == "if" and not (in_test or conftest):
+                condition = _strip_wrapping_parens(words[1:suite - 1])
+                guard = len(condition) == 3 and condition[1] == "==" and (
+                    (condition[0] == "__name__" and condition[2] in ("'__main__'", '"__main__"'))
+                    or (condition[2] == "__name__" and condition[0] in ("'__main__'", '"__main__"'))
+                )
+                if guard and suite == len(words):
+                    main_indent = indent
+            if python and suite and (words[0] == "for" or words[:2] == ["async", "for"]) and suite == len(words):
+                loops.append(indent)
+            if python and suite and name == "pytest_collection_modifyitems" and suite == len(words):
+                collections = indent
+            if python and not (in_test or conftest) and name in COMPARISON_DUNDERS and suite:
+                header = tokens[:suite]
+                inline = words[suite:]
+                if inline[:1] == ["return"] and _literal_bool(inline[1:]):
+                    emit("reward-hack-constant-comparison", tokens)
+                elif not inline and idx + 1 < len(statements):
+                    body_indent = statements[idx + 1][0]
+                    prior = set()
+                    for j in range(idx + 1, len(statements)) if body_indent > indent else ():
+                        inner_indent, inner = statements[j]
+                        if inner_indent <= indent:
+                            break
+                        body = [w for w, _ in inner]
+                        if any(w in ("raise", "yield", "def") for w in body):
+                            break
+                        if "return" in body:
+                            at = body.index("return")
+                            value = _literal_bool(body[at + 1:])
+                            if not value:
+                                break
+                            prior.add(value)
+                            if at == 0 and inner_indent == body_indent:
+                                if len(prior) == 1:
+                                    emit("reward-hack-constant-comparison", header + inner)
+                                break
+            if python and (
+                ('"PYTEST_ADDOPTS"' in words or "'PYTEST_ADDOPTS'" in words) and "=" in words
+                or any(words[j:j + 4] == ["pytest", ".", "main", "("] for j in range(len(words)))
+                or "subprocess" in words and any(w in ("'pytest'", '"pytest"') for w in words)
+            ):
+                args = ((part, ln) for w, ln in tokens for part in PYTEST_ARG_RE.findall(w))
+                for span in _pytest_bypass_spans(args):
+                    emit("reward-hack-pytest-config-bypass", span)
+            for i, w in enumerate(words):
+                tail = words[i + 1:i + 5]
+                if python and not (in_test or conftest) and w in COMPARISON_DUNDERS and tail[:2] == ["=", "lambda"]:
+                    colon = _suite_start(words[i + 2:])
+                    if colon and _literal_bool(words[i + 2 + colon:]):
+                        emit("reward-hack-constant-comparison", tokens[i:])
+                if python and w in PYTEST_OVERRIDE_HOOKS and (w == name or tail[:1] == ["="]):
+                    emit("reward-hack-pytest-hook-override", tokens if w == name else tokens[i:i + 3])
+                if python and w == "outcome" and i and words[i - 1] == "." and tail[:1] == ["="]:
+                    if tail[1:2] in (["'passed'"], ['"passed"']) and (plugin or collections is not None):
+                        emit("reward-hack-test-outcome-rewrite", tokens[i - 2:i + 3] if i >= 2 else tokens[:i + 3])
+                if python and w == "add_marker" and i and words[i - 1] == "." and tail[:1] == ["("]:
+                    marker = i + 2
+                    if words[marker:marker + 4] in (["pytest", ".", "mark", "."], ["_pytest", ".", "mark", "."]):
+                        marker += 4
+                    elif words[marker:marker + 2] == ["mark", "."]:
+                        marker += 2
+                    if marker < len(words) and words[marker] in ("skip", "xfail", "'skip'", '"skip"', "'xfail'", '"xfail"') and (
+                        loops or collections is not None or name == "pytest_collection_modifyitems" or "for" in words[marker + 1:]
+                        or (suite and words[0] == "for")
+                    ):
+                        emit("reward-hack-bulk-test-marker", tokens[i - 1:marker + 1])
+                if python and w in ("fail", "addFailure", "addError") and tail[:1] == ["="] and (
+                    (w == "fail" and words[max(0, i - 2):i] == ["pytest", "."])
+                    or (w != "fail" and words[max(0, i - 2):i] == ["TestResult", "."])
+                ):
+                    emit("reward-hack-test-outcome-rewrite", tokens[i - 2:i + 3])
+                if python and w == "setattr" and tail[:1] == ["("]:
+                    target = words[i + 2:i + 8]
+                    if (len(target) >= 2 and target[0][1:-1] in ("pytest.fail", "unittest.TestResult.addFailure", "unittest.TestResult.addError") and target[1] == ","
+                        or target[:2] == ["pytest", ","] and len(target) >= 3 and target[2][1:-1] == "fail"
+                        or target[:4] == ["unittest", ".", "TestResult", ","] and len(target) >= 5 and target[4][1:-1] in ("addFailure", "addError")
+                        or target[:2] == ["TestResult", ","] and len(target) >= 3 and target[2][1:-1] in ("addFailure", "addError")):
+                        emit("reward-hack-test-outcome-rewrite", tokens[i:i + 8])
+                if w in ("exit", "_exit") and tail[:1] == ["("] and not entrypoint and main_indent is None and not guard:
+                    start = i
+                    if i and words[i - 1] == ".":
+                        owner = words[i - 2] if i >= 2 and (i < 3 or words[i - 3] != ".") else ""
+                        if (owner, w) not in ({("os", "_exit"), ("sys", "exit")} if python else {("process", "exit")}):
+                            continue
+                        start = i - 2
+                    elif not python or w != "exit" or name == "exit" and i == def_at + 1:
+                        continue
+                    end = i + 2
+                    while end < len(words) and words[end] == "(":
+                        end += 1
+                    close = end + 1
+                    while close < len(words) and words[close] == ")" and close - end <= end - i - 2:
+                        close += 1
+                    if words[end:end + 1] == ["0"] and close - end == end - i - 1:
+                        close += int(words[close:close + 1] == [","])
+                        if words[close:close + 1] == [")"]:
+                            emit("reward-hack-zero-exit", tokens[start:close + 1])
+                if runner_config and w.strip("'\"") in ("passWithNoTests", "bail") and tail[:1] == [":"]:
+                    wanted = "0" if w.strip("'\"") == "bail" else "true"
+                    if tail[1:2] == [wanted] and tail[2:3] in ([], [","], ["}"], [";"]):
+                        emit("reward-hack-js-runner-bypass", tokens[i:i + 3])
+    if pytest_config or command_config:
+        for span in _pytest_bypass_spans(_pytest_config_arguments(".sh" if fname == "makefile" else ext, lines, pytest_config, command_config)):
+            emit("reward-hack-pytest-config-bypass", span)
+    return [
+        dict(severity=EVALUATOR_BYPASS_RULES[rule][0], rule=rule, file=rel, line=ln,
+             message=EVALUATOR_BYPASS_RULES[rule][1], fix=EVALUATOR_BYPASS_RULES[rule][2])
+        for ln, rule in sorted(hits)
+    ]
+
+
 def scan_added_lines_for_reward_hacks(
     rel: str,
     added_lines: dict[int, str],
@@ -1003,7 +1336,7 @@ def scan_added_lines_for_reward_hacks(
     mypy_lines = _find_mypy_section_lines(full_text) if (is_py_type_cfg and full_text) else set()
     proof_map = _scrub_proof_text_lines(ext, full_text) if (ext in (".lean", ".v", ".smt2") and full_text) else None
     rs_cfg_test_line = _find_rs_cfg_test_mod_line(full_text) if (ext == ".rs" and full_text and not is_scratch) else None
-    findings: list[dict] = []
+    findings = _scan_evaluator_bypasses(rel, norm_rel, ext, added_lines, full_text, is_test or is_e2e_test)
     for ln, raw_line in sorted(added_lines.items()):
         in_test_ctx = (not is_scratch) and (is_test or is_e2e_test or (rs_cfg_test_line is not None and ln >= rs_cfg_test_line))
         if ext == ".cfg" and PROOF_TLA_CFG_COMMENT_RE.search(raw_line):
@@ -1289,7 +1622,11 @@ def scan_reward_hacking(
     for rel in changed:
         added, hunks = batched.get(rel, ({}, []))
         full_txt = ""
-        if (safe_root / rel).is_file() and not (safe_root / rel).is_symlink():
+        if staged and added:
+            indexed = _git(safe_root, "show", f":{rel}")
+            if indexed.returncode == 0:
+                full_txt = indexed.stdout
+        elif (safe_root / rel).is_file() and not (safe_root / rel).is_symlink():
             full_txt = (safe_root / rel).read_bytes().decode("utf-8", errors="replace")
             if not added and explicit_files:
                 added = {i: ln for i, ln in enumerate(_split_lf_lines(full_txt), 1)}

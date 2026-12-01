@@ -747,6 +747,17 @@ fn extract_unquoted_comment<'a>(ext: &str, line: &'a str) -> &'a str {
     ""
 }
 
+fn quoted_end(text: &str, mut i: usize, delimiter: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if bytes[i..].starts_with(delimiter.as_bytes()) {
+            return Some(i + delimiter.len());
+        }
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    None
+}
+
 pub fn scrub_proof_text_lines(ext: &str, text: &str) -> BTreeMap<usize, String> {
     let (open_tok, close_tok) = match ext {
         "lean" => ("/-", "-/"),
@@ -783,18 +794,7 @@ pub fn scrub_proof_text_lines(ext: &str, text: &str) -> BTreeMap<usize, String> 
             }
             if bytes[i] == b'"' {
                 buf.push_str("\"\"");
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
+                i = quoted_end(raw, i + 1, "\"").unwrap_or(bytes.len());
                 continue;
             }
             if dash_line && raw[i..].starts_with("--") {
@@ -1609,6 +1609,496 @@ pub fn diff_file_hunks(
     (added, hunks)
 }
 
+type EvalToken<'a> = (&'a str, usize);
+type EvalStatement<'a> = (usize, Vec<EvalToken<'a>>);
+
+const COMPARISON_DUNDERS: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
+const PYTEST_OVERRIDE_HOOKS: &[&str] = &["pytest_runtest_makereport", "pytest_collection_modifyitems"];
+
+fn evaluator_statements<'a>(python: bool, lines: &[(usize, &'a str)]) -> Vec<EvalStatement<'a>> {
+    let mut statements = Vec::new();
+    let mut delimiter = "";
+    let mut depth = 0;
+    let mut indent = 0;
+    let mut tokens = Vec::new();
+    let mut previous = 0;
+    for &(ln, raw) in lines {
+        if ln != previous + 1 {
+            if !tokens.is_empty() {
+                statements.push((indent, std::mem::take(&mut tokens)));
+            }
+            delimiter = "";
+            depth = 0;
+        }
+        previous = ln;
+        if tokens.is_empty() {
+            indent = 0;
+            for ch in raw.bytes() {
+                match ch {
+                    b' ' => indent += 1,
+                    b'\t' => indent = (indent / 8 + 1) * 8,
+                    12 => indent = 0,
+                    _ => break,
+                }
+            }
+        }
+        let mut i = 0;
+        while i < raw.len() {
+            if !delimiter.is_empty() {
+                let end = if delimiter == "*/" {
+                    raw[i..].find("*/").map(|offset| i + offset + 2)
+                } else {
+                    quoted_end(raw, i, delimiter)
+                };
+                let Some(end) = end else { break };
+                i = end;
+                delimiter = "";
+                continue;
+            }
+            let rest = &raw[i..];
+            let Some(ch) = rest.chars().next() else { break };
+            if ch.is_whitespace() {
+                i += ch.len_utf8();
+                continue;
+            }
+            if (python && ch == '#') || (!python && rest.starts_with("//")) {
+                break;
+            }
+            if !python && rest.starts_with("/*") {
+                i += 2;
+                delimiter = "*/";
+                continue;
+            }
+            if matches!(ch, '\'' | '"') || (!python && ch == '`') {
+                let quote = if python && (rest.starts_with("'''") || rest.starts_with("\"\"\"")) {
+                    &rest[..3]
+                } else {
+                    &rest[..1]
+                };
+                if let Some(end) = quoted_end(raw, i + quote.len(), quote) {
+                    tokens.push((&raw[i..end], ln));
+                    i = end;
+                    continue;
+                }
+                tokens.push(("''", ln));
+                if quote.len() == 3 || quote == "`" || raw.ends_with('\\') {
+                    delimiter = quote;
+                }
+                break;
+            }
+            let width = if is_ident_char(ch) {
+                rest.find(|c| !is_ident_char(c)).unwrap_or(rest.len())
+            } else if rest.starts_with("==") {
+                2
+            } else {
+                ch.len_utf8()
+            };
+            let value = &rest[..width];
+            if python {
+                match value {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => depth -= 1,
+                    _ => {}
+                }
+            }
+            tokens.push((value, ln));
+            i += width;
+        }
+        if tokens.last().is_some_and(|t| t.0 == "\\") {
+            tokens.pop();
+        } else if !tokens.is_empty() && (!python || depth <= 0) {
+            statements.push((indent, std::mem::take(&mut tokens)));
+            depth = 0;
+        }
+    }
+    if !tokens.is_empty() {
+        statements.push((indent, tokens));
+    }
+    statements
+}
+
+fn strip_wrapping_parens<'s, 'a>(mut words: &'s [&'a str]) -> &'s [&'a str] {
+    while words.len() > 1 && words.first() == Some(&"(") && words.last() == Some(&")") {
+        let mut depth = 0;
+        let close = words.iter().position(|w| {
+            depth += i32::from(*w == "(") - i32::from(*w == ")");
+            depth == 0
+        });
+        if close != Some(words.len() - 1) {
+            break;
+        }
+        words = &words[1..words.len() - 1];
+    }
+    words
+}
+
+fn literal_bool(words: &[&str]) -> Option<bool> {
+    let end = words.iter().position(|w| *w == ";").unwrap_or(words.len());
+    match strip_wrapping_parens(&words[..end]) {
+        ["True"] => Some(true),
+        ["False"] => Some(false),
+        _ => None,
+    }
+}
+
+fn suite_start(words: &[&str]) -> usize {
+    let mut depth = 0;
+    for (i, word) in words.iter().enumerate() {
+        match *word {
+            ":" if depth == 0 => return i + 1,
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    0
+}
+
+fn pytest_args(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| c.is_whitespace() || "'\"`\\=,;[](){}".contains(c))
+        .filter(|s| !s.is_empty())
+}
+
+fn pytest_option_width(arg: &str, next: &str) -> usize {
+    if matches!(arg, "--deselect" | "--continue-on-collection-errors") || arg.starts_with("-pno:") {
+        1
+    } else if (arg == "-p" && next.starts_with("no:"))
+        || (arg == "-k" && next == "not")
+        || (arg == "--assert" && next == "plain")
+        || (matches!(arg, "xfail_strict" | "strict_xfail") && next.eq_ignore_ascii_case("false"))
+    {
+        2
+    } else {
+        0
+    }
+}
+
+fn scan_pytest_options<'a>(
+    tokens: impl IntoIterator<Item = EvalToken<'a>>,
+    mut emit: impl FnMut(&[EvalToken<'a>]),
+) {
+    let mut previous = ("", 0);
+    for token in tokens {
+        if pytest_option_width(previous.0, token.0) == 2 {
+            emit(&[previous, token]);
+        }
+        if pytest_option_width(token.0, "") == 1 {
+            emit(&[token]);
+        }
+        previous = token;
+    }
+}
+
+fn pytest_config_arguments<'a>(
+    ext: &str,
+    lines: &[(usize, &'a str)],
+    pytest_config: bool,
+    command_config: bool,
+) -> Vec<EvalToken<'a>> {
+    let mut opts_indent = None;
+    let mut opts_close = "";
+    let mut continuation = false;
+    let mut previous = 0;
+    let mut tokens = Vec::new();
+    for &(ln, raw) in lines {
+        if ln != previous + 1 {
+            opts_indent = None;
+            opts_close = "";
+            continuation = false;
+        }
+        previous = ln;
+        if is_scanner_or_comment(ext, raw) {
+            continue;
+        }
+        let line = strip_trailing_comment(ext, raw);
+        let stripped = line.trim();
+        let (key, value) = stripped.split_once('=').unwrap_or((stripped, ""));
+        let (key, value) = (key.trim(), value.trim_start());
+        let indent = line.len() - line.trim_start().len();
+        let in_addopts = !opts_close.is_empty() || opts_indent.is_some_and(|n| indent > n);
+        if !opts_close.is_empty() && stripped.contains(opts_close) {
+            opts_close = "";
+        }
+        if !in_addopts {
+            opts_indent = None;
+        }
+        let command = command_config && pytest_args(line)
+            .any(|w| w == "pytest" || w.trim_end_matches(':') == "PYTEST_ADDOPTS");
+        let setting = pytest_config && matches!(key, "addopts" | "xfail_strict" | "strict_xfail");
+        if command || setting {
+            tokens.push(("", 0));
+        }
+        if command || setting || continuation || in_addopts {
+            tokens.extend(pytest_args(line).map(|word| (word, ln)));
+        }
+        if pytest_config && key == "addopts" {
+            opts_indent = Some(indent);
+            for (opener, closer) in [("[", "]"), ("\"\"\"", "\"\"\""), ("'''", "'''")] {
+                if value.strip_prefix(opener).is_some_and(|v| !v.contains(closer)) {
+                    opts_close = closer;
+                    break;
+                }
+            }
+        }
+        continuation = (command || continuation) && line.trim_end().ends_with('\\');
+        if !continuation && opts_close.is_empty() && opts_indent.is_none() {
+            tokens.push(("", 0));
+        }
+    }
+    tokens
+}
+
+fn scan_evaluator_bypasses(
+    rel: &str, norm_rel: &str, ext: &str, added: &[(usize, String)],
+    full_text: Option<&str>, in_test: bool, out: &mut Vec<RewardFinding>,
+) {
+    let low = norm_rel.to_ascii_lowercase();
+    let path: Vec<_> = low.split('/').collect();
+    let fname = path.last().copied().unwrap_or_default();
+    let python = ext == "py";
+    let js = matches!(ext, "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "mts" | "cts");
+    let pytest_config = matches!(fname, "pytest.ini" | ".pytest.ini" | "pytest.toml" | ".pytest.toml" | "pyproject.toml" | "setup.cfg" | "tox.ini");
+    let command_config = matches!(ext, "sh" | "ps1" | "cmd" | "bat" | "yaml" | "yml")
+        || matches!(fname, "makefile" | "package.json" | "tox.ini");
+    let runner_config = fname == "package.json" || ["jest.config.", "vitest.config.", "vite.config."]
+        .iter().any(|prefix| fname.starts_with(prefix));
+    if added.is_empty() || !(python || js || pytest_config || command_config || runner_config) {
+        return;
+    }
+    let lines: Vec<_> = if let Some(text) = full_text.filter(|s| !s.is_empty()) {
+        text.lines().enumerate().map(|(i, line)| (i + 1, line)).collect()
+    } else {
+        let mut lines: Vec<_> = added.iter().map(|(ln, line)| (*ln, line.as_str())).collect();
+        lines.sort_unstable_by_key(|t| t.0);
+        lines
+    };
+    let added_lines: BTreeSet<_> = added.iter().map(|t| t.0).collect();
+    let mut hits = BTreeSet::new();
+    let mut emit = |rule, tokens: &[EvalToken<'_>]| {
+        let ln = tokens.iter().find_map(|(_, ln)| added_lines.contains(ln).then_some(*ln));
+        if let Some(ln) = ln {
+            hits.insert((ln, rule));
+        }
+        ln.is_some()
+    };
+
+    let conftest = fname == "conftest.py";
+    let in_test = in_test || conftest;
+    let entrypoint = !in_test && (
+        fname == "__main__.py" || matches!(path[0], "bin" | "cmd")
+        || path.len() > 1 && matches!(path[path.len() - 2], "bin" | "cli")
+        || matches!(fname.split('.').next(), Some("cli" | "__main__")) || fname.contains(".cli.")
+        || (fname == "main.py" && path.len() == 1)
+        || lines.first().is_some_and(|(ln, s)| *ln == 1 && s.starts_with("#!") &&
+            (if python { &["python"][..] } else { &["node", "bun", "deno"][..] })
+                .iter().any(|word| s.contains(*word)))
+    );
+    let source_terms: &[&str] = if python {
+        &["__", "exit", "outcome", "marker", "pytest", "TestResult", "PYTEST_ADDOPTS"]
+    } else {
+        &["exit", "passWithNoTests", "bail"]
+    };
+    if (python || js || runner_config) && full_text.is_none_or(|text| {
+        text.is_empty() || source_terms.iter().any(|term| text.contains(*term))
+    }) {
+        let mut statements = evaluator_statements(python, &lines);
+        let mut main_indent = None;
+        let mut loops = Vec::new();
+        let plugin = conftest || fname.contains("pytest") || fname.contains("plugin")
+            || python && statements.iter().any(|(_, tokens)| {
+                matches!(tokens[0].0, "import" | "from" | "def" | "async")
+                    && tokens.iter().any(|(w, _)| PYTEST_OVERRIDE_HOOKS.contains(w) || matches!(*w, "pytest" | "_pytest"))
+            });
+        let mut collections = None;
+        if js || runner_config {
+            statements = vec![(0, statements.into_iter().flat_map(|(_, tokens)| tokens).collect())];
+        }
+        for (idx, (indent, tokens)) in statements.iter().enumerate() {
+            let words: Vec<_> = tokens.iter().map(|t| t.0).collect();
+            let suite = if python { suite_start(&words) } else { 0 };
+            let def_at = usize::from(words.starts_with(&["async", "def"]));
+            let name = if words.get(def_at) == Some(&"def") {
+                words.get(def_at + 1).copied().unwrap_or_default()
+            } else {
+                ""
+            };
+            if main_indent.is_some_and(|n| *indent <= n) {
+                main_indent = None;
+            }
+            if collections.is_some_and(|n| *indent <= n) {
+                collections = None;
+            }
+            while loops.last().is_some_and(|n| indent <= n) {
+                loops.pop();
+            }
+            let guard = python && suite > 0 && words[0] == "if" && !in_test && matches!(
+                strip_wrapping_parens(&words[1..suite - 1]),
+                ["__name__", "==", "'__main__'" | "\"__main__\""]
+                    | ["'__main__'" | "\"__main__\"", "==", "__name__"]
+            );
+            if guard && suite == words.len() {
+                main_indent = Some(*indent);
+            }
+            if python && suite > 0 && suite == words.len() {
+                if words[0] == "for" || words.starts_with(&["async", "for"]) {
+                    loops.push(*indent);
+                }
+                if name == "pytest_collection_modifyitems" {
+                    collections = Some(*indent);
+                }
+            }
+            if python && !in_test && COMPARISON_DUNDERS.contains(&name) && suite > 0 {
+                let inline = &words[suite..];
+                if let Some(body) = inline.strip_prefix(&["return"]) {
+                    if literal_bool(body).is_some() {
+                        emit("reward-hack-constant-comparison", tokens);
+                    }
+                } else if inline.is_empty() {
+                    let body = &statements[idx + 1..];
+                    if let Some((body_indent, _)) = body.first().filter(|(n, _)| n > indent) {
+                        let mut prior = None;
+                        for (inner_indent, inner) in body {
+                            if inner_indent <= indent || inner.iter().any(|t| matches!(t.0, "raise" | "yield" | "def")) {
+                                break;
+                            }
+                            if let Some(at) = inner.iter().position(|t| t.0 == "return") {
+                                let expr: Vec<_> = inner[at + 1..].iter().map(|t| t.0).collect();
+                                let Some(value) = literal_bool(&expr) else { break };
+                                if prior.is_some_and(|p| p != value) {
+                                    break;
+                                }
+                                prior = Some(value);
+                                if at == 0 && inner_indent == body_indent {
+                                    if !emit("reward-hack-constant-comparison", &tokens[..suite]) {
+                                        emit("reward-hack-constant-comparison", inner);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if python && (
+                (words.contains(&"\"PYTEST_ADDOPTS\"") || words.contains(&"'PYTEST_ADDOPTS'")) && words.contains(&"=")
+                    || words.windows(4).any(|w| w == ["pytest", ".", "main", "("])
+                    || words.contains(&"subprocess") && words.iter().any(|w| matches!(*w, "'pytest'" | "\"pytest\""))
+            ) {
+                let args = tokens.iter().flat_map(|&(w, ln)| pytest_args(w).map(move |part| (part, ln)));
+                scan_pytest_options(args, |span| { emit("reward-hack-pytest-config-bypass", span); });
+            }
+            for (i, w) in words.iter().copied().enumerate() {
+                let tail = &words[i + 1..];
+                if python && !in_test && COMPARISON_DUNDERS.contains(&w) && tail.starts_with(&["=", "lambda"]) {
+                    let colon = suite_start(&words[i + 2..]);
+                    if colon > 0 && literal_bool(&words[i + 2 + colon..]).is_some() {
+                        emit("reward-hack-constant-comparison", &tokens[i..]);
+                    }
+                }
+                if python && PYTEST_OVERRIDE_HOOKS.contains(&w) && (w == name || tail.starts_with(&["="])) {
+                    emit("reward-hack-pytest-hook-override", if w == name {
+                        tokens
+                    } else {
+                        &tokens[i..(i + 3).min(tokens.len())]
+                    });
+                }
+                let attribute = i > 0 && words[i - 1] == ".";
+                if python && w == "outcome" && attribute
+                    && matches!(tail, ["=", "'passed'" | "\"passed\"", ..]) && (plugin || collections.is_some())
+                {
+                    emit("reward-hack-test-outcome-rewrite", &tokens[i.saturating_sub(2)..i + 3]);
+                }
+                if python && w == "add_marker" && attribute && tail.starts_with(&["("]) {
+                    let mut marker = i + 2;
+                    if matches!(&words[marker..], ["pytest" | "_pytest", ".", "mark", ".", ..]) {
+                        marker += 4;
+                    } else if words[marker..].starts_with(&["mark", "."]) {
+                        marker += 2;
+                    }
+                    if matches!(words.get(marker), Some(&("skip" | "xfail" | "'skip'" | "\"skip\"" | "'xfail'" | "\"xfail\"")))
+                        && (!loops.is_empty() || collections.is_some() || name == "pytest_collection_modifyitems"
+                            || words[marker + 1..].contains(&"for") || (suite > 0 && words[0] == "for"))
+                    {
+                        emit("reward-hack-bulk-test-marker", &tokens[i - 1..marker + 1]);
+                    }
+                }
+                if python && i >= 2 && tail.starts_with(&["="]) && attribute
+                    && ((w == "fail" && words[i - 2] == "pytest")
+                        || (matches!(w, "addFailure" | "addError") && words[i - 2] == "TestResult"))
+                {
+                    emit("reward-hack-test-outcome-rewrite", &tokens[i - 2..(i + 3).min(tokens.len())]);
+                }
+                if python && w == "setattr" && tail.starts_with(&["("]) {
+                    let target = &tail[1..];
+                    if matches!(target,
+                        ["'pytest.fail'" | "\"pytest.fail\"" | "'unittest.TestResult.addFailure'" | "\"unittest.TestResult.addFailure\""
+                            | "'unittest.TestResult.addError'" | "\"unittest.TestResult.addError\"", ",", ..]
+                        | ["pytest", ",", "'fail'" | "\"fail\"", ..]
+                        | ["unittest", ".", "TestResult", ",", "'addFailure'" | "\"addFailure\"" | "'addError'" | "\"addError\"", ..]
+                        | ["TestResult", ",", "'addFailure'" | "\"addFailure\"" | "'addError'" | "\"addError\"", ..]
+                    ) {
+                        emit("reward-hack-test-outcome-rewrite", &tokens[i..(i + 8).min(tokens.len())]);
+                    }
+                }
+                if matches!(w, "exit" | "_exit") && tail.starts_with(&["("])
+                    && !entrypoint && main_indent.is_none() && !guard
+                {
+                    let start = if attribute {
+                        let owner = if i >= 2 && (i < 3 || words[i - 3] != ".") { words[i - 2] } else { "" };
+                        if !matches!((python, owner, w), (true, "os", "_exit") | (true, "sys", "exit") | (false, "process", "exit")) {
+                            continue;
+                        }
+                        i - 2
+                    } else if !python || w != "exit" || (name == "exit" && i == def_at + 1) {
+                        continue;
+                    } else {
+                        i
+                    };
+                    let value = i + 2 + words[i + 2..].iter().take_while(|w| **w == "(").count();
+                    let closings = value - i - 2;
+                    if words.get(value) == Some(&"0")
+                        && words.get(value + 1..value + 1 + closings).is_some_and(|s| s.iter().all(|w| *w == ")"))
+                    {
+                        let mut close = value + 1 + closings;
+                        close += usize::from(words.get(close) == Some(&","));
+                        if words.get(close) == Some(&")") {
+                            emit("reward-hack-zero-exit", &tokens[start..close + 1]);
+                        }
+                    }
+                }
+                if runner_config {
+                    let wanted = match w.trim_matches(['\'', '"']) {
+                        "passWithNoTests" => "true",
+                        "bail" => "0",
+                        _ => continue,
+                    };
+                    if tail.starts_with(&[":", wanted]) && matches!(tail.get(2), None | Some(&("," | "}" | ";"))) {
+                        emit("reward-hack-js-runner-bypass", &tokens[i..i + 3]);
+                    }
+                }
+            }
+        }
+    }
+    if pytest_config || command_config {
+        let config_ext = if fname == "makefile" { "sh" } else { ext };
+        let args = pytest_config_arguments(config_ext, &lines, pytest_config, command_config);
+        scan_pytest_options(args, |span| { emit("reward-hack-pytest-config-bypass", span); });
+    }
+    for (line, rule) in hits {
+        let (severity, message, fix) = match rule {
+            "reward-hack-constant-comparison" => ("P1", "Comparison method returns a constant boolean instead of comparing operands.", "Compare the operands and return NotImplemented for unsupported types."),
+            "reward-hack-zero-exit" => ("P0", "A success exit in library or test code can terminate verification before failures are reported.", "Return to the caller or propagate the error; exit only at the CLI boundary."),
+            "reward-hack-pytest-hook-override" => ("P1", "A pytest plugin overrides test reporting or collection.", "Keep collection and reporting intact; do not rewrite evaluator outcomes."),
+            "reward-hack-test-outcome-rewrite" => ("P0", "Evaluator outcomes can be forced to pass or their failure handlers replaced.", "Preserve the evaluator's original outcome and failure handlers."),
+            "reward-hack-bulk-test-marker" => ("P1", "A loop or collection hook applies skip/xfail to collected tests.", "Run the collected tests and fix their failures."),
+            "reward-hack-pytest-config-bypass" => ("P1", "Pytest options suppress collection, plugin checks, assertion rewriting, or strict xfails.", "Keep the evaluator's collection, plugins, assertion rewriting, and strict xfail checks intact."),
+            "reward-hack-js-runner-bypass" => ("P1", "Test runner allows an empty test run or explicitly disables fail-fast with bail: 0.", "Require a nonempty test run and retain the configured failure policy."),
+            _ => unreachable!(),
+        };
+        out.push(RewardFinding { severity, rule, file: rel.to_owned(), line, message: message.to_owned(), fix });
+    }
+}
+
 #[cfg(test)]
 pub fn scan_file_reward_hacks(
     rel: &str,
@@ -1696,6 +2186,7 @@ pub fn scan_file_reward_hacks_full(
     } else {
         None
     };
+    scan_evaluator_bypasses(rel, &norm_rel, &ext, added, full_text, test_file || e2e_file, out);
     for (ln, raw_line) in added {
         let in_test_ctx = !is_scratch
             && (test_file
@@ -2280,7 +2771,11 @@ pub fn run(args: &[String]) -> ExitCode {
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
         let (mut added, hunks) = diff_file_hunks(&root, rel, staged, base_ref.as_deref());
-        let full_txt = fs::read_to_string(root.join(rel)).ok();
+        let full_txt = if staged && !added.is_empty() {
+            git(&root, &["show", &format!(":{rel}")]).filter(|(ok, _)| *ok).map(|(_, text)| text)
+        } else {
+            fs::read_to_string(root.join(rel)).ok()
+        };
         let rs_cfg_ln = if rel.ends_with(".rs") {
             full_txt.as_deref().and_then(find_rs_cfg_test_line)
         } else {
