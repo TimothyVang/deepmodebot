@@ -34,5 +34,5 @@ End with exactly one fenced `json` Worker Receipt:
 
 - `status` is `DONE`, `BLOCKED`, or `NEEDS_CONTRACT_CHANGE`.
 - `files_touched` lists every changed non-scratch path. The gate compares it with Git and rejects undeclared or phantom entries.
-- `checks_ran` lists commands you actually ran with their real exit codes. A `DONE` receipt with a failing check is rejected.
+- `checks_ran` lists commands you actually ran with their real exit codes. Every entry must be a command you executed through the shell tool, with the exit code it really returned; the gate cross-checks the entries against your tool calls. A claimed command must be the start of an executed command (extra trailing arguments are fine): `echo pytest`, a comment, or text inside a string does not count as running it, and `pytest || true` is flagged because it masks the exit code. A `DONE` receipt with a failing check is rejected, and the same command failing identically three times without a later success is flagged as a loop: change something between reruns instead of retrying.
 - If the gate rejects you, fix the named failures and send a corrected receipt. If the failure is a defective frozen test or contract, say so with `NEEDS_CONTRACT_CHANGE` instead of working around it.
