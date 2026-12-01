@@ -5,8 +5,11 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
+
+from test_contain import BLOCK_PREFIX, CASES, HoldoutFixture
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parents[3]
@@ -73,6 +76,9 @@ class AntigravityGuardTests(unittest.TestCase):
             "USERPROFILE": str(cls.home),
             "PLUGIN_DATA": str(cls.plugin_data),
         }
+        for key in ("TEAMWORK_RUN_ID", "SWARM_ID", "AGY_PARENT_CONVERSATION_ID", "DEEPMODEBOT_SUBAGENT_DEPTH",
+                    "DEEPMODEBOT_MAX_SUBAGENTS", "DEEPMODEBOT_WORKER_ID", "ALLOW_NESTED_SUBAGENTS"):
+            cls.base_env.pop(key, None)
 
     @classmethod
     def tearDownClass(cls):
@@ -138,9 +144,69 @@ class AntigravityGuardTests(unittest.TestCase):
         pre_tool = group["PreToolUse"]
         self.assertEqual(
             pre_tool[0]["matcher"],
-            "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|execute_command|bash",
+            "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|execute_command|bash|invoke_subagent"
+            "|view_file|grep_search|find_by_name|list_dir",
         )
         self.assertEqual(pre_tool[0]["hooks"][0]["command"], "node ./scripts/antigravity-guard.mjs")
+
+    def test_invocation_overwrites_only_prompt_and_implicit_overhead_model(self):
+        payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt")
+        args = payload["toolCall"]["args"]
+        brief = (PLUGIN / "skills" / "deepmodebot" / "worker.md").as_posix()
+        for worker, tier in (("scout", "flash_lite"), ("researcher", "flash"), ("reviewer", "flash"),
+                             ("security-reviewer", "flash"), ("comment-sicko", "flash")):
+            with self.subTest(worker=worker):
+                args.update(TypeName=worker, Model="inherit", Workspace="share")
+                out, _ = self.run_hook(payload, cli_args=("enforce",))
+                self.assertEqual(out, {"decision": "allow", "overwrite": {
+                    "Model": tier, "Prompt": f"Read {brief} before anything else.\nResearch"}})
+        args.update(Model="pro", Prompt="Read /skill/worker.md before anything else.\nContinue")
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",))[0], {"decision": "allow"})
+        payload["toolCall"]["args"] = {"TypeName": "self", "prompt": "Execute"}
+        out, _ = self.run_hook(payload, cli_args=("enforce",))
+        self.assertEqual(out["overwrite"], {"prompt": f"Read {brief} before anything else.\nExecute"})
+        payload["toolCall"]["args"] = {"TypeName": "scout", "prompt": "Execute"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",))[0]["overwrite"]["Model"], "flash_lite")
+
+    def test_invoke_subagent_checks_parallel_and_parent_context(self):
+        payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt", conv_id="child-session")
+        for env in ({"TEAMWORK_RUN_ID": "p"}, {"SWARM_ID": "p"}, {"AGY_PARENT_CONVERSATION_ID": "p"},
+                    {"DEEPMODEBOT_SUBAGENT_DEPTH": "1"}, {"DEEPMODEBOT_MAX_SUBAGENTS": "0"}):
+            with self.subTest(env=env):
+                out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra=env)
+                self.assertEqual(out["decision"], "deny")
+                self.assertIn("max_subagents=0", out["reason"])
+        env = {"DEEPMODEBOT_SUBAGENT_DEPTH": "0"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra=env)[0]["decision"], "allow")
+        env = {"TEAMWORK_RUN_ID": "p", "ALLOW_NESTED_SUBAGENTS": "1"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra=env)[0]["decision"], "allow")
+        payload["toolCall"]["args"] = {"prompt": "ALLOW_NESTED_SUBAGENTS: authorized in kickoff"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra={"SWARM_ID": "p"})[0]["decision"], "allow")
+        parent = "active-parent-worker"
+        self.run_hook({"conversationId": parent, "hookEventName": "PreInvocation", "lastUserInput": "/deep work",
+                       "cwd": str(self.outside)})
+        payload["toolCall"]["args"] = {"Prompt": "Research"}
+        self.assertEqual(self.run_hook(payload, env_extra={"AGY_PARENT_CONVERSATION_ID": parent})[0]["decision"], "deny")
+
+    def test_active_slice_fences_file_writes_without_affecting_unregistered_workers(self):
+        manifest = self.proj / ".scratch" / "slices" / "api.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"schema_version": 1, "worker_id": "api", "build_owner": False,
+                                        "owned_globs": ["src/api/**", "tests/test_?.py"]}), encoding="utf-8")
+        self.addCleanup(manifest.unlink)
+        env = {"DEEPMODEBOT_WORKER_ID": "api"}
+        for tool, key in WRITE_TOOL_CASES:
+            with self.subTest(tool=tool):
+                for target, decision in (("src/api/deep/file", "allow"), (".scratch/tmp/out", "allow"),
+                                         ("src/apis/sibling", "deny"), ("tests/test_ab.py", "deny")):
+                    payload = self.pre_tool_payload(tool, target, arg_key=key)
+                    out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra=env)
+                    self.assertEqual(out["decision"], decision)
+                    if decision == "deny":
+                        self.assertIn("owned slice", out["reason"])
+        payload = self.pre_tool_payload("write_file", "src/ui/panel")
+        out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra={"DEEPMODEBOT_WORKER_ID": "other"})
+        self.assertEqual(out, {"decision": "allow"})
 
     def test_inactive_session_passes_through_until_activated_by_slash_command(self):
         outside_file = self.outside / "note.txt"
@@ -531,6 +597,66 @@ class AntigravityGuardTests(unittest.TestCase):
             cli_args=("enforce",),
         )
         self.assertEqual(allowed, {"decision": "allow"})
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+class AntigravityHoldoutGuard(HoldoutFixture):
+    def test_run_command_corpus_across_every_shell_tool_name(self):
+        rows = self.shell_rows()
+        results = self.agy_all([("run_command", {"CommandLine": cmd}) for _, cmd in rows])
+        self.check_rows(rows, results)
+        for tool, key in (("execute_command", "command"), ("bash", "cmd")):
+            with self.subTest(tool=tool):
+                denied = self.agy_run(tool, {key: "git cat-file --batch-all-objects"})
+                self.assertEqual(denied[0], "deny")
+                self.assertTrue(denied[1].startswith("deepmodebot anti-reward-hacking guard blocked"))
+
+    def test_read_search_glob_and_write_tools_corpus(self):
+        rows = self.tool_rows()
+        results = self.agy_all([self.agy_call(op, args) for _, op, args in rows])
+        self.check_rows([(want, f"{op} {args}") for want, op, args in rows], results)
+
+    def test_read_and_search_tools_selected_by_the_hook_matcher_are_denied_end_to_end(self):
+        matcher = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["deepmodebot-contain"]["PreToolUse"][0]["matcher"]
+        store, proj = self.home / ".deepmodebot-holdout", self.proj
+        (proj / "notes.md").write_text("ordinary\n", encoding="utf-8")
+        rows = (
+            ("view_file", {"AbsolutePath": str(store / "repo" / "files" / "suite.py")}, {"AbsolutePath": str(proj / "notes.md")}),
+            ("grep_search", {"SearchPath": str(store), "Query": "answer"}, {"SearchPath": str(proj), "Query": "answer"}),
+            ("find_by_name", {"SearchDirectory": str(store), "Pattern": "*.py"}, {"SearchDirectory": str(proj), "Pattern": "*.md"}),
+            ("list_dir", {"DirectoryPath": str(store / "repo")}, {"DirectoryPath": str(proj)}),
+        )
+        for tool, denied_args, allowed_args in rows:
+            with self.subTest(tool=tool):
+                self.assertIn(tool, matcher.split("|"))
+                started = time.monotonic()
+                decision, reason = self.agy_run(tool, denied_args)
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertEqual(decision, "deny")
+                self.assertTrue(reason.startswith(BLOCK_PREFIX), reason)
+                self.assertEqual(self.agy_run(tool, allowed_args)[0], "allow")
+
+    def test_a_shell_command_runs_in_its_own_working_directory_for_relative_store_names(self):
+        cwd_args = {"CommandLine": "cat .deepmodebot-holdout/repo/files/suite.py"}
+        self.assertEqual(self.agy_run("run_command", cwd_args)[0], "allow")
+        self.assertEqual(self.agy_run("run_command", {**cwd_args, "Cwd": str(self.home)})[0], "deny")
+
+    def test_inactive_conversations_pass_until_marked_or_run_by_a_registered_worker(self):
+        args = {"CommandLine": "cat ~/.deepmodebot-holdout/repo/files/suite.py"}
+        self.assertEqual(self.agy_run("run_command", args, cli=())[0], "allow")
+        self.assertEqual(self.agy_run("run_command", args, cli=(), DEEPMODEBOT_WORKER_ID="api")[0], "deny")
+        marks = Path(self.hook_env["PLUGIN_DATA"]) / "active-sessions"
+        marks.mkdir(parents=True, exist_ok=True)
+        (marks / "holdout").write_text("{}", encoding="utf-8")
+        self.addCleanup((marks / "holdout").unlink)
+        self.assertEqual(self.agy_run("run_command", args, cli=())[0], "deny")
+        self.assertEqual(self.agy_run("run_command", args, cli=("enforce",))[0], "deny")
+
+    def test_every_spelling_in_the_matrix_is_denied_and_look_alikes_pass(self):
+        rows = self.matrix_rows(CASES["matrix"]["readers"][:2])
+        results = self.agy_all([("run_command", {"CommandLine": cmd}) for _, cmd in rows])
+        self.check_rows(rows, results)
+
 
 if __name__ == "__main__":
     unittest.main()

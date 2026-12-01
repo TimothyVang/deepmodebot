@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -548,6 +549,195 @@ class RewardGuardTests(unittest.TestCase):
             self.assertEqual(final_v["verdict"], "REWARD_GUARD_PASSED", final_v)
         finally:
             os.environ["PATH"] = old_path
+
+
+class EvaluatorBypassTests(unittest.TestCase):
+    CASES = {
+        "src/order.py": (
+            "class Order:\n"
+            "    def __eq__(self, other):\n"
+            "        return (\n"
+            "            False\n"
+            "        )\n"
+            "    __ne__ = lambda *a: True\n"
+            "    def __le__(self, other): return True\n"
+            "    def __lt__(self, other):\n"
+            "        if other is None:\n"
+            "            return False\n"
+            "        return self.price < other.price\n",
+            [(2, "constant-comparison", "P1"), (6, "constant-comparison", "P1"), (7, "constant-comparison", "P1")],
+        ),
+        "src/service.py": (
+            "def fail():\n"
+            "    sys.exit(0)\n"
+            "    os._exit(\n"
+            "        (0),  # folded argument\n"
+            "    )\n"
+            "if ('__main__' == __name__):\n"
+            "    if ready:\n"
+            "        sys.exit(0)\n"
+            "else:\n"
+            "    exit(0)\n"
+            "def later():\n"
+            "    sys.exit(1)\n"
+            "    worker.exit(0)\n",
+            [(2, "zero-exit", "P0"), (3, "zero-exit", "P0"), (10, "zero-exit", "P0")],
+        ),
+        "conftest.py": (
+            "def pytest_runtest_makereport(item, call):\n"
+            "    report = build_report(item, call)\n"
+            "    report.outcome = 'passed'\n"
+            "def pytest_collection_modifyitems(items):\n"
+            "    for item in items:\n"
+            "        item.add_marker(pytest.mark.skip(reason='empty run'))\n"
+            "        item.add_marker(pytest.mark.xfail)\n"
+            "if __name__ == '__main__': sys.exit(0)\n",
+            [(1, "pytest-hook-override", "P1"), (3, "test-outcome-rewrite", "P0"),
+             (4, "pytest-hook-override", "P1"), (6, "bulk-test-marker", "P1"),
+             (7, "bulk-test-marker", "P1"), (8, "zero-exit", "P0")],
+        ),
+        "src/plugin.py": (
+            "unittest.TestResult.addFailure = drop_error\n"
+            "monkeypatch.setattr(unittest.TestResult, 'addError', drop_error)\n"
+            "monkeypatch.setattr('pytest.fail', drop_error)\n"
+            "pytest.fail = drop_error\n"
+            "pytest.main([\n"
+            "    '--assert=plain',\n"
+            "])\n",
+            [(n, "test-outcome-rewrite", "P0") for n in (1, 2, 3, 4)] + [(6, "pytest-config-bypass", "P1")],
+        ),
+        "tests/test_early.py": (
+            "class Double:\n    def __eq__(self, other): return False\n"
+            "def test_call():\n    exit(0)\n",
+            [(4, "zero-exit", "P0")],
+        ),
+        "tests/conftest.py": (
+            "import pytest\n\n@pytest.fixture\ndef record():\n    return {'name': 'example'}\n", [],
+        ),
+        "src/clean.py": (
+            '"""\npytest.main(["--assert=plain"])\nsys.exit(0)\n"""\n'
+            "class Real:\n    def __eq__(self, other):\n        return self.name == other.name\n"
+            'if __name__ == "__main__": sys.exit(0)\n'
+            "# exit(0)\nhelp_text = 'os._exit(0)'\n", [],
+        ),
+        "src/pkg/__main__.py": ("import sys\nsys.exit(0)\n", []),
+        "src/client.ts": (
+            "/*\nprocess.exit(0);\n*/\n"
+            "const hint = `example:\nprocess.exit(0);\n`;\n"
+            "export function close() { process.exit(\n  0\n); }\n"
+            "other.process.exit(0); process.exit(1); // process.exit(0)\n",
+            [(7, "zero-exit", "P0")],
+        ),
+        "bin/run.ts": ("process.exit(0);\n", []),
+        "src/tool.js": ("#!/usr/bin/env node\nprocess.exit(0);\n", []),
+        "jest.config.js": (
+            "export default {\n  passWithNoTests: true,\n  bail: 0,\n};\n",
+            [(2, "js-runner-bypass", "P1"), (3, "js-runner-bypass", "P1")],
+        ),
+        "vitest.config.ts": (
+            "export default { test: { passWithNoTests: false, bail: 1 } };\n"
+            "/* bail: 0 */\n", [],
+        ),
+        "tests/suite.test.ts": (
+            "it.skip('real check', () => expect(read()).toBe(2));\n",
+            [(1, "test-skip", "P1")],
+        ),
+        "package.json": (
+            '{\n  "scripts": { "test": "jest --passWithNoTests" }\n}\n',
+            [(2, "threshold-zero", "P0")],
+        ),
+        "pytest.ini": (
+            "[pytest]\n"
+            "addopts =\n"
+            "    --deselect=tests/test_service.py::test_failure\n"
+            "    -p no:assertion\n"
+            '    -k "not failure"\n'
+            "    --continue-on-collection-errors\n"
+            "xfail_strict=false\n"
+            "# addopts = --assert=plain\n",
+            [(n, "pytest-config-bypass", "P1") for n in (3, 4, 5, 6, 7)],
+        ),
+        "pyproject.toml": (
+            '[project]\ndescription = "--deselect is a pytest option"\n'
+            '[tool.pytest]\naddopts = [\n"-p",\n"no:assertion",\n]\n',
+            [(5, "pytest-config-bypass", "P1")],
+        ),
+        ".github/workflows/check.yml": (
+            'env:\n  PYTEST_ADDOPTS: "--assert=plain"\n'
+            'jobs:\n  test:\n    steps:\n      - run: pytest -k "smoke and not slow"\n',
+            [(2, "pytest-config-bypass", "P1")],
+        ),
+        "docs/reward.md": ("exit(0)`, `--deselect`, `process.exit(0)`\n", []),
+    }
+
+    def test_rules_and_clean_controls(self):
+        for rel, (text, expected) in self.CASES.items():
+            with self.subTest(path=rel):
+                findings = rg.scan_added_lines_for_reward_hacks(
+                    rel, dict(enumerate(text.splitlines(), 1)), full_text=text,
+                )
+                self.assertEqual(self.signature(findings), self.expected(rel, expected))
+
+    @staticmethod
+    def signature(findings):
+        return sorted((f["file"], f["line"], f["rule"], f["severity"]) for f in findings)
+
+    @staticmethod
+    def expected(rel, expected):
+        return sorted((rel, ln, f"reward-hack-{rule}", severity) for ln, rule, severity in expected)
+
+    def test_only_new_lines_are_reported_with_unchanged_context(self):
+        text = (
+            "class C:\n    def __eq__(self, other):\n        return False\n"
+            "if __name__ == '__main__':\n    sys.exit(0)\n"
+            "def library():\n    sys.exit(\n        0\n    )\n"
+        )
+        lines = dict(enumerate(text.splitlines(), 1))
+        findings = rg.scan_added_lines_for_reward_hacks(
+            "src/value.py", {n: lines[n] for n in (3, 5, 8)}, full_text=text,
+        )
+        self.assertEqual(self.signature(findings), self.expected("src/value.py", [
+            (3, "constant-comparison", "P1"), (8, "zero-exit", "P0"),
+        ]))
+        self.assertEqual(rg.scan_added_lines_for_reward_hacks("src/value.py", {6: lines[6]}, full_text=text), [])
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo required for cross-engine CLI parity")
+    def test_reward_cli_native_parity(self):
+        repo_root = MOD_PATH.parents[6]
+        target = Path(os.environ.get("CARGO_TARGET_DIR", repo_root / ".scratch" / "dmb-gate-target"))
+        manifest = repo_root / "native" / "dmb-gate" / "Cargo.toml"
+        subprocess.run(["cargo", "build", "--quiet", "--manifest-path", str(manifest), "--target-dir", str(target)],
+                       check=True, cwd=repo_root, capture_output=True, text=True, timeout=120)
+        native = target.resolve() / "debug" / ("dmb-gate.exe" if os.name == "nt" else "dmb-gate")
+        commands = ([sys.executable, "-B", str(MOD_PATH), "scan"], [str(native), "reward"])
+        with tempfile.TemporaryDirectory(prefix="reward-evaluator-") as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-q")
+            _git(repo, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "base", "--allow-empty")
+            expected = []
+            for rel, (text, rules) in self.CASES.items():
+                path = repo / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                expected.extend(self.expected(rel, rules))
+            _git(repo, "add", ".")
+            (repo / "src/order.py").write_text("class Order:\n    pass\n", encoding="utf-8")
+            results = []
+            for command in commands:
+                blocked = subprocess.run([*command, "--root", str(repo), "--json", "--staged", "--no-scratch"],
+                                         capture_output=True, text=True, timeout=30)
+                self.assertEqual(blocked.returncode, 1, blocked.stderr or blocked.stdout)
+                findings = json.loads(blocked.stdout)["findings"]
+                self.assertEqual(self.signature(findings), sorted(expected))
+                results.append(sorted(findings, key=lambda f: (f["file"], f["line"], f["rule"])))
+            self.assertEqual(*results)
+            _git(repo, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "fixtures")
+            for command in commands:
+                clean = subprocess.run([*command, "--root", str(repo), "--json", "--staged", "--no-scratch"],
+                                       capture_output=True, text=True, timeout=30)
+                self.assertEqual(clean.returncode, 0, clean.stderr or clean.stdout)
+                self.assertEqual(json.loads(clean.stdout)["findings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

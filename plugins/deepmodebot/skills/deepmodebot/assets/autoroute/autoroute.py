@@ -270,18 +270,12 @@ def discover_live_catalog(root: Path | None = None) -> dict:
                             "summary": _first_summary_line(smd),
                         }
 
-    all_modes: dict[str, dict] = {}
-    all_modes.update(playbooks)
-    all_modes.update(techniques)
-    all_modes.update(references)
-    all_modes.update(sibling_skills)
-
     return {
         "playbooks": playbooks,
         "techniques": techniques,
         "references": references,
         "sibling_skills": sibling_skills,
-        "all_modes": all_modes,
+        "local_modes": {**playbooks, **techniques, **references},
     }
 
 
@@ -354,7 +348,8 @@ def build_menu_packet(prompt: str, root: Path | None = None) -> dict:
     clarification = prompt_tools.analyze_ambiguity(cleaned, root=safe_root)
     compact_playbooks = [f"{k} (route_file: {v['file']}): {v['summary']}" for k, v in catalog["playbooks"].items()]
     compact_techniques = [f"{k} (route_file: {v['file']}): {v['summary']}" for k, v in catalog["techniques"].items()]
-    compact_ref_skills = [f"{k} (route_file: {v['file']}): {v['summary']}" for k, v in catalog["sibling_skills"].items()]
+    compact_references = [f"{k} (route_file: {v['file']}): {v['summary']}" for k, v in catalog["references"].items()]
+    compact_ref_skills = [f"{v['file']} (route_file: {v['file']}): {v['summary']}" for v in catalog["sibling_skills"].values()]
 
     minimal_opt_out = has_minimal_opt_out(cleaned)
     hardcore_default = not minimal_opt_out
@@ -363,10 +358,10 @@ def build_menu_packet(prompt: str, root: Path | None = None) -> dict:
     schema = {
         "decoded_intent": "The user's objective, observable success evidence, and allowed delivery boundary",
         "deliverables": ["1. concrete deliverable", "2. ..."],
-        "primary_mode": "exact mode name from Playbooks, Techniques, or Sibling Skills",
+        "primary_mode": "exact mode name from Playbooks, Techniques, References, or qualified skill://<name> from Sibling Skills",
         "route_file": "exact route_file from the catalog",
         "secondary_techniques": ["optional companion technique names, e.g. self-grill, no-comments, security-audit"],
-        "reference_skills": ["optional skill://<name> URIs from Reference & Sibling Skills"],
+        "reference_skills": ["optional skill://<name> URIs from Sibling Skills"],
         "size": "S | M | L | none",
         "self_grill": "none | plan | checks | both",
         "hardcore_mode": hardcore_default,
@@ -405,7 +400,8 @@ def build_menu_packet(prompt: str, root: Path | None = None) -> dict:
         f"Live repo facts:\n{json.dumps(repo_facts, indent=2)}\n\n"
         f"Playbooks ({len(compact_playbooks)}):\n- " + "\n- ".join(compact_playbooks) + "\n\n"
         f"Techniques ({len(compact_techniques)}):\n- " + "\n- ".join(compact_techniques) + "\n\n"
-        f"Reference & Sibling Skills ({len(compact_ref_skills)}):\n- " + "\n- ".join(compact_ref_skills) + "\n\n"
+        f"References ({len(compact_references)}):\n- " + "\n- ".join(compact_references) + "\n\n"
+        f"Sibling Skills ({len(compact_ref_skills)}):\n- " + "\n- ".join(compact_ref_skills) + "\n\n"
         f"Required JSON schema:\n{json.dumps(schema, indent=2)}"
     )
 
@@ -429,6 +425,7 @@ def build_menu_packet(prompt: str, root: Path | None = None) -> dict:
         "catalog_counts": {
             "playbooks": len(catalog["playbooks"]),
             "techniques": len(catalog["techniques"]),
+            "references": len(catalog["references"]),
             "sibling_skills": len(catalog["sibling_skills"]),
         },
         "decision_schema": schema,
@@ -436,28 +433,19 @@ def build_menu_packet(prompt: str, root: Path | None = None) -> dict:
     }
 
 
-def _validate_route_file(route_file: str, expected_file: str, primary: str, all_modes: dict, sibling_skills: dict) -> str | None:
+def _validate_route_file(route_file: str, primary: str, mode: dict) -> str | None:
+    expected_file = mode["file"]
     if route_file == expected_file:
         return None
-    if route_file.startswith("skill://"):
-        rest = route_file.removeprefix("skill://")
-        parts = [p for p in rest.split("/") if p]
-        if not parts:
-            return f"invalid skill URI {route_file!r}"
-        sname = parts[0]
-        if sname != primary:
-            return f"route_file {route_file!r} does not match primary_mode {primary!r} (expected {expected_file!r})"
-        base_dir = SKILL_DIR if sname == SKILL_DIR.name else (sibling_skills.get(sname) or {}).get("dir")
-        if base_dir is None:
-            return f"route_file {route_file!r} names non-existent skill {sname!r}"
-        if len(parts) > 1:
-            sub_target = (base_dir / "/".join(parts[1:])).resolve()
-            try:
-                sub_target.relative_to(base_dir.resolve())
-            except ValueError:
-                return f"route_file {route_file!r} escapes skill root"
-            if not sub_target.is_file():
-                return f"route_file {route_file!r} does not exist on disk"
+    if expected_file.startswith("skill://") and route_file.startswith(expected_file + "/"):
+        base_dir = mode["dir"].resolve()
+        sub_target = (base_dir / route_file[len(expected_file) + 1:]).resolve()
+        try:
+            sub_target.relative_to(base_dir)
+        except ValueError:
+            return f"route_file {route_file!r} escapes skill root"
+        if not sub_target.is_file():
+            return f"route_file {route_file!r} does not exist on disk"
         return None
     return f"route_file {route_file!r} does not match primary_mode {primary!r} (expected {expected_file!r})"
 
@@ -472,7 +460,7 @@ def verify_decision(
     repo_facts = gather_repo_facts(root)
     safe_root = Path(repo_facts["root"]) if repo_facts.get("has_root") else None
     catalog = discover_live_catalog(root=safe_root)
-    all_modes = catalog["all_modes"]
+    local_modes = catalog["local_modes"]
     techniques = catalog["techniques"]
     sibling_skills = catalog["sibling_skills"]
 
@@ -481,18 +469,22 @@ def verify_decision(
     auto_repairs: dict = {}
 
     raw_primary = str(decision.get("primary_mode", "")).strip()
-    primary = raw_primary.removeprefix("skill://") if raw_primary.startswith("skill://") else raw_primary
-    if primary not in all_modes:
-        violations.append(f"unknown primary_mode {raw_primary!r}: must match a live playbook, technique, or sibling skill")
-
-    expected_file = all_modes[primary]["file"] if primary in all_modes else ""
+    primary = raw_primary.removeprefix("skill://")
     route_file = str(decision.get("route_file", "")).strip()
-    if primary in all_modes:
+    sibling = sibling_skills.get(primary)
+    sibling_uri = f"skill://{primary}"
+    if raw_primary == sibling_uri or route_file == sibling_uri or route_file.startswith(sibling_uri + "/"):
+        mode = sibling
+    else:
+        mode = local_modes.get(primary) or sibling
+    if mode is None:
+        violations.append(f"unknown primary_mode {raw_primary!r}: must match a live playbook, technique, reference, or sibling skill")
+    else:
         if not route_file:
-            route_file = expected_file
-            auto_repairs["route_file"] = expected_file
+            route_file = mode["file"]
+            auto_repairs["route_file"] = route_file
         else:
-            rf_err = _validate_route_file(route_file, expected_file, primary, all_modes, sibling_skills)
+            rf_err = _validate_route_file(route_file, raw_primary, mode)
             if rf_err:
                 violations.append(rf_err)
 
@@ -502,9 +494,6 @@ def verify_decision(
         sec_list: list[str] = []
     else:
         sec_list = [str(x).strip() for x in (raw_sec or []) if str(x).strip()]
-    for tech in sec_list:
-        if tech not in techniques:
-            violations.append(f"unknown secondary_technique {tech!r}: not found in references/techniques/")
 
     raw_refs = decision.get("reference_skills")
     if raw_refs is not None and not isinstance(raw_refs, list):
@@ -638,6 +627,11 @@ def verify_decision(
             warnings.append(f"recommended secondary_techniques omitted for {size} work: {missing_sec}")
             auto_repairs["add_secondary_techniques"] = missing_sec
 
+    final_sec = sorted(set(sec_list) | set(auto_repairs.get("add_secondary_techniques", [])))
+    for tech in final_sec:
+        if tech not in techniques:
+            violations.append(f"unknown secondary_technique {tech!r}: not found in references/techniques/")
+
     if violations:
         status = "REJECTED"
     elif critic_reasons:
@@ -673,7 +667,12 @@ def verify_decision(
         model_tier, effort = "M", "medium"
 
     final_refs = sorted(set(ref_list) | set(auto_repairs.get("add_reference_skills", [])))
-    final_sec = sorted(set(sec_list) | set(auto_repairs.get("add_secondary_techniques", [])))
+    if status == "APPROVED":
+        read_targets = list(dict.fromkeys([
+            route_file if route_file.startswith("skill://") else f"skill://deepmodebot/{route_file}",
+            *(f"skill://deepmodebot/{techniques[t]['file']}" for t in final_sec),
+            *final_refs,
+        ]))
     qg = _load_sibling("ar_quota_guard", "quota-guard/quota_guard.py")
     outer_harness = qg.detect_outer_harness(root=safe_root)
     lean_quota = bool(decision.get("lean_mode")) or (bool(LEAN_QUOTA_RE.search(prompt)) if prompt else False)
@@ -706,6 +705,7 @@ def verify_decision(
             "route_file": route_file,
             "secondary_techniques": final_sec,
             "reference_skills": final_refs,
+            "read_targets": read_targets,
             "size": size,
             "self_grill": self_grill_mode,
             "hardcore_mode": hardcore_mode,

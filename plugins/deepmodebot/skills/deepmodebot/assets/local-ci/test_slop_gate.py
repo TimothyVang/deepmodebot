@@ -1,7 +1,9 @@
 """Behavioral red-to-green tests for assets/local-ci/slop_gate.py."""
 
+import contextlib
 import importlib.util
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,7 +106,108 @@ class SlopGateTests(unittest.TestCase):
         self.assertIn("budget-max-lines", rules)
         self.assertIn("reward-hack-threshold-zero", rules)
         self.assertIn("reward-hack-test-skip", rules)
-        self.assertTrue((self.repo / ".scratch/deepmode-memory.db").is_file())
+        db = self.repo / ".scratch/deepmode-memory.db"
+        self.assertTrue(db.is_file())
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            keys = [row[0] for row in conn.execute("SELECT key FROM memories WHERE kind = 'gotcha'")]
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0].startswith("slop-gotcha:"), keys)
+
+    def test_blocks_suppression_committed_on_feature_branch_with_clean_worktree(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        (self.repo / "app.py").write_text("import json  # noqa\n", encoding="utf-8")
+        _git(self.repo, "add", "app.py")
+        _git(self.repo, "commit", "-q", "-m", "add suppressed import")
+        status = subprocess.check_output(
+            ["git", "-C", str(self.repo), "status", "--porcelain"],
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(status, "")
+
+        res = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(res["ok"], res)
+        self.assertIn(("app.py", "suppression-comment"), {(f["file"], f["rule"]) for f in res["findings"]})
+
+    def test_blocks_test_theater_in_typescript_rust_go_and_python(self):
+        cases = (
+            (
+                "app.test.ts",
+                'it("empty", () => {});\n'
+                'test("noop", () => { const a = 1; });\n'
+                'test("taut", () => { expect('
+                + "true).toBe(true); });\n",
+                {(1, "empty"), (2, "no-assert"), (3, "tautology")},
+            ),
+            (
+                "lib.rs",
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test] fn empty() {}\n"
+                "    #[test] fn taut() { assert!("
+                + "true); }\n"
+                "}\n",
+                {(3, "empty"), (4, "tautology")},
+            ),
+            (
+                "foo_test.go",
+                'package foo\n\nimport "testing"\n\n'
+                "func TestNoop(t *testing.T) { x := 1; _ = x }\n",
+                {(5, "no-assert")},
+            ),
+            (
+                "test_app.py",
+                "def test_length(xs):\n"
+                "    assert len(xs) >= 0\n\n"
+                "def test_type(xs):\n"
+                "    assert isinstance(xs, object)\n",
+                {(2, "tautology"), (5, "tautology")},
+            ),
+        )
+        for path, source, _ in cases:
+            (self.repo / path).write_text(source, encoding="utf-8")
+
+        res = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(res["ok"], res)
+        for path, _, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    {
+                        (f["line"], f["rule"])
+                        for f in res["findings"]
+                        if f["file"] == path and f["rule"].startswith("test-theater-")
+                    },
+                    {(line, f"test-theater-{kind}") for line, kind in expected},
+                )
+
+    def test_blocks_large_production_diff_without_test_changes_unless_allowed(self):
+        service = self.repo / "src/service.py"
+        test_file = self.repo / "tests/test_app.py"
+        service.parent.mkdir()
+        test_file.parent.mkdir()
+        initial = "def normalize(name):\n    return name.strip().lower()\n"
+        service.write_text(initial, encoding="utf-8")
+        test_file.write_text(
+            "from src.service import normalize\n\n"
+            "def test_normalize():\n"
+            "    assert normalize(' Alice ') == 'alice'\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", "src/service.py", "tests/test_app.py")
+        _git(self.repo, "commit", "-q", "-m", "add service and its test")
+        routes = "".join(f'    "/v1/resource-{i}": "resource_{i}",\n' for i in range(35))
+        service.write_text(f"{initial}\n\nROUTES = {{\n{routes}}}\n", encoding="utf-8")
+
+        blocked = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(blocked["ok"], blocked)
+        self.assertIn(
+            ("src/service.py", "untested-code-diff"),
+            {(f["file"], f["rule"]) for f in blocked["findings"]},
+        )
+
+        allowed = sg.run_slop_gate(self.repo, run_linters=False, allow_untested=True)
+        self.assertNotIn("untested-code-diff", {f["rule"] for f in allowed["findings"]})
+        self.assertTrue(allowed["ok"], allowed)
 
     def test_clean_change_passes_and_ruff_catches_unused_import_when_installed(self):
         (self.repo / "app.py").write_text("import json\n\ndef fmt(x):\n    return str(x)\n", encoding="utf-8")
@@ -150,6 +253,52 @@ class SlopGateTests(unittest.TestCase):
         res = sg.run_slop_gate(self.repo, run_linters=False)
         self.assertFalse(res["ok"], res)
         self.assertIn("reward-hack-snapshot-overwrite", {f["rule"] for f in res["findings"]})
+
+    def test_empty_test_files_ignore_comments_strings_and_non_target_helpers(self):
+        empty = {
+            "empty.test.mjs": "",
+            "fake.spec.ts": "/* it('fake', () => {}); */\nconst text = `test('fake', () => {});`;\n",
+            "test_fake.py": '# def test_fake(): ...\ntext = """\nclass TestFake:\n    def test_fake(self): ...\n"""\n',
+            "fake_test.go": "package demo\n/* func TestFake(t *testing.T) {} */\nvar raw = `func TestFake(t *testing.T) {}`\n",
+            "tests/fake.rs": '/* outer /* nested */ #[test] fn fake() {} */\nconst RAW: &str = r##"#[test] fn fake() {}"##;\n',
+        }
+        controls = {
+            "real.test.mjs": "import {test} from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                             "function checks() { assert.equal(Number('7'), 7); }\ntest('parses a digit', checks);\n",
+            "test_real.py": "import unittest\nclass Contract(unittest.TestCase):\n"
+                            "    def testRoundTrip(self):\n        self.assertEqual(bytes.fromhex('71'), b'q')\n",
+            "real_test.go": 'package demo\nimport "testing"\n'
+                            'func TestContract(t *testing.T) { if parse() != 7 { t.Fatal("parse") } }\n',
+            "tests/real.rs": '#[test]\nfn contract() { assert_eq!("7".parse::<u32>().unwrap(), Ok(7)); }\n',
+            "tests/helper.py": "def format_value(value):\n    return str(value)\n",
+            "tests/common/mod.rs": 'pub fn fixture() -> &\'static str { "7" }\n',
+        }
+        for path, text in (empty | controls).items():
+            destination = self.repo / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(text, encoding="utf-8")
+        result = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertEqual(
+            {(f["file"], f["severity"], f["line"], f["message"]) for f in result["findings"] if f["rule"] == "empty-test-file"},
+            {(path, "P1", 1, "Test file contains no test definitions.") for path in empty},
+        )
+
+    def test_empty_test_file_detects_deletion_only_changes_and_reads_index_when_staged(self):
+        test = self.repo / "contract.test.mjs"
+        valid = "test('parses', () => assert.equal(Number('7'), 7));\n"
+        test.write_text(valid, encoding="utf-8")
+        _git(self.repo, "add", test.name)
+        _git(self.repo, "commit", "-qm", "add contract test")
+        test.write_text("", encoding="utf-8")
+        findings = sg.run_slop_gate(self.repo, run_linters=False)["findings"]
+        self.assertIn((test.name, "empty-test-file"), {(f["file"], f["rule"]) for f in findings})
+
+        _git(self.repo, "add", test.name)
+        test.write_text(valid, encoding="utf-8")
+        self.assertTrue(sg.run_slop_gate(self.repo, run_linters=False)["ok"])
+        findings = sg.run_slop_gate(self.repo, staged=True, run_linters=False)["findings"]
+        self.assertIn((test.name, "empty-test-file"), {(f["file"], f["rule"]) for f in findings})
+
 
 if __name__ == "__main__":
     unittest.main()

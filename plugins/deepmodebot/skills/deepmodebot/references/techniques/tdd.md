@@ -4,6 +4,18 @@
 
 Before the first test, read `GLOSSARY.md` if it exists so test names use the project's terms, and read the ADRs in `docs/adr/` that touch the area.
 
+## Fail-to-Pass gate
+
+Pin `BASE` before writing tests. After observing the intended assertion fail, run `deepmodebot gate f2p freeze --root <repo> --worker <id>` before handing off to repair. Repair changes source only. Then run `deepmodebot gate f2p verify --root <repo> --base <BASE> --worker <id> --json` before reporting success. `--worker` on `verify` enables the frozen-test check and needs a prior `freeze`; without `--worker`, `verify` skips that check and needs no receipt.
+
+The gate overlays only added or changed test files on BASE. Each selected test file must execute the same cases, fail cleanly on BASE, and pass on the current tree. HEAD must still pass with at least one executed test.
+
+A clean BASE failure is an executed failing assertion, or a missing symbol the change introduces: Python `ImportError` (`cannot import name`), `ModuleNotFoundError`, `AttributeError`; Go `undefined:`; Rust `E0425`/`E0432`/`E0433`/`E0599`; Node `ERR_MODULE_NOT_FOUND` or `does not provide an export named`. The result records it as `base_result.cause` (`assertion` or `missing-symbol`).
+
+Keep regressions focused: unrelated passes, skipped cases, syntax and other collection or build errors, runner errors, and empty runs do not prove fail-first. For a custom runner invocation, pass `--test-cmd`; `{files}` is a standalone argument replaced with the selected path. Run trusted tests only; the BASE checkout is not a sandbox.
+
+If a frozen test is defective, return `NEEDS_CONTRACT_CHANGE` with the failing assertion, why it contradicts the contract, and the proposed correction. The coordinator decides whether to start a new freeze. Do not edit the receipt or change frozen tests in repair.
+
 ## Bug mode
 
 1. Understand the bug: intended vs current behavior, affected path, smallest observable repro.

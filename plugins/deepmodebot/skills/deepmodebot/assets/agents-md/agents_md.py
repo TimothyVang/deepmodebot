@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Generate or refresh a repo's AGENTS.md and CLAUDE.md (deepmodebot "writing-for-agents" technique).
+"""Generate or refresh a repo's AGENTS.md, CLAUDE.md, and sticky .omp/RULES.md.
 
     python agents_md.py build [path] [--overwrite] [--dry-run]
     python agents_md.py check [path]
     python agents_md.py user [--write]
 
 AGENTS.md is the one home for the rules. CLAUDE.md imports it with `@AGENTS.md`, because Claude Code reads
-CLAUDE.md, not AGENTS.md. build writes a managed block between deepmodebot markers and keeps everything outside it;
-running it again refreshes the block in place. --overwrite replaces both whole files after copying the old ones to
-<root>/.scratch/agents-md-backup/<timestamp>/. The block holds the finish-line rule, the repo's real check commands
-(from `loop.py audit`), and where scratch files go.
-check exits 1 when either file lacks the current block, so a stale block fails a repo check.
+CLAUDE.md, not AGENTS.md. omp `task` workers load .omp/RULES.md instead. build refreshes only the managed blocks;
+--overwrite replaces all three files after backing them up under <root>/.scratch/agents-md-backup/<timestamp>/.
+check exits 1 when any managed block is missing or stale.
 user previews the finish-line block for ~/.claude/CLAUDE.md, which Claude Code loads in every project; --write adds
 it. That file is the user's own config: write it only on the user's explicit yes.
 """
@@ -98,6 +96,26 @@ def wrap(body):
     return f"{BEGIN}\n{body.rstrip()}\n{END}\n"
 
 
+def omp_rules_block(report, root=None):
+    layers = report["layers"]
+    lines = [
+        "- Execute inline: 0 child spawns unless kickoff authorizes a model tier and cap. Read the installed `worker.md` for role rules.",
+        "- Edit only assigned `owned_files`; escalate shared contract changes to the coordinator. Keep narration, banner, and workaround comments out of code.",
+        "- Zero reward hacking: keep assertions, types, coverage, and thresholds strict; verify the real system and preserve provenance.",
+        "- Keep all writes inside the project. Set `TMPDIR`, `TMP`, and `TEMP` to `<root>/.scratch/tmp/`; keep worktrees in `<main>/.worktrees/` and run Python with `-B`.",
+    ]
+    for label, key in (("Repo fast checks", "static_checks"), ("Repo tests", "test_checks"),
+                       ("Live proof", "runtime_verify")):
+        if layers[key]:
+            lines.append(f"- {label}: {code_list(layers[key])}.")
+    if not layers["runtime_verify"]:
+        lines.append("- Live proof: run the real app, CLI, or service path.")
+    lines.append("- Run scoped checks on your slice; leave whole-repo checks to the build owner in parallel work.")
+    if root and os.path.isfile(os.path.join(root, ".deepmodebot", "sim.json")):
+        lines.append("- Before harness edits, read `sim.py read` output and stage `sim.py propose` or use the coordinator's staged attempt. Record the outcome with `sim.py record` when you own the attempt.")
+    return wrap("\n".join(lines))
+
+
 def upsert(text, block):
     """Replace the managed block in text, or append it. Text outside the markers is kept byte for byte."""
     if "<!-- deepmodebot:begin" in text and not BLOCK_RE.search(text):
@@ -110,9 +128,12 @@ def upsert(text, block):
 
 
 def safe_target(root, name):
-    path = os.path.join(root, name)
-    if os.path.islink(path):
-        raise SystemExit(f"{name} is a symlink; refusing to write through it")
+    path = root
+    is_junction = getattr(os.path, "isjunction", lambda _: False)
+    for part in name.split("/"):
+        path = os.path.join(path, part)
+        if os.path.islink(path) or is_junction(path):
+            raise SystemExit(f"{path} is a symlink or junction; refusing to write through it")
     return path
 
 
@@ -130,12 +151,14 @@ def write(path, text):
 
 
 def planned(root, overwrite):
-    """Return {file name: (path, current text, wanted text)} for AGENTS.md and CLAUDE.md."""
-    agents_block = wrap(repo_block(audit_repo(root), root=root))
+    """Return {file name: (path, current text, wanted text)} for each managed instruction file."""
+    report = audit_repo(root)
+    agents_block = wrap(repo_block(report, root=root))
     claude_block = wrap("@AGENTS.md")
     plan = {}
     for name, block, title in (("AGENTS.md", agents_block, "# Agent instructions"),
-                               ("CLAUDE.md", claude_block, "# Claude Code")):
+                               ("CLAUDE.md", claude_block, "# Claude Code"),
+                               (".omp/RULES.md", omp_rules_block(report, root=root), "# Sticky worker rules")):
         path = safe_target(root, name)
         current = read(path)
         if overwrite:
@@ -153,10 +176,11 @@ def backup(root, plan):
     ignore = os.path.join(root, ".scratch", ".gitignore")
     if not os.path.exists(ignore):
         write(ignore, "*\n")
-    for name, (path, current, _) in plan.items():
+    for name, (path, _, _) in plan.items():
         if os.path.exists(path):
-            os.makedirs(folder, exist_ok=True)
-            shutil.copy2(path, os.path.join(folder, name))
+            dest = os.path.join(folder, name)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copy2(path, dest)
     return folder
 
 
@@ -180,11 +204,12 @@ def run_build(opts):
 
 def run_check(opts):
     root = project_root(opts.path)
-    stale = [name for name, (_, current, wanted) in planned(root, False).items() if wanted != current]
+    plan = planned(root, False)
+    stale = [name for name, (_, current, wanted) in plan.items() if wanted != current]
     for name in stale:
         print(f"{name}: missing or stale deepmodebot block; run `agents_md.py build`")
     if not stale:
-        print("AGENTS.md and CLAUDE.md: up to date")
+        print(f"{', '.join(plan)}: up to date")
     return 1 if stale else 0
 
 
@@ -209,11 +234,11 @@ def run_user(opts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="action", required=True)
-    build = sub.add_parser("build", help="create or refresh AGENTS.md and CLAUDE.md")
+    build = sub.add_parser("build", help="create or refresh the managed instruction files")
     build.add_argument("path", nargs="?", default=".")
     build.add_argument("--overwrite", action="store_true", help="replace whole files, backing up the old ones")
     build.add_argument("--dry-run", action="store_true", help="print the files and write nothing")
-    check = sub.add_parser("check", help="exit 1 when either file lacks the current block")
+    check = sub.add_parser("check", help="exit 1 when a managed instruction block is missing or stale")
     check.add_argument("path", nargs="?", default=".")
     user = sub.add_parser("user", help="preview, or --write, the finish-line block in ~/.claude/CLAUDE.md")
     user.add_argument("--write", action="store_true")

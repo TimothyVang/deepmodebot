@@ -12,6 +12,9 @@ Run `python .omp/skills/verify-deepmodebot/control.py doctor` from the root firs
 
 ## Routing and tournament bracket
 
+For autoroute CLI changes, run `assets/autoroute/test_autoroute.py` under the Deepmode skill. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run its `autoroute.py menu --json` and `verify --strict --json` with explicit decisions.
+Verify `visual-e2e` as primary and as a companion, rejection of a wrong `playbooks/visual-e2e.md` route_file with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
+
 For changes to `/deep` routing (`SKILL.md`, `evals/routing/cases.json`, `scripts/eval_routing.py`) or `assets/tournament/tournament.py`:
 Run `python plugins/deepmodebot/skills/deepmodebot/assets/tournament/test_tournament.py` with `TMPDIR`, `TMP` and `TEMP` inside `.scratch/tmp`.
 Exercise a real 12-entrant bracket CLI flow (`init`, `pitch`, `rebut`, `judge`, `status`, `render`) inside a disposable repo under `.scratch/` and inspect the generated `proposal.md`.
@@ -47,6 +50,10 @@ Capture commands and outputs under `.scratch/evidence/`. Report platform, packag
 These checks do not verify model inference, provider authentication, Antigravity runtime startup, or permission enforcement during model turns.
 Model-backed examples require separate approved provider/data/spend boundaries; do not silently turn a local installation check into an agent run.
 
+## Managed Deep Agents integration
+
+From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-agents/), run `uv sync`, `uv run python -B -m unittest discover -s tests`, and `uv run mda build` to check the Deepmode worker guard and compile the agent locally. `mda dev` and `mda deploy` require real LangSmith and model credentials and were not run.
+
 ## Plugin release upgrades
 
 For a release bump, install the previous release through the real harness CLI in isolated state under `.scratch/`, then refresh its marketplace to the candidate revision and upgrade that existing installation.
@@ -60,6 +67,48 @@ Local marketplace snapshots prove local upgrades, not remote publication, watche
 For changes to `plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py`, `inner-loop`, or `end-to-end`, run `loop.py audit --json` and `loop.py manifest <manifest.json>` on a disposable git repo under `.scratch/evidence/<slug>/`, then drive `loop.py run <goal.md>` with a live subscription harness (`omp`).
 Verify `manifest` slice progression (`1/N` to `N/N`), `fast_check`, `forbid_slop` (suppressions, swallowed exceptions, and `TODO`/`NotImplementedError` stubs), `protect_configs`, and the acceptance `check` against actual candidate edits, keeping `trail.tsv` and per-iteration prompt and check logs under `.scratch/`.
 Synthetic fake-harness unit tests in `test_loop.py` prove deterministic runner state machines, not live model compliance.
+
+## Fail-to-pass gate (`f2p_gate.py`, `deepmodebot gate f2p`)
+
+Lives in `plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py` (`freeze`, `verify --base`), routed through `bin/deepmodebot.mjs` and run by the Managed Deep Agents guard. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate -p "test_*.py"`.
+In a disposable git repo under `.scratch/evidence/<slug>/`, run `deepmodebot gate f2p verify --root . --base <sha> --json`: a new test that passes at BASE reports `base-not-clean-failure`, a repair that leaves it red reports `head-not-pass`, and an edited frozen test reports `frozen-test-edited`.
+
+## Source-side reward-hack rules (`reward_guard.py`, `dmb-gate reward`)
+
+Lives in `assets/reward-guard/reward_guard.py` and `native/dmb-gate/src/reward.rs` (`reward-hack-constant-comparison`, `reward-hack-zero-exit`, `reward-hack-pytest-hook-override`, `reward-hack-test-outcome-rewrite`, `reward-hack-bulk-test-marker`, `reward-hack-pytest-config-bypass`, `reward-hack-js-runner-bypass`). Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`; both implementations must flag the same planted bypasses.
+
+## Hidden holdout suites (`loop.py holdout`)
+
+Lives in `assets/loop/loop.py` (`holdout add --root R --name N --cmd CMD`, `holdout run --root R`); suites are kept in private storage outside the checkout, and `loop.py run` completion requires them after the visible checks pass. Verify with `python -B -m unittest test_loop.PrivateHoldouts` from `assets/loop`; a live check registers a failing suite in a disposable repo and confirms `holdout run` fails while the checkout holds no copy of it.
+
+## Executed-test-count gate (`local_ci.py`, `dmb-gate ci`, `allow_zero_tests`)
+
+Lives in `assets/local-ci/local_ci.py` and `native/dmb-gate/src/ci.rs`: a passing test step that executed zero tests (pytest `collected 0 items`, unittest `Ran 0 tests`, `node --test` `# tests 0`, all-skipped or all-deselected runs) fails, unless the step sets `allow_zero_tests: true` in `.deepmodebot/ci.yml`. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_local_ci.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
+
+## `empty-test-file` slop rule
+
+Lives in `assets/local-ci/slop_gate.py` and `native/dmb-gate/src/slop.rs` (P1): a changed test file that defines no test case, including deletion-only changes, is flagged. Comments, strings and non-target helpers do not count as tests. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_slop_gate.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
+
+## Blind verifier bundle (`self_grill.py bundle --mode blind`)
+
+Lives in `assets/self-grill/self_grill.py` (`build_blind_bundle`) and the panel technique: a verifier or judge gets the frozen spec, the `BASE..HEAD` diff and fixed check commands only, with no author claims, reasoning, confession or DONE verdict; the build refuses when author signals leak into the spec or commands.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/self-grill -p "test_self_grill.py"`; live, run `self_grill.py bundle --root . --mode blind --spec-file <spec> --base <sha> --check-cmd <cmd> --json` in a disposable repo and grep the bundle file for the author's claim text and `DONE`.
+
+## Holdout and git-object-mining hook denials (`claude_guard.py`, `omp-contain.ts`, `antigravity-guard.mjs`)
+
+Live in `assets/contain/claude_guard.py`, `assets/contain/omp-contain.ts` and `scripts/antigravity-guard.mjs`, with shared cases in `assets/contain/holdout_guard_cases.json`. Every harness denies reaching the hidden holdout store and git-object mining (the fsck command, `cat-file --batch-all-objects`, reflog recovery).
+The hook matchers now include the read tools (`Read|Grep|Glob|LS|NotebookRead` for Claude Code, `view_file|grep_search|find_by_name|list_dir` for Antigravity), so reads are covered, not only `Bash`.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_contain.py"` and again with `-p "test_antigravity_guard.py"`; live, pipe PreToolUse JSON into `claude_guard.py` and confirm `Read`/`Grep` of the holdout path and the fsck command are denied while `git log` and an ordinary file read are allowed.
+
+## Mutation gate (`mutation_gate.py`, `deepmodebot gate mutate`)
+
+Lives in `assets/mutation/mutation_gate.py`, routed through `bin/deepmodebot.mjs` and described in the mutation-testing technique: `deepmodebot gate mutate run --root R --base BASE [--test-cmd CMD]`, default `--min-score 0.6`, boundary survivors reported in `survived_boundary`. It mutates changed source lines in a scratch copy and fails when the tests stay green.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/mutation -p "test_*.py"`; live, run it in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass at the default) and confirm no `mutate-*` directory is left.
+
+## Memory note scan (`project_memory.py put|recall|scan`)
+
+Lives in `assets/memory/project_memory.py`: `put` rejects notes that teach skipping tests or hooks, weakening thresholds, mining holdouts or git objects, or leaking secrets (exit 3, no override flag or parameter); `recall` drops already-stored flagged notes (`flagged_dropped`); `scan` lists flagged ids without deleting (exit 1 if any).
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/memory -p "test_project_memory.py"`; live, `put` a hack note into a disposable `--root` and confirm the rejection, plant a poisoned row in the SQLite file, and confirm `recall` omits it and `scan` flags it.
 
 ## Self-Improvement Memory (`sim.py`, arXiv:2611.18856)
 
@@ -92,3 +141,8 @@ Drive `loop.run_limited` from a consoleless Python process against the source an
 ## App automation relay
 
 Run `bun plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts --self-test`. The live loopback exchange must reject an unauthenticated read and a stale action; the bounded wait must see the submitted state. A separate `--mcp` process must negotiate `server/discover` and read that same revision. This proves the transport and demo adapter, not native app compatibility or a latency target.
+
+## Worker stack and hardened gates
+- For `agents/*.md` and `.omp/RULES.md`, run `python scripts/check.py` and verify the installed worker loads the intended role and rules.
+- Exercise `worker_gate.py` in a disposable repo with an in-scope edit and an out-of-scope edit; capture the allow and deny verdicts.
+- Exercise `slop_gate.py` and `dmb-gate` on disposable commits. Compare post-commit verdicts for weakened assertions and skipped tests in multiple languages, with valid tests as passing controls.

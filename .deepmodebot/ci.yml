@@ -8,15 +8,19 @@ jobs:
   skill-integrity:
     timeout-minutes: 3
     inputs:
-      - "plugins/deepmodebot/skills/**/SKILL.md"
-      - "plugins/deepmodebot/.antigravity-plugin/skills/**/SKILL.md"
+      - "plugins/deepmodebot/skills/**/*.md"
+      - "plugins/deepmodebot/.antigravity-plugin/skills/**/*.md"
+      - "plugins/deepmodebot/agents/**"
+      - "plugins/deepmodebot/commands/*.md"
+      - "plugins/deepmodebot/skills/deepmodebot/worker.md"
+      - ".omp/RULES.md"
       - "plugins/deepmodebot/skills/deepmodebot/scripts/check_skill.py"
       - "AGENTS.md"
       - "CLAUDE.md"
     steps:
       - name: Validate all 18 skills and references
         run: python -B -c "import glob, subprocess, sys; dirs=sorted(glob.glob('plugins/deepmodebot/skills/*') + glob.glob('plugins/deepmodebot/.antigravity-plugin/skills/*')); sys.exit(subprocess.call([sys.executable, '-B', 'plugins/deepmodebot/skills/deepmodebot/scripts/check_skill.py', *dirs]))"
-      - name: Verify AGENTS.md and CLAUDE.md managed blocks
+      - name: Verify AGENTS.md, CLAUDE.md and .omp/RULES.md managed blocks
         run: python -B plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py check .
       - name: Validate Node ESM scripts
         run: node --check plugins/deepmodebot/scripts/omp-mcp-server.mjs && node --check plugins/deepmodebot/scripts/antigravity-guard.mjs
@@ -56,6 +60,12 @@ jobs:
       - "plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/*.py"
       - "plugins/deepmodebot/skills/deepmodebot/assets/rules/*"
       - "plugins/deepmodebot/skills/deepmodebot/assets/contain/*"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/perf-audit/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/security-audit/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/**"
       - "plugins/deepmodebot/scripts/antigravity-guard.mjs"
       - "plugins/deepmodebot/hooks/hooks.json"
     steps:
@@ -63,6 +73,10 @@ jobs:
         run: python -B -m unittest discover -s scripts -p "test_*.py"
       - name: Run core asset tests (memory, local-ci, reward-guard, setup, e2e, workspace-map, prompt-tools, agents-md, cleanup, gen-ui)
         run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/memory -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/setup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/e2e -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/workspace-map -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/prompt-tools -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/agents-md -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/cleanup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/gen-ui -p "test_*.py"
+      - name: Run autoroute, quota, performance, security and gap gate tests
+        run: python -B -c "from pathlib import Path; import subprocess, sys; root=Path('plugins/deepmodebot/skills/deepmodebot/assets'); names=('autoroute','quota-guard','perf-audit','security-audit','gap-audit'); sys.exit(next((rc for name in names if (rc := subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(root/name),'-p','test_*.py']))),0))"
+      - name: Run worker gate tests when shipped
+        run: python -B -c "from pathlib import Path; import subprocess, sys; path=Path('plugins/deepmodebot/skills/deepmodebot/assets/worker-gate'); sys.exit(subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(path),'-p','test_*.py']) if path.is_dir() else 0)"
       - name: Run rule approval tests (ledger, gate, and the Claude Code, omp and Antigravity hooks)
         run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/rules -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_rule_hooks.py"
       - name: Run Self-Improvement Memory tests and gate (arXiv:2611.18856)

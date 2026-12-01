@@ -42,7 +42,7 @@ Usage: deepmodebot <command>
              --check                          exit 1 if project setup is incomplete
     --install-hooks  install <1s .git/hooks/pre-commit running zero-token slop gate
     --dependabot     also generate .github/dependabot.yml with 7-day cooldown
-  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim)
+  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p|mutate)
   sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
@@ -213,14 +213,61 @@ const RULES_DIR = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot
 // sim.py owns the store-writing subcommands; the native gate runs `sim check` and folds SIM into `slop`.
 const SIM_PY_ONLY = ["init", "read", "propose", "record", "transfer", "status"];
 
+function runNativeSlop(nativeBin, passArgs, root) {
+  const ledger = ".deepmodebot/rules/ledger.json";
+  const staged = passArgs.includes("--staged");
+  const base = !staged && !passArgs.includes("--files") ? option("base") : undefined;
+  const indexHasLedger = staged && run("git", ["-C", root, "cat-file", "-e", `:${ledger}`]).code === 0;
+  const storedLedger = existsSync(join(root, ledger)) || indexHasLedger
+    || run("git", ["-C", root, "cat-file", "-e", `${base || "HEAD"}:${ledger}`]).code === 0;
+  const res = run(nativeBin, passArgs);
+  if (!storedLedger) {
+    if (res.out) console.log(res.out);
+    return res.code;
+  }
+  const py = findPython();
+  if (!py) {
+    console.error("slop: Python is required to check the owner rule ledger.");
+    return res.code || 1;
+  }
+  const [exe, prefix] = py;
+  const json = passArgs.includes("--json");
+  const rules = run(exe, [...prefix, join(RULES_DIR, "rule_ledger.py"), "check", "--root", root,
+    ...(staged ? ["--staged"] : []), ...(base ? ["--base", base] : []), ...(json ? ["--json"] : [])]);
+  if (json) {
+    const slop = parseJson(res.stdout);
+    const ledgerReport = parseJson(rules.stdout);
+    if (slop?.findings && ledgerReport?.findings) {
+      slop.findings.push(...ledgerReport.findings);
+      for (const {severity} of ledgerReport.findings) slop.counts[severity] = (slop.counts[severity] ?? 0) + 1;
+      slop.ok = res.code === 0 && rules.code === 0;
+      console.log(JSON.stringify(slop));
+    } else {
+      if (res.out) console.log(res.out);
+      if (rules.out) console.error(rules.out);
+      return res.code || rules.code || 1;
+    }
+  } else {
+    if (res.out) console.log(res.out);
+    if (rules.out) console.log(rules.out);
+  }
+  return res.code || rules.code;
+}
+
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["seo", "docs", "sec", "rules"]);
+  const pyOnly = new Set(["seo", "docs", "sec", "rules", "worker", "f2p", "mutate"]);
+  const advisory = (sub === "perf" || sub === "sec") && passArgs.includes("--advisory");
+  if (advisory) passArgs.splice(passArgs.indexOf("--advisory"), 1);
+  if (sub === "perf" && !advisory && !passArgs.includes("--fail-on-high")) passArgs.push("--fail-on-high");
+  const root = resolve(option("root") || process.cwd());
   const rewardLedger = sub === "reward" && passArgs.some((a) => ["lock-contract", "record-provenance", "run-judge", "verdict"].includes(a));
   const simStore = sub === "sim" && passArgs.some((a) => SIM_PY_ONLY.includes(a));
-  const nativeBin = pyOnly.has(sub) || rewardLedger || simStore ? null : findNativeGate();
+  const lockedReward = sub === "slop" && existsSync(join(root, ".scratch", "reward-guard"));
+  const nativeBin = pyOnly.has(sub) || rewardLedger || simStore || lockedReward ? null : findNativeGate();
   if (nativeBin) {
+    if (sub === "slop") return runNativeSlop(nativeBin, passArgs, root);
     const res = run(nativeBin, passArgs);
     if (res.out.trim()) console.log(res.out.trim());
     return res.code;
@@ -232,6 +279,9 @@ function gate() {
   }
   const rest = passArgs[0] === sub ? passArgs.slice(1) : passArgs;
   if (sub === "rules" && rest[0] !== "check") rest.unshift("check");
+  if (sub === "ci" && !["validate", "plan", "run"].includes(rest[0])) rest.unshift("run");
+  if (sub === "agents" && !["build", "check", "user"].includes(rest[0])) rest.unshift("check");
+  if (sub === "sec" && !advisory && !rest.includes("--strict")) rest.push("--strict");
   if (sub === "sim" && !["init", "read", "propose", "record", "transfer", "status", "check"].includes(rest[0])) rest.unshift("check");
   const map = {
     slop: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "local-ci", "slop_gate.py"),
@@ -247,8 +297,15 @@ function gate() {
     gap: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "gap-audit", "gap_audit.py"),
     rules: join(RULES_DIR, "rule_ledger.py"),
     sim: SIM_SCRIPT,
+    worker: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "worker-gate", "worker_gate.py"),
+    f2p: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "f2p-gate", "f2p_gate.py"),
+    mutate: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "mutation", "mutation_gate.py"),
   };
   const script = map[sub] || map.slop;
+  if ((sub === "worker" || sub === "f2p" || sub === "mutate") && !existsSync(script)) {
+    console.error(`${{ worker: "Worker", f2p: "F2P", mutate: "Mutation" }[sub]} gate is not present in this installation: ${script}`);
+    return 1;
+  }
   const [exe, prefix] = py;
   const res = run(exe, [...prefix, script, ...rest]);
   if (res.out.trim()) console.log(res.out.trim());

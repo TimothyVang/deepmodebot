@@ -86,10 +86,34 @@ class ProjectSetupTests(unittest.TestCase):
         res = ps.bootstrap_project(self.repo)
         self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"), "# Team rules\n- Small PRs.\n")
         self.assertFalse((self.repo / ".deepmodebot/policy.xml").exists())
-        expected = [".deepmodebot/policy.xml", "AGENTS.md", "CLAUDE.md"]
+        agents_mod = ps._load("dmb_agents_md", "agents-md/agents_md.py")
+        expected = [".deepmodebot/policy.xml", *agents_mod.planned(str(self.repo), overwrite=False)]
         proposed = [a for a in res["actions"] if a.startswith("proposed ")]
         self.assertEqual([a.split()[1] for a in proposed], expected)
-        self.assertEqual(sorted(p["item"] for p in rl.load_proposals(self.repo)), expected)
+        self.assertCountEqual([p["item"] for p in rl.load_proposals(self.repo)], expected)
+
+    def test_generated_bootstrap_ci_requires_wired_behavioral_tests(self):
+        ci = self.repo / ".deepmodebot/ci.yml"
+        ci.parent.mkdir()
+        ci.write_text(ps._synthesize_ci_yml("demo", {}), encoding="utf-8")
+        command = [sys.executable, "-B", str(ps.ASSETS_DIR / "local-ci/local_ci.py"),
+                   "run", "--root", str(self.repo), "--job", "verify-tests", "--json"]
+        (self.repo / "vendor").mkdir()
+        (self.repo / "vendor/ignored.py").write_text("x = 1\n", encoding="utf-8")
+        blank = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(blank.returncode, 0, blank.stdout + blank.stderr)
+
+        (self.repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        blocked = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+        step = json.loads(blocked.stdout)["jobs"][0]["steps"][0]
+        self.assertIn("source code but no test files", step["tail"])
+        self.assertIn(".deepmodebot/ci.yml", step["tail"])
+
+        (self.repo / "test_app.py").write_text("from app import x\n\ndef test_default():\n    assert x == 1\n", encoding="utf-8")
+        unwired = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(unwired.returncode, 1, unwired.stdout + unwired.stderr)
+        self.assertIn("no test command is configured", unwired.stdout)
 
 
 if __name__ == "__main__":

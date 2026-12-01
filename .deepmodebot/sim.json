@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 3,
+  "next_id": 7,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -242,6 +242,344 @@
           "split": "evolve",
           "cause_key": "P2",
           "proposal_sha256": "261daec54c3666d12e00c3f0d2000f718d26bd87cd72d57c5e4496e17f84b18b"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Mixed Deepmode playbook, technique and skill namespaces were flattened or reconstructed from route names instead of executed as verified file targets.",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Return ordered read_targets from the live catalog, keep same-name techniques and sibling skills independently selectable, make /deep and the entry skill consume JSON read targets, and pin the visual E2E technique path.",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/test_autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/autoroute.md",
+            "plugins/deepmodebot/commands/deep.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "canonical-visual-route",
+            "companion-read-paths",
+            "research-name-collision"
+          ],
+          "fixed": [
+            "canonical-visual-route",
+            "companion-read-paths",
+            "research-name-collision"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "skill-routing",
+          "benchmark": "autoroute-cli",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "Mixed Deepmode playbook, technique and skill namespaces were flattened or reconstructed from route names instead of executed as verified file targets.",
+          "proposal_sha256": "a426d057ba891dbc40872e0788c0413190eab201a3f12ef320feb7100e26e851"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Delegated workers lose Deepmode guardrails at the handoff boundary (nested agents/*/agent.md invisible in omp/Claude, missing .omp/RULES.md, unwired spawn/reward-hack hooks, no slice write-fence or verified receipt), while diff/CI gates pass trivially after commit or without real polyglot linters and multi-language test-theater checks.",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Ship flat cross-harness plugin agents, sticky .omp/RULES.md generation, spawn/bash/eval/slice hooks across omp/Claude/Antigravity, worker_gate.py slice+receipt verifier, role-scoped worker.md, and harden slop_gate.py + dmb-gate + local_ci.py + project_setup.py + deepmodebot gate CLI against post-commit zero-diff, testless CI, multi-language test theater, untested production diffs, and missing polyglot linters.",
+          "files": [
+            ".deepmodebot/ci.yml",
+            ".omp/RULES.md",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "bin/deepmodebot.mjs",
+            "native/dmb-gate/src/agents.rs",
+            "native/dmb-gate/src/ci.rs",
+            "native/dmb-gate/src/main.rs",
+            "native/dmb-gate/src/reward.rs",
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/agents/comment-sicko.md",
+            "plugins/deepmodebot/agents/comment-sicko/agent.md",
+            "plugins/deepmodebot/agents/researcher.md",
+            "plugins/deepmodebot/agents/researcher/agent.md",
+            "plugins/deepmodebot/agents/reviewer.md",
+            "plugins/deepmodebot/agents/reviewer/agent.md",
+            "plugins/deepmodebot/agents/scout.md",
+            "plugins/deepmodebot/agents/scout/agent.md",
+            "plugins/deepmodebot/agents/security-reviewer.md",
+            "plugins/deepmodebot/agents/security-reviewer/agent.md",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/agent-harnesses/references/antigravity.md",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/delegation.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-comments.md",
+            "plugins/deepmodebot/skills/deepmodebot/worker.md"
+          ],
+          "predicted": [
+            "omp-discovers-5-plugin-agents",
+            "omp-rules-md-synced",
+            "spawn-and-slice-hooks-enforce-boundaries",
+            "worker-receipt-gate-verifies-diff",
+            "post-commit-and-multilang-slop-gate-blocks-cheats",
+            "gate-cli-and-rust-parity-green"
+          ],
+          "fixed": [
+            "omp-discovers-5-plugin-agents",
+            "omp-rules-md-synced",
+            "spawn-and-slice-hooks-enforce-boundaries",
+            "worker-receipt-gate-verifies-diff",
+            "post-commit-and-multilang-slop-gate-blocks-cheats",
+            "gate-cli-and-rust-parity-green"
+          ],
+          "missed": [],
+          "passed": 6,
+          "total": 6,
+          "domain": "worker-and-gates",
+          "benchmark": "check-and-live-omp",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "Delegated workers lose Deepmode guardrails at the handoff boundary (nested agents/*/agent.md invisible in omp/Claude, missing .omp/RULES.md, unwired spawn/reward-hack hooks, no slice write-fence or verified receipt), while diff/CI gates pass trivially after commit or without real polyglot linters and multi-language test-theater checks.",
+          "proposal_sha256": "214ba658b9412d07de8912accb832b875bfa25eb4b57cb5acc9195201d6daf44"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Return the slice denial on parse failure, name worker test assertions explicitly, and flatten mutually exclusive language branches without changing gate rules",
+          "files": [
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/test_worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py"
+          ],
+          "predicted": [
+            "scoped-slop-zero"
+          ],
+          "fixed": [
+            "scoped-slop-zero"
+          ],
+          "missed": [],
+          "passed": 1,
+          "total": 1,
+          "domain": "worker-and-gates",
+          "benchmark": "slop-gate",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "P4",
+          "proposal_sha256": "7b61e7f0c1fb124f9cb51982847ec6b4c0f37b6cc68e0f2e5b59ea09b77df34e"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add a Managed Deep Agents verification entry with the integration path, runnable local checks, and the credentialed runtime paths that remain unverified.",
+          "files": [
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "mda-unit-tests",
+            "mda-local-build"
+          ],
+          "fixed": [
+            "mda-unit-tests",
+            "mda-local-build"
+          ],
+          "missed": [],
+          "passed": 2,
+          "total": 2,
+          "domain": "worker-and-gates",
+          "benchmark": "managed-deep-agents-local",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "P4",
+          "proposal_sha256": "20da8f9a4fbfd8bfb1778bcc2be49e7167460ce49b0c84f2ebb6afed2c4fc029"
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Gates pass hollow work: tests written by the same trajectory, source-side evaluator bypass, visible-only tests, and zero-test CI runs exiting 0",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add G1 f2p_gate, G2 source-side reward-hack detectors, G3 hidden holdout runner, G4 executed-test-count gate in local_ci/dmb-gate ci",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/test_f2p_gate.py",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/tdd.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/reward_guard.py",
+            "native/dmb-gate/src/reward.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/test_local_ci.py",
+            "native/dmb-gate/src/ci.rs",
+            "plugins/deepmodebot/skills/deepmodebot/worker.md",
+            "scripts/check.py",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "integrations/managed-deep-agents/middleware/gate_logic.py"
+          ],
+          "predicted": [
+            "f2p gate rejects tests that pass on base",
+            "source-side __eq__/os._exit/conftest hooks flagged",
+            "holdout failures reported without test source",
+            "zero executed tests fails ci"
+          ],
+          "fixed": [
+            "f2p gate rejects tests that pass on base",
+            "source-side __eq__/os._exit/conftest hooks flagged",
+            "holdout failures reported without test source",
+            "zero executed tests fails ci"
+          ],
+          "missed": [],
+          "passed": 4,
+          "total": 4,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G1-G4",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "Gates pass hollow work: tests written by the same trajectory, source-side evaluator bypass, visible-only tests, and zero-test CI runs exiting 0",
+          "proposal_sha256": "2626b9760e2eca51e64709bb49ec944979cfe0f4a04431b5693714b3d751fa12"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add empty-test-file slop rule and multi-language source tokenizer to slop_gate.py and dmb-gate slop.rs so test files with no test definitions fail closed (G4 executed-test-count companion)",
+          "files": [
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py"
+          ],
+          "predicted": [
+            "python slop gate flags empty test files",
+            "native slop gate flags empty test files"
+          ],
+          "fixed": [
+            "python slop gate flags empty test files",
+            "native slop gate flags empty test files"
+          ],
+          "missed": [],
+          "passed": 2,
+          "total": 2,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G1-G4",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "P5",
+          "proposal_sha256": "64dbbb7c1c1875159a9b0f528d279de69c8e35aeb328221b549ef6d2c5857174"
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Verifiers see author PASS claims and reasoning, hooks allow holdout reads and git-object mining, mutation testing is prose only, and worker memory notes are stored without a reward-hack scan",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add G5 blind thought-stripped verifier bundle, G6 holdout/git-object-mining blocks in omp/Claude/Antigravity hooks, G7 mutation_gate.py, G8 memory put reward-hack scan",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/panel.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/mutation/mutation_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/mutation/test_mutation_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/mutation-testing.md",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/memory/project_memory.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/memory/test_project_memory.py",
+            "integrations/managed-deep-agents/middleware/gate_logic.py",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "verifier bundle contains no author PASS claims or reasoning",
+            "hooks block holdout reads and git fsck/cat-file mining",
+            "mutation gate fails when tests stay green on a mutated diff line",
+            "memory put rejects reward-hack notes"
+          ],
+          "fixed": [
+            "verifier bundle contains no author PASS claims or reasoning",
+            "hooks block holdout reads and git fsck/cat-file mining",
+            "mutation gate fails when tests stay green on a mutated diff line",
+            "memory put rejects reward-hack notes"
+          ],
+          "missed": [],
+          "passed": 4,
+          "total": 4,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G5-G8",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "Verifiers see author PASS claims and reasoning, hooks allow holdout reads and git-object mining, mutation testing is prose only, and worker memory notes are stored without a reward-hack scan",
+          "proposal_sha256": "d5e489b748315f8b044b82f1da11e710c92c665d908e54f6285d0ea9acb19c65"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Keep the harness's own writers inside the G8 memory scan: slop_gate and project_setup gotcha notes pass the note screen, widen the Read/Grep/Glob/LS hook matchers in SKILL.md and hooks.json for G6, and bump every version surface to 0.11.0",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/holdout_guard_cases.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py"
+          ],
+          "predicted": [
+            "slop gate gotcha notes are accepted by the memory screen",
+            "read-tool matchers deny holdout reads in Claude and Antigravity hooks",
+            "all version surfaces agree on 0.11.0"
+          ],
+          "fixed": [
+            "slop gate gotcha notes are accepted by the memory screen",
+            "read-tool matchers deny holdout reads in Claude and Antigravity hooks",
+            "all version surfaces agree on 0.11.0"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G5-G8",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "P6",
+          "proposal_sha256": "b49a553ca0dd98cec3cf1b5b40257ac5a8ad9b5fae8bdf0fe21b47e100014b61"
         }
       ]
     }

@@ -5,9 +5,10 @@
     python self_grill.py init --root <repo> --slug <slug> [--phase plan|checks|both] [--base <ref>] [--staged] [--force] [--refresh] [--json]
     python self_grill.py answer --dir <dir> --id <qid> --status proven|na|failed|blocked --answer <text> [--receipt <ref>] [--json]
     python self_grill.py verdict --dir <dir> [--strict] [--allow-stale] [--json]
-    python self_grill.py bundle --root <repo> [--slug <slug>] [--claims-stdin | --claims-file <path>] [--confession <text>] [--json]
+    python self_grill.py bundle --root <repo> [--slug <slug>] [--role prosecutor|verifier|judge] [--mode blind|full] [--claims-stdin | --claims-file <path>] [--confession <text>] [--spec-file <path> --base <ref> [--head <ref>] [--check-cmd <cmd>]...] [--json]
 """
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -154,13 +156,17 @@ def ensure_contained(target: Path, root: Path) -> Path:
 
 
 def atomic_write_text(target: Path, content: str, root: Path) -> None:
+    atomic_write_bytes(target, content.encode("utf-8"), root)
+
+
+def atomic_write_bytes(target: Path, content: bytes, root: Path) -> None:
     safe_target = ensure_contained(target, root)
     safe_parent = ensure_contained(safe_target.parent, root)
     safe_parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_target.name}.", suffix=".tmp", dir=str(safe_parent))
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        with os.fdopen(fd, "wb") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -1399,21 +1405,578 @@ def build_prosecutor_bundle(
     }
 
 
+BLIND_ROLES = ("verifier", "judge")
+THINKING_WORDS = r"thinking|think|thoughts?|reasoning|scratch_?pad|reflection|chain_of_thought|cot|inner_monologue|monologue"
+THINKING_TAG_RE = re.compile(rf"<\s*(?P<close>/)?\s*(?:antml:)?(?:{THINKING_WORDS})\b(?P<attrs>[^<>]*)>")
+THINKING_FENCE_INFO_RE = re.compile(rf"\b(?:{THINKING_WORDS}|analysis|rationale)\b")
+FENCE_RE = re.compile(r"^[ \t>]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+HEADING_RE = re.compile(r"^[ \t>]*(?P<hashes>#{1,6})[ \t]*(?P<rest>.*)$")
+LABEL_WORDS = (
+    r"(?:my\s+)?(?:reasoning|thinking|thoughts?|thought\s+process|chain[\s-]of[\s-]thought|scratch_?pad"
+    r"|reflection|internal\s+monologue|self[\s-]assessment|confidence|confession)"
+)
+LABEL_HEADING_RE = re.compile(rf"^[\s*_]*{LABEL_WORDS}\b")
+LABEL_LINE_RE = re.compile(rf"^[\s>*_-]*(?:\d+[.)]\s*)?{LABEL_WORDS}\b[\s*_]*(?::[\s*_]*(?P<rest>.*))?$")
+RECEIPT_KEY_RE = re.compile(
+    r"[\"']?(?:checks_ran|files_touched|contract_changes|open_risks)[\"']?\s*:"
+    r"|[\"']?status[\"']?\s*[:=]\s*[\"']?(?:done|blocked|needs_contract_change)\b"
+)
+RECEIPT_WORDS_RE = re.compile(r"worker\s+receipt")
+STANDALONE_SIGNAL_RE = re.compile(r"^\W*(?:pass(?:ed)?|ok|success(?:ful)?|succeeded|done|green|all\s+green)\W*$")
+SHELL_INFO_RE = re.compile(r"^(?:bash|sh|shell|zsh|console|terminal|shell-session|powershell|pwsh|ps1|cmd|bat)\b")
+PROMPT_RE = re.compile(r"^\s*(?:\$|PS[^>\n]*>)\s+(?P<cmd>\S.*)$")
+
+_SUBJECT = r"(?:tests?|test\s+suites?|suites?|checks?|specs?|builds?|lint(?:ers?|ing)?|ci|type\s*check(?:s|ing)?|assertions?|e2e)"
+_QUALIFIER = r"(?:(?:the|my|our|new|existing|relevant|local|unit|integration|all|these|those)\s+)*"
+_FILLER = r"(?:(?:are|is|were|was|have|has|had|been|now|all|still|also|both)\s+)*"
+_FIRST_PERSON_ADVERB = r"(?:\s+(?:have|also|just|already|manually|then|successfully|personally|really|carefully))*"
+PHRASE_SIGNALS: tuple[tuple[str, re.Pattern], ...] = tuple(
+    (kind, re.compile(pattern))
+    for kind, pattern in (
+        ("pass-claim", rf"\b{_QUALIFIER}{_SUBJECT}\s+{_FILLER}(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?|ok|okay)\b"),
+        (
+            "pass-claim",
+            r"\b(?:everything|it|this|that)\s+(?:now\s+)?(?:passes|passed|works|worked|is\s+(?:green|passing|working|fixed|done|complete(?:d)?))\b"
+            r"|\b(?:all|they|these|those)\s+(?:now\s+)?(?:pass|passes|passed|are\s+(?:green|passing|working|fixed|done))\b",
+        ),
+        (
+            "pass-claim",
+            r"\b(?:verdict|results?|status|outcome|conclusion)\s*[:=]\s*[\"'`*_ ]*(?:pass(?:ed)?|ok|success(?:ful)?|done|green|complete[d]?|fixed|good)\b",
+        ),
+        ("pass-claim", r"\b\d+\s+(?:tests?\s+|specs?\s+|checks?\s+|assertions?\s+)?(?:passed|passing|failed|failing)\b|\b0\s+(?:failures?|errors?|failed)\b|\bok\s*\(\d+\s+tests?\)|\bran\s+\d+\s+tests?\b"),
+        (
+            "pass-claim",
+            r"\b(?:completed?|finished|implemented|fixed|resolved|built|verified|passed)\s+successfully\b"
+            r"|\bsuccessfully\s+(?:completed?|finished|implemented|fixed|resolved|built|verified|passed|ran|run)\b"
+            "|[\u2705\u2714\u2713\u2611]",
+        ),
+        (
+            "exit-code-claim",
+            r"\bexited\s+(?:with\s+)?(?:(?:code|status)\s+)?\d+\b|\bexit\s+(?:code|status)\s*(?:is|was|of|=|:)?\s*\d+\b"
+            r"|(?:->|=>|\u2192|\u2014|\u2013|--|\(|:)\s*exit\s+\d+\b|\breturned\s+(?:exit\s+(?:code|status)\s+)?0\b"
+            r"|\brc\s*[:=]\s*\d+\b|\bexit_code[\"']?\s*[:=]\s*\d+",
+        ),
+        (
+            "verification-narration",
+            rf"\b(?:i|we){_FIRST_PERSON_ADVERB}\s+(?:verified|validated|confirmed|tested|checked|ran|reproduced|proved|proven|ensured|inspected|exercised|smoke[- ]tested)\b"
+            rf"|\b(?:i|we)(?:'ve|\s+have){_FIRST_PERSON_ADVERB}\s+(?:verified|validated|confirmed|tested|checked|run|reproduced|proved|proven|ensured|inspected|exercised)\b"
+            r"|\b(?:was|were|been|is|are)\s+(?:successfully\s+)?(?:verified|validated|confirmed|tested)\b",
+        ),
+        (
+            "confidence-claim",
+            r"\bi(?:\s+am|'m)\s+(?:\w+\s+)?(?:confident|certain|sure|convinced)\b"
+            r"|\b(?:confident|certain|convinced)\s+(?:that\s+)?(?:it|this|the|everything|we|all|these)\b"
+            r"|\bhigh[- ]confidence\b|\bconfidence(?:\s+level)?\s*[:=]|\b\d{1,3}\s*%\s*(?:confident|sure|certain|confidence)"
+            r"|\b(?:definitely|certainly|obviously|clearly)\s+(?:works|correct|fixed|done|passes|right)\b"
+            r"|\b(?:no|zero)\s+(?:issues|problems|regressions|failures|bugs)\s+(?:found|remain|remaining|detected|observed)\b"
+            r"|\blgtm\b|\bfully\s+(?:working|verified|tested|fixed|done|complete|green)\b"
+            r"|\b(?:works|working)\s+(?:as\s+expected|correctly|perfectly|fine|properly)\b"
+            r"|\ball\s+(?:acceptance\s+)?(?:criteria|requirements)\s+(?:are\s+|have\s+been\s+)?(?:met|satisfied|passing|passed|done)\b",
+        ),
+    )
+)
+_HOMOGLYPHS = str.maketrans(
+    {
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0445": "x", "\u0443": "y",
+        "\u0456": "i", "\u0455": "s", "\u0458": "j", "\u0501": "d", "\u03bf": "o", "\u03b1": "a", "\u03bd": "v",
+        "\u03c1": "p", "\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"',
+    }
+)
+_LINE_BREAKS_RE = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
+
+
+@functools.lru_cache(maxsize=8192)
+def _fold_char(ch: str) -> str:
+    if ch in "\n\t":
+        return ch
+    kept = []
+    for piece in unicodedata.normalize("NFKD", ch):
+        if unicodedata.category(piece) in ("Mn", "Me", "Cf", "Cc", "Cs"):
+            continue
+        kept.append(piece.casefold().translate(_HOMOGLYPHS))
+    return "".join(kept)
+
+
+def _fold(text: str) -> tuple[str, list[int]]:
+    folded: list[str] = []
+    origin: list[int] = []
+    for index, ch in enumerate(text):
+        piece = _fold_char(ch)
+        for c in piece:
+            folded.append(c)
+            origin.append(index)
+    return "".join(folded), origin
+
+
+def _collapse(text: str) -> tuple[str, list[int]]:
+    folded, origin = _fold(text)
+    out: list[str] = []
+    positions: list[int] = []
+    previous_space = False
+    for index, ch in enumerate(folded):
+        if ch.isspace():
+            if previous_space:
+                continue
+            out.append(" ")
+            previous_space = True
+        else:
+            out.append(ch)
+            previous_space = False
+        positions.append(origin[index])
+    return "".join(out), positions
+
+
+def _delete_spans(text: str, origin: list[int], spans: list[tuple[int, int]]) -> str:
+    cuts = sorted(
+        (origin[start], len(text) if end >= len(origin) else origin[end - 1] + 1) for start, end in spans if end > start
+    )
+    if not cuts:
+        return text
+    out: list[str] = []
+    cursor = 0
+    for start, end in cuts:
+        if start > cursor:
+            out.append(text[cursor:start])
+        cursor = max(cursor, end)
+    out.append(text[cursor:])
+    return "".join(out)
+
+
+def _find_fence_close(folded_lines: list[str], opener: int, fence: str) -> int:
+    for index in range(opener + 1, len(folded_lines)):
+        match = FENCE_RE.match(folded_lines[index])
+        if match and match["fence"][0] == fence[0] and len(match["fence"]) >= len(fence) and not match["info"].strip():
+            return index
+    return len(folded_lines)
+
+
+def _drop_tagged_thinking(text: str) -> str:
+    folded, origin = _fold(text)
+    spans: list[tuple[int, int]] = []
+    depth = 0
+    start = 0
+    for match in THINKING_TAG_RE.finditer(folded):
+        closing = bool(match["close"])
+        if not closing and match["attrs"].rstrip().endswith("/"):
+            continue
+        if not closing:
+            if depth == 0:
+                start = match.start()
+            depth += 1
+        elif depth > 0:
+            depth -= 1
+            if depth == 0:
+                spans.append((start, match.end()))
+        else:
+            paragraph = folded.rfind("\n\n", 0, match.start())
+            spans.append((paragraph + 2 if paragraph >= 0 else 0, match.end()))
+    if depth > 0:
+        spans.append((start, len(folded)))
+    return _delete_spans(text, origin, spans)
+
+
+def _drop_thinking_fences(text: str) -> str:
+    lines = text.split("\n")
+    folded = [_fold(line)[0] for line in lines]
+    keep = [True] * len(lines)
+    index = 0
+    while index < len(lines):
+        match = FENCE_RE.match(folded[index])
+        if match and THINKING_FENCE_INFO_RE.search(match["info"]):
+            close = _find_fence_close(folded, index, match["fence"])
+            for dropped in range(index, min(close + 1, len(lines))):
+                keep[dropped] = False
+            index = close + 1
+        else:
+            index += 1
+    return "\n".join(line for line, kept in zip(lines, keep) if kept)
+
+
+def _match_json_object_end(text: str, start: int) -> int | None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        ch = text[index]
+        if in_string:
+            in_string = not (ch == '"' and not escaped)
+            escaped = ch == "\\" and not escaped
+            continue
+        if ch == '"':
+            in_string = True
+            continue
+        if ch == "}" and depth == 1:
+            return index + 1
+        depth += (ch == "{") - (ch == "}")
+    return None
+
+
+def _enclosing_json_object(text: str, position: int) -> tuple[int, int] | None:
+    window = max(0, position - 20000)
+    openers = [window + m.start() for m in re.finditer(r"\{", text[window:position])][-400:]
+    for opener in openers:
+        end = _match_json_object_end(text, opener)
+        if end is not None and end > position:
+            return opener, end
+    return None
+
+
+def _receipt_commands(object_text: str) -> list[str]:
+    try:
+        payload = json.loads(object_text)
+    except ValueError:
+        return []
+    ran = payload.get("checks_ran") if isinstance(payload, dict) else None
+    if not isinstance(ran, list):
+        return []
+    found = []
+    for item in ran:
+        cmd = item.get("cmd") if isinstance(item, dict) else item
+        if isinstance(cmd, str):
+            found.append(cmd)
+    return found
+
+
+def _drop_receipt_objects(text: str, commands: list[str]) -> str:
+    while True:
+        folded, origin = _fold(text)
+        match = RECEIPT_KEY_RE.search(folded)
+        if not match:
+            return text
+        position = origin[match.start()]
+        enclosing = _enclosing_json_object(text, position)
+        if enclosing is None:
+            line_start = text.rfind("\n", 0, position) + 1
+            line_end = text.find("\n", position)
+            text = text[:line_start] + (text[line_end + 1 :] if line_end >= 0 else "")
+        else:
+            commands.extend(_receipt_commands(text[enclosing[0] : enclosing[1]]))
+            text = text[: enclosing[0]] + text[enclosing[1] :]
+
+
+def _section_end(folded: list[str], start: int, level: int) -> int:
+    open_fence: re.Match | None = None
+    for index in range(start, len(folded)):
+        fence = FENCE_RE.match(folded[index])
+        if open_fence is not None:
+            if fence and fence["fence"][0] == open_fence["fence"][0] and len(fence["fence"]) >= len(open_fence["fence"]) and not fence["info"].strip():
+                open_fence = None
+            continue
+        if fence:
+            open_fence = fence
+            continue
+        heading = HEADING_RE.match(folded[index])
+        if heading and len(heading["hashes"]) <= level:
+            return index
+    return len(folded)
+
+
+def _paragraph_end(folded: list[str], start: int) -> int:
+    for index in range(start, len(folded)):
+        if not folded[index].strip():
+            return index
+    return len(folded)
+
+
+def _drop_reasoning_sections(text: str) -> str:
+    lines = text.split("\n")
+    folded = [_fold(line)[0] for line in lines]
+    keep = [True] * len(lines)
+    index = 0
+    while index < len(lines):
+        heading = HEADING_RE.match(folded[index])
+        label = LABEL_LINE_RE.match(folded[index])
+        if heading and LABEL_HEADING_RE.match(heading["rest"]):
+            end = _section_end(folded, index + 1, len(heading["hashes"]))
+        elif label and (label["rest"] or "").strip(" *_"):
+            end = _paragraph_end(folded, index + 1)
+        elif label:
+            end = _section_end(folded, index + 1, 6)
+        else:
+            index += 1
+            continue
+        for dropped in range(index, end):
+            keep[dropped] = False
+        index = end
+    return "\n".join(line for line, kept in zip(lines, keep) if kept)
+
+
+def _line_has_signal(folded_line: str) -> bool:
+    collapsed = " ".join(folded_line.split())
+    return bool(
+        RECEIPT_KEY_RE.search(collapsed)
+        or RECEIPT_WORDS_RE.search(collapsed)
+        or STANDALONE_SIGNAL_RE.match(collapsed)
+        or any(pattern.search(collapsed) for _, pattern in PHRASE_SIGNALS)
+    )
+
+
+def _drop_signal_lines(text: str) -> str:
+    return "\n".join(line for line in text.split("\n") if not _line_has_signal(_fold(line)[0]))
+
+
+def _strip_pipeline(text: str) -> tuple[str, list[str]]:
+    receipt_commands: list[str] = []
+    stripped = _LINE_BREAKS_RE.sub("\n", text)
+    stripped = _drop_tagged_thinking(stripped)
+    stripped = _drop_thinking_fences(stripped)
+    stripped = _drop_receipt_objects(stripped, receipt_commands)
+    stripped = _drop_reasoning_sections(stripped)
+    return _drop_signal_lines(stripped), receipt_commands
+
+
+def strip_author_signals(text: str) -> str:
+    return _strip_pipeline(text)[0]
+
+
+def _shell_block_commands(body: list[str]) -> list[str]:
+    prompted = [m["cmd"] for m in map(PROMPT_RE.match, body) if m]
+    if prompted:
+        return prompted
+    return [line.strip() for line in body if line.strip() and not line.lstrip().startswith(("#", "//", "REM "))]
+
+
+def _shell_commands(stripped: str) -> list[str]:
+    lines = stripped.split("\n")
+    folded = [_fold(line)[0] for line in lines]
+    found: list[str] = []
+    index = 0
+    while index < len(lines):
+        fence = FENCE_RE.match(folded[index])
+        if fence:
+            close = _find_fence_close(folded, index, fence["fence"])
+            if SHELL_INFO_RE.match(fence["info"].strip()):
+                found.extend(_shell_block_commands(lines[index + 1 : close]))
+            index = close + 1
+            continue
+        prompt = PROMPT_RE.match(lines[index])
+        if prompt:
+            found.append(prompt["cmd"])
+        index += 1
+    return found
+
+
+def _is_plain_command(command: str) -> bool:
+    return bool(command) and all(ch == "\t" or ord(ch) >= 32 and ord(ch) != 127 for ch in command)
+
+
+def extract_check_commands(transcript: str) -> list[str]:
+    stripped, receipt_commands = _strip_pipeline(transcript)
+    seen: set[str] = set()
+    commands: list[str] = []
+    for raw in [*receipt_commands, *_shell_commands(stripped)]:
+        command = raw.strip()
+        if command in seen or not _is_plain_command(command) or _line_has_signal(_fold(command)[0]):
+            continue
+        seen.add(command)
+        commands.append(command)
+    return commands
+
+
+def find_leaks(text: str) -> list[dict]:
+    normalized = _LINE_BREAKS_RE.sub("\n", text)
+    collapsed, positions = _collapse(normalized)
+    leaks: list[dict] = []
+
+    def add_phrase(kind: str, match: re.Match) -> None:
+        line = normalized.count("\n", 0, positions[match.start()]) + 1
+        excerpt = collapsed[max(0, match.start() - 12) : match.end() + 12].strip()[:100]
+        leaks.append({"kind": kind, "line": line, "excerpt": excerpt})
+
+    for pattern in (RECEIPT_KEY_RE, RECEIPT_WORDS_RE):
+        for match in pattern.finditer(collapsed):
+            add_phrase("worker-receipt", match)
+    for match in THINKING_TAG_RE.finditer(collapsed):
+        add_phrase("reasoning-marker", match)
+    for kind, pattern in PHRASE_SIGNALS:
+        for match in pattern.finditer(collapsed):
+            add_phrase(kind, match)
+    for number, folded_line in enumerate(_fold(normalized)[0].split("\n"), 1):
+        line_text = " ".join(folded_line.split())
+        fence = FENCE_RE.match(folded_line)
+        heading = HEADING_RE.match(folded_line)
+        if (
+            (fence and THINKING_FENCE_INFO_RE.search(fence["info"]))
+            or LABEL_LINE_RE.match(folded_line)
+            or (heading and LABEL_HEADING_RE.match(heading["rest"]))
+        ):
+            leaks.append({"kind": "reasoning-marker", "line": number, "excerpt": line_text[:100]})
+        if STANDALONE_SIGNAL_RE.match(line_text):
+            leaks.append({"kind": "pass-claim", "line": number, "excerpt": line_text[:100]})
+    return leaks
+
+
+def assert_no_leaks(parts: dict[str, str]) -> None:
+    problems: list[str] = []
+    for name, text in parts.items():
+        for leak in find_leaks(text):
+            problems.append(f"  - {name} line {leak['line']} [{leak['kind']}]: {leak['excerpt']!r}")
+    if problems:
+        raise SystemExit(
+            "blind bundle refused: author signals leaked into the bundle (reword the spec or commands, "
+            "or drop the offending input):\n" + "\n".join(problems)
+        )
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _resolve_commit(root: Path, ref: str, label: str) -> str:
+    if not ref or ref.startswith("-"):
+        raise SystemExit(f"invalid {label} ref {ref!r}")
+    result = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
+    sha = result.stdout.strip()
+    if result.returncode != 0 or not sha:
+        raise SystemExit(f"cannot resolve {label} ref {ref!r} to a commit")
+    return sha
+
+
+def _git_diff_bytes(root: Path, base_sha: str, head_sha: str) -> bytes:
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "-C", str(root), "diff", "--no-color", "--no-ext-diff", "--no-textconv", base_sha, head_sha, "--"],
+            capture_output=True,
+            env=env,
+            check=False,
+            creationflags=NO_WINDOW,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired as err:
+        raise SystemExit(f"git diff {base_sha}..{head_sha} timed out after {err.timeout}s") from err
+    if result.returncode != 0:
+        raise SystemExit(f"git diff {base_sha}..{head_sha} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout
+
+
+def _ensure_trailing_newline(data: bytes) -> bytes:
+    return data if data.endswith(b"\n") else data + b"\n"
+
+
+def build_blind_bundle(
+    root: Path,
+    spec_bytes: bytes,
+    check_commands: list[str] | None = None,
+    transcript: str = "",
+    slug: str = "blind",
+    base: str | None = None,
+    head: str = "HEAD",
+) -> dict:
+    safe_root = reject_unsafe_root(root)
+    if not SLUG_RE.fullmatch(slug):
+        raise SystemExit(f"invalid slug {slug!r}: use lowercase kebab-case")
+    if not _is_git_root_or_worktree(safe_root):
+        raise SystemExit("blind bundle needs a git repository: the diff is BASE..HEAD")
+    base_ref = base or _auto_merge_base(safe_root)
+    if not base_ref:
+        raise SystemExit("blind bundle needs --base <ref>: no merge base could be inferred")
+    base_sha = _resolve_commit(safe_root, base_ref, "base")
+    head_sha = _resolve_commit(safe_root, head, "head")
+    diff_bytes = _git_diff_bytes(safe_root, base_sha, head_sha)
+    if not diff_bytes.strip():
+        raise SystemExit(f"blind bundle refused: BASE {base_sha[:12]} and HEAD {head_sha[:12]} have an empty diff")
+    try:
+        spec_text = spec_bytes.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise SystemExit(f"blind bundle refused: the spec is not valid UTF-8 ({err})") from err
+    if not spec_text.strip():
+        raise SystemExit("blind bundle refused: the frozen spec is empty")
+
+    commands: list[str] = []
+    for command in [*(check_commands or []), *extract_check_commands(transcript)]:
+        command = command.strip()
+        if not _is_plain_command(command):
+            raise SystemExit(f"blind bundle refused: command must be one printable line: {command!r}")
+        if command not in commands:
+            commands.append(command)
+    if not commands:
+        raise SystemExit("blind bundle refused: no repro/check commands; pass --check-cmd so the verifier can run them cold")
+
+    longest_run = max((len(run) for command in commands for run in re.findall(r"`+", command)), default=0)
+    command_fence = "`" * max(3, longest_run + 1)
+    spec_hash = _sha256_hex(spec_bytes)
+    diff_hash = _sha256_hex(diff_bytes)
+    preamble = (
+        "# Blind Verification Bundle\n"
+        "Input for a verifier or judge. It holds the frozen spec, the diff and the commands to run cold; no author material is included.\n"
+        f"- BASE: {base_sha}\n"
+        f"- HEAD: {head_sha}\n"
+        f"- Spec: {len(spec_bytes)} bytes, sha256 {spec_hash}\n"
+        f"- Diff: {len(diff_bytes)} bytes, sha256 {diff_hash}\n"
+        "\n## Verifier protocol\n"
+        "Run every command below yourself, from the repository root at HEAD, and report the exit code you observe for each. "
+        "Judge the diff against the spec from your own runs only.\n"
+    )
+    command_block = f"\n## Commands to run cold\n{command_fence}sh\n" + "\n".join(commands) + f"\n{command_fence}\n"
+    assert_no_leaks({"frame": preamble, "spec": spec_text, "commands": "\n".join(commands)})
+
+    bundle = b"".join(
+        [
+            preamble.encode("utf-8"),
+            f"\n## Frozen spec\n-----BEGIN SPEC bytes={len(spec_bytes)} sha256={spec_hash}-----\n".encode("utf-8"),
+            _ensure_trailing_newline(spec_bytes),
+            f"-----END SPEC sha256={spec_hash}-----\n".encode("utf-8"),
+            command_block.encode("utf-8"),
+            f"\n## Diff BASE..HEAD\n-----BEGIN DIFF bytes={len(diff_bytes)} sha256={diff_hash}-----\n".encode("utf-8"),
+            _ensure_trailing_newline(diff_bytes),
+            f"-----END DIFF sha256={diff_hash}-----\n".encode("utf-8"),
+        ]
+    )
+    _ensure_scratch_gitignore(safe_root)
+    out_dir = ensure_contained(safe_root / ".scratch" / "self-grill" / slug, safe_root)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle_path = out_dir / "blind-bundle.md"
+    atomic_write_bytes(bundle_path, bundle, safe_root)
+    verifier_prompt = (
+        f"Read ONLY `{bundle_path}` first. Run every command it lists yourself from the repository root at HEAD {head_sha[:12]}, "
+        "and report your own exit code for each. Prove each spec criterion from your own runs and the diff, then try once to break it. "
+        "Reply `VERDICT: DONE` or `VERDICT: NOT DONE` with the command that shows each criterion."
+    )
+    return {
+        "mode": "blind",
+        "bundle_path": str(bundle_path),
+        "base": base_sha,
+        "head": head_sha,
+        "spec_sha256": spec_hash,
+        "diff_sha256": diff_hash,
+        "commands": commands,
+        "verifier_prompt": verifier_prompt,
+    }
+
+
 def cmd_bundle(args: argparse.Namespace) -> int:
     claims = sys.stdin.read() if args.claims_stdin else (Path(args.claims_file).read_text(encoding="utf-8") if args.claims_file else "")
-    res = build_prosecutor_bundle(
-        Path(args.root),
-        slug=args.slug,
-        claims_text=claims,
-        confession_text=args.confession or "",
-        base=args.base,
-        explicit_files=args.files,
-    )
+    mode = args.mode or ("blind" if args.role in BLIND_ROLES else "full")
+    if mode == "blind":
+        if not args.spec_file:
+            raise SystemExit("blind bundle needs --spec-file <frozen spec/acceptance bar>")
+        if args.confession or args.files:
+            raise SystemExit("blind bundle refuses --confession and --files: it holds only the spec, the BASE..HEAD diff and the commands")
+        res = build_blind_bundle(
+            Path(args.root),
+            Path(args.spec_file).read_bytes(),
+            check_commands=args.check_cmd,
+            transcript=claims,
+            slug=args.slug or "blind",
+            base=args.base,
+            head=args.head,
+        )
+    else:
+        res = build_prosecutor_bundle(
+            Path(args.root),
+            slug=args.slug or "prosecutor",
+            claims_text=claims,
+            confession_text=args.confession or "",
+            base=args.base,
+            explicit_files=args.files,
+        )
     if args.json:
         print(json.dumps(res, indent=2))
     else:
         print(res["bundle_path"])
-        print(res["prosecutor_prompt"])
+        print(res.get("verifier_prompt") or res["prosecutor_prompt"])
     return 0
 
 
@@ -1457,11 +2020,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=cmd_verdict)
 
-    p_bun = sub.add_parser("bundle", help="Pack a single-file Adaptive Hotspot Prosecutor bundle on disk.")
+    p_bun = sub.add_parser("bundle", help="Pack a single-file bundle on disk: the blind verifier bundle for verifier/judge roles, the Adaptive Hotspot Prosecutor bundle otherwise.")
     p_bun.add_argument("--root", required=True)
-    p_bun.add_argument("--slug", default="prosecutor")
+    p_bun.add_argument("--slug", default=None)
+    p_bun.add_argument("--role", choices=("prosecutor", *BLIND_ROLES), default="prosecutor")
+    p_bun.add_argument("--mode", choices=("blind", "full"), default=None)
     p_bun.add_argument("--base", default=None)
+    p_bun.add_argument("--head", default="HEAD")
     p_bun.add_argument("--files", nargs="*", default=None)
+    p_bun.add_argument("--spec-file", default=None)
+    p_bun.add_argument("--check-cmd", action="append", default=[])
     p_bun.add_argument("--claims-stdin", action="store_true")
     p_bun.add_argument("--claims-file", default=None)
     p_bun.add_argument("--confession", default="")

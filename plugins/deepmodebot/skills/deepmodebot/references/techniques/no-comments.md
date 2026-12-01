@@ -2,7 +2,7 @@
 
 **Use when:** cleaning comments from a diff or files ("no-comments", "remove comments", "strip comments"), and before review on M/L code diffs. Comments rot and lie, and AI agents read the comment instead of reading the code. Scope = caller's files/diff, else current diff against the base branch (default `main`) incl. working tree.
 
-1. Spawn `comment-sicko` (`plugins/deepmodebot/agents/comment-sicko/agent.md`, or a default `task` agent when custom agents are unavailable) with the scope.
+1. Spawn `comment-sicko` (`plugins/deepmodebot/agents/comment-sicko.md`, or a default `task` agent when custom agents are unavailable) with the scope.
    Delete comments in scope: narration, banners, commented-out code, workaround sermons.
    Only keeps: legal/license headers; non-obvious behavior forced by an external dependency, platform, vendor, or protocol we can't reshape; `prettier-ignore`; lint suppressions whose rule is faulty, pedantic, or style-only; doc comments defining a public API contract; issue/RFC links explaining a constraint code can't express.
    Unsure a keep applies → it dies.

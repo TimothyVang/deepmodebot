@@ -10,6 +10,8 @@ use std::time::Instant;
 pub struct Step {
     pub name: String,
     pub run: String,
+    continue_on_error: bool,
+    allow_zero_tests: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -17,12 +19,14 @@ pub struct Job {
     pub needs: Vec<String>,
     pub inputs: Vec<String>,
     pub steps: Vec<Step>,
+    allow_soft_fail: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Workflow {
     pub name: String,
     pub jobs: BTreeMap<String, Job>,
+    allow_soft_fail: bool,
 }
 
 fn unquote(s: &str) -> String {
@@ -37,8 +41,17 @@ fn unquote(s: &str) -> String {
     t.to_string()
 }
 
+fn bool_field(line: &str, key: &str) -> Option<bool> {
+    let (name, value) = line.split_once(':')?;
+    (unquote(name) == key).then(|| {
+        let value = value.split_once(" #").map_or(value, |(value, _)| value);
+        value.trim().eq_ignore_ascii_case("true")
+    })
+}
+
 pub fn parse_ci_yaml(text: &str) -> Workflow {
     let mut wf_name = "local-ci".to_string();
+    let mut allow_soft_fail = false;
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
     let mut in_jobs = false;
     let mut cur_job: Option<String> = None;
@@ -47,10 +60,8 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
 
     let flush_step = |jobs: &mut BTreeMap<String, Job>, cur_job: &Option<String>, cur_step: &mut Option<Step>| {
         if let (Some(jid), Some(st)) = (cur_job.as_ref(), cur_step.take()) {
-            if !st.run.is_empty() {
-                if let Some(j) = jobs.get_mut(jid) {
-                    j.steps.push(st);
-                }
+            if let Some(j) = jobs.get_mut(jid) {
+                j.steps.push(st);
             }
         }
     };
@@ -69,6 +80,9 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 in_jobs = true;
             } else {
                 in_jobs = false;
+                if let Some(value) = bool_field(trimmed, "allow-soft-fail") {
+                    allow_soft_fail = value;
+                }
             }
             continue;
         }
@@ -84,6 +98,7 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                     needs: Vec::new(),
                     inputs: Vec::new(),
                     steps: Vec::new(),
+                    allow_soft_fail: false,
                 },
             );
             cur_job = Some(jid);
@@ -119,6 +134,9 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 section = "steps";
             } else {
                 section = "";
+                if let Some(value) = bool_field(trimmed, "allow-soft-fail") {
+                    jobs.get_mut(&jid).expect("current job").allow_soft_fail = value;
+                }
             }
             continue;
         }
@@ -136,11 +154,17 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 let mut st = Step {
                     name: String::new(),
                     run: String::new(),
+                    continue_on_error: false,
+                    allow_zero_tests: false,
                 };
                 if let Some(v) = rest.strip_prefix("name:") {
                     st.name = unquote(v);
                 } else if let Some(v) = rest.strip_prefix("run:") {
                     st.run = unquote(v);
+                } else if let Some(value) = bool_field(rest, "continue-on-error") {
+                    st.continue_on_error = value;
+                } else if let Some(value) = bool_field(rest, "allow_zero_tests") {
+                    st.allow_zero_tests = value;
                 }
                 cur_step = Some(st);
             } else if let Some(st) = cur_step.as_mut() {
@@ -148,6 +172,10 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                     st.name = unquote(v);
                 } else if let Some(v) = trimmed.strip_prefix("run:") {
                     st.run = unquote(v);
+                } else if let Some(value) = bool_field(trimmed, "continue-on-error") {
+                    st.continue_on_error = value;
+                } else if let Some(value) = bool_field(trimmed, "allow_zero_tests") {
+                    st.allow_zero_tests = value;
                 }
             }
         }
@@ -156,7 +184,27 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
     Workflow {
         name: wf_name,
         jobs,
+        allow_soft_fail,
     }
+}
+
+pub fn validate_workflow(wf: &Workflow) -> Result<(), String> {
+    if wf.jobs.is_empty() {
+        return Err("missing non-empty `jobs` mapping".into());
+    }
+    for (id, job) in &wf.jobs {
+        if job.steps.is_empty() || job.steps.iter().any(|step| step.run.is_empty()) {
+            return Err(format!("job `{id}` has no steps or is missing a `run` command"));
+        }
+        if !wf.allow_soft_fail && !job.allow_soft_fail {
+            if let Some(index) = job.steps.iter().position(|step| step.continue_on_error) {
+                return Err(format!(
+                    "job `{id}` step[{index}] uses `continue-on-error: true` without `allow-soft-fail: true`"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn topo_waves(jobs: &BTreeMap<String, Job>) -> Result<Vec<Vec<String>>, String> {
@@ -212,14 +260,14 @@ pub fn merkle_job_hash(root: &Path, job: &Job, all_files: &[(String, PathBuf)]) 
     let step_sig: String = job
         .steps
         .iter()
-        .map(|s| format!("{}\0{}", s.name, s.run))
+        .map(|s| format!("{}\0{}\0{}\0{}", s.name, s.run, s.continue_on_error, s.allow_zero_tests))
         .collect::<Vec<_>>()
         .join("\n");
     let file_hashes: Vec<String> = parallel_map(&matched, |(rel, path)| {
         let bytes = fs::read(path).unwrap_or_default();
         format!("{}:{}", rel, sha256_hex(&bytes))
     });
-    let mut payload = String::new();
+    let mut payload = String::from("executed-test-count-v1\0");
     payload.push_str(&root.to_string_lossy());
     payload.push('\n');
     payload.push_str(&step_sig);
@@ -256,6 +304,350 @@ fn save_cache(path: &Path, cache: &BTreeMap<String, String>) {
         out.push('\n');
     }
     let _ = fs::write(path, out);
+}
+
+const REPORTERS: [&str; 9] = ["pytest", "unittest", "node", "jest/vitest", "cargo", "go", "dotnet", "maven", "gradle"];
+const RAN: u8 = 1;
+const ZERO: u8 = 2;
+const ERROR: u8 = 4;
+
+fn test_runner(mut words: &[&str]) -> Option<&'static str> {
+    let exe = loop {
+        let word = words.first()?;
+        let mut exe = word.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        for extension in [".exe", ".cmd", ".bat"] {
+            if exe.ends_with(extension) {
+                exe.truncate(exe.len() - extension.len());
+            }
+        }
+        if word.contains('=') || matches!(exe.as_str(), "env" | "call" | "npx") {
+            words = &words[1..];
+        } else if (matches!(exe.as_str(), "uv" | "poetry" | "npm" | "pnpm" | "yarn")
+            && words.get(1) == Some(&"exec")) || (matches!(exe.as_str(), "uv" | "poetry") && words.get(1) == Some(&"run"))
+        {
+            words = &words[2..];
+        } else {
+            break exe;
+        }
+    };
+    let mut args = &words[1..];
+    if exe == "py" || exe.strip_prefix("python").is_some_and(|suffix| suffix.is_empty() ||
+        suffix.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+    {
+        while let Some((&word, rest)) = args.split_first() {
+            match word {
+                "-m" => return match rest.first().copied() {
+                    Some("pytest") => Some("pytest"),
+                    Some("unittest") => Some("unittest"),
+                    _ => None,
+                },
+                "-" | "--" | "-c" => break,
+                "-W" | "-X" => args = rest.get(1..)?,
+                _ if word.starts_with('-') => args = rest,
+                _ => break,
+            }
+        }
+        return None;
+    }
+    match exe.as_str() {
+        "pytest" => Some("pytest"),
+        "jest" | "vitest" => Some("jest/vitest"),
+        "node" => {
+            while let Some((&word, rest)) = args.split_first() {
+                match word {
+                    "--test" => return Some("node"),
+                    "--" | "-" | "-e" | "--eval" | "-p" | "--print" => break,
+                    "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" | "-C"
+                    | "--conditions" | "--test-reporter" | "--test-reporter-destination" | "--test-name-pattern" => {
+                        args = rest.get(1..)?;
+                    }
+                    _ if word.starts_with('-') => args = rest,
+                    _ => break,
+                }
+            }
+            None
+        }
+        "npm" | "pnpm" | "yarn" => {
+            while let Some((&word, rest)) = args.split_first() {
+                if !word.starts_with('-') {
+                    break;
+                }
+                args = if matches!(word, "--prefix" | "--filter" | "--dir" | "--cwd" | "-C" | "-w" | "--workspace") {
+                    rest.get(1..)?
+                } else {
+                    rest
+                };
+            }
+            args = args.strip_prefix(&["run"]).unwrap_or(args);
+            matches!(args.first().copied(), Some("test" | "t")).then_some("package-manager")
+        }
+        "cargo" => {
+            if args.first().is_some_and(|word| word.starts_with('+')) {
+                args = &args[1..];
+            }
+            (args.first() == Some(&"test")).then_some("cargo")
+        }
+        "go" if args.first() == Some(&"test")
+            || args.first() == Some(&"-C") && args.get(2) == Some(&"test") => Some("go"),
+        "dotnet" if args.first() == Some(&"test") => Some("dotnet"),
+        "mvn" | "mvnw" if args.contains(&"test") => Some("maven"),
+        "gradle" | "gradlew" if args.iter().any(|word| word.rsplit(':').next() == Some("test")) => Some("gradle"),
+        _ => None,
+    }
+}
+
+fn test_runners(command: &str) -> HashSet<&'static str> {
+    let mut runners = HashSet::new();
+    let mut words = Vec::new();
+    let (mut start, mut quote, mut at_redirect, mut escaped, mut comment) = (0, None, false, false, false);
+    let mut chars = command.char_indices().chain(std::iter::once((command.len(), '\n'))).peekable();
+    while let Some((i, c)) = chars.next() {
+        if comment && c != '\n' {
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && quote != Some('\'') && chars.peek().is_some_and(|(at, next)| *at < command.len()
+            && matches!(next, '\\' | '\'' | '"' | ';' | '&' | '|' | '\n' | ' '))
+        {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if c == '#' && start == i {
+            comment = true;
+        } else if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>') {
+            if start != i && !at_redirect && !comment {
+                words.push(command[start..i].trim_matches(['\'', '"']));
+            }
+            start = i + c.len_utf8();
+            if matches!(c, ';' | '&' | '|' | '\n') {
+                runners.extend(test_runner(&words));
+                words.clear();
+                at_redirect = false;
+                comment = false;
+            } else if matches!(c, '<' | '>') {
+                at_redirect = true;
+            }
+        }
+    }
+    runners
+}
+
+fn count_after(line: &str, label: &str) -> Option<u64> {
+    let digits = line.split_once(label)?.1.trim_start();
+    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+    (n < 20).then(|| digits[..n].parse().ok()).flatten()
+}
+
+fn count_before(line: &str, label: &str) -> Option<u64> {
+    let digits = line.split_once(label)?.0.split_whitespace().next_back()?;
+    (digits.len() < 20 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok()).flatten()
+}
+
+fn count_report(count: Option<u64>) -> u8 {
+    match count {
+        Some(0) => ZERO,
+        Some(_) => RAN,
+        None => 0,
+    }
+}
+
+fn starts_any(line: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| line.starts_with(prefix))
+}
+
+fn positive_before(line: &str, labels: &[&str]) -> bool {
+    labels.iter().any(|label| count_before(line, label).unwrap_or(0) > 0)
+}
+
+fn test_report(runner: &str, line: &str) -> u8 {
+    match runner {
+        "pytest" => {
+            if starts_any(line, &["error collecting ", "error: "])
+                || line.contains(" during collection") && (line.contains(" error") || line.starts_with("error"))
+            {
+                return ERROR;
+            }
+            if starts_any(line, &["collected 0 items", "no tests ran"]) || line.contains(" / 0 selected") {
+                return ZERO;
+            }
+            let summary = line.split_once(" in ").map_or(line, |(s, _)| s);
+            let mut words = summary.split_whitespace();
+            if words.next().is_some_and(|word| word.bytes().all(|b| b.is_ascii_digit())) &&
+                words.next().is_some_and(|status| matches!(status.trim_end_matches(','), "passed" | "failed" | "skipped" | "deselected" | "xfailed" | "xpassed" | "error" | "errors"))
+            {
+                return if positive_before(summary, &[" passed", " failed", " xfailed", " xpassed"]) { RAN } else { ZERO };
+            }
+        }
+        "unittest" => {
+            if starts_any(line, &["error: ", "failed (errors="]) {
+                return ERROR;
+            }
+            if line.starts_with("ran ") && line.contains(" test") {
+                return count_report(count_after(line, "ran "));
+            }
+        }
+        "node" => {
+            for prefix in ["# ", "ℹ "] {
+                let Some(summary) = line.strip_prefix(prefix) else { continue };
+                if summary.starts_with("tests ") {
+                    return count_report(count_after(summary, "tests "));
+                }
+                if summary.starts_with("pass ") && count_after(summary, "pass ") == Some(0) {
+                    return ZERO;
+                }
+            }
+        }
+        "jest/vitest" => {
+            if starts_any(line, &["test suite failed to run", "error: failed to load config", "unhandled errors"]) {
+                return ERROR;
+            }
+            if starts_any(line, &["no tests found", "no test files found"]) {
+                return ZERO;
+            }
+            if starts_any(line, &["tests:", "tests  "]) {
+                return if positive_before(line, &[" passed", " failed"]) { RAN } else { ZERO };
+            }
+        }
+        "cargo" => {
+            if starts_any(line, &["error: could not compile", "error[", "error: aborting"]) {
+                return ERROR;
+            }
+            if line.starts_with("test result:") {
+                return if positive_before(line, &[" passed;", " failed;"]) { RAN } else { ZERO };
+            }
+        }
+        "go" => {
+            if starts_any(line, &["fail ", "fail\t"]) && (line.contains("[build failed]") || line.contains("[setup failed]")) {
+                return ERROR;
+            }
+            if starts_any(line, &["ok ", "ok\t"]) &&
+                line.split_whitespace().nth(2).is_some_and(|field| field == "(cached)" ||
+                    field.strip_suffix('s').and_then(|s| s.split_once('.')).is_some_and(|(seconds, fraction)|
+                        [seconds, fraction].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))))
+                && !line.contains("[no tests to run]")
+            {
+                return RAN;
+            }
+            if line.starts_with("--- pass:") {
+                return RAN;
+            }
+        }
+        "dotnet" => {
+            if starts_any(line, &["error ", "error:", "build failed"]) || line.contains(": error ") {
+                return ERROR;
+            }
+            if starts_any(line, &["passed!", "failed!", "skipped!", "test summary:"]) {
+                return if ["failed:", "passed:", "succeeded:"].iter()
+                    .any(|label| count_after(line, label).unwrap_or(0) > 0) { RAN } else { ZERO };
+            }
+        }
+        "maven" => {
+            let line = line.strip_prefix("[info]").map_or(line, str::trim_start);
+            if starts_any(line, &["[error]", "build failure"]) {
+                return ERROR;
+            }
+            if line.starts_with("tests run:") {
+                return if count_after(line, "tests run:").unwrap_or(0) > count_after(line, "skipped:").unwrap_or(0) { RAN } else { ZERO };
+            }
+        }
+        "gradle" => {
+            if starts_any(line, &["build failed", "compilation failed", "failure: build failed"]) {
+                return ERROR;
+            }
+            if line.contains(" > ") && (line.ends_with(" passed") || line.ends_with(" failed")) {
+                return RAN;
+            }
+            if line.contains(" tests completed") {
+                return count_report(count_before(line, " tests completed"));
+            }
+        }
+        _ => {}
+    }
+    0
+}
+
+fn normalize_report_line(mut line: &str) -> String {
+    let mut cleaned = String::new();
+    while let Some((before, after)) = line.split_once("\x1b[") {
+        cleaned.push_str(before);
+        let control = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        if let Some(rest) = control.strip_prefix('m') {
+            line = rest;
+        } else {
+            cleaned.push_str("\x1b[");
+            line = after;
+        }
+    }
+    cleaned.push_str(line);
+    cleaned
+}
+
+fn executed_tests(runner: &str, report: u8) -> bool {
+    let aggregate = matches!(runner, "cargo" | "go" | "dotnet" | "maven" | "gradle");
+    report & RAN != 0 && (aggregate || report & ZERO == 0)
+}
+
+fn go_json_report(line: &str) -> u8 {
+    use crate::sim::{parse_json, Json};
+    if let Ok(Json::Obj(event)) = parse_json(line) {
+        if let Some(Json::Str(action)) = event.get("Action") {
+            if action == "build-fail" {
+                return ERROR;
+            }
+            if action == "pass" && matches!(event.get("Test"), Some(Json::Str(test)) if !test.is_empty()) {
+                return RAN;
+            }
+        }
+    }
+    0
+}
+
+fn test_count_failure(command: &str, output: &str) -> Option<String> {
+    let runners = test_runners(command);
+    if runners.is_empty() {
+        return None;
+    }
+    let wrapped = runners.contains("package-manager");
+    let mut reports: Vec<_> = REPORTERS.into_iter().filter(|name| wrapped || runners.contains(name))
+        .map(|name| (name, 0)).collect();
+    for raw in output.lines() {
+        let normalized = normalize_report_line(raw);
+        let line = normalized.trim().trim_matches('=').trim();
+        for (name, report) in &mut reports {
+            if *name == "go" && line.starts_with('{') {
+                *report |= go_json_report(line);
+            }
+        }
+        let line = line.to_ascii_lowercase();
+        for (name, report) in &mut reports {
+            *report |= test_report(name, &line);
+        }
+    }
+    for &(runner, report) in &reports {
+        if report & ERROR != 0 {
+            return Some(format!("Test runner reported a collection or build failure: {runner}."));
+        }
+        if runners.contains(runner) && !executed_tests(runner, report) {
+            return Some(format!("Test runner did not report any executed tests: {runner}."));
+        }
+    }
+    if wrapped && !reports.into_iter().any(|(name, report)| executed_tests(name, report)) {
+        return Some("Test runner did not report any executed tests: package-manager.".into());
+    }
+    None
+}
+
+fn output_tail(output: &str) -> &str {
+    let output = output.trim();
+    let start = output.char_indices().rev().nth(599).map_or(0, |(i, _)| i);
+    &output[start..]
 }
 
 fn run_shell(root: &Path, cmd_str: &str) -> (bool, String) {
@@ -298,13 +690,17 @@ struct JobResult {
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut cached = false;
+    let mut action = "run";
     let mut as_json = false;
     let mut filter_jobs: HashSet<String> = HashSet::new();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "run" => i += 1,
+            "run" | "validate" | "plan" => {
+                action = &args[i];
+                i += 1;
+            }
             "--root" if i + 1 < args.len() => {
                 root = PathBuf::from(&args[i + 1]);
                 i += 2;
@@ -336,6 +732,10 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     };
     let mut wf = parse_ci_yaml(&txt);
+    if let Err(error) = validate_workflow(&wf) {
+        eprintln!("dmb-gate ci: {error}");
+        return ExitCode::from(1);
+    }
     if !filter_jobs.is_empty() {
         wf.jobs.retain(|k, _| filter_jobs.contains(k));
         for j in wf.jobs.values_mut() {
@@ -349,6 +749,30 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    match action {
+        "validate" => {
+            if as_json {
+                println!("{{\"ok\":true}}");
+            } else {
+                println!("ok");
+            }
+            return ExitCode::SUCCESS;
+        }
+        "plan" => {
+            if as_json {
+                let waves = waves.iter().map(|wave| {
+                    format!("[{}]", wave.iter().map(|job| json_escape(job)).collect::<Vec<_>>().join(","))
+                }).collect::<Vec<_>>().join(",");
+                println!("{{\"ok\":true,\"waves\":[{waves}]}}");
+            } else {
+                for (index, wave) in waves.iter().enumerate() {
+                    println!("wave {}: {}", index + 1, wave.join(", "));
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     let t0 = Instant::now();
     let cache_path = root.join(".scratch/dmb-ci-cache.kv");
     let mut cache = if cached {
@@ -419,11 +843,17 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     for step in &job.steps {
                         let (ok, output) = run_shell(root_ref, &step.run);
-                        if !ok {
-                            let tail = if output.len() > 600 {
-                                output[output.len() - 600..].to_string()
-                            } else {
-                                output
+                        let failure = if ok && !step.allow_zero_tests {
+                            test_count_failure(&step.run, &output)
+                        } else {
+                            None
+                        };
+                        if failure.is_some() || !ok && !step.continue_on_error {
+                            let tail = output_tail(&output);
+                            let tail = match failure {
+                                Some(reason) if !tail.is_empty() => format!("{reason}\n{tail}"),
+                                Some(reason) => reason,
+                                None => tail.to_owned(),
                             };
                             return JobResult {
                                 id: jid,
@@ -477,10 +907,11 @@ pub fn run(args: &[String]) -> ExitCode {
             .iter()
             .map(|r| {
                 format!(
-                    "{{\"id\":{},\"status\":{},\"seconds\":{:.3}}}",
+                    "{{\"id\":{},\"status\":{},\"seconds\":{:.3},\"tail\":{}}}",
                     json_escape(&r.id),
                     json_escape(r.status),
-                    r.seconds
+                    r.seconds,
+                    json_escape(&r.tail)
                 )
             })
             .collect();
@@ -512,5 +943,90 @@ pub fn run(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_count_rejects_zero_and_masks_neither_collection_nor_build_errors() {
+        for (command, output, diagnostic) in [
+            ("pytest -q", "collected 0 items", "executed tests: pytest."),
+            ("python3.12 -B -m pytest -q", "=== no tests ran in 0.01s ===", "executed tests: pytest."),
+            ("pytest || echo done", "ERROR collecting tests/test_app.py\n1 error during collection\n1 passed", "failure: pytest."),
+            ("pytest -k absent", "collected 8 items / 8 deselected / 0 selected", "executed tests: pytest."),
+            ("python -B -m unittest discover", "Ran 0 tests in 0.000s\n\nOK", "executed tests: unittest."),
+            ("py -3 -m unittest || echo done", "ERROR: a (unittest.loader._FailedTest.a)\nRan 1 test", "failure: unittest."),
+            ("node --test", "# tests 0\n# pass 0", "executed tests: node."),
+            ("node --test --test-reporter=spec", "ℹ tests 2\nℹ pass 0\nℹ skipped 2", "executed tests: node."),
+            ("npm test", "# tests 0\n# pass 0", "executed tests: package-manager."),
+            ("pnpm --filter app run test", "No test files found, exiting with code 0", "executed tests: package-manager."),
+            ("yarn test", "No tests found, exiting with code 0", "executed tests: package-manager."),
+            ("npx jest --passWithNoTests", "No tests found, exiting with code 0", "executed tests: jest/vitest."),
+            ("vitest run --passWithNoTests", "No test files found, exiting with code 0", "executed tests: jest/vitest."),
+            ("vitest run", "Tests  1 passed (1)\nUnhandled Errors", "failure: jest/vitest."),
+            ("cargo +stable test", "running 0 tests\ntest result: ok. 0 passed; 0 failed;", "executed tests: cargo."),
+            ("cargo test", "running 2 tests\ntest result: ok. 0 passed; 0 failed; 2 ignored", "executed tests: cargo."),
+            ("cargo test || echo done", "test result: ok. 1 passed; 0 failed;\nerror: could not compile `app`", "failure: cargo."),
+            ("go test ./...", "?\ta\t[no test files]\n?\tb\t[no test files]", "executed tests: go."),
+            ("go -C src test ./...", "ok\ta\t0.018s [no tests to run]", "executed tests: go."),
+            ("go test ./... || echo done", "ok\ta\t0.018s\nFAIL\tb [build failed]", "failure: go."),
+            ("go test -json", r#"{"Action":"pass","Package":"a","Elapsed":0.001}"#, "executed tests: go."),
+            ("dotnet test", "Passed! - Failed: 0, Passed: 0, Skipped: 0, Total: 0", "executed tests: dotnet."),
+            ("dotnet test", "Test summary: total: 4, failed: 0, succeeded: 0, skipped: 4", "executed tests: dotnet."),
+            ("mvn clean test", "[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", "executed tests: maven."),
+            ("./mvnw test", "[ERROR] COMPILATION ERROR", "failure: maven."),
+            ("gradle test", "> Task :test NO-SOURCE\nBUILD SUCCESSFUL", "executed tests: gradle."),
+            ("./gradlew :app:test", "> Task :app:test\n0 tests completed", "executed tests: gradle."),
+        ] {
+            assert!(test_count_failure(command, output).is_some_and(|reason| reason.ends_with(diagnostic)), "{command:?}: {output:?}");
+        }
+    }
+
+    #[test]
+    fn test_count_accepts_mixed_packages_and_ignores_unknown_commands() {
+        for (command, output) in [
+            (r#""C:\repo name\venv\Scripts\pytest.exe" -q"#, "\x1b[32m=== 1 passed in 0.1s ===\x1b[0m"),
+            ("npm test", "# tests 3\n# pass 3"),
+            ("pnpm run test", "Tests: 1 passed, 1 total"),
+            ("vitest run", "Tests  1 passed (1)"),
+            ("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed;\nrunning 1 test\ntest result: ok. 1 passed; 0 failed;"),
+            ("go test ./...", "?\tempty\t[no test files]\nok\tactual\t0.017s\n?\tlast\t[no test files]"),
+            ("go test -json", r#"{"Action":"pass","Test":"TestContract","Package":"a","Elapsed":0.001}"#),
+            ("dotnet test", "Passed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3"),
+            ("mvn test", "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1"),
+            ("gradle test", "> Task :old:test NO-SOURCE\nContract > roundTrip PASSED"),
+            (r#"python -c "print('quoted ; pytest')" && echo done"#, "collected 0 items"),
+            ("node fixture.js --test", "# tests 0"),
+            ("custom-runner test", "no tests ran"),
+        ] {
+            assert_eq!(test_count_failure(command, output), None, "{command:?}: {output:?}");
+        }
+        assert!(test_count_failure("echo ready && pytest -q", "collected 0 items").is_some());
+    }
+
+    #[test]
+    fn test_count_opt_out_is_step_local_and_cannot_reuse_a_cached_pass() {
+        let repo = crate::tests::TestRepo::new("test-count");
+        let root = &repo.0;
+        fs::create_dir(root.join(".deepmodebot")).unwrap();
+        fs::create_dir(root.join("suite")).unwrap();
+        fs::write(root.join("suite/helper.py"), "").unwrap();
+        let file = root.join(".deepmodebot/ci.yml");
+        let args = ["run".into(), "--root".into(), root.to_string_lossy().into_owned(), "--cached".into()];
+        let workflow = "name: count\njobs:\n  unit:\n    inputs:\n      - suite/*.py\n    steps:\n      - run: python -B -m unittest discover -s suite || echo done\n";
+        fs::write(&file, format!("{workflow}        allow_zero_tests: true\n")).unwrap();
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        fs::write(&file, format!("{workflow}        allow_zero_tests: \"true\"\n")).unwrap();
+        assert_eq!(run(&args), ExitCode::from(1));
+        fs::write(&file, format!("{workflow}        allow_zero_tests: true\n      - run: python -B -m unittest discover -s suite || echo done\n")).unwrap();
+        assert_eq!(run(&args), ExitCode::from(1));
+        fs::write(&file, workflow).unwrap();
+        fs::write(root.join("suite/test_contract.py"),
+            "import unittest\nfrom pathlib import Path\nclass Contract(unittest.TestCase):\n    def test_input_exists(self):\n        self.assertTrue(Path('suite/helper.py').is_file())\n",
+        ).unwrap();
+        assert_eq!(run(&args), ExitCode::SUCCESS);
     }
 }

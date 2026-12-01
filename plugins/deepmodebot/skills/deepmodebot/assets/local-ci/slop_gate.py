@@ -101,6 +101,16 @@ JS_IMPORT_RE = re.compile(r"""(?:import\s+(?:[^'"]+?\s+from\s+)?|require\s*\(\s*
 CODE_EXTS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".css", ".html", ".svelte"})
 UI_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte"})
 TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?/|spec/|__tests__/)|(?:^|/)(?:test_[^/]+|[^/]+(?:_test|\.test|\.spec))\.[^/]+$", re.I)
+JS_EXTS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
+PROD_EXTS = JS_EXTS | {".py", ".rs", ".go"}
+BRACE_EXTS = JS_EXTS | {".rs", ".go"}
+DIFF_EXEMPT_DIRS = {".deepmodebot", "scripts", "docs", "evals"}
+BRANCH_BASES = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
+TS_DIAGNOSTIC_RE = re.compile(r"^(.+)\((\d+),\d+\): error TS\d+: (.+)$")
+BRACE_TOKEN_RE = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|\Z))|(?P<literal>r(?P<hash>#+)"[\s\S]*?"(?P=hash)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^\n]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`)|[\w$]+|=>|->|::|[^\s]"""
+)
+_BLOCK_COMMENT_DELIMITER = re.compile(r"/\*|\*/")
 GUARDRAIL_EXTRA = (".deepmodebot/ci.yml", ".deepmodebot/policy.xml", ".github/dependabot.yml")
 
 
@@ -136,28 +146,40 @@ def _norm_rel_arg(raw: str) -> str:
     return s.lstrip("/")
 
 
-def _changed_files(root: Path, staged: bool, explicit_files: list[str] | None) -> list[str]:
+def _merge_base(root: Path, ref: str) -> str | None:
+    result = _git(root, "merge-base", "HEAD", ref) if not ref.startswith("-") else None
+    return result.stdout.strip() if result is not None and result.returncode == 0 else None
+
+
+def _change_scope(
+    root: Path, staged: bool, explicit_files: list[str] | None, base: str | None
+) -> tuple[list[str], str | None]:
+    rev = _git(root, "rev-parse", "--verify", "HEAD")
+    head = rev.stdout.strip() if rev.returncode == 0 else None
     if explicit_files:
-        return sorted({_norm_rel_arg(f) for f in explicit_files if _norm_rel_arg(f)})
-    has_head = _git(root, "rev-parse", "--verify", "HEAD").returncode == 0
-    found: set[str] = set()
+        return sorted({_norm_rel_arg(f) for f in explicit_files if _norm_rel_arg(f)}), head
+
+    def paths(*args: str) -> set[str]:
+        result = _git(root, *args)
+        return set(result.stdout.split("\0")) - {""} if result.returncode == 0 else set()
+
     if staged:
-        r = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
-        if r.returncode == 0:
-            found.update(l.strip() for l in r.stdout.splitlines() if l.strip())
+        return sorted(paths("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")), head
+
+    diff = ["diff", "--name-only", "-z"]
+    untracked = paths("ls-files", "--others", "--exclude-standard", "-z")
+    if base is not None:
+        baseline = _merge_base(root, base)
+        if baseline is None:
+            raise ValueError(f"cannot resolve a merge base for {base!r}")
+    elif head and not untracked and not paths(*diff, head):
+        baseline = next((mb for ref in BRANCH_BASES if (mb := _merge_base(root, ref)) and mb != head), head)
     else:
-        if has_head:
-            r = _git(root, "diff", "HEAD", "--name-only", "--diff-filter=ACMR")
-            if r.returncode == 0:
-                found.update(l.strip() for l in r.stdout.splitlines() if l.strip())
-        else:
-            r = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
-            if r.returncode == 0:
-                found.update(l.strip() for l in r.stdout.splitlines() if l.strip())
-        u = _git(root, "ls-files", "--others", "--exclude-standard")
-        if u.returncode == 0:
-            found.update(l.strip() for l in u.stdout.splitlines() if l.strip())
-    return sorted(found)
+        baseline = head
+    changed = paths(*diff, baseline or "--cached", "--diff-filter=ACMR") | untracked
+    if baseline != head:
+        changed |= paths(*diff, f"{baseline}..HEAD", "--diff-filter=ACMR")
+    return sorted(changed), baseline
 
 
 def _split_lf_lines(text: str) -> list[str]:
@@ -169,17 +191,13 @@ def _split_lf_lines(text: str) -> list[str]:
     return [p[:-1] if p.endswith("\r") else p for p in parts]
 
 
-def _added_lines_for_file(root: Path, rel: str, staged: bool) -> dict[int, str]:
+def _added_lines_for_file(root: Path, rel: str, staged: bool, baseline: str | None, text: str) -> dict[int, str]:
     full = root / rel
     if not full.is_file() or full.is_symlink():
         return {}
-    has_head = _git(root, "rev-parse", "--verify", "HEAD").returncode == 0
-    if not has_head and not staged:
-        return {i: l for i, l in enumerate(_split_lf_lines(full.read_bytes().decode("utf-8", errors="replace")), 1)}
-    tracked = _git(root, "ls-files", "--error-unmatch", "--", rel).returncode == 0
-    if not tracked and not staged:
-        return {i: l for i, l in enumerate(_split_lf_lines(full.read_bytes().decode("utf-8", errors="replace")), 1)}
-    cmd = ["diff", "--cached", "-U0", "--", rel] if staged else ["diff", "HEAD", "-U0", "--", rel]
+    if not staged and (not baseline or _git(root, "ls-files", "--error-unmatch", "--", rel).returncode != 0):
+        return dict(enumerate(_split_lf_lines(text), 1))
+    cmd = ["diff", "--cached", "-U0", "--", rel] if staged else ["diff", baseline, "-U0", "--", rel]
     diff = _git(root, *cmd)
     if diff.returncode != 0:
         return {}
@@ -190,7 +208,7 @@ def _added_lines_for_file(root: Path, rel: str, staged: bool) -> dict[int, str]:
             m = re.search(r"\+(\d+)", raw)
             if m:
                 cur_line = int(m.group(1))
-        elif raw.startswith("+") and not raw.startswith("+++"):
+        elif cur_line and raw.startswith("+"):
             added[cur_line] = raw[1:]
             cur_line += 1
     return added
@@ -216,13 +234,84 @@ def _max_ast_nesting(node: ast.AST, depth: int = 0) -> int:
     return best
 
 
-def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func_lines: int, max_nesting: int) -> list[dict]:
+def _named_call(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
+
+
+def _tautological_assertion(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return node.value is True
+    if _named_call(node, "isinstance"):
+        return len(node.args) == 2 and isinstance(node.args[1], ast.Name) and node.args[1].id == "object"
+    if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+        return False
+    left, op, right = node.left, node.ops[0], node.comparators[0]
+    if isinstance(op, ast.Eq):
+        return ast.dump(left) == ast.dump(right)
+    if isinstance(op, ast.LtE):
+        left, right = right, left
+    return (
+        isinstance(op, (ast.GtE, ast.LtE))
+        and _named_call(left, "len")
+        and len(left.args) == 1
+        and isinstance(right, ast.Constant)
+        and type(right.value) is int
+        and right.value == 0
+    )
+
+
+def _test_theater_finding(rel: str, line: int, reason: str) -> dict:
+    return {"severity": "P1", "rule": f"test-theater-{reason}", "file": rel, "line": line,
+            "message": {"empty": "Empty test proves nothing.", "no-assert": "Test has zero behavioral assertions.",
+                        "tautology": "Test assertion always passes."}[reason],
+            "fix": "Assert an observable behavior that fails when the implementation regresses."}
+
+
+def _is_test_target(rel: str, ext: str) -> bool:
+    if ext not in PROD_EXTS:
+        return False
+    parts = rel.lower().split("/")
+    stem = parts[-1][:-len(ext)]
+    if ext == ".go":
+        return stem.endswith("_test")
+    if stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")):
+        return True
+    if ext in JS_EXTS:
+        return "__tests__" in parts[:-1]
+    return ext == ".rs" and (parts[-2:-1] == ["tests"] or stem == "main" and parts[-3:-2] == ["tests"])
+
+
+def _empty_test_finding(rel: str) -> dict:
+    return {"severity": "P1", "rule": "empty-test-file", "file": rel, "line": 1,
+            "message": "Test file contains no test definitions.",
+            "fix": "Add a behavioral test or move helpers out of the test target."}
+
+
+def _python_declares_tests(tree: ast.AST) -> bool:
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if isinstance(node, functions) and node.name.startswith("test_"):
+            return True
+        if isinstance(node, ast.ClassDef):
+            if node.name.startswith("Test"):
+                return True
+            if any(isinstance(base, ast.Name) and base.id == "TestCase"
+                   or isinstance(base, ast.Attribute) and base.attr == "TestCase" for base in node.bases):
+                if any(isinstance(child, functions) and child.name.startswith("test") for child in node.body):
+                    return True
+    return False
+
+
+def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func_lines: int, max_nesting: int, *, check_empty: bool) -> list[dict]:
     findings: list[dict] = []
     try:
         tree = ast.parse(text, filename=rel)
     except SyntaxError as exc:
         return [{"severity": "P0", "rule": "py-syntax", "file": rel, "line": exc.lineno or 1,
                  "message": f"SyntaxError: {exc.msg}", "fix": "Fix Python syntax before continuing."}]
+
+    if check_empty and not _python_declares_tests(tree):
+        findings.append(_empty_test_finding(rel))
 
     is_test = bool(TEST_FILE_RE.search(rel))
     added_set = set(added_lines.keys())
@@ -245,21 +334,21 @@ def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func
                     continue
                 has_oracle = False
                 for sub in ast.walk(node):
+                    tautology = False
                     if isinstance(sub, ast.Assert):
                         has_oracle = True
-                        if isinstance(sub.test, ast.Constant) and sub.test.value is True:
-                            findings.append({"severity": "P1", "rule": "test-theater-tautology", "file": rel, "line": sub.lineno,
-                                             "message": f"`assert True` in `{node.name}` is a tautology.",
-                                             "fix": "Assert a real output/state invariant that fails if the fix is reverted."})
+                        tautology = _tautological_assertion(sub.test)
                     elif isinstance(sub, ast.Call):
                         fn = sub.func
                         fname = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
-                        if fname.startswith("assert") or fname in ("fail", "raises", "verify", "check"):
+                        if fname.startswith(("assert", "check_")) or fname in ("fail", "raises", "warns", "called"):
                             has_oracle = True
-                            if fname == "assertEqual" and len(sub.args) >= 2 and ast.dump(sub.args[0]) == ast.dump(sub.args[1]):
-                                findings.append({"severity": "P1", "rule": "test-theater-tautology", "file": rel, "line": sub.lineno,
-                                                 "message": f"`assertEqual(x, x)` in `{node.name}` always passes.",
-                                                 "fix": "Compare actual computed output against expected value."})
+                            if fname == "assertEqual" and len(sub.args) >= 2:
+                                tautology = ast.dump(sub.args[0]) == ast.dump(sub.args[1])
+                            elif fname == "assertTrue" and sub.args:
+                                tautology = _tautological_assertion(sub.args[0])
+                    if tautology and sub.lineno in added_set:
+                        findings.append(_test_theater_finding(rel, sub.lineno, "tautology"))
                 if not has_oracle:
                     findings.append({"severity": "P1", "rule": "test-theater-no-assert", "file": rel, "line": start,
                                      "message": f"Test `{node.name}` has zero assertions.",
@@ -285,6 +374,185 @@ def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func
                                      "message": "`subprocess.run()` called without `timeout=`.",
                                      "fix": "Pass an explicit `timeout=` bound so child commands cannot hang forever."})
 
+    return findings
+
+
+def _brace_tokens(text: str, ext: str) -> tuple[list[str], list[int], dict[int, int]]:
+    values: list[str] = []
+    lines: list[int] = []
+    closes: dict[int, int] = {}
+    stack: list[int] = []
+    line = 1
+    end = 0
+    pairs = {"}": "{", ")": "(", "]": "["}
+    while match := BRACE_TOKEN_RE.search(text, end):
+        line += text.count("\n", end, match.start())
+        start, end = match.span()
+        if ext == ".rs" and text.startswith("/*", start):
+            depth, end = 1, start + 2
+            while depth and (delimiter := _BLOCK_COMMENT_DELIMITER.search(text, end)) is not None:
+                end = delimiter.end()
+                depth += 1 if delimiter[0] == "/*" else -1
+            if depth:
+                end = len(text)
+        if match.group("comment") is None:
+            value = "<literal>" if match.group("literal") is not None else match[0]
+            if ext == ".go" and text[start] == "`":
+                closing = text.find("`", start + 1)
+                end = closing + 1 if closing >= 0 else len(text)
+                value = "<literal>"
+            index = len(values)
+            if value in ("{", "(", "["):
+                stack.append(index)
+            elif value in pairs and stack and values[stack[-1]] == pairs[value]:
+                closes[stack.pop()] = index
+            values.append(value)
+            lines.append(line)
+        line += text.count("\n", start, end)
+    return values, lines, closes
+
+
+def _next_top_level(values: list[str], closes: dict[int, int], start: int, end: int, stops: set[str]) -> int:
+    while start < end and values[start] not in stops:
+        start = closes.get(start, start) + 1
+    return start
+
+
+def _rust_test_ranges(values: list[str], lines: list[int], closes: dict[int, int]) -> list[tuple[int, int]]:
+    ranges = []
+    for i, value in enumerate(values):
+        if value != "#" or values[i:i + 7] != ["#", "[", "cfg", "(", "test", ")", "]"]:
+            continue
+        start = i + 7
+        while values[start:start + 2] == ["#", "["] and start + 1 in closes:
+            start = closes[start + 1] + 1
+        end = _next_top_level(values, closes, start, len(values), {"{", ";"})
+        if end < len(values):
+            ranges.append((lines[i], lines[closes.get(end, end)]))
+    return ranges
+
+
+def _brace_tests(
+    ext: str, values: list[str], closes: dict[int, int]
+):
+    opens = {end: start for start, end in closes.items()} if ext == ".rs" else {}
+    for i, value in enumerate(values):
+        tail = values[i + 1:i + 2]
+        if ext in JS_EXTS and value in ("it", "test") and tail == ["("] and i + 1 in closes:
+            end = closes[i + 1]
+            marker = _next_top_level(values, closes, i + 2, end, {"=>", "function"})
+            if marker == end:
+                continue
+            if values[marker] == "function":
+                body = _next_top_level(values, closes, marker + 1, end, {"{"})
+            else:
+                body = marker + 1
+            if body < end:
+                if values[body] == "{" and body in closes:
+                    yield i, body + 1, closes[body], closes[body], False
+                else:
+                    end = _next_top_level(values, closes, body, end, {","})
+                    yield i, body, end, end, False
+            continue
+        if ext == ".rs" and value == "#" and tail == ["["] and i + 1 in closes:
+            end = closes[i + 1]
+            if values[i + 2:end] not in (["test"], ["tokio", "::", "test"]) and values[i + 2:i + 6] != ["tokio", "::", "test", "("]:
+                continue
+            start = end + 1
+            while values[start:start + 2] == ["#", "["] and start + 1 in closes:
+                start = closes[start + 1] + 1
+            fn = _next_top_level(values, closes, start, len(values), {"fn", "{", ";", "}"})
+            if values[fn:fn + 1] != ["fn"]:
+                continue
+            body = _next_top_level(values, closes, fn + 1, len(values), {"{", ";", "}"})
+            if values[body:body + 1] == ["{"] and body in closes:
+                prior = i
+                while prior >= 2 and values[prior - 1] == "]":
+                    attr = opens.get(prior - 1, 0)
+                    if attr == 0 or values[attr - 1] != "#":
+                        break
+                    prior = attr - 1
+                special = any(values[j:j + 3] == ["#", "[", "should_panic"] for j in range(prior, fn)) or any(
+                    values[j:j + 3] == ["->", "Result", "<"] for j in range(fn + 1, body)
+                )
+                yield i, body + 1, closes[body], closes[body], special
+            continue
+        if ext == ".go" and value == "func" and tail and tail[0].startswith("Test") and values[i + 2:i + 3] == ["("]:
+            body = closes.get(i + 2, i + 2) + 1
+            if values[body:body + 1] == ["{"] and body in closes:
+                yield i, body + 1, closes[body], closes[body], False
+
+
+def _brace_declares_tests(ext: str, values: list[str], closes: dict[int, int]) -> bool:
+    if ext not in JS_EXTS:
+        return any(True for _ in _brace_tests(ext, values, closes))
+    for i, value in enumerate(values):
+        if value not in ("test", "it") or values[i - 1:i] == ["function"]:
+            continue
+        start = i + 1
+        while values[start:start + 1] == ["."] and values[start + 1:start + 2] in (
+            ["only"], ["skip"], ["todo"], ["concurrent"], ["each"],
+        ):
+            start += 2
+        if values[start:start + 1] != ["("] or start not in closes:
+            continue
+        end = closes[start]
+        if end > start + 1 and values[end + 1:end + 2] != ["{"]:
+            return True
+    return False
+
+
+def _check_staged_test_target(root: Path, rel: str, ext: str) -> list[dict]:
+    blob = _git(root, "show", f":{rel}")
+    if blob.returncode != 0 or len(blob.stdout) > 1_048_576:
+        return []
+    if ext == ".py":
+        try:
+            tree = ast.parse(blob.stdout, filename=rel)
+        except SyntaxError:
+            return []
+        found = _python_declares_tests(tree)
+    else:
+        values, _, closes = _brace_tokens(blob.stdout, ext)
+        found = _brace_declares_tests(ext, values, closes)
+    return [] if found else [_empty_test_finding(rel)]
+
+
+def _scan_brace_tests(
+    rel: str, ext: str, values: list[str], lines: list[int], closes: dict[int, int], added: dict[int, str],
+) -> list[dict]:
+    findings = []
+    for start, body, end, last, oracle in _brace_tests(ext, values, closes):
+        if not any(line in added for line in range(lines[start], lines[last] + 1)):
+            continue
+        if body == end:
+            findings.append(_test_theater_finding(rel, lines[start], "empty"))
+            continue
+        for i in range(body, end):
+            token = values[i]
+            following = values[i + 1:i + 2]
+            tautology = False
+            if ext in JS_EXTS:
+                oracle |= (token in {"expect", "assert", "rejects", "throws", "verify"} and following in (["("], ["."])) or (
+                    token in {"rejects", "throws"} and values[i - 1:i] == ["."]
+                )
+                if token == "expect" and values[i + 2:i + 3] in (["true"], ["false"], ["1"]):
+                    literal = values[i + 2]
+                    tautology = values[i:i + 9] == ["expect", "(", literal, ")", ".", "toBe", "(", literal, ")"]
+            if ext == ".rs":
+                oracle |= (token.startswith(("assert", "debug_assert")) or token == "panic") and following == ["!"]
+                if token == "assert":
+                    tautology = values[i + 1:i + 5] == ["!", "(", "true", ")"]
+                elif token == "assert_eq":
+                    tautology = values[i + 1:i + 7] == ["!", "(", "1", ",", "1", ")"]
+            elif ext not in JS_EXTS:
+                oracle |= following == ["."] and (token in {"assert", "require"} or (
+                    token == "t" and values[i + 2:i + 3] in (["Fatal"], ["Fatalf"], ["Error"], ["Errorf"], ["Fail"], ["FailNow"])
+                ))
+            if tautology and lines[i] in added:
+                findings.append(_test_theater_finding(rel, lines[i], "tautology"))
+        if not oracle:
+            findings.append(_test_theater_finding(rel, lines[start], "no-assert"))
     return findings
 
 
@@ -425,65 +693,136 @@ def _check_policy_xml(root: Path, changed: list[str]) -> list[dict]:
     return findings
 
 
+def _diagnostic_rel(root: Path, path: str | None) -> str | None:
+    if path:
+        candidate = root / path
+        try:
+            return candidate.resolve().relative_to(root).as_posix()
+        except (ValueError, OSError):
+            pass
+    return None
+
+
 def _run_polyglot_linters(root: Path, changed: list[str]) -> tuple[list[dict], list[str]]:
     findings: list[dict] = []
     ran: list[str] = []
-    py_files = [f for f in changed if f.endswith(".py") and (root / f).is_file()]
-    js_files = [f for f in changed if Path(f).suffix.lower() in (".js", ".mjs", ".cjs") and (root / f).is_file()]
-    sh_files = [f for f in changed if f.endswith(".sh") and (root / f).is_file()]
+    files = [f for f in changed if (root / f).is_file() and not (root / f).is_symlink()]
+    py_files = [f for f in files if f.endswith(".py")]
+    js_files = [f for f in files if Path(f).suffix.lower() in JS_EXTS]
+    sh_files = [f for f in files if f.endswith(".sh")]
 
-    ruff = shutil.which("ruff")
-    if ruff and py_files:
-        ran.append("ruff")
-        r = subprocess.run(
-            [ruff, "check", "--no-cache", "--select", "E9,F63,F7,F82,F401", "--output-format", "json", *py_files],
-            cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=30, creationflags=NO_WINDOW,
-        )
+    def invoke(name: str, command: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+        if name not in ran:
+            ran.append(name)
+        try:
+            return subprocess.run(command, cwd=root, capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=timeout, creationflags=NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return subprocess.CompletedProcess(command, 124, "", str(exc))
+
+    def failure(rule: str, file: str, result: subprocess.CompletedProcess, severity: str = "P1") -> None:
+        message = (result.stdout + "\n" + result.stderr).strip()
+        findings.append({"severity": severity, "rule": rule, "file": file, "line": 1,
+                         "message": message[-1500:] or f"{rule} exited with status {result.returncode}.",
+                         "fix": f"Resolve the {rule} diagnostics."})
+
+    if py_files and (ruff := shutil.which("ruff")):
+        r = invoke("ruff", [ruff, "check", "--no-cache", "--select",
+                            "E9,F63,F7,F82,F401,F811,F841,B006,B007,B012,B023,S102,S307",
+                            "--output-format", "json", "--", *py_files])
         if r.returncode != 0:
             try:
-                items = json.loads(r.stdout or "[]")
-                for it in items[:20]:
-                    loc = it.get("location") or {}
-                    fname = Path(it.get("filename", "")).resolve().relative_to(root.resolve()).as_posix() if it.get("filename") else "ruff"
-                    findings.append({"severity": "P1", "rule": f"ruff-{it.get('code', 'ERR')}", "file": fname,
-                                     "line": int(loc.get("row") or 1), "message": it.get("message", "ruff error"),
-                                     "fix": "Fix the ruff diagnostic on the changed Python file."})
-            except (ValueError, OSError):
-                findings.append({"severity": "P1", "rule": "ruff", "file": py_files[0], "line": 1,
-                                 "message": (r.stdout + r.stderr).strip()[-240:], "fix": "Run `ruff check` and fix errors."})
-
-    node = shutil.which("node")
-    if node and js_files:
-        ran.append("node-check")
-        for jf in js_files:
-            r = subprocess.run(
-                [node, "--check", jf], cwd=str(root), capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WINDOW,
-            )
-            if r.returncode != 0:
-                findings.append({"severity": "P0", "rule": "node-syntax", "file": jf, "line": 1,
-                                 "message": (r.stderr or r.stdout).strip().splitlines()[-1][:200],
-                                 "fix": "Fix JS/ESM syntax error."})
-
-    shellcheck = shutil.which("shellcheck")
-    if shellcheck and sh_files:
-        ran.append("shellcheck")
-        r = subprocess.run(
-            [shellcheck, "-S", "error", "-f", "json", *sh_files],
-            cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=30, creationflags=NO_WINDOW,
-        )
-        if r.returncode != 0:
-            try:
-                for it in json.loads(r.stdout or "[]")[:15]:
-                    findings.append({"severity": "P1", "rule": f"SC{it.get('code', '')}", "file": it.get("file", sh_files[0]),
-                                     "line": int(it.get("line") or 1), "message": it.get("message", "shellcheck error"),
-                                     "fix": "Fix the shellcheck error."})
+                items = json.loads(r.stdout)
             except ValueError:
-                pass
+                items = []
+            if not items:
+                failure("ruff", py_files[0], r)
+            for it in items[:20]:
+                loc = it.get("location") or {}
+                fname = _diagnostic_rel(root, it.get("filename")) or py_files[0]
+                findings.append({"severity": "P1", "rule": f"ruff-{it.get('code', 'ERR')}", "file": fname,
+                                 "line": int(loc.get("row") or 1), "message": it.get("message", "ruff error"),
+                                 "fix": "Fix the ruff diagnostic on the changed Python file."})
+
+    if py_files and (root / "pyrightconfig.json").is_file() and (pyright := shutil.which("pyright")):
+        r = invoke("pyright", [pyright, *["./" + f for f in py_files]])
+        if r.returncode != 0:
+            failure("pyright", py_files[0], r)
+
+    if js_files:
+        if node := shutil.which("node"):
+            for file in js_files:
+                if Path(file).suffix.lower() not in {".js", ".mjs", ".cjs"}:
+                    continue
+                r = invoke("node-check", [node, "--check", "./" + file], timeout=15)
+                if r.returncode != 0:
+                    failure("node-syntax", file, r, "P0")
+        if oxlint := shutil.which("oxlint"):
+            r = invoke("oxlint", [oxlint, "-D", "correctness", "-D", "suspicious", "--", *js_files])
+            if r.returncode != 0:
+                failure("oxlint", js_files[0], r)
+        elif any((root / f).is_file() for f in ("biome.json", "biome.jsonc")) and (biome := shutil.which("biome")):
+            r = invoke("biome", [biome, "lint", "--", *js_files])
+            if r.returncode != 0:
+                failure("biome", js_files[0], r)
+
+    ts_files = {f for f in js_files if Path(f).suffix.lower() in {".ts", ".tsx"}}
+    if ts_files and (root / "tsconfig.json").is_file():
+        bin_dir = root / "node_modules/.bin"
+        tsc = next((str(path) for name in ("tsc.cmd", "tsc") if (path := bin_dir / name).is_file()), None) if sys.platform == "win32" else None
+        if not tsc:
+            tsc = shutil.which(str(bin_dir / "tsc")) or shutil.which("tsc")
+        if tsc:
+            r = invoke("tsc", [tsc, "--noEmit", "--pretty", "false"])
+            failed_without_file = r.returncode != 0
+            for line in (r.stdout + "\n" + r.stderr).splitlines():
+                if match := TS_DIAGNOSTIC_RE.match(line):
+                    failed_without_file = False
+                    file = _diagnostic_rel(root, match[1])
+                    if file in ts_files:
+                        findings.append({"severity": "P1", "rule": "ts-typecheck", "file": file,
+                                         "line": int(match[2]), "message": match[3],
+                                         "fix": "Fix the TypeScript error on the changed file."})
+            if failed_without_file:
+                failure("ts-typecheck", min(ts_files), r)
+
+    go_files = [f for f in files if f.endswith(".go")]
+    if go_files and (root / "go.mod").is_file() and (go := shutil.which("go")):
+        r = invoke("go-vet", [go, "vet", "./..."])
+        if r.returncode != 0:
+            failure("go-vet", go_files[0], r)
+
+    if sh_files and (shellcheck := shutil.which("shellcheck")):
+        r = invoke("shellcheck", [shellcheck, "-S", "error", "-f", "json", "--", *sh_files])
+        if r.returncode != 0:
+            try:
+                items = json.loads(r.stdout)
+            except ValueError:
+                items = []
+            if not items:
+                failure("shellcheck", sh_files[0], r)
+            for it in items[:15]:
+                findings.append({"severity": "P1", "rule": f"SC{it.get('code', '')}", "file": it.get("file", sh_files[0]),
+                                 "line": int(it.get("line") or 1), "message": it.get("message", "shellcheck error"),
+                                 "fix": "Fix the shellcheck error."})
 
     return findings, ran
+
+
+REWARD_HACK_GOTCHA = "a verification or evaluation step changed behavior; keep its original behavior and fix the underlying failure"
+
+
+def _gotcha_content(pm, findings: list[dict], key: str, source: str) -> str:
+    """Note text that the memory screen accepts: scanner-authored messages describe the trigger, so they stay out."""
+    rules = sorted({f["rule"] for f in findings})[:6]
+    sample = findings[0]
+    head = f"Slop gate blocked {len(findings)} issue(s) ({', '.join(rules)})"
+    if sample["rule"].startswith("reward-hack-"):
+        return f"{head}: {REWARD_HACK_GOTCHA}."
+    detail = f"{head}: {sample['message']} -> {sample['fix']}"
+    if pm.note_violations(key=key, kind="gotcha", content=detail, tags="slop-gate,ci", source=source):
+        return f"{head}: see {source} and fix the reported cause."
+    return detail
 
 
 def _record_gotcha_memory(root: Path, findings: list[dict]) -> None:
@@ -492,25 +831,28 @@ def _record_gotcha_memory(root: Path, findings: list[dict]) -> None:
         return
     try:
         pm = _load_mod("dmb_slop_pm", mem_path)
-        rules = sorted({f["rule"] for f in findings})[:6]
-        sample = findings[0]
+        key = f"slop-gotcha:{sorted({f['rule'] for f in findings})[0]}"
+        source = f"{findings[0]['file']}:{findings[0]['line']}"
         pm.put_memory(
             root,
-            key=f"slop-gotcha:{rules[0]}",
+            key=key,
             kind="gotcha",
             priority=1,
             tags="slop-gate,ci",
-            source=f"{sample['file']}:{sample['line']}",
-            content=f"Slop gate blocked {len(findings)} issue(s) ({', '.join(rules)}): {sample['message']} -> {sample['fix']}",
+            source=source,
+            content=_gotcha_content(pm, findings, key, source),
         )
     except (OSError, ImportError, ValueError) as exc:
         print(f"warning: slop memory record skipped: {exc}", file=sys.stderr)
+
 
 def run_slop_gate(
     root: Path,
     *,
     staged: bool = False,
     explicit_files: list[str] | None = None,
+    base: str | None = None,
+    allow_untested: bool = False,
     allow_config_change: bool = False,
     run_linters: bool = True,
     record_memory: bool = False,
@@ -518,7 +860,7 @@ def run_slop_gate(
     max_nesting: int = DEFAULT_MAX_NESTING,
 ) -> dict:
     resolved_root = root.resolve()
-    changed = _changed_files(resolved_root, staged=staged, explicit_files=explicit_files)
+    changed, baseline = _change_scope(resolved_root, staged, explicit_files, base)
     findings: list[dict] = []
 
     loop_mod = _load_mod("dmb_loop_slop", ASSETS_DIR / "loop" / "loop.py")
@@ -533,20 +875,26 @@ def run_slop_gate(
                                  "message": f"Guardrail config `{rel}` modified without explicit authorization.",
                                  "fix": "Revert guardrail weakening or re-run with `--allow-config-change` when intentional."})
 
-    has_head = _git(resolved_root, "rev-parse", "--verify", "HEAD").returncode == 0
-    batched_reward = reward_mod._batch_diffs_for_files(resolved_root, changed, staged=staged) if reward_mod is not None else {}
+    count_prod = not allow_untested and not explicit_files
+    changed_tests = any(TEST_FILE_RE.search(rel) for rel in changed)
+    prod_counts: dict[str, int] = {}
+    batched_reward = reward_mod._batch_diffs_for_files(resolved_root, changed, staged=staged, base=baseline) if reward_mod is not None else {}
     for rel in changed:
+        ext = Path(rel).suffix.lower()
+        test_target = _is_test_target(rel, ext)
+        if staged and test_target:
+            findings.extend(_check_staged_test_target(resolved_root, rel, ext))
         text = _read_text_safe(resolved_root, rel)
         if text is None:
             continue
-        added = _added_lines_for_file(resolved_root, rel, staged=staged)
+        added = _added_lines_for_file(resolved_root, rel, staged, baseline, text)
         if not added and explicit_files:
             added = {i: l for i, l in enumerate(_split_lf_lines(text), 1)}
         cur_slop = loop_mod.scan_text_slop(rel, text)
         if cur_slop:
             base_findings = []
-            if has_head:
-                blob = _git(resolved_root, "show", f"HEAD:{rel}")
+            if baseline:
+                blob = _git(resolved_root, "show", f"{baseline}:{rel}")
                 if blob.returncode == 0:
                     base_findings = loop_mod.scan_text_slop(rel, blob.stdout)
             new_slop = loop_mod.diff_new_slop(cur_slop, loop_mod.slop_counts(base_findings))
@@ -556,14 +904,36 @@ def run_slop_gate(
 
         findings.extend(_check_secrets_and_patterns(rel, added, text))
 
-        if rel.endswith(".py"):
-            findings.extend(_check_python_ast(rel, text, added, max_func_lines=max_func_lines, max_nesting=max_nesting))
+        if ext == ".py":
+            findings.extend(_check_python_ast(rel, text, added, max_func_lines=max_func_lines,
+                                              max_nesting=max_nesting, check_empty=test_target and not staged))
+        test_file = bool(TEST_FILE_RE.search(rel))
+        count_file = count_prod and not changed_tests and not test_file and ext in PROD_EXTS and rel.split("/", 1)[0] not in DIFF_EXEMPT_DIRS
+        if ext in BRACE_EXTS and (test_target and not staged or added and (ext == ".rs" or test_file or count_file)):
+            values, lines, closes = _brace_tokens(text, ext)
+            if test_target and not staged and not _brace_declares_tests(ext, values, closes):
+                findings.append(_empty_test_finding(rel))
+            rust_tests = _rust_test_ranges(values, lines, closes) if ext == ".rs" else []
+            changed_tests |= any(start <= n <= end for start, end in rust_tests for n in added)
+            if test_file or rust_tests:
+                findings.extend(_scan_brace_tests(rel, ext, values, lines, closes, added))
+            if count_file:
+                prod_counts[rel] = len(added.keys() & set(lines))
+        elif count_file and ext == ".py":
+            prod_counts[rel] = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in added.values())
 
         if reward_mod is not None:
             _, r_hunks = batched_reward.get(rel, ({}, []))
             findings.extend(
                 reward_mod.scan_added_lines_for_reward_hacks(rel, added, r_hunks, include_primitives=False, full_text=text)
             )
+    if not changed_tests and sum(prod_counts.values()) >= 30:
+        tracked = _git(resolved_root, "ls-files", "-z")
+        if tracked.returncode == 0 and any(TEST_FILE_RE.search(rel) for rel in tracked.stdout.split("\0")):
+            largest = max(prod_counts, key=prod_counts.__getitem__)
+            findings.append({"severity": "P1", "rule": "untested-code-diff", "file": largest, "line": 1,
+                             "message": "At least 30 production lines were added without changing any tests.",
+                             "fix": "Add behavioral regression tests or pass --allow-untested for an approved exception."})
     perf_path = ASSETS_DIR / "perf-audit" / "perf_audit.py"
     code_changed = [f for f in changed if Path(f).suffix.lower() in CODE_EXTS and not TEST_FILE_RE.search(f) and (resolved_root / f).is_file()]
     if perf_path.is_file() and code_changed:
@@ -610,11 +980,15 @@ def run_slop_gate(
         findings.extend(reward_mod._check_locked_contracts(resolved_root))
     rules_path = ASSETS_DIR / "rules" / "rule_ledger.py"
     if rules_path.is_file():
-        findings.extend(_load_mod("dmb_rule_ledger", rules_path).check(resolved_root, staged=staged)["findings"])
+        findings.extend(_load_mod("dmb_rule_ledger", rules_path).check(
+            resolved_root, staged=staged, base=base if not staged and not explicit_files else None,
+        )["findings"])
     sim_path = ASSETS_DIR / "sim" / "sim.py"
     if sim_path.is_file():
-        sim_changed = changed if explicit_files else None
-        findings.extend(_load_mod("dmb_sim", sim_path).check_repo(resolved_root, changed=sim_changed, staged=staged)["findings"])
+        findings.extend(_load_mod("dmb_sim", sim_path).check_repo(
+            resolved_root, changed=changed if explicit_files else None, staged=staged,
+            base_ref=baseline if not staged and not explicit_files else None,
+        )["findings"])
 
     counts = {"P0": 0, "P1": 0, "P2": 0}
     for f in findings:
@@ -639,8 +1013,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Zero-token diff-only anti-slop, secret, linter, boundary & budget CI gate.")
     p.add_argument("--root", default=".")
     p.add_argument("--staged", action="store_true", help="Scan staged git changes only (for pre-commit hooks).")
+    p.add_argument("--base", help="Scan changes since the merge base with this ref, including local changes.")
     p.add_argument("--files", nargs="*", default=None, help="Optional comma- or space-separated repo-relative file list.")
     p.add_argument("--allow-config-change", action="store_true", help="Allow edits to guardrail configs in this run.")
+    p.add_argument("--allow-untested", action="store_true", help="Allow large production changes without changed tests.")
     p.add_argument("--no-linters", action="store_true", help="Skip external PATH linters (ruff/shellcheck/node).")
     p.add_argument("--record-memory", action="store_true", help="Record failing rules as P1 gotchas in deepmode-memory.db.")
     p.add_argument("--max-func-lines", type=int, default=DEFAULT_MAX_FUNC_LINES)
@@ -649,16 +1025,15 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     explicit = [x.strip() for raw_f in (args.files or []) for x in raw_f.split(",") if x.strip()] or None
-    res = run_slop_gate(
-        Path(args.root).resolve(),
-        staged=args.staged,
-        explicit_files=explicit,
-        allow_config_change=args.allow_config_change,
-        run_linters=not args.no_linters,
-        record_memory=args.record_memory,
-        max_func_lines=args.max_func_lines,
-        max_nesting=args.max_nesting,
-    )
+    try:
+        res = run_slop_gate(
+            Path(args.root), staged=args.staged, explicit_files=explicit, base=args.base,
+            allow_config_change=args.allow_config_change, allow_untested=args.allow_untested,
+            run_linters=not args.no_linters, record_memory=args.record_memory,
+            max_func_lines=args.max_func_lines, max_nesting=args.max_nesting,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
     if args.json:
         print(json.dumps(res, indent=2))
     else:

@@ -9,6 +9,8 @@
                                                         inspect latest-summary, manifest/sprint state, and resume cmd
     python loop.py check <goal.md> [--sprint N]         validate the goal file, run its gates once
     python loop.py run <goal.md> [--harness omp|claude|codex] [--max-iterations N] [--sprint N] [--dry-run]
+    python loop.py holdout add --root R --name N --cmd CMD [--cwd REL] [--timeout S] [--suite-dir DIR]
+    python loop.py holdout run --root R [--json]        run private suites after the visible checks pass
 
 A goal file is Markdown with frontmatter (one `key: value` per line):
     goal: one-line objective
@@ -70,6 +72,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,6 +96,18 @@ CACHE_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 SLOP_SKIP_DIRS = {".git", ".scratch", ".worktrees", "node_modules", ".venv", "venv", "dist", "build", "target", "vendor"}
 TIME_LIMITS = {"iteration_minutes": "60", "check_minutes": "15", "fast_check_minutes": "5"}
 RATE_LIMIT_DEFAULTS = {"cooldown_seconds": "0", "rate_limit_retries": "2", "rate_limit_backoff_seconds": "60"}
+HOLDOUT_DIR_ENV = "DEEPMODEBOT_HOLDOUT_DIR"
+HOLDOUT_RESULT_ENV = "DEEPMODEBOT_HOLDOUT_RESULT"
+HOLDOUT_FAILURE_LIMIT = 10
+HOLDOUT_SYMPTOMS = {
+    "mismatch": "observed output did not match the contract",
+    "invalid_output": "output was missing or invalid",
+    "unexpected_exit": "candidate exited unexpectedly",
+    "timeout": "candidate timed out",
+    "unexpected_state": "candidate left incorrect state",
+    "assertion": "contract assertion failed",
+}
+HOLDOUT_ID = re.compile(r"s-[0-9a-f]{64}")
 QUOTA_EXHAUSTED_RE = re.compile(
     r"usage limit|weekly limit|five[- ]hour limit|5[- ]hour limit|session limit|insufficient_quota|quota exceeded|credit balance",
     re.I,
@@ -1700,11 +1715,20 @@ def diff_new_reward_hacks(current_tuple, baseline_tuple):
                 })
     return added
 
+
+def _holdout_home():
+    return os.path.join(os.path.expanduser("~"), ".deepmodebot-holdout")
+
+
+def _at_or_inside(path, root):
+    return os.path.normcase(path) == os.path.normcase(root) or _rel_inside_root(path, root) is not None
+
+
 def _allocate_outside_holdout(root, slug):
     """Allocate supervisor-private holdout state strictly outside `realpath(root)` (blocking NTFS junctions/symlinks)."""
     root_real = os.path.realpath(root)
     candidates = [
-        os.path.join(os.path.expanduser("~"), ".deepmodebot-holdout"),
+        _holdout_home(),
         os.path.join(os.environ.get("LOCALAPPDATA") or "/tmp", "deepmodebot-holdout"),
         os.path.dirname(root_real),
     ]
@@ -1714,17 +1738,319 @@ def _allocate_outside_holdout(root, slug):
         try:
             os.makedirs(base, exist_ok=True)
             base_real = os.path.realpath(base)
-            if _rel_inside_root(base_real, root_real) is not None or os.path.normcase(base_real) == os.path.normcase(root_real):
+            if _at_or_inside(base_real, root_real):
                 continue
             d = tempfile.mkdtemp(prefix=f"dmb-loop-holdout-{slug}-", dir=base_real)
             d_real = os.path.realpath(d)
-            if _rel_inside_root(d_real, root_real) is None and os.path.normcase(d_real) != os.path.normcase(root_real):
+            if not _at_or_inside(d_real, root_real):
                 atexit.register(shutil.rmtree, d_real, True)
                 return d_real
             shutil.rmtree(d, ignore_errors=True)
         except OSError:
             continue
     raise SystemExit("unable to allocate supervisor holdout directory outside project root")
+
+
+class HoldoutError(Exception):
+    pass
+
+
+def _private_directory(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(mode) or is_link_or_junction(path):
+        raise HoldoutError("private holdout storage must be a real directory")
+    return True
+
+
+def _holdout_registry(root, *, for_registration=False):
+    base = _holdout_home()
+    exists = _private_directory(base)
+    if not exists and not for_registration:
+        return base, None
+    root, base = os.path.realpath(root), os.path.realpath(base)
+    if _at_or_inside(base, root) or _at_or_inside(root, base):
+        raise HoldoutError("holdout storage and the checkout must be disjoint")
+    import importlib.util
+    workspace_map = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workspace-map", "workspace_map.py")
+    spec = importlib.util.spec_from_file_location("dmb_loop_workspace_map", workspace_map)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    repo = module.resolve_repo(root)
+    if repo is None:
+        raise HoldoutError("could not identify the holdout repository")
+    repo_id = hashlib.sha256(os.fsencode(repo["repo_key"])).hexdigest()
+    registry = os.path.join(base, repo_id)
+    present = _private_directory(registry)
+    return base, registry if present or for_registration else None
+
+
+def _reject_holdout_links(root, base):
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink() or (os.name == "nt" and entry.is_junction()):
+                    target = os.path.realpath(entry.path)
+                    if _at_or_inside(target, base) or _at_or_inside(base, target):
+                        raise HoldoutError("checkout links into private holdout storage")
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+
+
+def _copy_holdout_files(source, dest):
+    os.mkdir(dest, mode=0o700)
+    with os.scandir(source) as entries:
+        for entry in entries:
+            child = os.path.join(dest, entry.name)
+            mode = entry.stat(follow_symlinks=False).st_mode
+            if is_link_or_junction(entry.path):
+                raise HoldoutError("suite files must not contain links")
+            if stat.S_ISDIR(mode):
+                _copy_holdout_files(entry.path, child)
+            elif stat.S_ISREG(mode):
+                shutil.copy2(entry.path, child)
+            else:
+                raise HoldoutError("suite files must be regular files or directories")
+
+
+def _holdout_cwd(root, rel):
+    if not rel or os.path.splitdrive(rel)[0] or os.path.isabs(rel):
+        raise HoldoutError("suite cwd must be relative to the checkout")
+    cwd = os.path.realpath(os.path.join(root, rel))
+    if not _at_or_inside(cwd, root) or not os.path.isdir(cwd):
+        raise HoldoutError("suite cwd must be a directory inside the checkout")
+    return cwd
+
+
+def _holdout_id(name):
+    return "s-" + hashlib.sha256(name.encode("utf-8")).hexdigest()
+
+
+def _holdout_settings(data):
+    if (not isinstance(data, dict) or set(data) != {"name", "cmd", "cwd", "timeout"}
+            or not isinstance(data["name"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", data["name"])
+            or not isinstance(data["cmd"], str) or not data["cmd"].strip() or "\0" in data["cmd"]
+            or not isinstance(data["cwd"], str) or "\0" in data["cwd"]
+            or type(data["timeout"]) not in (int, float) or not 0 < data["timeout"] <= 86400):
+        raise HoldoutError("invalid holdout suite settings")
+    return data
+
+
+def _unique_holdout_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise HoldoutError("holdout data contains duplicate fields")
+    return fields
+
+
+def _read_holdout_json(path):
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise HoldoutError("holdout data must be a regular file")
+    with open(path, "rb") as handle:
+        raw = handle.read(65537)
+    if len(raw) > 65536:
+        raise HoldoutError("holdout data exceeds the size limit")
+    return json.loads(raw, object_pairs_hook=_unique_holdout_fields)
+
+
+def _add_holdout(root, opts):
+    settings = _holdout_settings({key: getattr(opts, key) for key in ("name", "cmd", "cwd", "timeout")})
+    _holdout_cwd(root, opts.cwd)
+    base, registry = _holdout_registry(root, for_registration=True)
+    _reject_holdout_links(root, base)
+    source = None
+    if opts.suite_dir is not None:
+        original = os.path.abspath(opts.suite_dir)
+        source = os.path.realpath(original)
+        if (_at_or_inside(original, root) or _at_or_inside(source, root) or _at_or_inside(root, source)
+                or _at_or_inside(registry, source) or not _private_directory(original)):
+            raise HoldoutError("suite directory must be outside the checkout and separate from holdout storage")
+    os.makedirs(registry, mode=0o700, exist_ok=True)
+    target = os.path.join(registry, _holdout_id(opts.name))
+    if os.path.lexists(target):
+        raise HoldoutError("suite name is already registered")
+    with tempfile.TemporaryDirectory(prefix=".register-", dir=registry) as stage:
+        suite = os.path.join(stage, "suite")
+        os.mkdir(suite, mode=0o700)
+        files = os.path.join(suite, "files")
+        if source is None:
+            os.mkdir(files, mode=0o700)
+        else:
+            _copy_holdout_files(source, files)
+        encoded = json.dumps(settings, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > 65536:
+            raise HoldoutError("holdout suite settings exceed the size limit")
+        with open(os.path.join(suite, "manifest.json"), "xb") as manifest:
+            manifest.write(encoded)
+        os.rename(suite, target)
+
+
+def _registered_holdouts(root):
+    base, registry = _holdout_registry(root)
+    if registry is None:
+        return base, []
+    suites = []
+    for suite_id in sorted(os.listdir(registry)):
+        if not HOLDOUT_ID.fullmatch(suite_id):
+            if suite_id.startswith((".register-", ".result-")):
+                continue
+            raise HoldoutError("invalid holdout registry entry")
+        suite = os.path.join(registry, suite_id)
+        if not _private_directory(suite):
+            raise HoldoutError("missing holdout suite")
+        settings = _holdout_settings(_read_holdout_json(os.path.join(suite, "manifest.json")))
+        if suite_id != _holdout_id(settings["name"]):
+            raise HoldoutError("holdout suite identity does not match its registration")
+        suites.append((suite_id[2:18], suite, settings))
+    return base, suites
+
+
+def _parse_holdout_result(data):
+    if not isinstance(data, dict) or set(data) != {"passed", "failed", "failures"}:
+        raise HoldoutError("suite did not produce a valid result")
+    passed, failed, failures = data["passed"], data["failed"], data["failures"]
+    if (any(type(count) is not int or not 0 <= count <= 2**31 - 1 for count in (passed, failed))
+            or not isinstance(failures, list) or len(failures) != min(failed, HOLDOUT_FAILURE_LIMIT)):
+        raise HoldoutError("suite did not produce a valid result")
+    details = {}
+    for item in failures:
+        if not isinstance(item, dict) or set(item) != {"id", "symptom"}:
+            raise HoldoutError("suite did not produce a valid result")
+        test_id, symptom = item["id"], item["symptom"]
+        if (type(test_id) is not int or not 1 <= test_id <= 2**31 - 1 or test_id in details
+                or not isinstance(symptom, str) or symptom not in HOLDOUT_SYMPTOMS):
+            raise HoldoutError("suite did not produce a valid result")
+        details[test_id] = HOLDOUT_SYMPTOMS[symptom]
+    if not passed + failed:
+        raise HoldoutError("suite ran zero tests")
+    return passed, failed, details
+
+
+def _holdout_report(failure=None):
+    return {
+        "passed": 0, "failed": 0, "suites_passed": 0, "suites_failed": 0,
+        "failures": [{"id": "registry", "symptom": failure}] if failure else [],
+    }
+
+
+def _run_holdout_suite(root, suite, settings):
+    cwd = _holdout_cwd(root, settings["cwd"])
+    files = os.path.join(suite, "files")
+    registry = os.path.dirname(suite)
+    if not all(_private_directory(path) for path in (os.path.dirname(registry), registry, suite, files)):
+        raise HoldoutError("missing holdout suite files")
+    with tempfile.TemporaryDirectory(prefix=".result-", dir=registry) as state:
+        result_path = os.path.join(state, "result.json")
+        env = {k: v for k, v in os.environ.items() if k not in API_KEY_VARS}
+        env.update({HOLDOUT_DIR_ENV: files, HOLDOUT_RESULT_ENV: result_path, "PYTHONDONTWRITEBYTECODE": "1"})
+        bash = find_bash()
+        command = settings["cmd"]
+        code, _ = run_limited([bash, "-c", command] if bash else command, settings["timeout"] / 60,
+                              shell=not bash, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if code is None:
+            raise HoldoutError("suite timed out")
+        try:
+            passed, failed, details = _parse_holdout_result(_read_holdout_json(result_path))
+        except (OSError, ValueError, RecursionError):
+            raise HoldoutError("suite did not produce a valid result") from None
+        if code < 0 or (code and not failed):
+            raise HoldoutError("suite process failed")
+        return passed, failed, details
+
+
+def _run_holdouts(root, suites):
+    report = _holdout_report()
+    for suite_id, suite, settings in suites:
+        try:
+            passed, failed, details = _run_holdout_suite(root, suite, settings)
+        except HoldoutError as exc:
+            details = {None: str(exc)}
+            report["suites_failed"] += 1
+        except (OSError, subprocess.SubprocessError, SystemExit):
+            details = {None: "suite could not be executed or cleaned up"}
+            report["suites_failed"] += 1
+        else:
+            report["passed"] += passed
+            report["failed"] += failed
+            report["suites_failed" if failed else "suites_passed"] += 1
+        for test_id, symptom in details.items():
+            if len(report["failures"]) == HOLDOUT_FAILURE_LIMIT:
+                break
+            report["failures"].append({"id": suite_id if test_id is None else f"{suite_id}:{test_id}", "symptom": symptom})
+    return report
+
+
+def _format_holdouts(report, *, as_json=False):
+    if as_json:
+        return json.dumps(report)
+    return "\n".join([
+        f"holdout: {report['passed']} passed, {report['failed']} failed tests; "
+        f"{report['suites_passed']} passed, {report['suites_failed']} failed suites",
+        *(f"{failure['id']}: {failure['symptom']}" for failure in report["failures"]),
+    ])
+
+
+def _load_holdouts(root):
+    try:
+        return _registered_holdouts(root)
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        raise HoldoutError("holdout registry is unavailable or invalid") from None
+
+
+def _check_holdout_links(root, base):
+    try:
+        _reject_holdout_links(root, base)
+    except OSError:
+        raise HoldoutError("could not verify checkout isolation from holdout storage") from None
+
+
+class HoldoutArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "invalid holdout arguments; see loop.py holdout --help\n")
+
+
+def _holdout_cli(argv):
+    parser = HoldoutArgumentParser(prog="loop.py holdout", epilog=(
+        f"Suite commands run inside --root (or --cwd), read private files from {HOLDOUT_DIR_ENV}, and must write "
+        f"a JSON object to {HOLDOUT_RESULT_ENV}: "
+        '{"passed": N, "failed": N, "failures": [{"id": 1, "symptom": "mismatch"}]}. '
+        f"Include the first {HOLDOUT_FAILURE_LIMIT} failures (or all if fewer), with unique positive integer IDs. "
+        f"Symptom codes: {', '.join(HOLDOUT_SYMPTOMS)}. Stdout and stderr are discarded. "
+        "Keep the result writer in the coordinator's process, separate from candidate code."
+    ))
+    actions = parser.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add", help="copy an external suite into private storage")
+    add.add_argument("--root", required=True)
+    add.add_argument("--name", required=True)
+    add.add_argument("--cmd", required=True)
+    add.add_argument("--cwd", default=".")
+    add.add_argument("--timeout", type=float, default=300)
+    add.add_argument("--suite-dir")
+    run = actions.add_parser("run", help="run registered suites after visible checks pass")
+    run.add_argument("--root", required=True)
+    run.add_argument("--json", action="store_true")
+    opts = parser.parse_args(argv)
+    try:
+        root = os.path.realpath(project_root(opts.root))
+        if os.path.normcase(root) != os.path.normcase(os.path.realpath(opts.root)):
+            raise HoldoutError("--root must name the checkout root")
+        if opts.action == "add":
+            _add_holdout(root, opts)
+            return 0
+        base, suites = _load_holdouts(root)
+        if not suites:
+            raise HoldoutError("no suites registered")
+        _check_holdout_links(root, base)
+        report = _run_holdouts(root, suites)
+    except HoldoutError as exc:
+        report = _holdout_report(str(exc))
+    except (OSError, ValueError, subprocess.SubprocessError, SystemExit, RecursionError):
+        report = _holdout_report("holdout setup failed")
+    print(_format_holdouts(report, as_json=getattr(opts, "json", False)))
+    return int(bool(report["failures"]))
 
 
 def evaluate_outer_reward_contract(fields, root, slug, holdout_dir, supervisor_seed=None):
@@ -2179,8 +2505,10 @@ def run_status_cli(opts, root, fields, goal_rel, manifest_rel, manifest_data, ac
 
 
 def main():
+    if sys.argv[1:2] == ["holdout"]:
+        return _holdout_cli(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["audit", "manifest", "status", "check", "run"])
+    parser.add_argument("action", choices=["audit", "manifest", "status", "check", "run", "holdout"])
     parser.add_argument("goal", nargs="?", help="goal.md for status/check/run, manifest.json for manifest, or repo path for audit")
     parser.add_argument("--harness")
     parser.add_argument("--max-iterations", type=int)
@@ -2306,6 +2634,39 @@ def main():
     own = {goal_rel, ".scratch", *(os.path.relpath(path, root).replace(os.sep, "/") for path in (tmp, log_dir))}
     slop_skip = {*own, *protect}
 
+    suites = []
+    if opts.action == "run":
+        holdout_root = os.path.realpath(root)
+        try:
+            holdout_base, suites = _load_holdouts(holdout_root)
+            if suites:
+                _check_holdout_links(holdout_root, holdout_base)
+        except HoldoutError as exc:
+            print(_format_holdouts(_holdout_report(str(exc))))
+            return 1
+
+    def after_visible_checks(code, output, stage):
+        if not suites or stage in ("tampered_protected", "tampered_configs"):
+            return code, output, stage
+        try:
+            _check_holdout_links(holdout_root, holdout_base)
+        except HoldoutError as exc:
+            return 4, _format_holdouts(_holdout_report(str(exc))) + "\n", "tampered_holdout"
+        if code != 0:
+            return code, output, stage
+        report = _run_holdouts(holdout_root, suites)
+        if protect_digest(root, protect) != guard:
+            return 4, "[protect_guard failed] holdout modified protected files\n", "tampered_protected"
+        if protect_configs and guardrail_state(root, own) != config_guard:
+            return 4, "[config_guard failed] holdout modified or created guardrail configs\n", "tampered_configs"
+        try:
+            _check_holdout_links(holdout_root, holdout_base)
+        except HoldoutError as exc:
+            return 4, _format_holdouts(_holdout_report(str(exc))) + "\n", "tampered_holdout"
+        redacted = _format_holdouts(report)
+        print(redacted)
+        return (1, redacted + "\n", "holdout") if report["failures"] else (code, output, stage)
+
     base = None
     if opts.action != "check" and revert_on_fail:
         head = git(root, "rev-parse", "--verify", "HEAD")
@@ -2364,9 +2725,10 @@ def main():
         slug=slug, holdout_dir=holdout_dir, expected_protect_guard=guard,
         expected_config_guard=config_guard, own=own, supervisor_seed=supervisor_seed,
     )
+    code, output, stage = after_visible_checks(code, output, stage)
     stage_limit = limits["fast_check_minutes"] if stage == "fast_check" else limits["check_minutes"]
     timed_out = f"the {stage} ran past {stage_limit} minutes and was stopped"
-    if stage in ("tampered_protected", "tampered_configs"):
+    if stage in ("tampered_protected", "tampered_configs", "tampered_holdout"):
         print(f"{output.strip()}; stopping")
         if holdout_dir:
             shutil.rmtree(holdout_dir, ignore_errors=True)
@@ -2440,7 +2802,9 @@ def main():
             handle.write("ts\trun\titeration\tharness\tharness_exit\tcheck_exit\tseconds\tstage\n")
     env = {
         k: v for k, v in os.environ.items()
-        if k not in API_KEY_VARS and k not in ("DEEPMODEBOT_REWARD_STATE_DIR", "REWARD_GUARD_SIGNING_SEED")
+        if k not in API_KEY_VARS and k not in (
+            "DEEPMODEBOT_REWARD_STATE_DIR", "REWARD_GUARD_SIGNING_SEED", HOLDOUT_DIR_ENV, HOLDOUT_RESULT_ENV,
+        )
     }
     env.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     run_id = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
@@ -2639,6 +3003,13 @@ def main():
                           f"{os.path.relpath(log_path, root)}")
                     return finish(5, "rate_limit_exhausted")
             break
+        if suites:
+            try:
+                _check_holdout_links(holdout_root, holdout_base)
+            except HoldoutError as exc:
+                code, output, stage = 4, _format_holdouts(_holdout_report(str(exc))) + "\n", "tampered_holdout"
+                print(output.rstrip())
+                return finish(4, stage)
         post_harness = workspace_state(root, own)
         progressed = post_harness != before and post_harness != last_post_harness
         last_post_harness = post_harness
@@ -2658,6 +3029,7 @@ def main():
                 output = output + ("\n" if output and not output.endswith("\n") else "") + sim_notes + "\n"
             if code == 0 and not sim_ok:
                 code, stage = 1, "sim_guard"
+        code, output, stage = after_visible_checks(code, output, stage)
         if iter_manifest_summary is not None:
             last_manifest_summary = iter_manifest_summary
         stage_limit = limits["fast_check_minutes"] if stage == "fast_check" else limits["check_minutes"]
@@ -2668,8 +3040,9 @@ def main():
             handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{run_id}\t{i}\t{harness}\t{harness_exit}\t"
                          f"{'timeout' if code is None else code}\t{time.time() - started:.0f}\t{stage}\n")
         print(f"iteration {i}: harness exit {harness_exit}, check exit {'timeout' if code is None else code} ({stage})")
-        if stage in ("tampered_protected", "tampered_configs"):
-            print(f"iteration {i}: check modified protected files or guardrail configs; stopping")
+        if stage in ("tampered_protected", "tampered_configs", "tampered_holdout"):
+            print(output.rstrip() if stage == "tampered_holdout"
+                  else f"iteration {i}: check modified protected files or guardrail configs; stopping")
             return finish(4, stage)
         if code == 0:
             deferred = last_manifest_summary.get("deferred_slices", []) if last_manifest_summary else []

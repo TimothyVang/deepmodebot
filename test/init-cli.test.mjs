@@ -73,3 +73,29 @@ test("deepmodebot gate reward blocks threshold zeroing and enforces provenance +
   const rejectSelfJudge = spawnSync(process.execPath, [cliBin, "gate", "reward", "record-judge", "--slug", "corsair"], { encoding: "utf8" });
   assert.notEqual(rejectSelfJudge.status, 0);
 });
+
+test("deepmodebot gate perf blocks high findings unless advisory", () => {
+  const demo = join(tmp, "perf-demo");
+  mkdirSync(demo);
+  writeFileSync(join(demo, "handler.py"), "import time\n\nasync def handle():\n    time.sleep(1)\n");
+  const args = [cliBin, "gate", "perf", "--root", demo, "--json"];
+  const blocked = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stdout, /PERF-ASYNC-001/);
+  const advisory = spawnSync(process.execPath, [...args, "--advisory"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(advisory.status, 0, advisory.stdout + advisory.stderr);
+  assert.match(advisory.stdout, /PERF-ASYNC-001/);
+});
+
+test("deepmodebot gate sec blocks subprocess-shell-fstring unless advisory", () => {
+  const demo = join(tmp, "sec-demo");
+  mkdirSync(demo);
+  writeFileSync(join(demo, "handler.py"), "import subprocess\n\ndef run(label):\n    subprocess.run(f'echo {label}', shell=True, timeout=10)\n");
+  const args = [cliBin, "gate", "sec", "--root", demo, "--json"];
+  const blocked = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stdout, /subprocess-shell-fstring/);
+  const advisory = spawnSync(process.execPath, [...args, "--advisory"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(advisory.status, 0, advisory.stdout + advisory.stderr);
+  assert.match(advisory.stdout, /subprocess-shell-fstring/);
+});

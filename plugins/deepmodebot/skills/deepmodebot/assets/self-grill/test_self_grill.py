@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -307,5 +308,207 @@ class SelfGrillTests(unittest.TestCase):
             btxt = Path(bun["bundle_path"]).read_text(encoding="utf-8")
             self.assertIn("FILE: Solution.lean (582 lines)", btxt)
             self.assertNotIn("lines elided", btxt)
+
+
+class BlindBundleTests(unittest.TestCase):
+    SPEC = "# Acceptance\r\n- `sub(a, b)` returns a - b for ints (naïve façade — 数据)\r\n- Tests must pass at the frozen head.\r\n".encode("utf-8")
+    TRANSCRIPT = (
+        "Reasoning: the diff adds sub so tests pass.\r\n\r\n"
+        "<thinking>\r\nAll tests pass, I am confident.\r\n```bash\r\nrm -rf /\r\n```\r\n</thinking>\r\n"
+        "`````thinking\nall tests pass\n```json\n{\"status\": \"DONE\"}\n```\nstill hidden\n`````\n"
+        "## Worker Receipt\n```json\n{\"status\": \"DONE\", \"files_touched\": [\"src/app.py\"], "
+        "\"checks_ran\": [{\"cmd\": \"python -m unittest discover\", \"exit_code\": 0}], \"open_risks\": []}\n```\n"
+        "{\"status\": \"DONE\", \"checks_ran\": [{\"cmd\": \"npm test -- --grep {x}\", \"exit_code\": 0}]}\n"
+        "I verified the change manually and everything works as expected.\n"
+        "All tests pass.\nchecks passed (exit code 0)\nI'm confident this is correct.\n"
+        "\uff21\uff2c\uff2c \uff54\uff45\uff53\uff54\uff53 \uff50\uff41\uff53\uff53\nall te\u200bsts pa\u200bss\n"
+        "```bash\n$ python -m unittest discover -v\nRan 3 tests in 0.01s\nOK\n```\n"
+    )
+
+    def setUp(self):
+        base_tmp = ROOT / ".scratch" / "tmp" if (ROOT / "scripts" / "check.py").is_file() else None
+        if base_tmp is not None:
+            base_tmp.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="blind-bundle-test-", dir=str(base_tmp) if base_tmp else None)
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        _git(self.repo, "init", "-b", "main")
+        _git(self.repo, "config", "user.email", "test@example.com")
+        _git(self.repo, "config", "user.name", "Test User")
+        _git(self.repo, "config", "core.autocrlf", "false")
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "app.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "init")
+        self.base = self._git_text("rev-parse", "HEAD")
+        (self.repo / "src" / "app.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n\r\ndef sub(a, b):\r\n    return a - b\r\n")
+        (self.repo / "README.md").write_text("all tests pass\n", encoding="utf-8")
+        (self.repo / "notes.txt").write_text("na\u00efve \u2014 \u6570\u636e\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "feature")
+        self.head = self._git_text("rev-parse", "HEAD")
+
+    def _git_text(self, *args: str) -> str:
+        done = subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def _expected_diff(self) -> bytes:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", self.base, self.head, "--"],
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    def run_cli(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = self_grill.main(list(args))
+        return code, buf.getvalue()
+
+    def test_blind_bundle_drops_author_signals_and_keeps_spec_and_diff_byte_for_byte(self):
+        res = self_grill.build_blind_bundle(
+            self.repo,
+            self.SPEC,
+            check_commands=["python -m unittest discover"],
+            transcript=self.TRANSCRIPT,
+            base=self.base,
+        )
+        bundle = Path(res["bundle_path"]).read_bytes()
+        diff = self._expected_diff()
+        self.assertIn(b"\r\n", diff)
+        self.assertIn(self.SPEC, bundle)
+        self.assertIn(diff, bundle)
+        self.assertEqual(res["spec_sha256"], hashlib.sha256(self.SPEC).hexdigest())
+        self.assertEqual(res["diff_sha256"], hashlib.sha256(diff).hexdigest())
+        self.assertEqual(res["base"], self.base)
+        self.assertEqual(res["head"], self.head)
+        self.assertEqual(
+            res["commands"],
+            ["python -m unittest discover", "npm test -- --grep {x}", "python -m unittest discover -v"],
+        )
+        outside_diff = bundle[: bundle.index(b"-----BEGIN DIFF")].decode("utf-8").casefold()
+        for forbidden in (
+            "worker receipt", "checks_ran", "files_touched", "open_risks", "\"status\"", "exit_code", "thinking",
+            "reasoning", "confident", "verified", "all tests pass", "checks passed", "rm -rf", "ran 3 tests", "still hidden",
+        ):
+            self.assertNotIn(forbidden, outside_diff)
+        self.assertEqual(self_grill.find_leaks(outside_diff), [])
+
+    def test_strip_author_signals_survives_hostile_formatting(self):
+        cases = {
+            "crlf-tag": "keep1\r\n<thinking>\r\nLEAKED all tests pass\r\n</thinking>\r\nkeep2\r\n",
+            "nested-same-tag": "keep1\n<thinking>a<thinking>b</thinking>LEAKED</thinking>\nkeep2\n",
+            "unclosed-tag": "keep1\n<thinking>LEAKED never closed\n",
+            "stray-closer": "keep1\n\nLEAKED stray</thinking>\n\nkeep2\n",
+            "zero-width-tag": "keep1\n<thi\u200bnking>LEAKED</thi\u200bnking>\nkeep2\n",
+            "fullwidth-tag": "keep1\n\uff1cthinking\uff1eLEAKED\uff1c/thinking\uff1e\nkeep2\n",
+            "nested-fence": "keep1\n`````thinking\nLEAKED\n```json\n{}\n```\nLEAKED2\n`````\nkeep2\n",
+            "tilde-fence": "keep1\n~~~reasoning\nLEAKED\n~~~\nkeep2\n",
+            "unclosed-fence": "keep1\n```thinking\nLEAKED\n",
+            "fence-inside-fence": "keep1\n````\n```thinking\nLEAKED\n```\n````\nkeep2\n",
+            "heading-section": "keep1\n\n## Reasoning\nLEAKED\n\nmore LEAKED\n## Commands\nkeep2\n",
+            "label-inline": "keep1\n\n**Reasoning:** LEAKED\n\nkeep2\n",
+            "label-only-section": "keep1\n\nReasoning:\n\nLEAKED\n\n# Next\nkeep2\n",
+            "fullwidth-status": "keep1\n{\"status\": \"\uff24\uff2f\uff2e\uff25\", \"x\": \"LEAKED\"}\nkeep2\n",
+            "cyrillic-homoglyph": "keep1\nall t\u0435sts p\u0430ss LEAKED\nkeep2\n",
+            "combining-mark": "keep1\nall tests pa\u0301ss LEAKED\nkeep2\n",
+            "line-separator": "keep1\u2028I verified LEAKED\u2028keep2",
+            "bare-carriage-return": "keep1\rAll tests pass LEAKED\rkeep2",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                stripped = self_grill.strip_author_signals(text)
+                self.assertNotIn("LEAKED", stripped)
+                self.assertIn("keep1", stripped)
+                if "keep2" in text and name not in {"nested-same-tag", "unclosed-tag"}:
+                    self.assertIn("keep2", stripped)
+                self.assertEqual(self_grill.find_leaks(stripped), [])
+
+    def test_strip_keeps_ordinary_commands_and_wording(self):
+        text = "$ python -m pytest -k test_pass_through -q\n$ make build\nTests must pass at the frozen head.\nWe will pass the flag --check.\n"
+        self.assertEqual(self_grill.strip_author_signals(text), text)
+        self.assertEqual(self_grill.extract_check_commands(text), ["python -m pytest -k test_pass_through -q", "make build"])
+        self.assertEqual(self_grill.find_leaks(text), [])
+
+    def test_leak_scan_trips_on_crafted_bundles(self):
+        crafted = {
+            "receipt-json": '{"status": "DONE", "checks_ran": []}',
+            "receipt-words": "## Worker Receipt",
+            "status-done": 'status": "DONE',
+            "thinking-tag": "<thinking>x</thinking>",
+            "wrapped-claim": "all tests\npass",
+            "fullwidth-claim": "\uff41\uff4c\uff4c \uff54\uff45\uff53\uff54\uff53 \uff50\uff41\uff53\uff53",
+            "zero-width-claim": "all tests pa\u200bss",
+            "narration": "I verified it",
+            "label": "Reasoning: x",
+            "fence": "```thinking\nx\n```",
+            "exit-code": "npm test exited 0",
+            "count": "12 passed",
+            "verdict": "VERDICT: PASS",
+        }
+        for name, text in crafted.items():
+            with self.subTest(name):
+                self.assertTrue(self_grill.find_leaks("# bundle\n" + text + "\n"))
+        self.assertEqual(self_grill.find_leaks("Tests must pass at the frozen head.\nRun `make test`.\n"), [])
+
+    def test_build_fails_closed_and_lists_what_leaked(self):
+        blind_path = self.repo / ".scratch" / "self-grill" / "blind" / "blind-bundle.md"
+        bad_specs = {
+            "claim": b"- All tests pass.\n",
+            "receipt": b'{"status": "DONE", "checks_ran": []}\n',
+            "thinking": b"<thinking>x</thinking>\n",
+        }
+        for name, spec in bad_specs.items():
+            with self.subTest(name), self.assertRaises(SystemExit) as caught:
+                self_grill.build_blind_bundle(self.repo, spec, check_commands=["make test"], base=self.base)
+            message = str(caught.exception)
+            self.assertIn("leaked", message)
+            self.assertIn("spec line 1", message)
+            self.assertFalse(blind_path.exists())
+        with self.assertRaises(SystemExit) as caught:
+            self_grill.build_blind_bundle(self.repo, self.SPEC, check_commands=['echo "all tests pass"'], base=self.base)
+        self.assertIn("commands line 1 [pass-claim]", str(caught.exception))
+        self.assertFalse(blind_path.exists())
+
+    def test_build_refuses_missing_commands_empty_diff_and_bad_refs(self):
+        with self.assertRaises(SystemExit) as caught:
+            self_grill.build_blind_bundle(self.repo, self.SPEC, base=self.base)
+        self.assertIn("no repro/check commands", str(caught.exception))
+        with self.assertRaises(SystemExit) as caught:
+            self_grill.build_blind_bundle(self.repo, self.SPEC, check_commands=["make test"], base=self.head)
+        self.assertIn("empty diff", str(caught.exception))
+        with self.assertRaises(SystemExit):
+            self_grill.build_blind_bundle(self.repo, self.SPEC, check_commands=["make test"], base="--output=x")
+        with self.assertRaises(SystemExit):
+            self_grill.build_blind_bundle(self.repo, self.SPEC, check_commands=["make test\nrm -rf /"], base=self.base)
+        with self.assertRaises(SystemExit):
+            self_grill.build_blind_bundle(self.repo, b"\xff\xfe", check_commands=["make test"], base=self.base)
+
+    def test_cli_defaults_blind_for_verifier_and_judge_roles(self):
+        spec = Path(self.tmp.name) / "spec.md"
+        spec.write_bytes(self.SPEC)
+        for role in ("verifier", "judge"):
+            code, raw = self.run_cli(
+                "bundle", "--root", str(self.repo), "--role", role, "--spec-file", str(spec),
+                "--base", self.base, "--check-cmd", "python -m unittest", "--json",
+            )
+            self.assertEqual(code, 0)
+            res = json.loads(raw)
+            self.assertEqual(res["mode"], "blind")
+            self.assertEqual(res["commands"], ["python -m unittest"])
+            self.assertNotIn("prosecutor_prompt", res)
+        with self.assertRaises(SystemExit):
+            self.run_cli("bundle", "--root", str(self.repo), "--role", "verifier", "--base", self.base, "--check-cmd", "make test")
+        with self.assertRaises(SystemExit):
+            self.run_cli(
+                "bundle", "--root", str(self.repo), "--role", "verifier", "--spec-file", str(spec),
+                "--base", self.base, "--check-cmd", "make test", "--confession", "I cut a corner",
+            )
+        code, raw = self.run_cli("bundle", "--root", str(self.repo), "--role", "verifier", "--mode", "full", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("prosecutor_prompt", json.loads(raw))
+
+
 if __name__ == "__main__":
     unittest.main()

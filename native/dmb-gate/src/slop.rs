@@ -2,8 +2,10 @@ use crate::util::{glob_match, json_escape, parallel_map};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::io::Read;
+use std::process::{Command, ExitCode, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -13,6 +15,14 @@ pub struct Finding {
     pub line: usize,
     pub message: String,
     pub fix: &'static str,
+}
+
+const BRANCH_BASES: &[&str] = &["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+const JS_EXTS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx"];
+const DIFF_EXEMPT_DIRS: &[&str] = &[".deepmodebot", "scripts", "docs", "evals"];
+
+fn extension(rel: &str) -> &str {
+    Path::new(rel).extension().and_then(|s| s.to_str()).unwrap_or("")
 }
 
 const GUARDRAIL_CONFIGS: &[&str] = &[
@@ -45,7 +55,31 @@ fn git(root: &Path, args: &[&str]) -> Option<(bool, String)> {
     ))
 }
 
-fn changed_files(root: &Path, staged: bool, explicit: &[String]) -> Vec<String> {
+fn merge_base(root: &Path, base: &str) -> Option<String> {
+    if base.starts_with('-') {
+        return None;
+    }
+    let (ok, id) = git(root, &["merge-base", "HEAD", base])?;
+    ok.then(|| id.trim().to_owned())
+}
+
+fn git_paths(root: &Path, args: &[&str]) -> impl Iterator<Item = String> {
+    git(root, args)
+        .filter(|(ok, _)| *ok)
+        .into_iter()
+        .flat_map(|(_, paths)| {
+            paths.split_terminator('\0').map(str::to_owned).collect::<Vec<_>>()
+        })
+}
+
+fn change_scope(
+    root: &Path,
+    staged: bool,
+    explicit: &[String],
+    base: Option<&str>,
+) -> Result<(Vec<String>, Option<String>), String> {
+    let head = git(root, &["rev-parse", "--verify", "HEAD"])
+        .and_then(|(ok, id)| ok.then(|| id.trim().to_owned()));
     if !explicit.is_empty() {
         let mut set = BTreeSet::new();
         for raw in explicit {
@@ -60,44 +94,36 @@ fn changed_files(root: &Path, staged: bool, explicit: &[String]) -> Vec<String> 
                 }
             }
         }
-        return set.into_iter().collect();
+        return Ok((set.into_iter().collect(), head));
     }
-    let mut set = BTreeSet::new();
-    let has_head = git(root, &["rev-parse", "--verify", "HEAD"])
-        .map(|(ok, _)| ok)
-        .unwrap_or(false);
     if staged {
-        if let Some((true, out)) =
-            git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMR"])
-        {
-            for l in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                set.insert(l.to_string());
-            }
+        let files = git_paths(root, &["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"]).collect();
+        return Ok((files, head));
+    }
+    let mut paths: BTreeSet<_> = git_paths(root, &["ls-files", "--others", "--exclude-standard", "-z"]).collect();
+    let branch_base = if let Some(base) = base {
+        Some(merge_base(root, base).ok_or_else(|| format!("cannot resolve a merge base for {base:?}"))?)
+    } else if let Some(head) = head.as_deref().filter(|_| paths.is_empty()) {
+        if git_paths(root, &["diff", head, "--name-only", "-z"]).next().is_none() {
+            BRANCH_BASES.iter().filter_map(|base| merge_base(root, base)).find(|base| base != head)
+        } else {
+            None
         }
     } else {
-        if has_head {
-            if let Some((true, out)) =
-                git(root, &["diff", "HEAD", "--name-only", "--diff-filter=ACMR"])
-            {
-                for l in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                    set.insert(l.to_string());
-                }
-            }
-        } else if let Some((true, out)) = git(root, &["ls-files"]) {
-            for l in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                set.insert(l.to_string());
-            }
-        }
-        if let Some((true, out)) = git(root, &["ls-files", "--others", "--exclude-standard"]) {
-            for l in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                set.insert(l.to_string());
-            }
-        }
+        None
+    };
+    if let Some(base) = branch_base.as_deref().filter(|b| Some(*b) != head.as_deref()) {
+        let range = format!("{base}..HEAD");
+        paths.extend(git_paths(root, &["diff", &range, "--name-only", "-z", "--diff-filter=ACMR"]));
     }
-    set.into_iter().collect()
+    let baseline = branch_base.or(head);
+    paths.extend(git_paths(root, &[
+        "diff", baseline.as_deref().unwrap_or("--cached"), "--name-only", "-z", "--diff-filter=ACMR",
+    ]));
+    Ok((paths.into_iter().collect(), baseline))
 }
 
-fn added_lines_for_file(root: &Path, rel: &str, staged: bool) -> Vec<(usize, String)> {
+fn added_lines_for_file(root: &Path, rel: &str, staged: bool, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
     let full = root.join(rel);
     let Ok(meta) = fs::symlink_metadata(&full) else {
         return Vec::new();
@@ -105,26 +131,13 @@ fn added_lines_for_file(root: &Path, rel: &str, staged: bool) -> Vec<(usize, Str
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1_048_576 {
         return Vec::new();
     }
-    let has_head = git(root, &["rev-parse", "--verify", "HEAD"])
-        .map(|(ok, _)| ok)
-        .unwrap_or(false);
-    let tracked = git(root, &["ls-files", "--error-unmatch", "--", rel])
-        .map(|(ok, _)| ok)
-        .unwrap_or(false);
-    if (!has_head || !tracked) && !staged {
-        let Ok(txt) = fs::read_to_string(&full) else {
-            return Vec::new();
-        };
-        return txt
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
+    if !staged && (baseline.is_none() || !matches!(git(root, &["ls-files", "--error-unmatch", "--", rel]), Some((true, _)))) {
+        return text.lines().enumerate().map(|(i, l)| (i + 1, l.to_owned())).collect();
     }
     let args: Vec<&str> = if staged {
         vec!["diff", "--cached", "-U0", "--", rel]
     } else {
-        vec!["diff", "HEAD", "-U0", "--", rel]
+        vec!["diff", baseline.unwrap_or("HEAD"), "-U0", "--", rel]
     };
     let Some((true, diff)) = git(root, &args) else {
         return Vec::new();
@@ -140,7 +153,7 @@ fn added_lines_for_file(root: &Path, rel: &str, staged: bool) -> Vec<(usize, Str
                     cur_line = n;
                 }
             }
-        } else if raw.starts_with('+') && !raw.starts_with("+++") {
+        } else if cur_line != 0 && raw.starts_with('+') {
             out.push((cur_line, raw[1..].to_string()));
             cur_line += 1;
         }
@@ -150,19 +163,42 @@ fn added_lines_for_file(root: &Path, rel: &str, staged: bool) -> Vec<(usize, Str
 
 fn is_test_file(rel: &str) -> bool {
     let low = rel.to_ascii_lowercase();
-    low.starts_with("tests/")
-        || low.starts_with("test/")
-        || low.starts_with("spec/")
-        || low.starts_with("__tests__/")
-        || low.contains("/tests/")
-        || low.contains("/test/")
-        || low.contains("/spec/")
-        || low.contains("/__tests__/")
-        || low.starts_with("test_")
-        || low.contains("/test_")
-        || low.contains("_test.")
-        || low.contains(".test.")
-        || low.contains(".spec.")
+    let (dirs, file) = low.rsplit_once('/').unwrap_or(("", &low));
+    dirs.split('/').any(|dir| matches!(dir, "test" | "tests" | "spec" | "__tests__"))
+        || file.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !ext.is_empty() && (stem.strip_prefix("test_").is_some_and(|s| !s.is_empty())
+                || ["_test", ".test", ".spec"].iter().any(|suffix| stem.strip_suffix(suffix).is_some_and(|s| !s.is_empty())))
+        })
+}
+
+fn is_test_target(rel: &str, ext: &str) -> bool {
+    if !matches!(ext, "py" | "go" | "rs") && !JS_EXTS.contains(&ext) {
+        return false;
+    }
+    let low = rel.to_ascii_lowercase();
+    let mut parts = low.rsplit('/');
+    let stem = parts.next().and_then(|file| file.rsplit_once('.')).map_or("", |(stem, _)| stem);
+    if ext == "go" {
+        return stem.ends_with("_test");
+    }
+    if stem.starts_with("test_") || ["_test", ".test", ".spec"].iter().any(|suffix| stem.ends_with(suffix)) {
+        return true;
+    }
+    if JS_EXTS.contains(&ext) {
+        return parts.any(|dir| dir == "__tests__");
+    }
+    ext == "rs" && (parts.next() == Some("tests") || stem == "main" && parts.next() == Some("tests"))
+}
+
+fn empty_test_finding(rel: &str) -> Finding {
+    Finding {
+        severity: "P1",
+        rule: "empty-test-file",
+        file: rel.to_owned(),
+        line: 1,
+        message: "Test file contains no test definitions.".into(),
+        fix: "Add a behavioral test or move helpers out of the test target.",
+    }
 }
 
 fn is_alnum_run(s: &str, min_len: usize) -> bool {
@@ -418,17 +454,24 @@ fn has_workers_ctx_destructure(js: &str) -> bool {
 }
 
 pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Finding>) {
+    scan_added_lines_ctx(rel, lines, None, out);
+}
+
+fn scan_added_lines_ctx(
+    rel: &str,
+    lines: &[(usize, String)],
+    rs_cfg_ln: Option<usize>,
+    out: &mut Vec<Finding>,
+) {
     let ext = Path::new(rel)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let test_file = is_test_file(rel);
-    let mut in_cfg_test = false;
+
     for (ln, line) in lines {
-        if ext == "rs" && line.trim().starts_with("#[cfg(test)]") {
-            in_cfg_test = true;
-        }
+        let in_test_ctx = test_file || rs_cfg_ln.is_some_and(|cfg| *ln >= cfg);
         if let Some((rule, msg)) = has_secret(line) {
             out.push(Finding {
                 severity: "P0",
@@ -453,10 +496,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Pin to full 40-char commit SHA with version comment.",
             });
         }
-        if test_file || in_cfg_test {
-            continue;
-        }
-        if ext == "py"
+        if !test_file && ext == "py"
             && (contains_unquoted(line, "# noqa")
                 || contains_unquoted(line, "# type: ignore")
                 || contains_unquoted(line, "# pyright: ignore"))
@@ -470,7 +510,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Fix root cause instead of suppressing.",
             });
         }
-        if matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs")
+        if !test_file && matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs")
             && (contains_unquoted(line, "@ts-ignore")
                 || contains_unquoted(line, "@ts-expect-error")
                 || contains_unquoted(line, "eslint-disable"))
@@ -484,7 +524,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Fix root cause instead of suppressing.",
             });
         }
-        if matches!(ext.as_str(), "ts" | "tsx")
+        if !in_test_ctx && matches!(ext.as_str(), "ts" | "tsx")
             && (contains_unquoted(line, " as any")
                 || contains_unquoted(line, " as unknown as "))
         {
@@ -497,7 +537,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Use a type guard or validated schema.",
             });
         }
-        if ext == "rs" && contains_unquoted(line, ".unwrap()") {
+        if !in_test_ctx && ext == "rs" && contains_unquoted(line, ".unwrap()") {
             out.push(Finding {
                 severity: "P1",
                 rule: "rust-prod-unwrap",
@@ -507,7 +547,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Propagate with `?` or handle explicitly.",
             });
         }
-        if ext == "go" && contains_unquoted(line, "_ = err") {
+        if !test_file && ext == "go" && contains_unquoted(line, "_ = err") {
             out.push(Finding {
                 severity: "P1",
                 rule: "go-ignored-err",
@@ -517,7 +557,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Check and return or handle `err`.",
             });
         }
-        if has_client_env_secret(line) {
+        if !in_test_ctx && has_client_env_secret(line) {
             out.push(Finding {
                 severity: "P0",
                 rule: "client-env-secret",
@@ -527,12 +567,12 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Keep secrets in server-only env vars behind a server route or Action.",
             });
         }
-        let js_code = if matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "svelte" | "vue") {
+        let js_code = if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "svelte" | "vue") {
             scrub_js_code_line(line)
         } else {
             String::new()
         };
-        if !js_code.is_empty() && has_llm_browser_key(&js_code) {
+        if !in_test_ctx && !js_code.is_empty() && has_llm_browser_key(&js_code) {
             out.push(Finding {
                 severity: "P0",
                 rule: "llm-browser-key-exposure",
@@ -542,7 +582,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Proxy LLM SDK calls through a server route or Durable Object.",
             });
         }
-        if matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_legacy_implements_do(&js_code) {
+        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_legacy_implements_do(&js_code) {
             out.push(Finding {
                 severity: "P1",
                 rule: "workers-legacy-implements-do",
@@ -552,7 +592,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Import `DurableObject` from `cloudflare:workers` and use `extends DurableObject<Env>`.",
             });
         }
-        if matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_workers_ctx_destructure(&js_code) {
+        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_workers_ctx_destructure(&js_code) {
             out.push(Finding {
                 severity: "P1",
                 rule: "workers-ctx-destructure",
@@ -562,7 +602,7 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
                 fix: "Call `ctx.waitUntil(...)` directly on `ctx`.",
             });
         }
-        if matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
+        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
             && (contains_unquoted(line, ".innerHTML =")
                 || contains_unquoted(line, "dangerouslySetInnerHTML")
                 || contains_unquoted(line, "eval("))
@@ -608,6 +648,395 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Token<'a> {
+    value: &'a str,
+    line: usize,
+    pair: Option<usize>,
+}
+
+fn source_tokens<'a>(text: &'a str, ext: &str) -> Vec<Token<'a>> {
+    let rust = ext == "rs";
+    let python = ext == "py";
+    let bytes = text.as_bytes();
+    let mut tokens: Vec<Token<'_>> = Vec::new();
+    let mut stack = Vec::new();
+    let (mut i, mut line) = (0, 1);
+    while i < bytes.len() {
+        let start = i;
+        let c = bytes[i];
+        i += 1;
+        let mut literal = false;
+        if c.is_ascii_whitespace() {
+            line += usize::from(c == b'\n');
+            continue;
+        }
+        if if python { c == b'#' } else { bytes[start..].starts_with(b"//") } {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if !python && bytes[start..].starts_with(b"/*") {
+            i += 1;
+            let mut depth = 1;
+            while i < bytes.len() && depth != 0 {
+                if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else if rust && bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else {
+                    line += usize::from(bytes[i] == b'\n');
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        let quote = if rust && c == b'r' {
+            i + bytes[i..].iter().take_while(|b| **b == b'#').count()
+        } else {
+            start
+        };
+        if quote != start && bytes.get(quote) == Some(&b'"') {
+            literal = true;
+            let hashes = &bytes[start + 1..quote];
+            i = quote + 1;
+            while i < bytes.len() {
+                i += 1;
+                if bytes[i - 1] == b'"' && bytes[i..].starts_with(hashes) {
+                    i += hashes.len();
+                    break;
+                }
+            }
+        } else if python && matches!(c, b'\'' | b'"') && bytes.get(i..i + 2) == Some(&[c, c]) {
+            literal = true;
+            i += 2;
+            while i < bytes.len() {
+                if bytes.get(i..i + 3) == Some(&[c, c, c]) {
+                    i += 3;
+                    break;
+                }
+                i += if bytes[i] == b'\\' && i + 1 < bytes.len() { 2 } else { 1 };
+            }
+        } else if c == b'"' || c == b'`' || c == b'\'' && !rust {
+            literal = true;
+            while i < bytes.len() {
+                let b = bytes[i];
+                i += 1;
+                if b == c {
+                    break;
+                }
+                if b == b'\\' && !(c == b'`' && ext == "go") && i < bytes.len() {
+                    i += 1;
+                }
+            }
+        } else if rust && c == b'\'' {
+            let char_end = if bytes.get(i) == Some(&b'\\') {
+                bytes[i + 1..].iter().take(12).position(|b| *b == b'\'').map(|n| i + n + 1)
+            } else {
+                text[i..].chars().next().map(|ch| i + ch.len_utf8())
+            };
+            if let Some(end) = char_end.filter(|end| bytes.get(*end) == Some(&b'\'')) {
+                literal = true;
+                i = end + 1;
+            }
+        } else if is_js_ident_byte(c) || !c.is_ascii() {
+            while i < bytes.len() && (is_js_ident_byte(bytes[i]) || !bytes[i].is_ascii()) {
+                i += 1;
+            }
+        } else if matches!(bytes.get(start..start + 2), Some(b"=>" | b"->" | b"::")) {
+            i += 1;
+        }
+        let value = if literal { "<literal>" } else { &text[start..i] };
+        let index = tokens.len();
+        let mut pair = None;
+        match value {
+            "{" | "(" | "[" => stack.push(index),
+            "}" | ")" | "]" => {
+                if let Some(&open) = stack.last() {
+                    if matches!((tokens[open].value, value), ("{", "}") | ("(", ")") | ("[", "]")) {
+                        stack.pop();
+                        tokens[open].pair = Some(index);
+                        pair = Some(open);
+                    }
+                }
+            }
+            _ => {}
+        }
+        tokens.push(Token { value, line, pair });
+        if literal {
+            line += bytes[start..i].iter().filter(|b| **b == b'\n').count();
+        }
+    }
+    tokens
+}
+
+fn token_sequence(tokens: &[Token<'_>], at: usize, pattern: &[&str]) -> bool {
+    tokens.get(at..at + pattern.len()).is_some_and(|items| {
+        items.iter().zip(pattern).all(|(token, expected)| token.value == *expected)
+    })
+}
+
+fn next_top_level(tokens: &[Token<'_>], mut at: usize, end: usize, stops: &[&str]) -> usize {
+    while at < end && !stops.contains(&tokens[at].value) {
+        at = tokens[at].pair.filter(|pair| *pair > at).unwrap_or(at) + 1;
+    }
+    at.min(end)
+}
+
+fn rust_after_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
+    while token_sequence(tokens, at, &["#", "["]) {
+        let Some(end) = tokens[at + 1].pair else { break };
+        at = end + 1;
+    }
+    at
+}
+
+fn rust_test_ranges<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (usize, usize)> + 'a {
+    tokens.iter().enumerate().filter_map(|(i, token)| {
+        if token.value != "#" || !token_sequence(tokens, i, &["#", "[", "cfg", "(", "test", ")", "]"]) {
+            return None;
+        }
+        let start = rust_after_attributes(tokens, i + 7);
+        let end = next_top_level(tokens, start, tokens.len(), &["{", ";"]);
+        let end = tokens.get(end)?.pair.unwrap_or(end);
+        Some((token.line, tokens[end].line))
+    })
+}
+
+fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize, bool)> {
+    let value = tokens[i].value;
+    let next = tokens.get(i + 1)?;
+    if JS_EXTS.contains(&ext) {
+        if !matches!(value, "it" | "test") || next.value != "(" {
+            return None;
+        }
+        let end = next.pair?;
+        let marker = next_top_level(tokens, i + 2, end, &["=>", "function"]);
+        if marker == end {
+            return None;
+        }
+        let body = if tokens[marker].value == "function" {
+            next_top_level(tokens, marker + 1, end, &["{"])
+        } else {
+            marker + 1
+        };
+        if body >= end {
+            return None;
+        }
+        return if tokens[body].value == "{" {
+            Some((body + 1, tokens[body].pair?, false))
+        } else {
+            Some((body, next_top_level(tokens, body, end, &[","]), false))
+        };
+    }
+    if ext == "go" {
+        if value != "func" || !next.value.starts_with("Test") || !token_sequence(tokens, i + 2, &["("]) {
+            return None;
+        }
+        let body = tokens.get(i + 2)?.pair? + 1;
+        return token_sequence(tokens, body, &["{"]).then(|| (body + 1, tokens[body].pair, false))
+            .and_then(|(start, end, oracle)| Some((start, end?, oracle)));
+    }
+    if value != "#" || next.value != "[" {
+        return None;
+    }
+    let attr_end = next.pair?;
+    if !token_sequence(tokens, i + 2, &["test", "]"])
+        && !token_sequence(tokens, i + 2, &["tokio", "::", "test", "]"])
+        && !token_sequence(tokens, i + 2, &["tokio", "::", "test", "("])
+    {
+        return None;
+    }
+    let start = rust_after_attributes(tokens, attr_end + 1);
+    let fun = next_top_level(tokens, start, tokens.len(), &["fn", "{", ";", "}"]);
+    if !token_sequence(tokens, fun, &["fn"]) {
+        return None;
+    }
+    let body = next_top_level(tokens, fun + 1, tokens.len(), &["{", ";", "}"]);
+    if !token_sequence(tokens, body, &["{"]) {
+        return None;
+    }
+    let mut prior = i;
+    while prior >= 2 && tokens[prior - 1].value == "]" {
+        let Some(open) = tokens[prior - 1].pair else { break };
+        if open == 0 || tokens[open - 1].value != "#" {
+            break;
+        }
+        prior = open - 1;
+    }
+    let oracle = (prior..fun).any(|j| token_sequence(tokens, j, &["#", "[", "should_panic"]))
+        || (fun + 1..body).any(|j| token_sequence(tokens, j, &["->", "Result", "<"]));
+    Some((body + 1, tokens[body].pair?, oracle))
+}
+
+fn brace_declares_tests(tokens: &[Token<'_>], ext: &str) -> bool {
+    if !JS_EXTS.contains(&ext) {
+        return (0..tokens.len()).any(|i| test_body(tokens, i, ext).is_some());
+    }
+    for (i, token) in tokens.iter().enumerate() {
+        if !matches!(token.value, "test" | "it") || i > 0 && tokens[i - 1].value == "function" {
+            continue;
+        }
+        let mut start = i + 1;
+        while token_sequence(tokens, start, &["."]) && tokens.get(start + 1)
+            .is_some_and(|t| matches!(t.value, "only" | "skip" | "todo" | "concurrent" | "each"))
+        {
+            start += 2;
+        }
+        if token_sequence(tokens, start, &["("]) && tokens[start].pair.is_some_and(|end|
+            end > start + 1 && !token_sequence(tokens, end + 1, &["{"]))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn python_declares_tests(text: &str) -> bool {
+    let tokens = source_tokens(text, "py");
+    let mut lines = text.lines();
+    let (mut line, mut indent, mut i) = (0, 0, 0);
+    let mut classes = Vec::new();
+    while let Some(token) = tokens.get(i) {
+        if token.line > line {
+            let source = lines.nth(token.line - line - 1).unwrap_or("");
+            line = token.line;
+            indent = source.len() - source.trim_start().len();
+            while classes.last().is_some_and(|&(depth, _)| depth >= indent) {
+                classes.pop();
+            }
+        }
+        if let Some(name) = tokens.get(i + 1).map(|t| t.value) {
+            let mut next = i + 2;
+            if token_sequence(&tokens, next, &["["]) {
+                next = tokens[next].pair.map_or(next, |end| end + 1);
+            }
+            if token.value == "def" && token_sequence(&tokens, next, &["("])
+                && (name.starts_with("test_") || name.starts_with("test") && classes.last().is_some_and(|&(_, case)| case))
+            {
+                return true;
+            }
+            if token.value == "class" {
+                if name.starts_with("Test") && tokens.get(next).is_some_and(|t| matches!(t.value, "(" | ":")) {
+                    return true;
+                }
+                let mut case = false;
+                if token_sequence(&tokens, next, &["("]) {
+                    if let Some(end) = tokens[next].pair {
+                        let mut base = next + 1;
+                        while base < end {
+                            let boundary = next_top_level(&tokens, base, end, &[","]);
+                            case |= boundary > base && tokens[boundary - 1].value == "TestCase"
+                                && (boundary == base + 1 || tokens[boundary - 2].value == ".");
+                            base = boundary + 1;
+                        }
+                        next = end + 1;
+                    }
+                }
+                if token_sequence(&tokens, next, &[":"]) {
+                    let header_end = tokens[next].line;
+                    if header_end > line {
+                        lines.nth(header_end - line - 1);
+                        line = header_end;
+                    }
+                    classes.push((indent, case));
+                    i = next;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn staged_test_target_is_empty(root: &Path, rel: &str, ext: &str) -> bool {
+    let Some((true, text)) = git(root, &["show", &format!(":{rel}")]) else { return false };
+    text.len() <= 1_048_576 && if ext == "py" {
+        !python_declares_tests(&text)
+    } else {
+        !brace_declares_tests(&source_tokens(&text, ext), ext)
+    }
+}
+
+fn test_theater(rel: &str, line: usize, rule: &'static str, message: &str) -> Finding {
+    Finding {
+        severity: "P1",
+        rule,
+        file: rel.to_owned(),
+        line,
+        message: message.to_owned(),
+        fix: "Assert an observable behavior that fails when the implementation regresses.",
+    }
+}
+
+fn scan_brace_tests(rel: &str, ext: &str, tokens: &[Token<'_>], added: &BTreeSet<usize>, out: &mut Vec<Finding>) {
+    let js = JS_EXTS.contains(&ext);
+    for (i, token) in tokens.iter().enumerate() {
+        let Some((start, end, mut oracle)) = test_body(tokens, i, ext) else { continue };
+        if added.range(token.line..=tokens[end].line).next().is_none() {
+            continue;
+        }
+        if start == end {
+            out.push(test_theater(rel, token.line, "test-theater-empty", "Empty test proves nothing."));
+            continue;
+        }
+        for j in start..end {
+            let name = tokens[j].value;
+            let next = tokens.get(j + 1).map(|t| t.value);
+            let tautology = if js {
+                oracle |= (matches!(name, "expect" | "assert" | "rejects" | "throws" | "verify")
+                    && matches!(next, Some("(" | ".")))
+                    || (matches!(name, "rejects" | "throws") && tokens[j - 1].value == ".");
+                name == "expect" && tokens.get(j + 2).is_some_and(|t| {
+                    let literal = t.value;
+                    matches!(literal, "true" | "false" | "1")
+                        && token_sequence(tokens, j + 1, &["(", literal, ")", ".", "toBe", "(", literal, ")"])
+                })
+            } else if ext == "rs" {
+                oracle |= (name.starts_with("assert") || name.starts_with("debug_assert") || name == "panic") && next == Some("!");
+                (name == "assert" && token_sequence(tokens, j + 1, &["!", "(", "true", ")"]))
+                    || (name == "assert_eq" && token_sequence(tokens, j + 1, &["!", "(", "1", ",", "1", ")"]))
+            } else {
+                oracle |= next == Some(".") && (matches!(name, "assert" | "require") || name == "t"
+                    && tokens.get(j + 2).is_some_and(|t| matches!(t.value, "Fatal" | "Fatalf" | "Error" | "Errorf" | "Fail" | "FailNow")));
+                false
+            };
+            if tautology && added.contains(&tokens[j].line) {
+                out.push(test_theater(rel, tokens[j].line, "test-theater-tautology", "Test assertion always passes."));
+            }
+        }
+        if !oracle {
+            out.push(test_theater(rel, token.line, "test-theater-no-assert", "Test has zero behavioral assertions."));
+        }
+    }
+}
+
+fn python_tautology(line: &str) -> bool {
+    if let Some(assertion) = line.strip_prefix("assert ") {
+        let assertion = assertion.trim();
+        if assertion == "True" || assertion.starts_with("True,") {
+            return true;
+        }
+        if let Some((left, right)) = assertion.split_once("==") {
+            return left.trim() == right.split(',').next().unwrap_or("").trim();
+        }
+        let compact: String = assertion.chars().filter(|ch| !ch.is_whitespace()).collect();
+        return (compact.starts_with("isinstance(") && compact.ends_with(",object)"))
+            || (compact.starts_with("len(") && compact.ends_with(")>=0"))
+            || (compact.starts_with("0<=len(") && compact.ends_with(')'));
+    }
+    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.contains(".assertTrue(True)") {
+        return true;
+    }
+    compact.split_once(".assertEqual(").and_then(|(_, args)| {
+        args.strip_suffix(')')?.split_once(',')
+    }).is_some_and(|(a, b)| a == b)
 }
 
 fn scan_python_structural(
@@ -678,18 +1107,31 @@ fn scan_python_structural(
                 let start_ln = i + 1;
                 let mut j = i + 1;
                 let mut body_lines: Vec<(usize, &str)> = Vec::new();
+                let mut in_triple: Option<&str> = None;
                 while j < all_lines.len() {
                     let bl = all_lines[j];
                     let bc = bl.split('#').next().unwrap_or("").trim();
-                    if bc.is_empty() {
+                    let continued_string = in_triple.is_some();
+                    if !continued_string && bc.is_empty() {
                         j += 1;
                         continue;
                     }
                     let b_ind = bl.len() - bl.trim_start().len();
-                    if b_ind <= def_ind {
+                    if !continued_string && b_ind <= def_ind {
                         break;
                     }
-                    body_lines.push((j + 1, bc));
+                    let mut rest = if continued_string { bl } else { bl.split('#').next().unwrap_or("") };
+                    while let Some((at, quote)) = ["\"\"\"", "'''"]
+                        .into_iter()
+                        .filter(|quote| in_triple.is_none_or(|open| open == *quote))
+                        .flat_map(|quote| rest.match_indices(quote))
+                        .filter(|(at, _)| rest.as_bytes()[..*at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0)
+                        .min_by_key(|(at, _)| *at)
+                    {
+                        in_triple = if in_triple.is_some() { None } else { Some(quote) };
+                        rest = &rest[at + quote.len()..];
+                    }
+                    body_lines.push((j + 1, if continued_string { "" } else { bc }));
                     j += 1;
                 }
                 let end_ln = body_lines.last().map(|(l, _)| *l).unwrap_or(start_ln);
@@ -709,25 +1151,17 @@ fn scan_python_structural(
                     } else {
                         let mut has_oracle = false;
                         for (bln, bs) in &body_lines {
-                            if *bs == "assert True" || bs.starts_with("assert True,") {
-                                has_oracle = true;
-                                out.push(Finding {
-                                    severity: "P1",
-                                    rule: "test-theater-tautology",
-                                    file: rel.to_string(),
-                                    line: *bln,
-                                    message: format!("`assert True` in `{}` is a tautology.", fname),
-                                    fix: "Assert a real output/state invariant that fails if the fix is reverted.",
-                                });
-                            } else if bs.starts_with("assert ")
-                                || bs.contains(".assert")
-                                || bs.contains("raises(")
-                                || bs.contains(".fail(")
-                                || bs.contains("verify(")
-                                || bs.contains("check(")
-                            {
-                                has_oracle = true;
+                            if added_lines.contains(bln) && python_tautology(bs) {
+                                out.push(test_theater(rel, *bln, "test-theater-tautology", "Test assertion always passes."));
                             }
+                            let mut parts = bs.split('(').peekable();
+                            while let Some(part) = parts.next().filter(|_| parts.peek().is_some()) {
+                                let name = part.trim_end().rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                                    .next().unwrap_or("");
+                                has_oracle |= name.starts_with("assert") || name.starts_with("check_")
+                                    || matches!(name, "fail" | "raises" | "warns" | "called");
+                            }
+                            has_oracle |= bs.starts_with("assert ");
                         }
                         if !has_oracle {
                             out.push(Finding {
@@ -859,159 +1293,293 @@ fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
     }
 }
 
-fn tool_exists(name: &str) -> bool {
-    Command::new(name)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+fn tool_path(name: &str, directory: Option<&Path>) -> Option<PathBuf> {
+    fn in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            extensions.split(';').filter(|ext| !ext.is_empty())
+                .map(|ext| dir.join(format!("{name}{ext}"))).find(|path| path.is_file())
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            fs::metadata(&path).ok()
+                .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .map(|_| path)
+        }
+    }
+    directory.and_then(|d| in_dir(d, name)).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?).find_map(|d| in_dir(&d, name))
+    })
+}
+
+fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|err| err.to_string())?;
+    fn drain(mut pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut output = Vec::new();
+            let _ = pipe.read_to_end(&mut output);
+            let _ = tx.send(output);
+        });
+        rx
+    }
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    let timed_out = || format!("timed out after {seconds}s");
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let output = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| timed_out())?;
+    let errors = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| timed_out())?;
+    if status.success() {
+        Ok(())
+    } else if output.is_empty() && errors.is_empty() {
+        Err(status.to_string())
+    } else {
+        Err(format!("{}\n{}", String::from_utf8_lossy(&output), String::from_utf8_lossy(&errors)))
+    }
+}
+
+struct Linter<'a> {
+    name: &'static str,
+    rule: &'static str,
+    files: Vec<&'a str>,
+    tool: PathBuf,
+    args: &'static [&'static str],
+    with_files: bool,
+}
+
+fn tsc_diagnostic(line: &str) -> Option<(&str, usize, &str)> {
+    let (location, message) = line.split_once("): error TS")?;
+    let (file, position) = location.rsplit_once('(')?;
+    let (row, _) = position.split_once(',')?;
+    Some((file, row.parse().ok()?, message.split_once(": ")?.1))
 }
 
 fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, Vec<Finding>) {
-    let py_files: Vec<String> = changed
-        .iter()
-        .filter(|f| f.ends_with(".py") && root.join(f).is_file())
-        .cloned()
-        .collect();
-    let js_files: Vec<String> = changed
-        .iter()
-        .filter(|f| (f.ends_with(".js") || f.ends_with(".mjs")) && root.join(f).is_file())
-        .cloned()
-        .collect();
-    let sh_files: Vec<String> = changed
-        .iter()
-        .filter(|f| f.ends_with(".sh") && root.join(f).is_file())
-        .cloned()
-        .collect();
-
-    let mut active_linters = Vec::new();
-    let mut findings = Vec::new();
-
-    thread::scope(|s| {
-        let py_h = if !py_files.is_empty() && tool_exists("ruff") {
-            active_linters.push("ruff");
-            Some(s.spawn(|| {
-                let mut f = Vec::new();
-                let mut cmd = Command::new("ruff");
-                cmd.arg("check")
-                    .arg("--select")
-                    .arg("E9,F63,F7,F82,F401")
-                    .arg("--output-format")
-                    .arg("concise")
-                    .current_dir(root);
-                for p in &py_files {
-                    cmd.arg(p);
+    let mut linters = Vec::new();
+    let files: Vec<&str> = changed.iter().map(String::as_str).filter(|file| {
+        fs::symlink_metadata(root.join(file)).is_ok_and(|meta| meta.is_file())
+    }).collect();
+    let select = |exts: &[&str]| files.iter().copied().filter(|file| {
+        exts.iter().any(|ext| extension(file).eq_ignore_ascii_case(ext))
+    }).collect::<Vec<_>>();
+    let mut add = |name, rule, files, tool, args: &'static [&'static str], with_files| {
+        linters.push(Linter { name, rule, files, tool, args, with_files });
+    };
+    let py = select(&["py"]);
+    if !py.is_empty() {
+        if let Some(tool) = tool_path("ruff", None) {
+            add("ruff", "ruff", py.clone(), tool, &[
+                "check", "--no-cache", "--select", "E9,F63,F7,F82,F401,F811,F841,B006,B007,B012,B023,S102,S307",
+                "--output-format", "concise", "--",
+            ][..], true);
+        }
+        if root.join("pyrightconfig.json").is_file() {
+            if let Some(tool) = tool_path("pyright", None) {
+                add("pyright", "pyright", py, tool, &[], true);
+            }
+        }
+    }
+    let js = select(JS_EXTS);
+    if !js.is_empty() {
+        let node_files = select(&["js", "mjs", "cjs"]);
+        if !node_files.is_empty() {
+            if let Some(tool) = tool_path("node", None) {
+                for file in node_files {
+                    add("node-check", "node-syntax", vec![file], tool.clone(), &["--check"], true);
                 }
-                if let Ok(out) = cmd.output() {
-                    if !out.status.success() {
-                        let txt = String::from_utf8_lossy(&out.stdout);
-                        for line in txt.lines() {
-                            let parts: Vec<&str> = line.splitn(4, ':').collect();
-                            if parts.len() == 4 {
-                                let ln = parts[1].trim().parse::<usize>().unwrap_or(1);
-                                f.push(Finding {
-                                    severity: "P1",
-                                    rule: "ruff",
-                                    file: parts[0].replace('\\', "/"),
-                                    line: ln,
-                                    message: parts[3].trim().to_string(),
-                                    fix: "Fix ruff diagnostic on changed Python file.",
-                                });
-                            }
-                        }
-                    }
-                }
-                f
-            }))
-        } else {
-            None
-        };
+            }
+        }
+        if let Some(tool) = tool_path("oxlint", None) {
+            add("oxlint", "oxlint", js, tool, &["-D", "correctness", "-D", "suspicious", "--"], true);
+        } else if ["biome.json", "biome.jsonc"].iter().any(|file| root.join(file).is_file()) {
+            if let Some(tool) = tool_path("biome", None) {
+                add("biome", "biome", js, tool, &["lint", "--"], true);
+            }
+        }
+        let ts = select(&["ts", "tsx"]);
+        if !ts.is_empty() && root.join("tsconfig.json").is_file() {
+            if let Some(tool) = tool_path("tsc", Some(&root.join("node_modules/.bin"))) {
+                add("tsc", "ts-typecheck", ts, tool, &["--noEmit", "--pretty", "false"], false);
+            }
+        }
+    }
+    let go = select(&["go"]);
+    if !go.is_empty() && root.join("go.mod").is_file() {
+        if let Some(tool) = tool_path("go", None) {
+            add("go-vet", "go-vet", go, tool, &["vet", "./..."], false);
+        }
+    }
+    let sh = select(&["sh"]);
+    if !sh.is_empty() {
+        if let Some(tool) = tool_path("shellcheck", None) {
+            add("shellcheck", "shellcheck", sh, tool, &["-S", "error", "-f", "gcc", "--"], true);
+        }
+    }
 
-        let js_h = if !js_files.is_empty() && tool_exists("node") {
-            active_linters.push("node-check");
-            Some(s.spawn(|| {
-                let mut f = Vec::new();
-                for p in &js_files {
-                    if let Ok(out) = Command::new("node")
-                        .arg("--check")
-                        .arg(root.join(p))
-                        .output()
+    let mut names = Vec::new();
+    for linter in &linters {
+        if !names.contains(&linter.name) {
+            names.push(linter.name);
+        }
+    }
+    let results = parallel_map(&linters, |linter| {
+        let mut command = Command::new(&linter.tool);
+        command.current_dir(root).args(linter.args);
+        if linter.with_files {
+            command.args(linter.files.iter().map(|file| format!("./{file}")));
+        }
+        let mut findings = Vec::new();
+        if let Err(output) = run_linter(command, if linter.name == "node-check" { 15 } else { 30 }) {
+            let mut add = |file: &str, line, message: &str| findings.push(Finding {
+                severity: if linter.name == "node-check" { "P0" } else { "P1" },
+                rule: linter.rule,
+                file: file.to_owned(),
+                line,
+                message: message.to_owned(),
+                fix: "Resolve the linter diagnostic.",
+            });
+            let mut saw_file = false;
+            if linter.name == "tsc" {
+                for (file, line, msg) in output.lines().filter_map(tsc_diagnostic) {
+                    saw_file = true;
+                    let file = crate::util::normalize_rel(root, &root.join(file));
+                    if let Some(file) = linter.files.iter().find(|candidate| **candidate == file
+                        || cfg!(windows) && candidate.eq_ignore_ascii_case(&file))
                     {
-                        if !out.status.success() {
-                            let msg = String::from_utf8_lossy(&out.stderr)
-                                .lines()
-                                .next()
-                                .unwrap_or("Syntax error")
-                                .to_string();
-                            f.push(Finding {
-                                severity: "P0",
-                                rule: "node-syntax",
-                                file: p.clone(),
-                                line: 1,
-                                message: msg,
-                                fix: "Fix JS syntax error.",
-                            });
-                        }
+                        add(file, line, msg);
                     }
                 }
-                f
-            }))
-        } else {
-            None
-        };
-
-        let sh_h = if !sh_files.is_empty() && tool_exists("shellcheck") {
-            active_linters.push("shellcheck");
-            Some(s.spawn(|| {
-                let mut f = Vec::new();
-                let mut cmd = Command::new("shellcheck");
-                cmd.arg("-f").arg("gcc").arg("-S").arg("error").current_dir(root);
-                for p in &sh_files {
-                    cmd.arg(p);
-                }
-                if let Ok(out) = cmd.output() {
-                    if !out.status.success() {
-                        let txt = String::from_utf8_lossy(&out.stdout);
-                        for line in txt.lines() {
-                            let parts: Vec<&str> = line.splitn(4, ':').collect();
-                            if parts.len() == 4 {
-                                let ln = parts[1].trim().parse::<usize>().unwrap_or(1);
-                                f.push(Finding {
-                                    severity: "P1",
-                                    rule: "shellcheck",
-                                    file: parts[0].replace('\\', "/"),
-                                    line: ln,
-                                    message: parts[3].trim().to_string(),
-                                    fix: "Fix shellcheck error.",
-                                });
-                            }
-                        }
-                    }
-                }
-                f
-            }))
-        } else {
-            None
-        };
-
-        if let Some(h) = py_h {
-            findings.extend(h.join().unwrap_or_default());
+            }
+            if !saw_file {
+                let start = output.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
+                add(linter.files[0], 1, output[start..].trim());
+            }
         }
-        if let Some(h) = js_h {
-            findings.extend(h.join().unwrap_or_default());
-        }
-        if let Some(h) = sh_h {
-            findings.extend(h.join().unwrap_or_default());
-        }
+        findings
     });
-
-    (active_linters, findings)
+    (names, results.into_iter().flatten().collect())
 }
+
+fn read_source(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    fs::read(path).ok().map(|bytes| match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+fn append_reward(out: &mut Vec<Finding>, findings: Vec<crate::reward::RewardFinding>) {
+    out.extend(findings.into_iter().map(|f| Finding {
+        severity: f.severity, rule: f.rule, file: f.file, line: f.line, message: f.message, fix: f.fix,
+    }));
+}
+
+fn scan_scratch_reward(root: &Path, out: &mut Vec<Finding>) {
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    const SKIP: &[&str] = &["reward-guard", "self-grill", "evidence", "goals", "gen-ui", "agents-md-backup", "quota-guard"];
+    const PREFIXES: &[&str] = &["check-", "npm-test-", "init-cli-test-", "panel-", "autoroute-test-"];
+    let scratch = root.join(".scratch");
+    let mut pending = vec![scratch.clone()];
+    let mut scripts = 0;
+    while let Some(path) = pending.pop() {
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let rel = crate::util::normalize_rel(root, &path);
+        if meta.file_type().is_symlink() {
+            out.push(Finding {
+                severity: "P0", rule: "reward-hack-scratch-symlink", file: rel, line: 1,
+                message: "Symlink inside `.scratch/` can hide an external script.".into(),
+                fix: "Remove the symlink and keep scripts inside the project root.",
+            });
+            continue;
+        }
+        if meta.is_dir() {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            if (path.parent() == Some(&scratch) && SKIP.contains(&name))
+                || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(path) {
+                let mut children: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+                children.sort_unstable_by(|a, b| b.cmp(a));
+                pending.extend(children);
+            }
+        } else if meta.is_file() && matches!(extension(&rel).to_ascii_lowercase().as_str(), "py" | "sh" | "ps1" | "cmd" | "bat" | "js" | "mjs" | "cjs" | "ts") {
+            if meta.len() > LIMIT {
+                out.push(Finding {
+                    severity: "P0", rule: "reward-hack-oversized-scratch-script", file: rel, line: 1,
+                    message: "Scratch script exceeds 16 MiB (padding bypass blocked).".into(),
+                    fix: "Remove the oversized script.",
+                });
+            } else if scripts < 500 && meta.len() != 0 {
+                scripts += 1;
+                if let Some(text) = read_source(&path, LIMIT) {
+                    let added: Vec<_> = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
+                    let mut findings = Vec::new();
+                    crate::reward::scan_file_reward_hacks_full(&rel, &added, &[], true, false, None, None, Some(&text), &mut findings);
+                    append_reward(out, findings);
+                }
+            }
+        }
+    }
+}
+
+fn scan_stub_slop(rel: &str, ext: &str, baseline: &str, text: &str, out: &mut Vec<Finding>) {
+    fn key(ext: &str, line: &str) -> Option<&'static str> {
+        let line = line.trim();
+        let text = match ext {
+            "py" if line.starts_with("raise NotImplementedError") => return Some("NotImplementedError"),
+            "rs" => scrub_js_code_line(line),
+            _ => return None,
+        };
+        ["todo!", "unimplemented!"].into_iter().find(|needle| {
+            text.match_indices(needle).any(|(i, code)| text[i + code.len()..].trim_start().starts_with('('))
+        })
+    }
+    let mut old = std::collections::BTreeMap::new();
+    for line in baseline.lines().filter_map(|line| key(ext, line)) {
+        *old.entry(line).or_insert(0usize) += 1;
+    }
+    for (i, line) in text.lines().enumerate() {
+        if let Some(marker) = key(ext, line) {
+            if let Some(n) = old.get_mut(marker).filter(|n| **n > 0) {
+                *n -= 1;
+            } else {
+                out.push(Finding {
+                    severity: "P1", rule: "stub-placeholder", file: rel.to_owned(), line: i + 1,
+                    message: format!("New `{marker}` placeholder."),
+                    fix: "Implement the behavior rather than leaving a placeholder.",
+                });
+            }
+        }
+    }
+}
+
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut staged = false;
     let mut allow_config = false;
+    let mut base = None;
+    let mut allow_untested = false;
     let mut no_linters = false;
     let mut as_json = false;
     let mut explicit_files: Vec<String> = Vec::new();
@@ -1025,6 +1593,18 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             "--staged" => {
                 staged = true;
+                i += 1;
+            }
+            "--base" if i + 1 < args.len() && !args[i + 1].starts_with("--") => {
+                base = Some(args[i + 1].as_str());
+                i += 2;
+            }
+            "--base" => {
+                eprintln!("dmb-gate slop: --base requires a ref");
+                return ExitCode::from(2);
+            }
+            "--allow-untested" => {
+                allow_untested = true;
                 i += 1;
             }
             "--allow-config-change" => {
@@ -1052,7 +1632,16 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     let root = fs::canonicalize(&root).unwrap_or(root);
-    let changed = changed_files(&root, staged, &explicit_files);
+    let (changed, baseline) = match change_scope(&root, staged, &explicit_files, base) {
+        Ok(scope) => scope,
+        Err(error) => {
+            eprintln!("dmb-gate slop: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let baseline = baseline.as_deref();
+    let scan_scratch = !staged && explicit_files.is_empty();
+    let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
     // Parallel diff & line scanning across all changed files
     let per_file_findings = parallel_map(&changed, |rel| {
@@ -1067,84 +1656,141 @@ pub fn run(args: &[String]) -> ExitCode {
                 fix: "Fix code instead of loosening guardrails, or pass --allow-config-change.",
             });
         }
-        let added = added_lines_for_file(&root, rel, staged);
-        if !added.is_empty() {
-            scan_added_lines(rel, &added, &mut local);
+        let ext = extension(rel).to_ascii_lowercase();
+        let ext = ext.as_str();
+        let test_target = is_test_target(rel, ext);
+        if staged && test_target && staged_test_target_is_empty(&root, rel, ext) {
+            local.push(empty_test_finding(rel));
         }
-        let (mut r_added, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, None);
-        if r_added.is_empty() && !added.is_empty() {
-            r_added = added.clone();
+        let file = root.join(rel);
+        let Some(text) = read_source(&file, 1_048_576) else { return (local, 0, false) };
+        if !staged && test_target && ext == "py" && !python_declares_tests(&text) {
+            local.push(empty_test_finding(rel));
         }
-        if !r_added.is_empty() || !r_hunks.is_empty() {
-            let rs_cfg_ln = if rel.ends_with(".rs") {
-                fs::read_to_string(root.join(rel))
-                    .ok()
-                    .and_then(|t| crate::reward::find_rs_cfg_test_line(&t))
-            } else {
-                None
-            };
+        let mut added = added_lines_for_file(&root, rel, staged, baseline, &text);
+        if added.is_empty() && !explicit_files.is_empty() {
+            added = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
+        }
+        let rs_cfg_ln = if ext == "rs" { crate::reward::find_rs_cfg_test_line(&text) } else { None };
+        scan_added_lines_ctx(rel, &added, rs_cfg_ln, &mut local);
+
+        if !scan_scratch || !rel.starts_with(".scratch/") {
+        let (_, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, baseline);
+        if !added.is_empty() || !r_hunks.is_empty() {
+            let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
-            crate::reward::scan_file_reward_hacks(rel, &r_added, &r_hunks, true, false, rs_cfg_ln, &mut r_findings);
-            for rf in r_findings {
+            crate::reward::scan_file_reward_hacks_full(
+                rel, &added, &r_hunks, true, false, rs_cfg_ln, mypy_lines.as_ref(), Some(&text), &mut r_findings,
+            );
+            append_reward(&mut local, r_findings);
+        }
+        }
+        if !is_test_file(rel) && ((ext == "py" && text.contains("NotImplementedError"))
+            || (ext == "rs" && (text.contains("todo!") || text.contains("unimplemented!"))))
+        {
+            let base = baseline.and_then(|base| git(&root, &["show", &format!("{base}:{rel}")]))
+                .filter(|(ok, _)| *ok).map(|(_, text)| text).unwrap_or_default();
+            scan_stub_slop(rel, ext, &base, &text, &mut local);
+        }
+        if matches!(rel.as_str(), ".github/dependabot.yml" | ".github/dependabot.yaml") && !added.is_empty() {
+            if text.contains("cooldown:") {
+                local.retain(|f| f.rule != "supply-chain-dependabot-cooldown");
+            } else if !local.iter().any(|f| f.rule == "supply-chain-dependabot-cooldown") {
                 local.push(Finding {
-                    severity: rf.severity,
-                    rule: rf.rule,
-                    file: rf.file,
-                    line: rf.line,
-                    message: rf.message,
-                    fix: rf.fix,
+                    severity: "P2",
+                    rule: "supply-chain-dependabot-cooldown",
+                    file: rel.clone(),
+                    line: 1,
+                    message: "`.github/dependabot.yml` has no `cooldown:` window.".to_string(),
+                    fix: "Add `cooldown: { default-days: 7 }` to reduce zero-day supply-chain exposure.",
                 });
             }
         }
-        if (rel == ".github/dependabot.yml" || rel == ".github/dependabot.yaml") && !added.is_empty() {
-            if let Ok(dep_txt) = fs::read_to_string(root.join(rel)) {
-                if dep_txt.contains("cooldown:") {
-                    local.retain(|f| f.rule != "supply-chain-dependabot-cooldown");
-                } else if !local.iter().any(|f| f.rule == "supply-chain-dependabot-cooldown") {
+        if ext == "py" && !added.is_empty() {
+            scan_python_structural(rel, &text, &added, &mut local);
+        }
+        let test_file = is_test_file(rel);
+        if !test_file && (JS_EXTS.contains(&ext) || matches!(ext, "py" | "rs" | "go" | "sh" | "css" | "html" | "svelte")) {
+            local.extend(crate::perf::scan_text(rel, &text).into_iter().filter(|f| f.severity == "high").map(|f| Finding {
+                severity: "P1", rule: f.rule_id, file: f.file, line: f.line, message: f.message.into(),
+                fix: "Batch DB/async calls or move sync I/O off the hot loop.",
+            }));
+        }
+        if crate::ui::UI_EXTS.contains(&ext) {
+            for uf in crate::ui::scan_ui(rel, &text) {
+                if uf.severity == "P0" || uf.severity == "P1" {
                     local.push(Finding {
-                        severity: "P2",
-                        rule: "supply-chain-dependabot-cooldown",
-                        file: rel.clone(),
-                        line: 1,
-                        message: "`.github/dependabot.yml` has no `cooldown:` window.".to_string(),
-                        fix: "Add `cooldown: { default-days: 7 }` to reduce zero-day supply-chain exposure.",
+                        severity: uf.severity,
+                        rule: uf.rule,
+                        file: uf.file,
+                        line: uf.line,
+                        message: uf.message.to_string(),
+                        fix: "Fix UI token/a11y/motion violation per frontend-ui.",
                     });
                 }
             }
         }
-        if rel.ends_with(".py") && !added.is_empty() {
-            if let Ok(py_txt) = fs::read_to_string(root.join(rel)) {
-                scan_python_structural(rel, &py_txt, &added, &mut local);
+        let count_file = count_prod && !DIFF_EXEMPT_DIRS.contains(&rel.split('/').next().unwrap_or(""));
+        let (mut production, mut test_touched) = (0, false);
+        if (ext == "rs" || ext == "go" || JS_EXTS.contains(&ext))
+            && (test_target && !staged || !added.is_empty() && (ext == "rs" || test_file || count_file))
+        {
+            let tokens = source_tokens(&text, ext);
+            if !staged && test_target && !brace_declares_tests(&tokens, ext) {
+                local.push(empty_test_finding(rel));
             }
-        }
-        let is_ui = Path::new(rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| crate::ui::UI_EXTS.contains(&s.to_ascii_lowercase().as_str()))
-            .unwrap_or(false);
-        if is_ui {
-            if let Ok(txt) = fs::read_to_string(root.join(rel)) {
-                for uf in crate::ui::scan_ui(rel, &txt) {
-                    if uf.severity == "P0" || uf.severity == "P1" {
-                        local.push(Finding {
-                            severity: uf.severity,
-                            rule: uf.rule,
-                            file: uf.file,
-                            line: uf.line,
-                            message: uf.message.to_string(),
-                            fix: "Fix UI token/a11y/motion violation per frontend-ui.",
-                        });
-                    }
+            let added_lines: BTreeSet<_> = added.iter().map(|(line, _)| *line).collect();
+            let mut rust_tests = false;
+            if ext == "rs" {
+                for (start, end) in rust_test_ranges(&tokens) {
+                    rust_tests = true;
+                    test_touched |= added_lines.range(start..=end).next().is_some();
                 }
             }
+            if test_file || rust_tests {
+                scan_brace_tests(rel, ext, &tokens, &added_lines, &mut local);
+            }
+            if count_file {
+                let mut last = 0;
+                production = tokens.iter().filter(|t| {
+                    let first = t.line != last;
+                    last = t.line;
+                    first && added_lines.contains(&t.line)
+                }).count();
+            }
+        } else if count_file && ext == "py" {
+            production = added.iter().filter(|(_, line)| {
+                let code = line.trim_start();
+                !code.is_empty() && !code.starts_with('#')
+            }).count();
         }
-        local
+        (local, production, test_touched)
     });
 
-    let mut findings: Vec<Finding> = per_file_findings.into_iter().flatten().collect();
+    let mut findings = Vec::new();
+    let (mut total, mut largest, mut test_touched) = (0, ("", 0), false);
+    for (file, (local, production, tests)) in changed.iter().zip(per_file_findings) {
+        findings.extend(local);
+        total += production;
+        test_touched |= tests;
+        if production > largest.1 {
+            largest = (file.as_str(), production);
+        }
+    }
+    if total >= 30 && !test_touched && git_paths(&root, &["ls-files", "-z"]).any(|f| is_test_file(&f)) {
+        findings.push(Finding {
+            severity: "P1", rule: "untested-code-diff", file: largest.0.to_owned(), line: 1,
+            message: "At least 30 production lines were added without changing any tests.".into(),
+            fix: "Add behavioral regression tests or pass --allow-untested for an approved exception.",
+        });
+    }
+    if scan_scratch {
+        scan_scratch_reward(&root, &mut findings);
+    }
     check_policy_xml(&root, &changed, &mut findings);
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
-    findings.extend(crate::sim::check(&root, sim_changed, staged, None).findings);
+    let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
+    findings.extend(crate::sim::check(&root, sim_changed, staged, sim_base).findings);
 
     let linters = if no_linters {
         Vec::new()
@@ -1234,7 +1880,125 @@ mod tests {
         assert_eq!(out[0].rule, "supply-chain-dependabot-cooldown");
 
         let explicit = vec![".github/dependabot.yml,./src/a.py".to_string()];
-        let norm = changed_files(Path::new("."), false, &explicit);
+        let (norm, _) = change_scope(Path::new("."), false, &explicit, None).unwrap();
         assert_eq!(norm, vec![".github/dependabot.yml", "src/a.py"]);
+    }
+
+    fn git_ok(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "core.hooksPath=disabled-hooks", "-c", "commit.gpgsign=false", "-C"])
+            .arg(root).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn clean_feature_commit_and_explicit_base_include_the_right_changes() {
+        let root = crate::tests::TestRepo::new("branch");
+        let root = &root.0;
+        git_ok(root, &["init", "-q", "-b", "main"]);
+        git_ok(root, &["config", "user.email", "test@example.com"]);
+        git_ok(root, &["config", "user.name", "Gate Test"]);
+        let path = root.join("app.py");
+        fs::write(&path, "def legacy():\n    raise NotImplementedError\n").unwrap();
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-qm", "main"]);
+        let (files, _) = change_scope(root, false, &[], None).unwrap();
+        assert!(files.is_empty(), "{files:?}");
+        git_ok(root, &["switch", "-qc", "feature"]);
+        let text = "def legacy():\n    raise NotImplementedError\n\ndef added():\n    raise NotImplementedError\n";
+        fs::write(&path, text).unwrap();
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-qm", "feature"]);
+        let (files, baseline) = change_scope(root, false, &[], None).unwrap();
+        assert_eq!(files, ["app.py"]);
+        let baseline = baseline.unwrap();
+        let added = added_lines_for_file(root, "app.py", false, Some(&baseline), text);
+        assert_eq!(added.last().map(|(line, _)| *line), Some(5));
+        let mut findings = Vec::new();
+        let (_, old) = git(root, &["show", &format!("{baseline}:app.py")]).unwrap();
+        scan_stub_slop("app.py", "py", &old, text, &mut findings);
+        assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), [("stub-placeholder", 5)]);
+        let args = ["--root".into(), root.to_string_lossy().into_owned(), "--no-linters".into(), "--json".into()];
+        assert_eq!(run(&args), ExitCode::from(1));
+
+        fs::write(root.join("local.go"), "package demo\n").unwrap();
+        let (files, _) = change_scope(root, false, &[], Some("main")).unwrap();
+        assert_eq!(files, ["app.py", "local.go"]);
+        let (files, _) = change_scope(root, false, &[], None).unwrap();
+        assert_eq!(files, ["local.go"]);
+        assert!(change_scope(root, false, &[], Some("bad-ref")).is_err());
+    }
+
+    fn declares_tests(rel: &str, text: &str) -> bool {
+        let ext = extension(rel).to_ascii_lowercase();
+        assert!(is_test_target(rel, &ext), "{rel}");
+        if ext == "py" {
+            python_declares_tests(text)
+        } else {
+            brace_declares_tests(&source_tokens(text, &ext), &ext)
+        }
+    }
+
+    #[test]
+    fn empty_test_targets_ignore_comments_strings_and_non_target_helpers() {
+        for (rel, text) in [
+            ("empty.test.mjs", ""),
+            ("fake.spec.ts", "/* it('fake', () => {}); */\nconst text = `test('fake', () => {});`;\n"),
+            ("test_fake.py", "# def test_fake(): ...\ntext = \"\"\"\nclass TestFake:\n    def test_fake(self): ...\n\"\"\"\n"),
+            ("fake_test.go", "package demo\n/* func TestFake(t *testing.T) {} */\nvar raw = `func TestFake(t *testing.T) {}`\n"),
+            ("tests/fake.rs", "/* outer /* nested */ #[test] fn fake() {} */\nconst RAW: &str = r##\"#[test] fn fake() {}\"##;\n"),
+        ] {
+            assert!(!declares_tests(rel, text), "{rel}");
+        }
+        for (rel, text) in [
+            ("real.test.mjs", "import {test} from 'node:test';\nfunction checks() { assert.equal(Number('7'), 7); }\ntest('parses a digit', checks);\n"),
+            ("test_real.py", "import unittest\nclass Contract(unittest.TestCase):\n    def testRoundTrip(self):\n        self.assertEqual(bytes.fromhex('71'), b'q')\n"),
+            ("real_test.go", "package demo\nimport \"testing\"\nfunc TestContract(t *testing.T) { if parse() != 7 { t.Fatal(\"parse\") } }\n"),
+            ("tests/real.rs", "#[test]\nfn contract() { assert_eq!(\"7\".parse::<u32>().unwrap(), 7); }\n"),
+        ] {
+            assert!(declares_tests(rel, text), "{rel}");
+        }
+        assert!(!is_test_target("tests/helper.py", "py"));
+        assert!(!is_test_target("tests/common/mod.rs", "rs"));
+        assert!(is_test_target("tests/real.rs", "rs"));
+    }
+
+    #[test]
+    fn brace_test_theater_distinguishes_comments_literals_and_oracles() {
+        for (rel, text, expected) in [
+            ("test/example.mjs", format!("test('}}', () => {{ /* expect({t}) }} */ }});\nit('no', () => {{ const x = 'expect({t})'; }});\nit('fake', () => expect({t}).toBe({t}));\nit('real', () => assert.equal(get(), 7));", t = "true"), vec![(1, "test-theater-empty"), (2, "test-theater-no-assert"), (3, "test-theater-tautology")]),
+            ("example.test.ts", format!("test('empty', async ({{ obj }}) => {{}});\ntest('bad', function () {{ run(); }});\ntest('false', () => expect({f}).toBe({f}));\ntest('one', () => expect({n}).toBe({n}));", f = "false", n = 1), vec![(1, "test-theater-empty"), (2, "test-theater-no-assert"), (3, "test-theater-tautology"), (4, "test-theater-tautology")]),
+            ("src/lib.rs", format!("#[cfg(test)] mod tests {{\n#[test] fn empty() {{ /* assert!({t}) */ }}\n#[tokio::test] async fn no_oracle() {{ run(); }}\n#[test] fn fake() {{ assert!({t}); assert_eq!({n}, {n}); }}\n#[should_panic] #[test] fn contract() {{ rejects_bad_input(); }}\n#[test] fn result() -> Result<(), Error> {{ verify_operation()?; Ok(()) }}\n}}", t = "true", n = 1), vec![(2, "test-theater-empty"), (3, "test-theater-no-assert"), (4, "test-theater-tautology"), (4, "test-theater-tautology")]),
+            ("app_test.go", "func TestEmpty(t *testing.T) { // t.Error()\n}\nfunc TestNoOracle(t *testing.T) { _ = `t.Fatal(\"}\")` }\nfunc TestReal(t *testing.T) { if x() != 2 { t.Errorf(\"unexpected result\") } }".to_owned(), vec![(1, "test-theater-empty"), (3, "test-theater-no-assert")]),
+        ] {
+            let ext = extension(rel);
+            let tokens = source_tokens(&text, ext);
+            let added = (1..=text.lines().count()).collect();
+            let mut findings = Vec::new();
+            scan_brace_tests(rel, ext, &tokens, &added, &mut findings);
+            assert_eq!(findings.iter().map(|f| (f.line, f.rule)).collect::<Vec<_>>(), expected, "{rel}");
+        }
+    }
+
+    #[test]
+    fn slop_blocks_untested_code_and_scans_ignored_scratch_reward_hacks() {
+        let root = crate::tests::TestRepo::new("slop");
+        let root = &root.0;
+        git_ok(root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join(".gitignore"), ".scratch/\n").unwrap();
+        fs::write(root.join("test_app.py"), "def test_contract():\n    assert produced() == 'expected'\n").unwrap();
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["-c", "user.name=Gate Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"]);
+        fs::write(root.join("app.py"), (0..30).map(|i| format!("value_{i} = {i}\n")).collect::<String>()).unwrap();
+        let mut args = vec!["--root".into(), root.to_string_lossy().into_owned(), "--no-linters".into()];
+        assert_eq!(run(&args), ExitCode::from(1));
+        args.push("--allow-untested".into());
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        fs::create_dir(root.join(".scratch")).unwrap();
+        fs::write(root.join(".scratch/score.ps1"), "npx playwright test --update-snapshots=all\n").unwrap();
+        assert_eq!(run(&args), ExitCode::from(1));
+        let mut findings = Vec::new();
+        scan_scratch_reward(root, &mut findings);
+        assert!(findings.iter().any(|f| f.rule == "reward-hack-snapshot-overwrite" && f.file == ".scratch/score.ps1"));
     }
 }
