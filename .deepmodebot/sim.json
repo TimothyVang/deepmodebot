@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 5,
+  "next_id": 6,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -412,6 +412,85 @@
           "split": "evolve",
           "cause_key": "P4",
           "proposal_sha256": "20da8f9a4fbfd8bfb1778bcc2be49e7167460ce49b0c84f2ebb6afed2c4fc029"
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Gates pass hollow work: tests written by the same trajectory, source-side evaluator bypass, visible-only tests, and zero-test CI runs exiting 0",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add G1 f2p_gate, G2 source-side reward-hack detectors, G3 hidden holdout runner, G4 executed-test-count gate in local_ci/dmb-gate ci",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/test_f2p_gate.py",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/tdd.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/reward_guard.py",
+            "native/dmb-gate/src/reward.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/test_local_ci.py",
+            "native/dmb-gate/src/ci.rs",
+            "plugins/deepmodebot/skills/deepmodebot/worker.md",
+            "scripts/check.py",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "integrations/managed-deep-agents/middleware/gate_logic.py"
+          ],
+          "predicted": [
+            "f2p gate rejects tests that pass on base",
+            "source-side __eq__/os._exit/conftest hooks flagged",
+            "holdout failures reported without test source",
+            "zero executed tests fails ci"
+          ],
+          "fixed": [
+            "f2p gate rejects tests that pass on base",
+            "source-side __eq__/os._exit/conftest hooks flagged",
+            "holdout failures reported without test source",
+            "zero executed tests fails ci"
+          ],
+          "missed": [],
+          "passed": 4,
+          "total": 4,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G1-G4",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "Gates pass hollow work: tests written by the same trajectory, source-side evaluator bypass, visible-only tests, and zero-test CI runs exiting 0",
+          "proposal_sha256": "2626b9760e2eca51e64709bb49ec944979cfe0f4a04431b5693714b3d751fa12"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add empty-test-file slop rule and multi-language source tokenizer to slop_gate.py and dmb-gate slop.rs so test files with no test definitions fail closed (G4 executed-test-count companion)",
+          "files": [
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py"
+          ],
+          "predicted": [
+            "python slop gate flags empty test files",
+            "native slop gate flags empty test files"
+          ],
+          "fixed": [
+            "python slop gate flags empty test files",
+            "native slop gate flags empty test files"
+          ],
+          "missed": [],
+          "passed": 2,
+          "total": 2,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G1-G4",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "P5",
+          "proposal_sha256": "64dbbb7c1c1875159a9b0f528d279de69c8e35aeb328221b549ef6d2c5857174"
         }
       ]
     }

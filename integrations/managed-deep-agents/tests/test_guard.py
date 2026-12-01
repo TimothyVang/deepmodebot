@@ -21,9 +21,10 @@ BASE = "a" * 40
 
 
 class FakeBackend:
-    def __init__(self, receipt_outcomes, slop_exit=0):
+    def __init__(self, receipt_outcomes, slop_exit=0, f2p_outcomes=None):
         self.receipt_outcomes = list(receipt_outcomes)
         self.slop_exit = slop_exit
+        self.f2p_outcomes = list(f2p_outcomes or [{"ok": True, "violations": []}])
         self.commands = []
         self.writes = []
 
@@ -37,6 +38,9 @@ class FakeBackend:
             return SimpleNamespace(output="{}", exit_code=0)
         if "'base_head'" in command:
             return SimpleNamespace(output=BASE, exit_code=0)
+        if "f2p_gate.py" in command:
+            outcome = self.f2p_outcomes.pop(0) if len(self.f2p_outcomes) > 1 else self.f2p_outcomes[0]
+            return SimpleNamespace(output=json.dumps(outcome), exit_code=0 if outcome["ok"] else 1)
         if "verify-receipt" in command:
             outcome = self.receipt_outcomes.pop(0) if len(self.receipt_outcomes) > 1 else self.receipt_outcomes[0]
             return SimpleNamespace(output=json.dumps(outcome), exit_code=0 if outcome["ok"] else 1)
@@ -116,6 +120,24 @@ class ToolWrapper(unittest.TestCase):
         self.assertEqual(len(reached), 1)
 
 
+class GateCommands(unittest.TestCase):
+    def test_f2p_runs_last_and_only_with_a_known_base(self):
+        with_base = logic.gate_commands("/workspace", "mda", "/tmp/r.md", BASE)
+        self.assertEqual([g.name for g in with_base], ["worker-receipt", "slop", "f2p"])
+        self.assertEqual(
+            with_base[2].command,
+            f"python3 -B {logic.ASSETS}/f2p-gate/f2p_gate.py verify --root /workspace "
+            f"--base {BASE} --json",
+        )
+        without_base = logic.gate_commands("/workspace", "mda", "/tmp/r.md", None)
+        self.assertEqual([g.name for g in without_base], ["worker-receipt", "slop"])
+
+    def test_f2p_command_never_demands_a_freeze_receipt(self):
+        f2p = logic.gate_commands("/workspace", "mda", "/tmp/r.md", BASE)[2]
+        self.assertNotIn("--worker", f2p.command.split())
+        self.assertNotIn("freeze", f2p.command.split())
+
+
 class CompletionGate(unittest.TestCase):
     def test_rejected_receipt_sends_the_worker_back_until_it_passes(self):
         backend = FakeBackend([{"ok": False, "violations": ["undeclared dirty file: b.py"]}, {"ok": True}])
@@ -141,6 +163,23 @@ class CompletionGate(unittest.TestCase):
         backend = FakeBackend([{"ok": True}], slop_exit=1)
         result = run_agent(guarded(backend, stall_limit=2), [AIMessage(RECEIPT) for _ in range(3)])
         self.assertIn("NOT verified", result["messages"][-1].content)
+
+    def test_failing_f2p_gate_feeds_its_violation_back_until_fixed(self):
+        violation = "head-not-pass: tests/test_a.py"
+        backend = FakeBackend(
+            [{"ok": True}],
+            f2p_outcomes=[{"ok": False, "violations": [violation]}, {"ok": True, "violations": []}],
+        )
+        result = run_agent(guarded(backend), [AIMessage(RECEIPT), AIMessage(RECEIPT)])
+        humans = [m.content for m in result["messages"] if isinstance(m, HumanMessage)]
+        self.assertEqual(len(humans), 2)
+        self.assertIn(violation, humans[1])
+        self.assertIn("f2p", humans[1])
+        self.assertEqual(result["gate_rejections"], 1)
+        self.assertEqual(result["messages"][-1].content, RECEIPT)
+        f2p = [c for c in backend.commands if "f2p_gate.py" in c]
+        self.assertEqual(len(f2p), 2)
+        self.assertTrue(all(f"--base {BASE}" in c for c in f2p))
 
     def test_gates_run_through_the_managed_runtime_backend(self):
         backend = FakeBackend([{"ok": False, "violations": ["undeclared dirty file: b.py"]}, {"ok": True}])

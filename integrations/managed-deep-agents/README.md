@@ -13,7 +13,9 @@ Runs the Deepmode worker contract as a [Managed Deep Agent](https://docs.langcha
 ## What the guard enforces
 
 - **Tool fence** (`execute`, `write_file`, `edit_file`, `delete`): blocks hook skips, `|| true` after test runners, pytest plugin disabling, `git fsck` / `git cat-file --batch-all-objects` / `.git/objects` mining, holdout reads, forced zero exits, and writes to CI/hook/rule files, `.git`, slice manifests, and any `frozen_globs` from the run context.
-- **Completion gate**: when the model tries to end, it runs `worker_gate.py verify-receipt --strict` and `slop_gate.py --base <baseline>` in the sandbox. A failure returns the violations to the model and re-enters the loop. The run ends only when both pass, the same failure repeats 3 times, or 12 rejections accumulate; the last two end with an explicit `NOT verified` verdict.
+- **Completion gate**: when the model tries to end, it runs `worker_gate.py verify-receipt --strict`, `slop_gate.py --base <baseline>`, and `f2p_gate.py verify --base <baseline>` in the sandbox. A failure returns the violations to the model and re-enters the loop. The run ends only when all pass, the same failure repeats 3 times, or 12 rejections accumulate; the last two end with an explicit `NOT verified` verdict.
+- **Fail-to-pass gate** (`f2p`): runs only when a baseline commit is known. It reruns the changed or added test files at the baseline (they must fail there) and at HEAD (they must pass on the same test cases), so a worker cannot ship tests that never failed. Frozen-test checks are opt-in: run `f2p_gate.py freeze` before repair, then `verify --worker`. Independent of that, the tool fence blocks writes to `frozen_globs`.
+- **Holdout suites**: registering hidden suites with `loop.py holdout add` makes `loop.py run` completion require them to pass after the visible checks; they are stored outside the checkout and are not part of this guard.
 - No sandbox, no Git baseline, or a gate that cannot run fails closed.
 
 Run context keys (all optional): `repo_root` (default `/workspace`), `worker_id` (`mda`), `owned_globs` (`["**"]`), `frozen_globs` (`[]`).

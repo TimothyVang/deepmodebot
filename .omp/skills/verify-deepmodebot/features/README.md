@@ -68,6 +68,27 @@ For changes to `plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py`, `in
 Verify `manifest` slice progression (`1/N` to `N/N`), `fast_check`, `forbid_slop` (suppressions, swallowed exceptions, and `TODO`/`NotImplementedError` stubs), `protect_configs`, and the acceptance `check` against actual candidate edits, keeping `trail.tsv` and per-iteration prompt and check logs under `.scratch/`.
 Synthetic fake-harness unit tests in `test_loop.py` prove deterministic runner state machines, not live model compliance.
 
+## Fail-to-pass gate (`f2p_gate.py`, `deepmodebot gate f2p`)
+
+Lives in `plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py` (`freeze`, `verify --base`), routed through `bin/deepmodebot.mjs` and run by the Managed Deep Agents guard. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate -p "test_*.py"`.
+In a disposable git repo under `.scratch/evidence/<slug>/`, run `deepmodebot gate f2p verify --root . --base <sha> --json`: a new test that passes at BASE reports `base-not-clean-failure`, a repair that leaves it red reports `head-not-pass`, and an edited frozen test reports `frozen-test-edited`.
+
+## Source-side reward-hack rules (`reward_guard.py`, `dmb-gate reward`)
+
+Lives in `assets/reward-guard/reward_guard.py` and `native/dmb-gate/src/reward.rs` (`reward-hack-constant-comparison`, `reward-hack-zero-exit`, `reward-hack-pytest-hook-override`, `reward-hack-test-outcome-rewrite`, `reward-hack-bulk-test-marker`, `reward-hack-pytest-config-bypass`, `reward-hack-js-runner-bypass`). Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`; both implementations must flag the same planted bypasses.
+
+## Hidden holdout suites (`loop.py holdout`)
+
+Lives in `assets/loop/loop.py` (`holdout add --root R --name N --cmd CMD`, `holdout run --root R`); suites are kept in private storage outside the checkout, and `loop.py run` completion requires them after the visible checks pass. Verify with `python -B -m unittest test_loop.PrivateHoldouts` from `assets/loop`; a live check registers a failing suite in a disposable repo and confirms `holdout run` fails while the checkout holds no copy of it.
+
+## Executed-test-count gate (`local_ci.py`, `dmb-gate ci`, `allow_zero_tests`)
+
+Lives in `assets/local-ci/local_ci.py` and `native/dmb-gate/src/ci.rs`: a passing test step that executed zero tests (pytest `collected 0 items`, unittest `Ran 0 tests`, `node --test` `# tests 0`, all-skipped or all-deselected runs) fails, unless the step sets `allow_zero_tests: true` in `.deepmodebot/ci.yml`. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_local_ci.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
+
+## `empty-test-file` slop rule
+
+Lives in `assets/local-ci/slop_gate.py` and `native/dmb-gate/src/slop.rs` (P1): a changed test file that defines no test case, including deletion-only changes, is flagged. Comments, strings and non-target helpers do not count as tests. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_slop_gate.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
+
 ## Self-Improvement Memory (`sim.py`, arXiv:2611.18856)
 
 For changes to `assets/sim/sim.py`, `native/dmb-gate/src/sim.rs`, the SIM wiring in `loop.py`, `slop_gate.py`, `slop.rs`, `project_setup.py`, `agents_md.py` or `bin/deepmodebot.mjs`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/sim -p "test_*.py"` (its `NativeParity` cases build the release `dmb-gate` and require identical verdicts and rules from `sim.py check` and `dmb-gate sim`) and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.

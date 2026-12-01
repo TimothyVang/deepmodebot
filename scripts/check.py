@@ -29,7 +29,9 @@ WHITE_LABEL_EXEMPT = {
     Path("plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json"),
     Path("docs/research/youtube-learning/history-recovery.md"),
 }
-LOCAL_ONLY = {".git", ".scratch", ".worktrees", "__pycache__"}  # self-ignored work folders and caches, never shipped
+LOCAL_ONLY = {".git", ".scratch", ".worktrees", "__pycache__", ".venv"}  # self-ignored work folders, caches and uv environments, never shipped
+# Integration projects whose tests need their own uv environment instead of the interpreter running this script.
+UV_PROJECTS = ("integrations/managed-deep-agents",)
 RULES_WINDOW_BYTES = 20_000  # about 5,000 tokens at 4 bytes each: what Claude Code keeps of a skill after compaction
 SKILL_BODY_MAX_BYTES = 24_000  # Antigravity truncates skill bodies above 24 KB
 CORE_LINE_BYTES = 600  # deepmodebot's SKILL.md, sibling SKILL.md, playbooks and techniques: one instruction per line
@@ -359,19 +361,35 @@ for py in iter_files(".py"):
         test_files.append(py)
 test_tmp = ROOT / ".scratch/tmp" / f"check-{os.getpid()}"
 test_tmp.mkdir(parents=True, exist_ok=True)
-scheduled_tests = sorted(test_files, key=lambda p: (-p.stat().st_size, str(p)))
+uv_exe = shutil.which("uv")
+uv_projects = set()
+plain_tests = []
+for test_file in test_files:
+    project = next((p for p in UV_PROJECTS if test_file.is_relative_to(ROOT / p)), None)
+    if project is None:
+        plain_tests.append(test_file)
+    else:
+        uv_projects.add(project)
+scheduled_tests = [(p, [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(p.parent), "-p", p.name], None)
+                   for p in sorted(plain_tests, key=lambda p: (-p.stat().st_size, str(p)))]
+for project in sorted(uv_projects):
+    if uv_exe:
+        scheduled_tests.append((ROOT / project / "tests",
+                                [uv_exe, "run", "--project", str(ROOT / project), "python", "-B", "-m", "unittest", "discover", "-s", "tests"],
+                                ROOT / project))
+    else:
+        problems.append(f"uv is required to run {project} tests")
 
 
 def _run_test_file(item):
-    idx, test_file = item
+    idx, (test_file, cmd, cwd) = item
     sub_tmp = test_tmp / f"t{idx}"
     sub_tmp.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in NO_PYC_ENV.items() if os.name != "nt" or k != "TMPDIR"}
     env.update({"TMP": str(sub_tmp), "TEMP": str(sub_tmp)})
     if os.name != "nt":
         env["TMPDIR"] = str(sub_tmp)
-    run = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(test_file.parent), "-p", test_file.name],
-                         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    run = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     return test_file, run
 
 

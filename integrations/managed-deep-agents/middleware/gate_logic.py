@@ -118,14 +118,22 @@ def gate_commands(root: str, worker: str, receipt_path: str, base: str | None) -
     slop = f"{py} {ASSETS}/local-ci/slop_gate.py --root {root}"
     if base:
         slop += f" --base {base}"
-    return (
+    gates = [
         GateCommand(
             "worker-receipt",
             f"{py} {ASSETS}/worker-gate/worker_gate.py verify-receipt --root {root} "
             f"--worker {worker} --from-text {receipt_path} --strict --json",
         ),
         GateCommand("slop", slop + " --json"),
-    )
+    ]
+    if base:
+        gates.append(
+            GateCommand(
+                "f2p",
+                f"{py} {ASSETS}/f2p-gate/f2p_gate.py verify --root {root} --base {base} --json",
+            )
+        )
+    return tuple(gates)
 
 
 def init_slice_command(root: str, worker: str, owned: tuple[str, ...]) -> str:
