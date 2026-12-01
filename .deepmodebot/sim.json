@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 7,
+  "next_id": 9,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -580,6 +580,96 @@
           "split": "evolve",
           "cause_key": "P6",
           "proposal_sha256": "b49a553ca0dd98cec3cf1b5b40257ac5a8ad9b5fae8bdf0fe21b47e100014b61"
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Receipts can claim checks the transcript never ran, agents loop on the same failing command undetected, arena judges pick by rubric prose instead of executing a discriminating test, and the MDA completion gate skips mutation testing",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add G9 receipt-vs-transcript cross-check and repeat-failure loop detector (quota_guard audit, worker_gate), G10 discriminating-test selection in arena/tournament, and mutate plus trace cross-check in the MDA completion gate",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/quota_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/test_quota_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/test_worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/arena.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/tournament/tournament.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/tournament/test_tournament.py",
+            "integrations/managed-deep-agents/middleware/gate_logic.py",
+            "integrations/managed-deep-agents/middleware/deepmode_guard.py",
+            "integrations/managed-deep-agents/tests/test_guard.py",
+            "integrations/managed-deep-agents/README.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "worker_gate flags checks_ran commands absent from the transcript",
+            "three identical failing commands flagged as a loop",
+            "arena discriminating test separates candidates and BASE",
+            "MDA gate rejects surviving mutants"
+          ],
+          "fixed": [
+            "worker_gate flags checks_ran commands absent from the transcript",
+            "three identical failing commands flagged as a loop",
+            "arena discriminating test separates candidates and BASE",
+            "MDA gate rejects surviving mutants"
+          ],
+          "missed": [],
+          "passed": 4,
+          "total": 4,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G9-G10",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "Receipts can claim checks the transcript never ran, agents loop on the same failing command undetected, arena judges pick by rubric prose instead of executing a discriminating test, and the MDA completion gate skips mutation testing",
+          "proposal_sha256": "2cd90a50e7d148c559caf059c84b97ecdb3a3a194f3d64c6249bc6169f390fa0"
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "A claimed check matched any executed command containing it as a word-boundary substring, so echo pytest or true # pytest satisfied the receipt cross-check",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Tighten the G9 receipt-vs-transcript matching to quote-aware shell segments (claim tokens must start a segment, printers and comments never match, || true masking flagged), in trace_audit.py and the MDA gate_logic.py, and register the arena gate (bin/deepmodebot.mjs, arena_discriminate.py) and worker.md verify-receipt --transcript note",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/trace_audit.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/arena/arena_discriminate.py",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/worker.md"
+          ],
+          "predicted": [
+            "echo pytest",
+            "true # pytest and python -c print('pytest') no longer satisfy a claimed pytest",
+            "pytest || true with a claimed exit 0 is flagged receipt-exit-masked",
+            "cd sub && pytest -q tests/ still satisfies a claimed pytest -q"
+          ],
+          "fixed": [
+            "echo pytest",
+            "true # pytest and python -c print('pytest') no longer satisfy a claimed pytest",
+            "pytest || true with a claimed exit 0 is flagged receipt-exit-masked",
+            "cd sub && pytest -q tests/ still satisfies a claimed pytest -q"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G9-G10",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "A claimed check matched any executed command containing it as a word-boundary substring, so echo pytest or true # pytest satisfied the receipt cross-check",
+          "proposal_sha256": "641b09b6136a444d16b3740b69c240e0e78718f18a476b8863cfdc38b26b08c9"
         }
       ]
     }
