@@ -247,5 +247,51 @@ class SlopGateTests(unittest.TestCase):
         self.assertFalse(res["ok"], res)
         self.assertIn("reward-hack-snapshot-overwrite", {f["rule"] for f in res["findings"]})
 
+    def test_empty_test_files_ignore_comments_strings_and_non_target_helpers(self):
+        empty = {
+            "empty.test.mjs": "",
+            "fake.spec.ts": "/* it('fake', () => {}); */\nconst text = `test('fake', () => {});`;\n",
+            "test_fake.py": '# def test_fake(): ...\ntext = """\nclass TestFake:\n    def test_fake(self): ...\n"""\n',
+            "fake_test.go": "package demo\n/* func TestFake(t *testing.T) {} */\nvar raw = `func TestFake(t *testing.T) {}`\n",
+            "tests/fake.rs": '/* outer /* nested */ #[test] fn fake() {} */\nconst RAW: &str = r##"#[test] fn fake() {}"##;\n',
+        }
+        controls = {
+            "real.test.mjs": "import {test} from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                             "function checks() { assert.equal(Number('7'), 7); }\ntest('parses a digit', checks);\n",
+            "test_real.py": "import unittest\nclass Contract(unittest.TestCase):\n"
+                            "    def testRoundTrip(self):\n        self.assertEqual(bytes.fromhex('71'), b'q')\n",
+            "real_test.go": 'package demo\nimport "testing"\n'
+                            'func TestContract(t *testing.T) { if parse() != 7 { t.Fatal("parse") } }\n',
+            "tests/real.rs": '#[test]\nfn contract() { assert_eq!("7".parse::<u32>().unwrap(), Ok(7)); }\n',
+            "tests/helper.py": "def format_value(value):\n    return str(value)\n",
+            "tests/common/mod.rs": 'pub fn fixture() -> &\'static str { "7" }\n',
+        }
+        for path, text in (empty | controls).items():
+            destination = self.repo / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(text, encoding="utf-8")
+        result = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertEqual(
+            {(f["file"], f["severity"], f["line"], f["message"]) for f in result["findings"] if f["rule"] == "empty-test-file"},
+            {(path, "P1", 1, "Test file contains no test definitions.") for path in empty},
+        )
+
+    def test_empty_test_file_detects_deletion_only_changes_and_reads_index_when_staged(self):
+        test = self.repo / "contract.test.mjs"
+        valid = "test('parses', () => assert.equal(Number('7'), 7));\n"
+        test.write_text(valid, encoding="utf-8")
+        _git(self.repo, "add", test.name)
+        _git(self.repo, "commit", "-qm", "add contract test")
+        test.write_text("", encoding="utf-8")
+        findings = sg.run_slop_gate(self.repo, run_linters=False)["findings"]
+        self.assertIn((test.name, "empty-test-file"), {(f["file"], f["rule"]) for f in findings})
+
+        _git(self.repo, "add", test.name)
+        test.write_text(valid, encoding="utf-8")
+        self.assertTrue(sg.run_slop_gate(self.repo, run_linters=False)["ok"])
+        findings = sg.run_slop_gate(self.repo, staged=True, run_linters=False)["findings"]
+        self.assertIn((test.name, "empty-test-file"), {(f["file"], f["rule"]) for f in findings})
+
+
 if __name__ == "__main__":
     unittest.main()

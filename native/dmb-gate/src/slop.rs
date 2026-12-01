@@ -171,6 +171,36 @@ fn is_test_file(rel: &str) -> bool {
         })
 }
 
+fn is_test_target(rel: &str, ext: &str) -> bool {
+    if !matches!(ext, "py" | "go" | "rs") && !JS_EXTS.contains(&ext) {
+        return false;
+    }
+    let low = rel.to_ascii_lowercase();
+    let mut parts = low.rsplit('/');
+    let stem = parts.next().and_then(|file| file.rsplit_once('.')).map_or("", |(stem, _)| stem);
+    if ext == "go" {
+        return stem.ends_with("_test");
+    }
+    if stem.starts_with("test_") || ["_test", ".test", ".spec"].iter().any(|suffix| stem.ends_with(suffix)) {
+        return true;
+    }
+    if JS_EXTS.contains(&ext) {
+        return parts.any(|dir| dir == "__tests__");
+    }
+    ext == "rs" && (parts.next() == Some("tests") || stem == "main" && parts.next() == Some("tests"))
+}
+
+fn empty_test_finding(rel: &str) -> Finding {
+    Finding {
+        severity: "P1",
+        rule: "empty-test-file",
+        file: rel.to_owned(),
+        line: 1,
+        message: "Test file contains no test definitions.".into(),
+        fix: "Add a behavioral test or move helpers out of the test target.",
+    }
+}
+
 fn is_alnum_run(s: &str, min_len: usize) -> bool {
     s.len() >= min_len
         && s.bytes()
@@ -627,7 +657,9 @@ struct Token<'a> {
     pair: Option<usize>,
 }
 
-fn brace_tokens(text: &str, rust: bool) -> Vec<Token<'_>> {
+fn source_tokens<'a>(text: &'a str, ext: &str) -> Vec<Token<'a>> {
+    let rust = ext == "rs";
+    let python = ext == "py";
     let bytes = text.as_bytes();
     let mut tokens: Vec<Token<'_>> = Vec::new();
     let mut stack = Vec::new();
@@ -641,13 +673,13 @@ fn brace_tokens(text: &str, rust: bool) -> Vec<Token<'_>> {
             line += usize::from(c == b'\n');
             continue;
         }
-        if bytes[start..].starts_with(b"//") {
+        if if python { c == b'#' } else { bytes[start..].starts_with(b"//") } {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if bytes[start..].starts_with(b"/*") {
+        if !python && bytes[start..].starts_with(b"/*") {
             i += 1;
             let mut depth = 1;
             while i < bytes.len() && depth != 0 {
@@ -680,6 +712,16 @@ fn brace_tokens(text: &str, rust: bool) -> Vec<Token<'_>> {
                     break;
                 }
             }
+        } else if python && matches!(c, b'\'' | b'"') && bytes.get(i..i + 2) == Some(&[c, c]) {
+            literal = true;
+            i += 2;
+            while i < bytes.len() {
+                if bytes.get(i..i + 3) == Some(&[c, c, c]) {
+                    i += 3;
+                    break;
+                }
+                i += if bytes[i] == b'\\' && i + 1 < bytes.len() { 2 } else { 1 };
+            }
         } else if c == b'"' || c == b'`' || c == b'\'' && !rust {
             literal = true;
             while i < bytes.len() {
@@ -688,7 +730,7 @@ fn brace_tokens(text: &str, rust: bool) -> Vec<Token<'_>> {
                 if b == c {
                     break;
                 }
-                if b == b'\\' && i < bytes.len() {
+                if b == b'\\' && !(c == b'`' && ext == "go") && i < bytes.len() {
                     i += 1;
                 }
             }
@@ -830,6 +872,95 @@ fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize,
     let oracle = (prior..fun).any(|j| token_sequence(tokens, j, &["#", "[", "should_panic"]))
         || (fun + 1..body).any(|j| token_sequence(tokens, j, &["->", "Result", "<"]));
     Some((body + 1, tokens[body].pair?, oracle))
+}
+
+fn brace_declares_tests(tokens: &[Token<'_>], ext: &str) -> bool {
+    if !JS_EXTS.contains(&ext) {
+        return (0..tokens.len()).any(|i| test_body(tokens, i, ext).is_some());
+    }
+    for (i, token) in tokens.iter().enumerate() {
+        if !matches!(token.value, "test" | "it") || i > 0 && tokens[i - 1].value == "function" {
+            continue;
+        }
+        let mut start = i + 1;
+        while token_sequence(tokens, start, &["."]) && tokens.get(start + 1)
+            .is_some_and(|t| matches!(t.value, "only" | "skip" | "todo" | "concurrent" | "each"))
+        {
+            start += 2;
+        }
+        if token_sequence(tokens, start, &["("]) && tokens[start].pair.is_some_and(|end|
+            end > start + 1 && !token_sequence(tokens, end + 1, &["{"]))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn python_declares_tests(text: &str) -> bool {
+    let tokens = source_tokens(text, "py");
+    let mut lines = text.lines();
+    let (mut line, mut indent, mut i) = (0, 0, 0);
+    let mut classes = Vec::new();
+    while let Some(token) = tokens.get(i) {
+        if token.line > line {
+            let source = lines.nth(token.line - line - 1).unwrap_or("");
+            line = token.line;
+            indent = source.len() - source.trim_start().len();
+            while classes.last().is_some_and(|&(depth, _)| depth >= indent) {
+                classes.pop();
+            }
+        }
+        if let Some(name) = tokens.get(i + 1).map(|t| t.value) {
+            let mut next = i + 2;
+            if token_sequence(&tokens, next, &["["]) {
+                next = tokens[next].pair.map_or(next, |end| end + 1);
+            }
+            if token.value == "def" && token_sequence(&tokens, next, &["("])
+                && (name.starts_with("test_") || name.starts_with("test") && classes.last().is_some_and(|&(_, case)| case))
+            {
+                return true;
+            }
+            if token.value == "class" {
+                if name.starts_with("Test") && tokens.get(next).is_some_and(|t| matches!(t.value, "(" | ":")) {
+                    return true;
+                }
+                let mut case = false;
+                if token_sequence(&tokens, next, &["("]) {
+                    if let Some(end) = tokens[next].pair {
+                        let mut base = next + 1;
+                        while base < end {
+                            let boundary = next_top_level(&tokens, base, end, &[","]);
+                            case |= boundary > base && tokens[boundary - 1].value == "TestCase"
+                                && (boundary == base + 1 || tokens[boundary - 2].value == ".");
+                            base = boundary + 1;
+                        }
+                        next = end + 1;
+                    }
+                }
+                if token_sequence(&tokens, next, &[":"]) {
+                    let header_end = tokens[next].line;
+                    if header_end > line {
+                        lines.nth(header_end - line - 1);
+                        line = header_end;
+                    }
+                    classes.push((indent, case));
+                    i = next;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn staged_test_target_is_empty(root: &Path, rel: &str, ext: &str) -> bool {
+    let Some((true, text)) = git(root, &["show", &format!(":{rel}")]) else { return false };
+    text.len() <= 1_048_576 && if ext == "py" {
+        !python_declares_tests(&text)
+    } else {
+        !brace_declares_tests(&source_tokens(&text, ext), ext)
+    }
 }
 
 fn test_theater(rel: &str, line: usize, rule: &'static str, message: &str) -> Finding {
@@ -1525,10 +1656,17 @@ pub fn run(args: &[String]) -> ExitCode {
                 fix: "Fix code instead of loosening guardrails, or pass --allow-config-change.",
             });
         }
-        let file = root.join(rel);
-        let Some(text) = read_source(&file, 1_048_576) else { return (local, 0, false) };
         let ext = extension(rel).to_ascii_lowercase();
         let ext = ext.as_str();
+        let test_target = is_test_target(rel, ext);
+        if staged && test_target && staged_test_target_is_empty(&root, rel, ext) {
+            local.push(empty_test_finding(rel));
+        }
+        let file = root.join(rel);
+        let Some(text) = read_source(&file, 1_048_576) else { return (local, 0, false) };
+        if !staged && test_target && ext == "py" && !python_declares_tests(&text) {
+            local.push(empty_test_finding(rel));
+        }
         let mut added = added_lines_for_file(&root, rel, staged, baseline, &text);
         if added.is_empty() && !explicit_files.is_empty() {
             added = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
@@ -1594,8 +1732,13 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         let count_file = count_prod && !DIFF_EXEMPT_DIRS.contains(&rel.split('/').next().unwrap_or(""));
         let (mut production, mut test_touched) = (0, false);
-        if !added.is_empty() && (ext == "rs" || (ext == "go" || JS_EXTS.contains(&ext)) && (test_file || count_file)) {
-            let tokens = brace_tokens(&text, ext == "rs");
+        if (ext == "rs" || ext == "go" || JS_EXTS.contains(&ext))
+            && (test_target && !staged || !added.is_empty() && (ext == "rs" || test_file || count_file))
+        {
+            let tokens = source_tokens(&text, ext);
+            if !staged && test_target && !brace_declares_tests(&tokens, ext) {
+                local.push(empty_test_finding(rel));
+            }
             let added_lines: BTreeSet<_> = added.iter().map(|(line, _)| *line).collect();
             let mut rust_tests = false;
             if ext == "rs" {
@@ -1786,6 +1929,40 @@ mod tests {
         assert!(change_scope(root, false, &[], Some("bad-ref")).is_err());
     }
 
+    fn declares_tests(rel: &str, text: &str) -> bool {
+        let ext = extension(rel).to_ascii_lowercase();
+        assert!(is_test_target(rel, &ext), "{rel}");
+        if ext == "py" {
+            python_declares_tests(text)
+        } else {
+            brace_declares_tests(&source_tokens(text, &ext), &ext)
+        }
+    }
+
+    #[test]
+    fn empty_test_targets_ignore_comments_strings_and_non_target_helpers() {
+        for (rel, text) in [
+            ("empty.test.mjs", ""),
+            ("fake.spec.ts", "/* it('fake', () => {}); */\nconst text = `test('fake', () => {});`;\n"),
+            ("test_fake.py", "# def test_fake(): ...\ntext = \"\"\"\nclass TestFake:\n    def test_fake(self): ...\n\"\"\"\n"),
+            ("fake_test.go", "package demo\n/* func TestFake(t *testing.T) {} */\nvar raw = `func TestFake(t *testing.T) {}`\n"),
+            ("tests/fake.rs", "/* outer /* nested */ #[test] fn fake() {} */\nconst RAW: &str = r##\"#[test] fn fake() {}\"##;\n"),
+        ] {
+            assert!(!declares_tests(rel, text), "{rel}");
+        }
+        for (rel, text) in [
+            ("real.test.mjs", "import {test} from 'node:test';\nfunction checks() { assert.equal(Number('7'), 7); }\ntest('parses a digit', checks);\n"),
+            ("test_real.py", "import unittest\nclass Contract(unittest.TestCase):\n    def testRoundTrip(self):\n        self.assertEqual(bytes.fromhex('71'), b'q')\n"),
+            ("real_test.go", "package demo\nimport \"testing\"\nfunc TestContract(t *testing.T) { if parse() != 7 { t.Fatal(\"parse\") } }\n"),
+            ("tests/real.rs", "#[test]\nfn contract() { assert_eq!(\"7\".parse::<u32>().unwrap(), 7); }\n"),
+        ] {
+            assert!(declares_tests(rel, text), "{rel}");
+        }
+        assert!(!is_test_target("tests/helper.py", "py"));
+        assert!(!is_test_target("tests/common/mod.rs", "rs"));
+        assert!(is_test_target("tests/real.rs", "rs"));
+    }
+
     #[test]
     fn brace_test_theater_distinguishes_comments_literals_and_oracles() {
         for (rel, text, expected) in [
@@ -1795,7 +1972,7 @@ mod tests {
             ("app_test.go", "func TestEmpty(t *testing.T) { // t.Error()\n}\nfunc TestNoOracle(t *testing.T) { _ = `t.Fatal(\"}\")` }\nfunc TestReal(t *testing.T) { if x() != 2 { t.Errorf(\"unexpected result\") } }".to_owned(), vec![(1, "test-theater-empty"), (3, "test-theater-no-assert")]),
         ] {
             let ext = extension(rel);
-            let tokens = brace_tokens(&text, ext == "rs");
+            let tokens = source_tokens(&text, ext);
             let added = (1..=text.lines().count()).collect();
             let mut findings = Vec::new();
             scan_brace_tests(rel, ext, &tokens, &added, &mut findings);

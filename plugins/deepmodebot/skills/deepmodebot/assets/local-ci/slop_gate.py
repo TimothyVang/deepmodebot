@@ -110,6 +110,7 @@ TS_DIAGNOSTIC_RE = re.compile(r"^(.+)\((\d+),\d+\): error TS\d+: (.+)$")
 BRACE_TOKEN_RE = re.compile(
     r"""(?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|\Z))|(?P<literal>r(?P<hash>#+)"[\s\S]*?"(?P=hash)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^\n]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`)|[\w$]+|=>|->|::|[^\s]"""
 )
+_BLOCK_COMMENT_DELIMITER = re.compile(r"/\*|\*/")
 GUARDRAIL_EXTRA = (".deepmodebot/ci.yml", ".deepmodebot/policy.xml", ".github/dependabot.yml")
 
 
@@ -266,13 +267,51 @@ def _test_theater_finding(rel: str, line: int, reason: str) -> dict:
             "fix": "Assert an observable behavior that fails when the implementation regresses."}
 
 
-def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func_lines: int, max_nesting: int) -> list[dict]:
+def _is_test_target(rel: str, ext: str) -> bool:
+    if ext not in PROD_EXTS:
+        return False
+    parts = rel.lower().split("/")
+    stem = parts[-1][:-len(ext)]
+    if ext == ".go":
+        return stem.endswith("_test")
+    if stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")):
+        return True
+    if ext in JS_EXTS:
+        return "__tests__" in parts[:-1]
+    return ext == ".rs" and (parts[-2:-1] == ["tests"] or stem == "main" and parts[-3:-2] == ["tests"])
+
+
+def _empty_test_finding(rel: str) -> dict:
+    return {"severity": "P1", "rule": "empty-test-file", "file": rel, "line": 1,
+            "message": "Test file contains no test definitions.",
+            "fix": "Add a behavioral test or move helpers out of the test target."}
+
+
+def _python_declares_tests(tree: ast.AST) -> bool:
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if isinstance(node, functions) and node.name.startswith("test_"):
+            return True
+        if isinstance(node, ast.ClassDef):
+            if node.name.startswith("Test"):
+                return True
+            if any(isinstance(base, ast.Name) and base.id == "TestCase"
+                   or isinstance(base, ast.Attribute) and base.attr == "TestCase" for base in node.bases):
+                if any(isinstance(child, functions) and child.name.startswith("test") for child in node.body):
+                    return True
+    return False
+
+
+def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func_lines: int, max_nesting: int, *, check_empty: bool) -> list[dict]:
     findings: list[dict] = []
     try:
         tree = ast.parse(text, filename=rel)
     except SyntaxError as exc:
         return [{"severity": "P0", "rule": "py-syntax", "file": rel, "line": exc.lineno or 1,
                  "message": f"SyntaxError: {exc.msg}", "fix": "Fix Python syntax before continuing."}]
+
+    if check_empty and not _python_declares_tests(tree):
+        findings.append(_empty_test_finding(rel))
 
     is_test = bool(TEST_FILE_RE.search(rel))
     added_set = set(added_lines.keys())
@@ -338,7 +377,7 @@ def _check_python_ast(rel: str, text: str, added_lines: dict[int, str], max_func
     return findings
 
 
-def _brace_tokens(text: str) -> tuple[list[str], list[int], dict[int, int]]:
+def _brace_tokens(text: str, ext: str) -> tuple[list[str], list[int], dict[int, int]]:
     values: list[str] = []
     lines: list[int] = []
     closes: dict[int, int] = {}
@@ -346,11 +385,22 @@ def _brace_tokens(text: str) -> tuple[list[str], list[int], dict[int, int]]:
     line = 1
     end = 0
     pairs = {"}": "{", ")": "(", "]": "["}
-    for match in BRACE_TOKEN_RE.finditer(text):
+    while match := BRACE_TOKEN_RE.search(text, end):
         line += text.count("\n", end, match.start())
         start, end = match.span()
+        if ext == ".rs" and text.startswith("/*", start):
+            depth, end = 1, start + 2
+            while depth and (delimiter := _BLOCK_COMMENT_DELIMITER.search(text, end)) is not None:
+                end = delimiter.end()
+                depth += 1 if delimiter[0] == "/*" else -1
+            if depth:
+                end = len(text)
         if match.group("comment") is None:
             value = "<literal>" if match.group("literal") is not None else match[0]
+            if ext == ".go" and text[start] == "`":
+                closing = text.find("`", start + 1)
+                end = closing + 1 if closing >= 0 else len(text)
+                value = "<literal>"
             index = len(values)
             if value in ("{", "(", "["):
                 stack.append(index)
@@ -431,6 +481,41 @@ def _brace_tests(
             body = closes.get(i + 2, i + 2) + 1
             if values[body:body + 1] == ["{"] and body in closes:
                 yield i, body + 1, closes[body], closes[body], False
+
+
+def _brace_declares_tests(ext: str, values: list[str], closes: dict[int, int]) -> bool:
+    if ext not in JS_EXTS:
+        return any(True for _ in _brace_tests(ext, values, closes))
+    for i, value in enumerate(values):
+        if value not in ("test", "it") or values[i - 1:i] == ["function"]:
+            continue
+        start = i + 1
+        while values[start:start + 1] == ["."] and values[start + 1:start + 2] in (
+            ["only"], ["skip"], ["todo"], ["concurrent"], ["each"],
+        ):
+            start += 2
+        if values[start:start + 1] != ["("] or start not in closes:
+            continue
+        end = closes[start]
+        if end > start + 1 and values[end + 1:end + 2] != ["{"]:
+            return True
+    return False
+
+
+def _check_staged_test_target(root: Path, rel: str, ext: str) -> list[dict]:
+    blob = _git(root, "show", f":{rel}")
+    if blob.returncode != 0 or len(blob.stdout) > 1_048_576:
+        return []
+    if ext == ".py":
+        try:
+            tree = ast.parse(blob.stdout, filename=rel)
+        except SyntaxError:
+            return []
+        found = _python_declares_tests(tree)
+    else:
+        values, _, closes = _brace_tokens(blob.stdout, ext)
+        found = _brace_declares_tests(ext, values, closes)
+    return [] if found else [_empty_test_finding(rel)]
 
 
 def _scan_brace_tests(
@@ -778,6 +863,10 @@ def run_slop_gate(
     prod_counts: dict[str, int] = {}
     batched_reward = reward_mod._batch_diffs_for_files(resolved_root, changed, staged=staged, base=baseline) if reward_mod is not None else {}
     for rel in changed:
+        ext = Path(rel).suffix.lower()
+        test_target = _is_test_target(rel, ext)
+        if staged and test_target:
+            findings.extend(_check_staged_test_target(resolved_root, rel, ext))
         text = _read_text_safe(resolved_root, rel)
         if text is None:
             continue
@@ -798,14 +887,15 @@ def run_slop_gate(
 
         findings.extend(_check_secrets_and_patterns(rel, added, text))
 
-        if rel.endswith(".py"):
-            findings.extend(_check_python_ast(rel, text, added, max_func_lines=max_func_lines, max_nesting=max_nesting))
-
-        ext = Path(rel).suffix.lower()
+        if ext == ".py":
+            findings.extend(_check_python_ast(rel, text, added, max_func_lines=max_func_lines,
+                                              max_nesting=max_nesting, check_empty=test_target and not staged))
         test_file = bool(TEST_FILE_RE.search(rel))
         count_file = count_prod and not changed_tests and not test_file and ext in PROD_EXTS and rel.split("/", 1)[0] not in DIFF_EXEMPT_DIRS
-        if added and (ext == ".rs" or (ext in BRACE_EXTS and (test_file or count_file))):
-            values, lines, closes = _brace_tokens(text)
+        if ext in BRACE_EXTS and (test_target and not staged or added and (ext == ".rs" or test_file or count_file)):
+            values, lines, closes = _brace_tokens(text, ext)
+            if test_target and not staged and not _brace_declares_tests(ext, values, closes):
+                findings.append(_empty_test_finding(rel))
             rust_tests = _rust_test_ranges(values, lines, closes) if ext == ".rs" else []
             changed_tests |= any(start <= n <= end for start, end in rust_tests for n in added)
             if test_file or rust_tests:
