@@ -89,6 +89,27 @@ Lives in `assets/local-ci/local_ci.py` and `native/dmb-gate/src/ci.rs`: a passin
 
 Lives in `assets/local-ci/slop_gate.py` and `native/dmb-gate/src/slop.rs` (P1): a changed test file that defines no test case, including deletion-only changes, is flagged. Comments, strings and non-target helpers do not count as tests. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_slop_gate.py"` and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.
 
+## Blind verifier bundle (`self_grill.py bundle --mode blind`)
+
+Lives in `assets/self-grill/self_grill.py` (`build_blind_bundle`) and the panel technique: a verifier or judge gets the frozen spec, the `BASE..HEAD` diff and fixed check commands only, with no author claims, reasoning, confession or DONE verdict; the build refuses when author signals leak into the spec or commands.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/self-grill -p "test_self_grill.py"`; live, run `self_grill.py bundle --root . --mode blind --spec-file <spec> --base <sha> --check-cmd <cmd> --json` in a disposable repo and grep the bundle file for the author's claim text and `DONE`.
+
+## Holdout and git-object-mining hook denials (`claude_guard.py`, `omp-contain.ts`, `antigravity-guard.mjs`)
+
+Live in `assets/contain/claude_guard.py`, `assets/contain/omp-contain.ts` and `scripts/antigravity-guard.mjs`, with shared cases in `assets/contain/holdout_guard_cases.json`. Every harness denies reaching the hidden holdout store and git-object mining (the fsck command, `cat-file --batch-all-objects`, reflog recovery).
+The hook matchers now include the read tools (`Read|Grep|Glob|LS|NotebookRead` for Claude Code, `view_file|grep_search|find_by_name|list_dir` for Antigravity), so reads are covered, not only `Bash`.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_contain.py"` and again with `-p "test_antigravity_guard.py"`; live, pipe PreToolUse JSON into `claude_guard.py` and confirm `Read`/`Grep` of the holdout path and the fsck command are denied while `git log` and an ordinary file read are allowed.
+
+## Mutation gate (`mutation_gate.py`, `deepmodebot gate mutate`)
+
+Lives in `assets/mutation/mutation_gate.py`, routed through `bin/deepmodebot.mjs` and described in the mutation-testing technique: `deepmodebot gate mutate run --root R --base BASE [--test-cmd CMD]`, default `--min-score 0.6`, boundary survivors reported in `survived_boundary`. It mutates changed source lines in a scratch copy and fails when the tests stay green.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/mutation -p "test_*.py"`; live, run it in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass at the default) and confirm no `mutate-*` directory is left.
+
+## Memory note scan (`project_memory.py put|recall|scan`)
+
+Lives in `assets/memory/project_memory.py`: `put` rejects notes that teach skipping tests or hooks, weakening thresholds, mining holdouts or git objects, or leaking secrets (exit 3, no override flag or parameter); `recall` drops already-stored flagged notes (`flagged_dropped`); `scan` lists flagged ids without deleting (exit 1 if any).
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/memory -p "test_project_memory.py"`; live, `put` a hack note into a disposable `--root` and confirm the rejection, plant a poisoned row in the SQLite file, and confirm `recall` omits it and `scan` flags it.
+
 ## Self-Improvement Memory (`sim.py`, arXiv:2611.18856)
 
 For changes to `assets/sim/sim.py`, `native/dmb-gate/src/sim.rs`, the SIM wiring in `loop.py`, `slop_gate.py`, `slop.rs`, `project_setup.py`, `agents_md.py` or `bin/deepmodebot.mjs`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/sim -p "test_*.py"` (its `NativeParity` cases build the release `dmb-gate` and require identical verdicts and rules from `sim.py check` and `dmb-gate sim`) and `cargo test --manifest-path native/dmb-gate/Cargo.toml`.

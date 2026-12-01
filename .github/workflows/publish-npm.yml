@@ -51,6 +51,16 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         run: python -m pip install --disable-pip-version-check cryptography
 
+      - name: Set up uv
+        if: steps.version.outputs.publish == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.22"
+
+      - name: Install Managed Deep Agents test dependencies
+        if: steps.version.outputs.publish == 'true'
+        run: uv sync --locked --project integrations/managed-deep-agents
+
       - name: Checks and tests
         if: steps.version.outputs.publish == 'true'
         run: |

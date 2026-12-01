@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 6,
+  "next_id": 7,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -491,6 +491,95 @@
           "split": "evolve",
           "cause_key": "P5",
           "proposal_sha256": "64dbbb7c1c1875159a9b0f528d279de69c8e35aeb328221b549ef6d2c5857174"
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Verifiers see author PASS claims and reasoning, hooks allow holdout reads and git-object mining, mutation testing is prose only, and worker memory notes are stored without a reward-hack scan",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add G5 blind thought-stripped verifier bundle, G6 holdout/git-object-mining blocks in omp/Claude/Antigravity hooks, G7 mutation_gate.py, G8 memory put reward-hack scan",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/panel.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/mutation/mutation_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/mutation/test_mutation_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/mutation-testing.md",
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/memory/project_memory.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/memory/test_project_memory.py",
+            "integrations/managed-deep-agents/middleware/gate_logic.py",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "verifier bundle contains no author PASS claims or reasoning",
+            "hooks block holdout reads and git fsck/cat-file mining",
+            "mutation gate fails when tests stay green on a mutated diff line",
+            "memory put rejects reward-hack notes"
+          ],
+          "fixed": [
+            "verifier bundle contains no author PASS claims or reasoning",
+            "hooks block holdout reads and git fsck/cat-file mining",
+            "mutation gate fails when tests stay green on a mutated diff line",
+            "memory put rejects reward-hack notes"
+          ],
+          "missed": [],
+          "passed": 4,
+          "total": 4,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G5-G8",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "Verifiers see author PASS claims and reasoning, hooks allow holdout reads and git-object mining, mutation testing is prose only, and worker memory notes are stored without a reward-hack scan",
+          "proposal_sha256": "d5e489b748315f8b044b82f1da11e710c92c665d908e54f6285d0ea9acb19c65"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Keep the harness's own writers inside the G8 memory scan: slop_gate and project_setup gotcha notes pass the note screen, widen the Read/Grep/Glob/LS hook matchers in SKILL.md and hooks.json for G6, and bump every version surface to 0.11.0",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/holdout_guard_cases.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py"
+          ],
+          "predicted": [
+            "slop gate gotcha notes are accepted by the memory screen",
+            "read-tool matchers deny holdout reads in Claude and Antigravity hooks",
+            "all version surfaces agree on 0.11.0"
+          ],
+          "fixed": [
+            "slop gate gotcha notes are accepted by the memory screen",
+            "read-tool matchers deny holdout reads in Claude and Antigravity hooks",
+            "all version surfaces agree on 0.11.0"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "agent harness gates",
+          "benchmark": "university-ai-agent-gaps ledger G5-G8",
+          "policy": "fail closed; never weaken an existing check",
+          "split": "evolve",
+          "cause_key": "P6",
+          "proposal_sha256": "b49a553ca0dd98cec3cf1b5b40257ac5a8ad9b5fae8bdf0fe21b47e100014b61"
         }
       ]
     }

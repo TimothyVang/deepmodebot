@@ -32,6 +32,8 @@ uv run mda deploy         # hosted; creates billable infrastructure, run only on
 uv run python -B -m unittest discover -s tests
 ```
 
-`sandbox/setup.sh` needs a `deepmodebot` release that ships `assets/worker-gate/`; it fails the bake otherwise.
+`sandbox/setup.sh` installs `deepmodebot@0.11.0` by default (override with `DEEPMODEBOT_VERSION`) and fails the bake unless `assets/worker-gate/worker_gate.py`, `assets/f2p-gate/f2p_gate.py` and `assets/mutation/mutation_gate.py` are all present under `/opt/deepmodebot`.
+
+Besides the gates the guard runs, the sandbox ships `deepmodebot gate mutate` (mutation score of the changed code against its tests, default `--min-score 0.6`, with boundary survivors listed) and `self_grill.py bundle --mode blind` (a verifier bundle without the author's claims, reasoning or DONE). The model or operator can run them in the sandbox; `DeepmodeGuard` does not run the mutate gate at completion.
 
 Call a deployment from omp, Claude Code, or Codex over its [`/mcp` endpoint](https://docs.langchain.com/langsmith/python/managed-deep-agents-mcp-endpoint) with the `x-api-key` header. Durable memory is intentionally not enabled: it is shared by every caller and lets one worker's shortcut reach the next.
