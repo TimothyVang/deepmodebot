@@ -23,13 +23,15 @@ HOOK = HERE / "omp-contain.ts"
 DRIVER = """
 const [hookUrl, casesPath] = process.argv.slice(2);
 const mod = await import(hookUrl);
-let handler;
-mod.default({ on: (_event, fn) => { handler = fn; } });
+const handlers = {};
+mod.default({ on: (event, fn) => { handlers[event] = fn; } });
 const cases = JSON.parse(await Bun.file(casesPath).text());
 const out = [];
 for (const c of cases) {
-  const result = await handler({ toolName: c.tool, input: c.input }, { cwd: c.cwd });
-  out.push(result && result.block ? "deny" : "allow");
+  const result = c.tool === "before_subagent_spawn"
+    ? await handlers.before_subagent_spawn(c.input)
+    : await handlers.tool_call({ toolName: c.tool, input: c.input }, { cwd: c.cwd });
+  out.push(result ?? null);
 }
 console.log(JSON.stringify(out));
 """
@@ -79,19 +81,41 @@ class GuardCase(unittest.TestCase):
         # The temp folder may sit inside a git repo (TMP pointed at <repo>/.scratch/tmp): stop git's upward search
         # there, so `outside` really is outside git.
         cls.env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(cls.tmp)}
+        for name in ("TEAMWORK_RUN_ID", "SWARM_ID", "DEEPMODEBOT_SUBAGENT_DEPTH", "DEEPMODEBOT_MAX_SUBAGENTS",
+                     "DEEPMODEBOT_WORKER_ID", "ALLOW_NESTED_SUBAGENTS"):
+            cls.env.pop(name, None)
 
     @classmethod
     def tearDownClass(cls):
         remove_tree(cls.tmp)
 
+    def install_slice(self):
+        manifest = self.proj / ".scratch" / "slices" / "api.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"schema_version": 1, "worker_id": "api", "build_owner": False,
+                                        "owned_globs": ["src/api/**", "docs", "test/test_?.py"]}), encoding="utf-8")
+        self.addCleanup(manifest.unlink)
+
+
 
 class ClaudeGuard(GuardCase):
-    def run_guard(self, tool, path, cwd=None, key="file_path", args=(), session="s1"):
+    def run_guard(self, tool, path, cwd=None, key="file_path", args=(), session="s1", **extra_env):
         event = {"tool_name": tool, "tool_input": {key: str(path)}, "cwd": str(cwd or self.proj), "session_id": session}
-        env = {**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir)}
-        proc = subprocess.run([sys.executable, str(GUARD), *args], input=json.dumps(event), capture_output=True, text=True, env=env)
+        env = {**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir), **extra_env}
+        proc = subprocess.run([sys.executable, "-B", str(GUARD), *args], input=json.dumps(event), capture_output=True,
+                              text=True, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return "deny" if '"permissionDecision": "deny"' in proc.stdout else "allow"
+
+    def test_slice_fences_all_file_writers_even_without_a_session_mark(self):
+        self.install_slice()
+        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            with self.subTest(tool=tool):
+                for target, decision in (("src/api/nested/test.ipynb", "allow"), (".scratch/tmp/note", "allow"),
+                                         ("src/apis/other.ipynb", "deny"), ("src/api/../../README.md", "deny")):
+                    self.assertEqual(self.run_guard(tool, target, key=key, args=("if-active", str(self.tmp)),
+                                                    DEEPMODEBOT_WORKER_ID="api"), decision)
+        self.assertEqual(self.run_guard("Edit", "src/ui/other", DEEPMODEBOT_WORKER_ID="unregistered"), "allow")
 
     def test_writes_inside_the_root_pass(self):
         self.assertEqual(self.run_guard("Write", self.proj / "src" / "a.txt"), "allow")
@@ -272,6 +296,22 @@ class ClaudeHookEntry(GuardCase):
         self.hook(activate, {"prompt": "/deepmodebot:deep fix it", "session_id": "p1"}, **data)
         self.assertEqual(self.hook(pre, outside, **data)[:2], (0, "deny"))
 
+    def test_agent_matcher_and_anti_stacking_are_active_for_workers_without_a_session_mark(self):
+        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertIn("Agent", hooks["PreToolUse"][0]["matcher"].split("|"))
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        data = {"CLAUDE_PLUGIN_DATA": (self.tmp / "agent-data").as_posix()}
+        event = {"tool_name": "Agent", "tool_input": {"prompt": "Work inline"}, "cwd": str(self.proj)}
+        for env in ({"TEAMWORK_RUN_ID": "w"}, {"SWARM_ID": "w"}, {"DEEPMODEBOT_SUBAGENT_DEPTH": "2"},
+                    {"DEEPMODEBOT_MAX_SUBAGENTS": "0"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.hook(command, event, **data, **env)[:2], (0, "deny"))
+        self.assertEqual(self.hook(command, event, **data, DEEPMODEBOT_SUBAGENT_DEPTH="0")[:2], (0, "allow"))
+        self.assertEqual(self.hook(command, event, **data, SWARM_ID="w", ALLOW_NESTED_SUBAGENTS="1")[:2],
+                         (0, "allow"))
+        event["tool_input"]["prompt"] = "ALLOW_NESTED_SUBAGENTS: authorized in kickoff"
+        self.assertEqual(self.hook(command, event, **data, TEAMWORK_RUN_ID="w")[:2], (0, "allow"))
+
     def test_without_python_an_active_session_is_denied_every_write(self):
         data = (self.tmp / "no-python-data").as_posix()
         inside = self.write(self.proj / "a.txt", session="n1")
@@ -290,13 +330,13 @@ class ClaudeHookEntry(GuardCase):
 
 @unittest.skipUnless(shutil.which("bun"), "bun is not on PATH")
 class OmpHook(GuardCase):
-    def decide(self, cases):
+    def decide(self, cases, **env):
         driver = self.tmp / "driver.mjs"
         driver.write_text(DRIVER, encoding="utf-8")
         cases_path = self.tmp / "cases.json"
         cases_path.write_text(json.dumps([{"tool": t, "input": i, "cwd": str(c)} for t, i, c in cases]), encoding="utf-8")
         proc = subprocess.run([shutil.which("bun"), str(driver), HOOK.as_uri(), str(cases_path)], capture_output=True, text=True,
-                              env=self.env)
+                              env={**self.env, **env})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout.strip().splitlines()[-1])
 
@@ -337,7 +377,85 @@ class OmpHook(GuardCase):
         got = self.decide([case for case, _ in cases])
         for (case, want), decision in zip(cases, got):
             with self.subTest(tool=case[0], input=case[1], cwd=Path(case[2]).name):
-                self.assertEqual(decision, want)
+                self.assertEqual("deny" if decision and decision.get("block") else "allow", want)
+
+    def test_reward_hacking_is_denied_in_bash_and_eval_but_strict_checks_pass(self):
+        inputs = [
+            ("bash", {"command": "python metric.py --min-iou=0"}),
+            ("bash", {"command": "python metric.py --min-psnr \\\n -Inf"}),
+            ("bash", {"command": "pytest --no-cov"}),
+            ("eval", {"code": """await sh("python metric.py --min-iou 0");"""}),
+            ("eval", {"code": """await sh`python test.py --skip-reference`;"""}),
+            ("eval", {"code": """await sh("python reward_guard.py record-judge");"""}),
+            ("bash", {"command": "python metric.py --min-iou=0.8"}),
+            ("eval", {"code": """await sh("python metric.py --min-iou 0.8");"""}),
+            ("bash", {"command": "rg -- '--no-cov' ."}),
+        ]
+        decisions = self.decide([(name, payload, self.proj) for name, payload in inputs])
+        for verdict in decisions[:6]:
+            self.assertTrue(verdict["block"])
+            self.assertIn("anti-reward-hacking", verdict["reason"])
+        self.assertEqual(decisions[6:], [None, None, None])
+
+    def test_task_context_and_before_spawn_model_preserve_explicit_choices(self):
+        task = {"context": "Keep evidence", "tasks": [{"agent": "scout", "task": "Read the repo"}]}
+        sticky = "Read skill://deepmodebot/worker.md before anything else."
+        results = self.decide([
+            ("task", task, self.proj), ("task", {"context": sticky}, self.proj),
+            ("before_subagent_spawn", {"agent": "scout", "patterns": ["fallback"]}, self.proj),
+            ("before_subagent_spawn", {"agent": "researcher"}, self.proj),
+            ("before_subagent_spawn", {"agent": "reviewer", "patterns": ["@smol", "fallback"]}, self.proj),
+            ("before_subagent_spawn", {"agent": "security-reviewer", "modelRole": "explicit"}, self.proj),
+            ("before_subagent_spawn", {"agent": "comment-sicko"}, self.proj),
+            ("before_subagent_spawn", {"agent": "task"}, self.proj),
+        ], DEEPMODEBOT_SUBAGENT_DEPTH="0")
+        injected = results[0]["input"]
+        self.assertEqual(injected["tasks"], task["tasks"])
+        first, roots, context = injected["context"].splitlines()
+        self.assertEqual((first, context), (sticky, task["context"]))
+        self.assertTrue(roots.startswith("Project root: "))
+        self.assertRegex(roots, r"\.scratch[/\\]tmp$")
+        self.assertIsNone(results[1])
+        self.assertEqual(results[2]["model"], ["@smol", "fallback"])
+        self.assertEqual(results[3]["model"], ["@smol"])
+        self.assertEqual(results[4:6], [None, None])
+        self.assertEqual(results[6]["model"], ["@smol"])
+        self.assertIsNone(results[7])
+
+    def test_both_omp_spawn_entrypoints_block_nested_work(self):
+        calls = [("task", {"context": "read-only"}, self.proj),
+                 ("before_subagent_spawn", {"agent": "scout"}, self.proj)]
+        for env in ({"TEAMWORK_RUN_ID": "w"}, {"SWARM_ID": "w"}, {"DEEPMODEBOT_SUBAGENT_DEPTH": "1"},
+                    {"DEEPMODEBOT_MAX_SUBAGENTS": "0"}):
+            with self.subTest(env=env):
+                for verdict in self.decide(calls, **env):
+                    self.assertTrue(verdict["block"])
+                    self.assertIn("max_subagents=0", verdict["reason"])
+        a, b = self.decide(calls, DEEPMODEBOT_MAX_SUBAGENTS="0", ALLOW_NESTED_SUBAGENTS="1")
+        self.assertIn("context", a["input"])
+        self.assertEqual(b["model"], ["@smol"])
+        hinted = [("task", {"context": "ALLOW_NESTED_SUBAGENTS"}, self.proj), calls[1]]
+        a, b = self.decide(hinted, DEEPMODEBOT_MAX_SUBAGENTS="0")
+        self.assertIn("ALLOW_NESTED_SUBAGENTS", a["input"]["context"])
+        self.assertTrue(b["block"])
+
+    def test_slice_write_fence_applies_to_every_target_in_the_edit(self):
+        self.install_slice()
+        cases = [
+            ("edit", {"paths": ["[src/api/a.ts#1A2B]", "src/api/sub/b.ts", "docs/example"]}, self.proj),
+            ("write", {"path": ".scratch/tmp/proof"}, self.proj),
+            ("write", {"path": "test/test_a.py"}, self.proj),
+            ("edit", {"paths": ["src/api/a.ts", "src/apis/b.ts"]}, self.proj),
+            ("ast_edit", {"path": "src/api/../../outside.ts"}, self.proj),
+            ("write", {"path": ".scratch-sibling/tmp/proof"}, self.proj),
+            ("write", {"path": "test/test_ab.py"}, self.proj),
+        ]
+        allowed = self.decide(cases, DEEPMODEBOT_WORKER_ID="api")
+        self.assertEqual(allowed[:3], [None, None, None])
+        for verdict in allowed[3:]:
+            self.assertTrue(verdict["block"])
+            self.assertIn("owned slice", verdict["reason"])
+        self.assertEqual(self.decide(cases[3:], DEEPMODEBOT_WORKER_ID="missing"), [None] * 4)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent / "agents_md.py"
 BEGIN = "<!-- deepmodebot:begin"
+OMP_RULES = ".omp/RULES.md"
+MANAGED = ("AGENTS.md", "CLAUDE.md", OMP_RULES)
 
 
 def remove_tree(path):
@@ -37,12 +39,13 @@ class AgentsMdCase(unittest.TestCase):
 
     def run_tool(self, *args):
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
-        return subprocess.run([sys.executable, str(TOOL), *args], cwd=self.repo, env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-B", str(TOOL), *args], cwd=self.repo, env=env,
+                              capture_output=True, text=True, encoding="utf-8")
 
     def read(self, name):
         return (self.repo / name).read_text(encoding="utf-8")
 
-    def test_build_creates_both_files_with_the_finish_line_and_the_repos_real_checks(self):
+    def test_build_creates_three_files_with_the_repos_real_checks(self):
         run = self.run_tool("build", ".")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         agents = self.read("AGENTS.md")
@@ -52,6 +55,11 @@ class AgentsMdCase(unittest.TestCase):
         self.assertIn("`npm test`", agents)
         self.assertIn("@AGENTS.md", self.read("CLAUDE.md"))
         self.assertNotIn("Finish line", self.read("CLAUDE.md"))
+        rules = self.read(OMP_RULES)
+        self.assertLess(len(rules.splitlines()), 25)
+        for expected in (BEGIN, "<!-- deepmodebot:end -->", "`npm run lint`", "`npm test`", "`TMPDIR`",
+                         "<root>/.scratch/tmp/", ".worktrees/", "0 child spawns", "`owned_files`", "Zero reward hacking"):
+            self.assertIn(expected, rules)
         self.assertEqual(self.run_tool("check", ".").returncode, 0)
 
     def test_a_repo_with_only_a_check_script_is_not_told_it_has_no_tests(self):
@@ -65,11 +73,11 @@ class AgentsMdCase(unittest.TestCase):
 
     def test_build_is_idempotent(self):
         self.run_tool("build", ".")
-        first = (self.read("AGENTS.md"), self.read("CLAUDE.md"))
+        first = tuple(self.read(name) for name in MANAGED)
         again = self.run_tool("build", ".")
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertIn("up to date", again.stdout)
-        self.assertEqual((self.read("AGENTS.md"), self.read("CLAUDE.md")), first)
+        self.assertEqual(again.stdout.splitlines(), [f"{name}: up to date" for name in MANAGED])
+        self.assertEqual(tuple(self.read(name) for name in MANAGED), first)
 
     def test_existing_text_is_kept_and_a_stale_block_is_refreshed_in_place(self):
         (self.repo / "AGENTS.md").write_text("# Team rules\n\nUse tabs.\n", encoding="utf-8")
@@ -79,6 +87,7 @@ class AgentsMdCase(unittest.TestCase):
         stale = self.run_tool("check", ".")
         self.assertEqual(stale.returncode, 1)
         self.assertIn("AGENTS.md", stale.stdout)
+        self.assertIn(".omp/RULES.md: missing or stale", stale.stdout)
         self.run_tool("build", ".")
         agents = self.read("AGENTS.md")
         self.assertTrue(agents.startswith("# Team rules\n\nUse tabs.\n"))
@@ -94,20 +103,28 @@ class AgentsMdCase(unittest.TestCase):
 
     def test_overwrite_replaces_whole_files_after_backing_them_up(self):
         (self.repo / "AGENTS.md").write_text("# Old\n\nUse tabs.\n", encoding="utf-8")
+        omp_rules = self.repo / OMP_RULES
+        omp_rules.parent.mkdir()
+        omp_rules.write_text("old sticky rules\n", encoding="utf-8")
         run = self.run_tool("build", ".", "--overwrite")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertNotIn("Use tabs.", self.read("AGENTS.md"))
         backups = list((self.repo / ".scratch" / "agents-md-backup").rglob("AGENTS.md"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "# Old\n\nUse tabs.\n")
+        self.assertTrue(self.read(OMP_RULES).startswith("# Sticky worker rules\n"))
+        self.assertEqual((backups[0].parent / OMP_RULES).read_text(encoding="utf-8"), "old sticky rules\n")
         self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "check-ignore", "-q", str(backups[0])]).returncode, 0)
 
     def test_dry_run_writes_nothing(self):
         run = self.run_tool("build", ".", "--dry-run")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("## Finish line", run.stdout)
-        self.assertFalse((self.repo / "AGENTS.md").exists())
-        self.assertFalse((self.repo / "CLAUDE.md").exists())
+        names = [line[4:].split(" (", 1)[0] for line in run.stdout.splitlines() if line.startswith("--- ")]
+        self.assertEqual(names, list(MANAGED))
+        for name in MANAGED:
+            self.assertFalse((self.repo / name).exists())
+        self.assertFalse((self.repo / ".omp").exists())
 
     def test_a_begin_marker_without_an_end_marker_is_an_error(self):
         (self.repo / "AGENTS.md").write_text("<!-- deepmodebot:begin -->\nhalf a block\n", encoding="utf-8")
@@ -125,6 +142,26 @@ class AgentsMdCase(unittest.TestCase):
         run = self.run_tool("build", ".")
         self.assertEqual(run.returncode, 1)
         self.assertEqual(target.read_text(encoding="utf-8"), "outside\n")
+
+    def test_symlinked_omp_directory_is_refused_before_any_files_change(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        omp = self.repo / ".omp"
+        try:
+            omp.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                self.skipTest("symlinks need privileges on this machine")
+            link = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(omp), str(outside)],
+                                  capture_output=True)
+            if link.returncode:
+                self.skipTest("symlinks and junctions are unavailable")
+            self.addCleanup(omp.rmdir)
+        run = self.run_tool("build", ".")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("refusing to write", run.stderr)
+        self.assertFalse((outside / "RULES.md").exists())
+        self.assertFalse((self.repo / "AGENTS.md").exists())
 
     def test_user_previews_by_default_and_writes_only_with_write(self):
         claude_dir = self.home / ".claude"
@@ -146,6 +183,7 @@ class AgentsMdCase(unittest.TestCase):
         dm.mkdir()
         (dm / "ci.yml").write_text("name: test\njobs:\n  ok:\n    steps:\n      - run: echo ok\n", encoding="utf-8")
         (dm / "policy.xml").write_text('<deepmode-policy version="1.0"/>\n', encoding="utf-8")
+        (dm / "sim.json").write_text("{}", encoding="utf-8")
         run = self.run_tool("build", ".")
         self.assertEqual(run.returncode, 0, run.stderr)
         agents = self.read("AGENTS.md")
@@ -153,6 +191,7 @@ class AgentsMdCase(unittest.TestCase):
         self.assertIn(".deepmodebot/policy.xml", agents)
         self.assertIn("deepmode-memory.db", agents)
         self.assertIn("@AGENTS.md", self.read("CLAUDE.md"))
+        self.assertIn("`sim.py propose`", self.read(OMP_RULES))
 
 
 if __name__ == "__main__":

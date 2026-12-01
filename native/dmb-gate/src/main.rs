@@ -19,10 +19,10 @@ fn print_help() {
     println!(
         "dmb-gate 0.4.0 — zero-dependency parallel Rust engine (12 tools)\n\
          Usage:\n\
-           dmb-gate slop [--root DIR] [--staged] [--files ...] [--no-linters] [--allow-config-change] [--json]\n\
+           dmb-gate slop [--root DIR] [--base REF] [--staged] [--files ...] [--no-linters] [--allow-config-change] [--allow-untested] [--json]\n\
            dmb-gate reward [scan] [--root DIR] [--base REF] [--staged] [--files ...] [--allow-primitives] [--no-scratch] [--advisory] [--json]\n\
            dmb-gate sim [check] [--root DIR] [--base REF] [--staged] [--files ...] [--advisory] [--json]\n\
-           dmb-gate ci [run] [--root DIR] [--cached] [--jobs a,b] [--json]\n\
+           dmb-gate ci [validate|plan|run] [--root DIR] [--cached] [--jobs a,b] [--json]\n\
            dmb-gate perf [--root DIR] [--files ...] [--fail-on-high] [--json]\n\
            dmb-gate ui [PATH] [--fail-on-p1] [--json]\n\
            dmb-gate cleanup [--root DIR] [--dry-run | --apply] [--json]\n\
@@ -66,8 +66,28 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) struct TestRepo(pub std::path::PathBuf);
+
+    impl TestRepo {
+        pub(crate) fn new(name: &str) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "dmb-gate-test-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("create disposable test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn sha256_matches_nist_vectors() {
@@ -169,6 +189,25 @@ jobs:
         assert_eq!(wf.jobs.len(), 3);
         let waves = ci::topo_waves(&wf.jobs).expect("valid DAG");
         assert_eq!(waves, vec![vec!["lint", "unit"], vec!["gate"]]);
+    }
+
+    #[test]
+    fn ci_soft_fail_requires_explicit_scope() {
+        let yaml = "name: demo\njobs:\n  lint:\n    steps:\n      - run: exit 7\n        continue-on-error: true # advisory\n";
+        let root = TestRepo::new("ci");
+        std::fs::create_dir(root.0.join(".deepmodebot")).unwrap();
+        let ci_file = root.0.join(".deepmodebot/ci.yml");
+        let args = ["run".into(), "--root".into(), root.0.to_string_lossy().into_owned()];
+        std::fs::write(&ci_file, yaml).unwrap();
+        assert!(ci::validate_workflow(&ci::parse_ci_yaml(yaml)).unwrap_err().contains("continue-on-error: true"));
+        assert_eq!(ci::run(&args), ExitCode::from(1));
+        for allowed in [
+            format!("allow-soft-fail: true\n{yaml}"),
+            yaml.replace("  lint:\n", "  lint:\n    allow-soft-fail: true\n"),
+        ] {
+            std::fs::write(&ci_file, allowed).unwrap();
+            assert_eq!(ci::run(&args), ExitCode::SUCCESS);
+        }
     }
 
     #[test]

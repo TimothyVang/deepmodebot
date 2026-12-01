@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 4,
+  "next_id": 5,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -283,6 +283,135 @@
           "split": "evolve",
           "cause_key": "Mixed Deepmode playbook, technique and skill namespaces were flattened or reconstructed from route names instead of executed as verified file targets.",
           "proposal_sha256": "a426d057ba891dbc40872e0788c0413190eab201a3f12ef320feb7100e26e851"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Delegated workers lose Deepmode guardrails at the handoff boundary (nested agents/*/agent.md invisible in omp/Claude, missing .omp/RULES.md, unwired spawn/reward-hack hooks, no slice write-fence or verified receipt), while diff/CI gates pass trivially after commit or without real polyglot linters and multi-language test-theater checks.",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Ship flat cross-harness plugin agents, sticky .omp/RULES.md generation, spawn/bash/eval/slice hooks across omp/Claude/Antigravity, worker_gate.py slice+receipt verifier, role-scoped worker.md, and harden slop_gate.py + dmb-gate + local_ci.py + project_setup.py + deepmodebot gate CLI against post-commit zero-diff, testless CI, multi-language test theater, untested production diffs, and missing polyglot linters.",
+          "files": [
+            ".deepmodebot/ci.yml",
+            ".omp/RULES.md",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "bin/deepmodebot.mjs",
+            "native/dmb-gate/src/agents.rs",
+            "native/dmb-gate/src/ci.rs",
+            "native/dmb-gate/src/main.rs",
+            "native/dmb-gate/src/reward.rs",
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/agents/comment-sicko.md",
+            "plugins/deepmodebot/agents/comment-sicko/agent.md",
+            "plugins/deepmodebot/agents/researcher.md",
+            "plugins/deepmodebot/agents/researcher/agent.md",
+            "plugins/deepmodebot/agents/reviewer.md",
+            "plugins/deepmodebot/agents/reviewer/agent.md",
+            "plugins/deepmodebot/agents/scout.md",
+            "plugins/deepmodebot/agents/scout/agent.md",
+            "plugins/deepmodebot/agents/security-reviewer.md",
+            "plugins/deepmodebot/agents/security-reviewer/agent.md",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/agent-harnesses/references/antigravity.md",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/delegation.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-comments.md",
+            "plugins/deepmodebot/skills/deepmodebot/worker.md"
+          ],
+          "predicted": [
+            "omp-discovers-5-plugin-agents",
+            "omp-rules-md-synced",
+            "spawn-and-slice-hooks-enforce-boundaries",
+            "worker-receipt-gate-verifies-diff",
+            "post-commit-and-multilang-slop-gate-blocks-cheats",
+            "gate-cli-and-rust-parity-green"
+          ],
+          "fixed": [
+            "omp-discovers-5-plugin-agents",
+            "omp-rules-md-synced",
+            "spawn-and-slice-hooks-enforce-boundaries",
+            "worker-receipt-gate-verifies-diff",
+            "post-commit-and-multilang-slop-gate-blocks-cheats",
+            "gate-cli-and-rust-parity-green"
+          ],
+          "missed": [],
+          "passed": 6,
+          "total": 6,
+          "domain": "worker-and-gates",
+          "benchmark": "check-and-live-omp",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "Delegated workers lose Deepmode guardrails at the handoff boundary (nested agents/*/agent.md invisible in omp/Claude, missing .omp/RULES.md, unwired spawn/reward-hack hooks, no slice write-fence or verified receipt), while diff/CI gates pass trivially after commit or without real polyglot linters and multi-language test-theater checks.",
+          "proposal_sha256": "214ba658b9412d07de8912accb832b875bfa25eb4b57cb5acc9195201d6daf44"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Return the slice denial on parse failure, name worker test assertions explicitly, and flatten mutually exclusive language branches without changing gate rules",
+          "files": [
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/test_worker_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py"
+          ],
+          "predicted": [
+            "scoped-slop-zero"
+          ],
+          "fixed": [
+            "scoped-slop-zero"
+          ],
+          "missed": [],
+          "passed": 1,
+          "total": 1,
+          "domain": "worker-and-gates",
+          "benchmark": "slop-gate",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "P4",
+          "proposal_sha256": "7b61e7f0c1fb124f9cb51982847ec6b4c0f37b6cc68e0f2e5b59ea09b77df34e"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add a Managed Deep Agents verification entry with the integration path, runnable local checks, and the credentialed runtime paths that remain unverified.",
+          "files": [
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "mda-unit-tests",
+            "mda-local-build"
+          ],
+          "fixed": [
+            "mda-unit-tests",
+            "mda-local-build"
+          ],
+          "missed": [],
+          "passed": 2,
+          "total": 2,
+          "domain": "worker-and-gates",
+          "benchmark": "managed-deep-agents-local",
+          "policy": "openai-codex/gpt-6.2-sol",
+          "split": "evolve",
+          "cause_key": "P4",
+          "proposal_sha256": "20da8f9a4fbfd8bfb1778bcc2be49e7167460ce49b0c84f2ebb6afed2c4fc029"
         }
       ]
     }

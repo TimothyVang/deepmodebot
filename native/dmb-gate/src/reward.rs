@@ -1609,6 +1609,7 @@ pub fn diff_file_hunks(
     (added, hunks)
 }
 
+#[cfg(test)]
 pub fn scan_file_reward_hacks(
     rel: &str,
     added: &[(usize, String)],

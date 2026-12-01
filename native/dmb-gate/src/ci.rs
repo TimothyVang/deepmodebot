@@ -10,6 +10,7 @@ use std::time::Instant;
 pub struct Step {
     pub name: String,
     pub run: String,
+    continue_on_error: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -17,12 +18,14 @@ pub struct Job {
     pub needs: Vec<String>,
     pub inputs: Vec<String>,
     pub steps: Vec<Step>,
+    allow_soft_fail: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Workflow {
     pub name: String,
     pub jobs: BTreeMap<String, Job>,
+    allow_soft_fail: bool,
 }
 
 fn unquote(s: &str) -> String {
@@ -37,8 +40,17 @@ fn unquote(s: &str) -> String {
     t.to_string()
 }
 
+fn bool_field(line: &str, key: &str) -> Option<bool> {
+    let (name, value) = line.split_once(':')?;
+    (unquote(name) == key).then(|| {
+        let value = value.split_once(" #").map_or(value, |(value, _)| value);
+        value.trim().eq_ignore_ascii_case("true")
+    })
+}
+
 pub fn parse_ci_yaml(text: &str) -> Workflow {
     let mut wf_name = "local-ci".to_string();
+    let mut allow_soft_fail = false;
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
     let mut in_jobs = false;
     let mut cur_job: Option<String> = None;
@@ -47,10 +59,8 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
 
     let flush_step = |jobs: &mut BTreeMap<String, Job>, cur_job: &Option<String>, cur_step: &mut Option<Step>| {
         if let (Some(jid), Some(st)) = (cur_job.as_ref(), cur_step.take()) {
-            if !st.run.is_empty() {
-                if let Some(j) = jobs.get_mut(jid) {
-                    j.steps.push(st);
-                }
+            if let Some(j) = jobs.get_mut(jid) {
+                j.steps.push(st);
             }
         }
     };
@@ -69,6 +79,9 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 in_jobs = true;
             } else {
                 in_jobs = false;
+                if let Some(value) = bool_field(trimmed, "allow-soft-fail") {
+                    allow_soft_fail = value;
+                }
             }
             continue;
         }
@@ -84,6 +97,7 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                     needs: Vec::new(),
                     inputs: Vec::new(),
                     steps: Vec::new(),
+                    allow_soft_fail: false,
                 },
             );
             cur_job = Some(jid);
@@ -119,6 +133,9 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 section = "steps";
             } else {
                 section = "";
+                if let Some(value) = bool_field(trimmed, "allow-soft-fail") {
+                    jobs.get_mut(&jid).expect("current job").allow_soft_fail = value;
+                }
             }
             continue;
         }
@@ -136,11 +153,14 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                 let mut st = Step {
                     name: String::new(),
                     run: String::new(),
+                    continue_on_error: false,
                 };
                 if let Some(v) = rest.strip_prefix("name:") {
                     st.name = unquote(v);
                 } else if let Some(v) = rest.strip_prefix("run:") {
                     st.run = unquote(v);
+                } else if let Some(value) = bool_field(rest, "continue-on-error") {
+                    st.continue_on_error = value;
                 }
                 cur_step = Some(st);
             } else if let Some(st) = cur_step.as_mut() {
@@ -148,6 +168,8 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
                     st.name = unquote(v);
                 } else if let Some(v) = trimmed.strip_prefix("run:") {
                     st.run = unquote(v);
+                } else if let Some(value) = bool_field(trimmed, "continue-on-error") {
+                    st.continue_on_error = value;
                 }
             }
         }
@@ -156,7 +178,27 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
     Workflow {
         name: wf_name,
         jobs,
+        allow_soft_fail,
     }
+}
+
+pub fn validate_workflow(wf: &Workflow) -> Result<(), String> {
+    if wf.jobs.is_empty() {
+        return Err("missing non-empty `jobs` mapping".into());
+    }
+    for (id, job) in &wf.jobs {
+        if job.steps.is_empty() || job.steps.iter().any(|step| step.run.is_empty()) {
+            return Err(format!("job `{id}` has no steps or is missing a `run` command"));
+        }
+        if !wf.allow_soft_fail && !job.allow_soft_fail {
+            if let Some(index) = job.steps.iter().position(|step| step.continue_on_error) {
+                return Err(format!(
+                    "job `{id}` step[{index}] uses `continue-on-error: true` without `allow-soft-fail: true`"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn topo_waves(jobs: &BTreeMap<String, Job>) -> Result<Vec<Vec<String>>, String> {
@@ -212,7 +254,7 @@ pub fn merkle_job_hash(root: &Path, job: &Job, all_files: &[(String, PathBuf)]) 
     let step_sig: String = job
         .steps
         .iter()
-        .map(|s| format!("{}\0{}", s.name, s.run))
+        .map(|s| format!("{}\0{}\0{}", s.name, s.run, s.continue_on_error))
         .collect::<Vec<_>>()
         .join("\n");
     let file_hashes: Vec<String> = parallel_map(&matched, |(rel, path)| {
@@ -298,13 +340,17 @@ struct JobResult {
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut cached = false;
+    let mut action = "run";
     let mut as_json = false;
     let mut filter_jobs: HashSet<String> = HashSet::new();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "run" => i += 1,
+            "run" | "validate" | "plan" => {
+                action = &args[i];
+                i += 1;
+            }
             "--root" if i + 1 < args.len() => {
                 root = PathBuf::from(&args[i + 1]);
                 i += 2;
@@ -336,6 +382,10 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     };
     let mut wf = parse_ci_yaml(&txt);
+    if let Err(error) = validate_workflow(&wf) {
+        eprintln!("dmb-gate ci: {error}");
+        return ExitCode::from(1);
+    }
     if !filter_jobs.is_empty() {
         wf.jobs.retain(|k, _| filter_jobs.contains(k));
         for j in wf.jobs.values_mut() {
@@ -349,6 +399,30 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    match action {
+        "validate" => {
+            if as_json {
+                println!("{{\"ok\":true}}");
+            } else {
+                println!("ok");
+            }
+            return ExitCode::SUCCESS;
+        }
+        "plan" => {
+            if as_json {
+                let waves = waves.iter().map(|wave| {
+                    format!("[{}]", wave.iter().map(|job| json_escape(job)).collect::<Vec<_>>().join(","))
+                }).collect::<Vec<_>>().join(",");
+                println!("{{\"ok\":true,\"waves\":[{waves}]}}");
+            } else {
+                for (index, wave) in waves.iter().enumerate() {
+                    println!("wave {}: {}", index + 1, wave.join(", "));
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     let t0 = Instant::now();
     let cache_path = root.join(".scratch/dmb-ci-cache.kv");
     let mut cache = if cached {
@@ -419,7 +493,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     for step in &job.steps {
                         let (ok, output) = run_shell(root_ref, &step.run);
-                        if !ok {
+                        if !ok && !step.continue_on_error {
                             let tail = if output.len() > 600 {
                                 output[output.len() - 600..].to_string()
                             } else {

@@ -73,6 +73,9 @@ class AntigravityGuardTests(unittest.TestCase):
             "USERPROFILE": str(cls.home),
             "PLUGIN_DATA": str(cls.plugin_data),
         }
+        for key in ("TEAMWORK_RUN_ID", "SWARM_ID", "AGY_PARENT_CONVERSATION_ID", "DEEPMODEBOT_SUBAGENT_DEPTH",
+                    "DEEPMODEBOT_MAX_SUBAGENTS", "DEEPMODEBOT_WORKER_ID", "ALLOW_NESTED_SUBAGENTS"):
+            cls.base_env.pop(key, None)
 
     @classmethod
     def tearDownClass(cls):
@@ -138,9 +141,68 @@ class AntigravityGuardTests(unittest.TestCase):
         pre_tool = group["PreToolUse"]
         self.assertEqual(
             pre_tool[0]["matcher"],
-            "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|execute_command|bash",
+            "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|execute_command|bash|invoke_subagent",
         )
         self.assertEqual(pre_tool[0]["hooks"][0]["command"], "node ./scripts/antigravity-guard.mjs")
+
+    def test_invocation_overwrites_only_prompt_and_implicit_overhead_model(self):
+        payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt")
+        args = payload["toolCall"]["args"]
+        brief = (PLUGIN / "skills" / "deepmodebot" / "worker.md").as_posix()
+        for worker, tier in (("scout", "flash_lite"), ("researcher", "flash"), ("reviewer", "flash"),
+                             ("security-reviewer", "flash"), ("comment-sicko", "flash")):
+            with self.subTest(worker=worker):
+                args.update(TypeName=worker, Model="inherit", Workspace="share")
+                out, _ = self.run_hook(payload, cli_args=("enforce",))
+                self.assertEqual(out, {"decision": "allow", "overwrite": {
+                    "Model": tier, "Prompt": f"Read {brief} before anything else.\nResearch"}})
+        args.update(Model="pro", Prompt="Read /skill/worker.md before anything else.\nContinue")
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",))[0], {"decision": "allow"})
+        payload["toolCall"]["args"] = {"TypeName": "self", "prompt": "Execute"}
+        out, _ = self.run_hook(payload, cli_args=("enforce",))
+        self.assertEqual(out["overwrite"], {"prompt": f"Read {brief} before anything else.\nExecute"})
+        payload["toolCall"]["args"] = {"TypeName": "scout", "prompt": "Execute"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",))[0]["overwrite"]["Model"], "flash_lite")
+
+    def test_invoke_subagent_checks_parallel_and_parent_context(self):
+        payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt", conv_id="child-session")
+        for env in ({"TEAMWORK_RUN_ID": "p"}, {"SWARM_ID": "p"}, {"AGY_PARENT_CONVERSATION_ID": "p"},
+                    {"DEEPMODEBOT_SUBAGENT_DEPTH": "1"}, {"DEEPMODEBOT_MAX_SUBAGENTS": "0"}):
+            with self.subTest(env=env):
+                out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra=env)
+                self.assertEqual(out["decision"], "deny")
+                self.assertIn("max_subagents=0", out["reason"])
+        env = {"DEEPMODEBOT_SUBAGENT_DEPTH": "0"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra=env)[0]["decision"], "allow")
+        env = {"TEAMWORK_RUN_ID": "p", "ALLOW_NESTED_SUBAGENTS": "1"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra=env)[0]["decision"], "allow")
+        payload["toolCall"]["args"] = {"prompt": "ALLOW_NESTED_SUBAGENTS: authorized in kickoff"}
+        self.assertEqual(self.run_hook(payload, cli_args=("enforce",), env_extra={"SWARM_ID": "p"})[0]["decision"], "allow")
+        parent = "active-parent-worker"
+        self.run_hook({"conversationId": parent, "hookEventName": "PreInvocation", "lastUserInput": "/deep work",
+                       "cwd": str(self.outside)})
+        payload["toolCall"]["args"] = {"Prompt": "Research"}
+        self.assertEqual(self.run_hook(payload, env_extra={"AGY_PARENT_CONVERSATION_ID": parent})[0]["decision"], "deny")
+
+    def test_active_slice_fences_file_writes_without_affecting_unregistered_workers(self):
+        manifest = self.proj / ".scratch" / "slices" / "api.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"schema_version": 1, "worker_id": "api", "build_owner": False,
+                                        "owned_globs": ["src/api/**", "tests/test_?.py"]}), encoding="utf-8")
+        self.addCleanup(manifest.unlink)
+        env = {"DEEPMODEBOT_WORKER_ID": "api"}
+        for tool, key in WRITE_TOOL_CASES:
+            with self.subTest(tool=tool):
+                for target, decision in (("src/api/deep/file", "allow"), (".scratch/tmp/out", "allow"),
+                                         ("src/apis/sibling", "deny"), ("tests/test_ab.py", "deny")):
+                    payload = self.pre_tool_payload(tool, target, arg_key=key)
+                    out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra=env)
+                    self.assertEqual(out["decision"], decision)
+                    if decision == "deny":
+                        self.assertIn("owned slice", out["reason"])
+        payload = self.pre_tool_payload("write_file", "src/ui/panel")
+        out, _ = self.run_hook(payload, cli_args=("enforce",), env_extra={"DEEPMODEBOT_WORKER_ID": "other"})
+        self.assertEqual(out, {"decision": "allow"})
 
     def test_inactive_session_passes_through_until_activated_by_slash_command(self):
         outside_file = self.outside / "note.txt"

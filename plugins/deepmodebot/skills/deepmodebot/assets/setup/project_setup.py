@@ -35,6 +35,30 @@ def _load(name: str, rel: str):
     return mod
 
 
+def _verify_bootstrap_tests() -> int:
+    import os
+    import re
+
+    skip = {".git", ".scratch", ".worktrees", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv"}
+    source_exts = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".rs", ".go", ".java", ".cs", ".cpp", ".c"}
+    test_name = re.compile(r"^test_|(?:[_.]test|[_.]spec)$", re.I)
+    source = tests = 0
+    test_dirs = {"test", "tests", "spec", "__tests__"}
+    for directory, dirs, files in os.walk("."):
+        dirs[:] = [name for name in dirs if name not in skip]
+        under_tests = not test_dirs.isdisjoint(Path(directory).parts)
+        for name in files:
+            path = Path(name)
+            if path.suffix.lower() in source_exts:
+                source += 1
+                tests += under_tests or bool(test_name.search(path.stem))
+    if not source:
+        return 0
+    detail = f"found {tests} test file(s), but no test command is configured" if tests else "found source code but no test files"
+    print(f"verify-tests: {detail}. Add real behavioral tests and wire their command into .deepmodebot/ci.yml.", file=sys.stderr)
+    return 1
+
+
 def _synthesize_ci_yml(repo_name: str, report: dict) -> str:
     layers = report.get("layers") or {}
     static = list(layers.get("static_checks") or [])
@@ -60,13 +84,14 @@ def _synthesize_ci_yml(repo_name: str, report: dict) -> str:
         for i, cmd in enumerate(tests, 1):
             lines += [f"      - name: test-suite-{i}", f"        run: {json.dumps(cmd)}"]
     if not created_jobs:
-        created_jobs.append("sanity")
+        created_jobs.append("verify-tests")
+        verify_cmd = f'python -B "{Path(__file__).resolve().as_posix()}" --verify-bootstrap-tests'
         lines += [
-            "  sanity:",
+            "  verify-tests:",
             "    timeout-minutes: 2",
             "    steps:",
-            "      - name: verify-git-tree",
-            "        run: git status --short",
+            "      - name: require-behavioral-tests",
+            f"        run: {json.dumps(verify_cmd)}",
         ]
     created_jobs.append("anti-slop")
     slop_cmd = f"python -B {json.dumps(str(ASSETS_DIR / 'local-ci' / 'slop_gate.py'))} --root ."
@@ -299,8 +324,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--check", action="store_true", help="Read-only check; exit 1 if project setup is incomplete.")
     p.add_argument("--dependabot", action="store_true", help="Also generate .github/dependabot.yml with grouped updates and 7-day cooldown.")
     p.add_argument("--install-hooks", action="store_true", help="Install lightweight .git/hooks/pre-commit running slop_gate --staged.")
+    p.add_argument("--verify-bootstrap-tests", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
+    if args.verify_bootstrap_tests:
+        return _verify_bootstrap_tests()
     root = Path(args.root).resolve()
 
     if args.check:

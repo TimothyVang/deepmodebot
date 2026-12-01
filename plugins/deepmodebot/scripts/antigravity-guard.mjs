@@ -32,6 +32,10 @@ const caseless = process.platform === "win32" || process.platform === "darwin";
 const RULES_DIR = path.resolve(SCRIPT_DIR, "../skills/deepmodebot/assets/rules");
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
+const WORKER_GATE = path.resolve(RULES_DIR, "../worker-gate/worker_gate.py");
+const WORKER_BRIEF = path.resolve(SCRIPT_DIR, "../skills/deepmodebot/worker.md").split(path.sep).join("/");
+const OVERHEAD_AGENTS = { scout: true, researcher: true, reviewer: true, "security-reviewer": true, "comment-sicko": true };
+const NESTED_REASON = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized.";
 const LEDGER_REL = path.join(".deepmodebot", "rules", "ledger.json");
 const PYTHONS =
   process.platform === "win32"
@@ -222,6 +226,37 @@ function findShellRewardHack(rawCmd) {
     if (m) return m[0].trim();
   }
   return null;
+}
+
+function spawnVerdict(args) {
+  const env = process.env;
+  const depth = env.DEEPMODEBOT_SUBAGENT_DEPTH;
+  const nested = env.TEAMWORK_RUN_ID || env.SWARM_ID || env.AGY_PARENT_CONVERSATION_ID ||
+    (depth && depth !== "0") || env.DEEPMODEBOT_MAX_SUBAGENTS === "0";
+  const promptKey = "Prompt" in args || !("prompt" in args) ? "Prompt" : "prompt";
+  const prompt = String(args[promptKey] ?? "");
+  if (nested && env.ALLOW_NESTED_SUBAGENTS !== "1" && !prompt.includes("ALLOW_NESTED_SUBAGENTS")) {
+    return { decision: "deny", reason: NESTED_REASON };
+  }
+  const overwrite = {};
+  const agent = args.TypeName;
+  if (typeof agent === "string" && Object.hasOwn(OVERHEAD_AGENTS, agent) && (!args.Model || args.Model === "inherit")) {
+    overwrite.Model = agent === "scout" ? "flash_lite" : "flash";
+  }
+  if (!prompt.includes("worker.md")) overwrite[promptKey] = `Read ${WORKER_BRIEF} before anything else.\n${prompt}`;
+  return Object.keys(overwrite).length ? { decision: "allow", overwrite } : { decision: "allow" };
+}
+
+function sliceDenyReason(root, target) {
+  const worker = process.env.DEEPMODEBOT_WORKER_ID;
+  if (!worker) return "";
+  if (!/^[A-Za-z0-9._-]+(?![\s\S])/.test(worker)) return "deepmodebot: invalid worker ID";
+  if (!fs.existsSync(path.join(root, ".scratch", "slices", `${worker}.json`))) return "";
+  const out = runPython(WORKER_GATE, ["check-write", "--root", root, "--worker", worker, "--path", target, "--json"], "", 5_000);
+  try {
+    if (out && JSON.parse(out).ok === true) return "";
+  } catch { return `deepmodebot: ${target} is outside the owned slice for ${worker}, or the slice could not be checked`; }
+  return `deepmodebot: ${target} is outside the owned slice for ${worker}, or the slice could not be checked`;
 }
 
 // Kept as explicit slash tokens so scripts/whitelabel.py rebrands both /deepmodebot: and /deep.
@@ -600,8 +635,14 @@ function main() {
     return;
   }
 
-  if (mode !== "enforce" && !(markPath && fs.existsSync(markPath))) {
+  const parentMark = sessionMarkPath({ conversationId: process.env.AGY_PARENT_CONVERSATION_ID });
+  if (mode !== "enforce" && ![markPath, parentMark].some(p => p && fs.existsSync(p))) {
     writeJsonAndExit({ decision: "allow" });
+    return;
+  }
+
+  if (toolName === "invoke_subagent") {
+    writeJsonAndExit(spawnVerdict(args));
     return;
   }
 
@@ -640,7 +681,13 @@ function main() {
     }
   }
 
-  const resolvedTarget = real(absolute(target.trim(), cwd));
+  const absTarget = absolute(target.trim(), cwd);
+  const sliceReason = sliceDenyReason(roots[0], absTarget);
+  if (sliceReason) {
+    writeJsonAndExit({ decision: "deny", reason: sliceReason });
+    return;
+  }
+  const resolvedTarget = real(absTarget);
   const allowed = allowedRoots(roots, event);
   if (allowed.some(r => inside(resolvedTarget, r))) {
     writeJsonAndExit({ decision: "allow" });

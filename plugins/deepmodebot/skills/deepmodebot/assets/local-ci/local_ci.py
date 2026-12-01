@@ -216,6 +216,10 @@ def validate_workflow(doc: dict) -> list[str]:
             for si, st in enumerate(steps):
                 if not isinstance(st, dict) or not st.get("run"):
                     errors.append(f"job `{jid}` step[{si}] missing `run` command")
+                elif st.get("continue-on-error") is True and not (
+                    job.get("allow-soft-fail") is True or doc.get("allow-soft-fail") is True
+                ):
+                    errors.append(f"job `{jid}` step[{si}] uses `continue-on-error: true` without `allow-soft-fail: true`")
         if "timeout-minutes" in job:
             try:
                 if float(job["timeout-minutes"]) <= 0:
@@ -290,6 +294,7 @@ def compute_job_merkle(root: Path, jid: str, job: dict, global_env: dict) -> str
     h.update(json.dumps(job.get("env") or {}, sort_keys=True).encode("utf-8"))
     for st in job.get("steps") or []:
         h.update(str(st.get("run", "")).encode("utf-8"))
+        h.update(b"\x01" if st.get("continue-on-error") is True else b"\x00")
     patterns = job.get("inputs") or []
     if isinstance(patterns, str):
         patterns = [patterns]
@@ -404,8 +409,7 @@ def _run_job(root: Path, jid: str, job: dict, global_env: dict, use_cache: bool,
             rc = 124
             tail = f"timed out after {timeout_sec:.0f}s"
         dur = round(time.monotonic() - st_start, 2)
-        cont = bool(step.get("continue-on-error"))
-        passed = rc == 0 or cont
+        passed = rc == 0 or step.get("continue-on-error") is True
         step_results.append({"name": sname, "exit_code": rc, "ok": passed, "seconds": dur, "tail": "" if passed else tail})
         if not passed:
             job_ok = False
@@ -527,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2))
         else:
             print(f"local-ci [{res.get('name', 'ci')}]: {'OK' if res['ok'] else 'FAILED'} ({res['seconds']}s)")
+            for error in res.get("errors", []):
+                print(f"  - {error}")
             for j in res["jobs"]:
                 print(f"  - {j['id']}: {j['status']} ({j['seconds']}s)")
                 for s in j["steps"]:

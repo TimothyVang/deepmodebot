@@ -204,6 +204,12 @@ for path in iter_files():
 
 skill_root = ROOT / "plugins/deepmodebot/skills/deepmodebot"
 
+for agents_dir in sorted(ROOT.glob("plugins/*/agents")):
+    for flat in sorted(agents_dir.glob("*.md")):
+        nested = agents_dir / flat.stem / "agent.md"
+        if nested.is_file():
+            problems.append(f"{flat.relative_to(ROOT)} duplicates {nested.relative_to(ROOT)}")
+
 # README counts must match the folders.
 counts = re.search(r"(\d+) playbooks, (\d+) principles and (\d+) techniques", (ROOT / "README.md").read_text(encoding="utf-8"))
 actual = tuple(len(list((skill_root / "references" / kind).glob("*.md"))) for kind in ("playbooks", "principles", "techniques"))
@@ -217,6 +223,7 @@ for kind in ("playbooks", "techniques"):
             problems.append(f"{md.relative_to(ROOT)}: no 'Done when' completion criterion")
 core_mds = sorted({
     *ROOT.glob("plugins/*/skills/*/SKILL.md"),
+    skill_root / "worker.md",
     *(skill_root / "references").glob("playbooks/*.md"),
     *(skill_root / "references").glob("techniques/*.md"),
     *ROOT.glob("plugins/*/.antigravity-plugin/skills/*/SKILL.md"),

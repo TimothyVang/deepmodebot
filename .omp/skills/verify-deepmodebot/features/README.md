@@ -13,7 +13,7 @@ Run `python .omp/skills/verify-deepmodebot/control.py doctor` from the root firs
 ## Routing and tournament bracket
 
 For autoroute CLI changes, run `assets/autoroute/test_autoroute.py` under the Deepmode skill. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run its `autoroute.py menu --json` and `verify --strict --json` with explicit decisions.
-Verify `visual-e2e` as primary and as a companion, rejection of `references/playbooks/visual-e2e.md` with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
+Verify `visual-e2e` as primary and as a companion, rejection of a wrong `playbooks/visual-e2e.md` route_file with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
 
 For changes to `/deep` routing (`SKILL.md`, `evals/routing/cases.json`, `scripts/eval_routing.py`) or `assets/tournament/tournament.py`:
 Run `python plugins/deepmodebot/skills/deepmodebot/assets/tournament/test_tournament.py` with `TMPDIR`, `TMP` and `TEMP` inside `.scratch/tmp`.
@@ -49,6 +49,10 @@ Expect Antigravity custom-tool dispatch, Codex native version output, omp in-mem
 Capture commands and outputs under `.scratch/evidence/`. Report platform, package versions, and any failures.
 These checks do not verify model inference, provider authentication, Antigravity runtime startup, or permission enforcement during model turns.
 Model-backed examples require separate approved provider/data/spend boundaries; do not silently turn a local installation check into an agent run.
+
+## Managed Deep Agents integration
+
+From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-agents/), run `uv sync`, `uv run python -B -m unittest discover -s tests`, and `uv run mda build` to check the Deepmode worker guard and compile the agent locally. `mda dev` and `mda deploy` require real LangSmith and model credentials and were not run.
 
 ## Plugin release upgrades
 
@@ -95,3 +99,8 @@ Drive `loop.run_limited` from a consoleless Python process against the source an
 ## App automation relay
 
 Run `bun plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts --self-test`. The live loopback exchange must reject an unauthenticated read and a stale action; the bounded wait must see the submitted state. A separate `--mcp` process must negotiate `server/discover` and read that same revision. This proves the transport and demo adapter, not native app compatibility or a latency target.
+
+## Worker stack and hardened gates
+- For `agents/*.md` and `.omp/RULES.md`, run `python scripts/check.py` and verify the installed worker loads the intended role and rules.
+- Exercise `worker_gate.py` in a disposable repo with an in-scope edit and an out-of-scope edit; capture the allow and deny verdicts.
+- Exercise `slop_gate.py` and `dmb-gate` on disposable commits. Compare post-commit verdicts for weakened assertions and skipped tests in multiple languages, with valid tests as passing controls.

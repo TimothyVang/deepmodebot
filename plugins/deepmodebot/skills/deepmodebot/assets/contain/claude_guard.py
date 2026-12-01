@@ -27,6 +27,7 @@ import os
 import math
 import re
 import subprocess
+from pathlib import Path
 import sys
 import time
 
@@ -46,6 +47,9 @@ MIN_FLAG_VAL_RE = re.compile(
     re.I,
 )
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
+WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
+NESTED_REASON = ("deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); "
+                 "execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized.")
 REWARD_HACK_CMD_RE = re.compile(
     r"(?:^|[\s;&|(])['\"]?--(?:skip-reference|skip-fidelity|skip-gates?|skip-verify|skip-validation|bypass-gate|pass-if-no-tests|passWithNoTests|no-cov|(?:update-snapshots|snapshot-update|overwrite-snapshots|updateSnapshot)(?:=[^\s;&|)'\"]+)?)['\"]?(?=$|[\s;&|)])"
     r"|(?:^|[\s;&|(])['\"]?(?:--require-spark-receipt(?:\s+|=)['\"]?false|--gate-mode(?:\s+|=)['\"]?off|--measured-gates(?:\s+|=)['\"]?off|--check-360(?:\s+|=)['\"]?(?:false|0))['\"]?(?=$|[\s;&|)])"
@@ -215,6 +219,30 @@ def deny(reason):
         "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
 
 
+def agent_guard_reason(prompt):
+    env = os.environ
+    depth = env.get("DEEPMODEBOT_SUBAGENT_DEPTH")
+    nested = (env.get("TEAMWORK_RUN_ID") or env.get("SWARM_ID") or depth not in (None, "", "0")
+              or env.get("DEEPMODEBOT_MAX_SUBAGENTS") == "0")
+    if nested and env.get("ALLOW_NESTED_SUBAGENTS") != "1" and "ALLOW_NESTED_SUBAGENTS" not in str(prompt or ""):
+        return NESTED_REASON
+    return None
+
+
+def slice_guard_reason(root, worker, target):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", worker):
+        return "deepmodebot: invalid worker ID"
+    try:
+        root = Path(root).resolve()
+        manifest = root / ".scratch" / "slices" / (worker + ".json")
+        if manifest.exists():
+            gate = load_asset("dmb_worker_gate", WORKER_GATE)
+            return gate.write_issue(root, worker, target)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return f"deepmodebot cannot check the owned slice for {worker}: {exc}"
+    return None
+
+
 def session_mark(data_dir, event):
     session = re.sub(r"[^A-Za-z0-9_-]", "", str(event.get("session_id") or ""))
     return os.path.join(data_dir, "active-sessions", session) if data_dir and session else None
@@ -260,14 +288,20 @@ def main():
     if rule_reason:
         deny(rule_reason)
         return 0
-    if mode == "if-active" and not (mark and os.path.exists(mark)):
+    if tool_name == "Agent":
+        reason = agent_guard_reason(tool_input.get("prompt"))
+        if reason:
+            deny(reason)
         return 0
+    active = mode != "if-active" or bool(mark and os.path.exists(mark))
     if tool_name == "Bash":
-        bad = check_bash_reward_hack(tool_input.get("command") or "")
-        if bad:
-            deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers.")
+        if active:
+            bad = check_bash_reward_hack(tool_input.get("command") or "")
+            if bad:
+                deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers.")
         return 0
-    if tool_name not in ("Write", "Edit", "NotebookEdit"):
+    worker = os.environ.get("DEEPMODEBOT_WORKER_ID")
+    if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker):
         return 0
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not isinstance(target, str) or not target:
@@ -276,6 +310,13 @@ def main():
     path = real(target if os.path.isabs(os.path.expanduser(target)) else os.path.join(cwd, target))
     roots = project_roots(cwd)
     root = os.path.normpath(roots[0])
+    if worker:
+        reason = slice_guard_reason(root, worker, os.path.join(cwd, os.path.expanduser(target)))
+        if reason:
+            deny(reason)
+            return 0
+    if not active:
+        return 0
     if any(inside(path, r) for r in allowed_roots(roots)):
         return 0
     deny(f"deepmodebot keeps all writes inside the project root {root}. {target} is outside it. "

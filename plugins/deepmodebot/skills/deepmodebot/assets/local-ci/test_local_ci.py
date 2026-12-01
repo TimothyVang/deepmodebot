@@ -90,6 +90,27 @@ jobs:
         errs = lci.validate_workflow(doc)
         self.assertTrue(any("cycle" in e for e in errs), errs)
 
+    def test_continue_on_error_requires_job_or_workflow_opt_in(self):
+        yaml = """name: demo
+jobs:
+  lint:
+    steps:
+      - run: python -B -c "raise SystemExit(7)"
+        continue-on-error: true
+"""
+        self.ci.write_text(yaml, encoding="utf-8")
+        blocked = lci.run_workflow(self.root, self.ci)
+        self.assertFalse(blocked["ok"])
+        self.assertIn("continue-on-error: true", blocked["errors"][0])
+        for allowed in ("allow-soft-fail: true\n" + yaml,
+                        yaml.replace("  lint:\n", "  lint:\n    allow-soft-fail: true\n")):
+            self.ci.write_text(allowed, encoding="utf-8")
+            result = lci.run_workflow(self.root, self.ci)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["jobs"][0]["steps"][0]["exit_code"], 7)
+        self.ci.write_text(yaml.replace("error: true", 'error: "false"'), encoding="utf-8")
+        self.assertFalse(lci.run_workflow(self.root, self.ci)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

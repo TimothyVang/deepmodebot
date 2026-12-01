@@ -106,6 +106,102 @@ class SlopGateTests(unittest.TestCase):
         self.assertIn("reward-hack-test-skip", rules)
         self.assertTrue((self.repo / ".scratch/deepmode-memory.db").is_file())
 
+    def test_blocks_suppression_committed_on_feature_branch_with_clean_worktree(self):
+        _git(self.repo, "checkout", "-b", "feat")
+        (self.repo / "app.py").write_text("import json  # noqa\n", encoding="utf-8")
+        _git(self.repo, "add", "app.py")
+        _git(self.repo, "commit", "-q", "-m", "add suppressed import")
+        status = subprocess.check_output(
+            ["git", "-C", str(self.repo), "status", "--porcelain"],
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(status, "")
+
+        res = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(res["ok"], res)
+        self.assertIn(("app.py", "suppression-comment"), {(f["file"], f["rule"]) for f in res["findings"]})
+
+    def test_blocks_test_theater_in_typescript_rust_go_and_python(self):
+        cases = (
+            (
+                "app.test.ts",
+                'it("empty", () => {});\n'
+                'test("noop", () => { const a = 1; });\n'
+                'test("taut", () => { expect('
+                + "true).toBe(true); });\n",
+                {(1, "empty"), (2, "no-assert"), (3, "tautology")},
+            ),
+            (
+                "lib.rs",
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test] fn empty() {}\n"
+                "    #[test] fn taut() { assert!("
+                + "true); }\n"
+                "}\n",
+                {(3, "empty"), (4, "tautology")},
+            ),
+            (
+                "foo_test.go",
+                'package foo\n\nimport "testing"\n\n'
+                "func TestNoop(t *testing.T) { x := 1; _ = x }\n",
+                {(5, "no-assert")},
+            ),
+            (
+                "test_app.py",
+                "def test_length(xs):\n"
+                "    assert len(xs) >= 0\n\n"
+                "def test_type(xs):\n"
+                "    assert isinstance(xs, object)\n",
+                {(2, "tautology"), (5, "tautology")},
+            ),
+        )
+        for path, source, _ in cases:
+            (self.repo / path).write_text(source, encoding="utf-8")
+
+        res = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(res["ok"], res)
+        for path, _, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    {
+                        (f["line"], f["rule"])
+                        for f in res["findings"]
+                        if f["file"] == path and f["rule"].startswith("test-theater-")
+                    },
+                    {(line, f"test-theater-{kind}") for line, kind in expected},
+                )
+
+    def test_blocks_large_production_diff_without_test_changes_unless_allowed(self):
+        service = self.repo / "src/service.py"
+        test_file = self.repo / "tests/test_app.py"
+        service.parent.mkdir()
+        test_file.parent.mkdir()
+        initial = "def normalize(name):\n    return name.strip().lower()\n"
+        service.write_text(initial, encoding="utf-8")
+        test_file.write_text(
+            "from src.service import normalize\n\n"
+            "def test_normalize():\n"
+            "    assert normalize(' Alice ') == 'alice'\n",
+            encoding="utf-8",
+        )
+        _git(self.repo, "add", "src/service.py", "tests/test_app.py")
+        _git(self.repo, "commit", "-q", "-m", "add service and its test")
+        routes = "".join(f'    "/v1/resource-{i}": "resource_{i}",\n' for i in range(35))
+        service.write_text(f"{initial}\n\nROUTES = {{\n{routes}}}\n", encoding="utf-8")
+
+        blocked = sg.run_slop_gate(self.repo, run_linters=False)
+        self.assertFalse(blocked["ok"], blocked)
+        self.assertIn(
+            ("src/service.py", "untested-code-diff"),
+            {(f["file"], f["rule"]) for f in blocked["findings"]},
+        )
+
+        allowed = sg.run_slop_gate(self.repo, run_linters=False, allow_untested=True)
+        self.assertNotIn("untested-code-diff", {f["rule"] for f in allowed["findings"]})
+        self.assertTrue(allowed["ok"], allowed)
+
     def test_clean_change_passes_and_ruff_catches_unused_import_when_installed(self):
         (self.repo / "app.py").write_text("import json\n\ndef fmt(x):\n    return str(x)\n", encoding="utf-8")
         if shutil.which("ruff"):
