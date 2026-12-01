@@ -5,6 +5,7 @@ Needs git and bash (Git for Windows ships both).
 """
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -30,6 +31,11 @@ elif action == "forge-cache":
     open("tests/__pycache__/test_x.cpython-313.pyc", "w").close()
 if action == "done":
     open("ok.txt", "w").close()
+elif action == "holdout-repair":
+    if "observed output did not match the contract" in prompt:
+        open("composed.txt", "w").close()
+    else:
+        open("ok.txt", "w").close()
 elif action == "progress":
     with open("progress.txt", "a") as handle:
         handle.write("x")
@@ -1583,6 +1589,174 @@ class SelfImprovementMemory(unittest.TestCase):
         self.assertEqual(prob["name"], "completion claimed without executed evidence")
         att = prob["attempts"][0]
         self.assertEqual((att["files"], att["fixed"], att["missed"], att["passed"], att["total"]), (["AGENTS.md"], ["ok-check"], [], 1, 1))
+
+
+class PrivateHoldouts(unittest.TestCase):
+    goal, trail_rows, latest_summary = LoopCase.goal, LoopCase.trail_rows, LoopCase.latest_summary
+    PRIVATE = "PRIVATE_SUITE_SOURCE_9a4f"
+    SUITE = """
+import json, os, pathlib, sys, time
+private = pathlib.Path(os.environ["DEEPMODEBOT_HOLDOUT_DIR"])
+assert private.parent.parent.parent.name == ".deepmodebot-holdout"
+assert not private.is_relative_to(pathlib.Path.cwd())
+print(private)
+print(pathlib.Path(__file__).read_text(encoding="utf-8"), file=sys.stderr)
+def report(passed, failed=0, failures=None):
+    if failures is None:
+        failures = [{"id": n + 1, "symptom": "mismatch"} for n in range(min(failed, 10))]
+    pathlib.Path(os.environ["DEEPMODEBOT_HOLDOUT_RESULT"]).write_text(
+        json.dumps({"passed": passed, "failed": failed, "failures": failures}), encoding="utf-8")
+"""
+
+    def setUp(self):
+        LoopCase.setUp(self)
+        self.home = self.tmp / "private evaluator account"
+        self.home.mkdir()
+        self.store = self.home / ".deepmodebot-holdout"
+
+    def loop(self, *args, **env):
+        return LoopCase.loop(self, *args, HOME=str(self.home), USERPROFILE=str(self.home), **env)
+
+    def install(self, name, body, *extra, **kwargs):
+        source = self.tmp / name
+        source.mkdir()
+        (source / "suite.py").write_text(self.SUITE + f"\n# {self.PRIVATE}\n" + body, encoding="utf-8")
+        command = f'{shlex.quote(Path(sys.executable).as_posix())} -B "$DEEPMODEBOT_HOLDOUT_DIR/suite.py"'
+        result = self.loop("holdout", "add", "--root", str(self.repo), "--name", name,
+                           "--cmd", command, "--suite-dir", str(source), *extra, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        shutil.rmtree(source)
+
+    def assert_redacted(self, text):
+        self.assertNotIn(self.PRIVATE, text)
+        self.assertNotIn(".deepmodebot-holdout", text)
+        self.assertNotIn("suite.py", text)
+        self.assertNotIn(str(self.home), text)
+
+    def holdout(self, code, root=None):
+        result = self.loop("holdout", "run", "--root", str(root or self.repo), "--json")
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assert_redacted(result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def link_directory(self, path, target):
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)],
+                           check=True, capture_output=True)
+            self.addCleanup(path.rmdir)
+        else:
+            path.symlink_to(target, target_is_directory=True)
+            self.addCleanup(path.unlink)
+
+    def test_aggregates_all_suites_and_reports_only_bounded_diagnostics(self):
+        subdir = self.repo / "app"
+        subdir.mkdir()
+        (subdir / "cwd-proof").touch()
+        self.install("passing", "assert pathlib.Path('cwd-proof').exists()\nreport(4)\n", "--cwd", "app")
+        self.install("failing", "report(2, 21)\nsys.exit(1)\n")
+        report = self.holdout(1)
+        self.assertEqual((report["passed"], report["failed"]), (6, 21))
+        self.assertEqual((report["suites_passed"], report["suites_failed"]), (1, 1))
+        self.assertEqual(len(report["failures"]), 10)
+        for n, failure in enumerate(report["failures"], 1):
+            self.assertRegex(failure["id"], rf"^[0-9a-f]{{16}}:{n}$")
+            self.assertEqual(failure["symptom"], "observed output did not match the contract")
+
+    def test_bad_result_fields_cannot_disclose_content(self):
+        self.install("leaky-text", "report(0, 1, [{'id': 1, 'symptom': str(private)}])\n")
+        self.install("leaky-id", f"report(0, 1, [{{'id': {self.PRIVATE!r}, 'symptom': 'mismatch'}}])\n")
+        report = self.holdout(1)
+        self.assertEqual((report["passed"], report["failed"], report["suites_failed"]), (0, 0, 2))
+        self.assertEqual([item["symptom"] for item in report["failures"]], ["suite did not produce a valid result"] * 2)
+
+    def test_zero_missing_timeout_and_error_cannot_pass(self):
+        self.install("zero", "report(0)\n")
+        self.install("missing", "")
+        self.install("late", "report(1)\ntime.sleep(30)\n", "--timeout", "1")
+        self.install("failed-exit", "report(1)\nsys.exit(7)\n")
+        self.install("duplicate", 'pathlib.Path(os.environ["DEEPMODEBOT_HOLDOUT_RESULT"]).write_text('
+                     '\'{"passed":0,"passed":1,"failed":0,"failures":[]}\', encoding="utf-8")\n')
+        report = self.holdout(1)
+        self.assertEqual((report["passed"], report["failed"], report["suites_failed"]), (0, 0, 5))
+        self.assertCountEqual([item["symptom"] for item in report["failures"]], [
+            "suite ran zero tests", "suite did not produce a valid result", "suite timed out", "suite process failed",
+            "holdout data contains duplicate fields",
+        ])
+
+    def test_add_rejects_repo_suite_paths_and_escaping_cwd(self):
+        add = ("holdout", "add", "--root", str(self.repo), "--name", "inside", "--cmd", "exit 0")
+        internal = self.repo / "internal"
+        internal.mkdir()
+        for args in [("--suite-dir", str(internal)), ("--cwd", ".."), ("--timeout", "nan")]:
+            with self.subTest(args=args):
+                run = self.loop(*add, *args)
+                self.assertNotEqual(run.returncode, 0)
+                self.assert_redacted(run.stdout + run.stderr)
+        self.assertFalse(self.store.exists())
+
+    def test_repo_link_into_private_storage_blocks_registration_and_execution(self):
+        self.install("passing", "report(1)\n")
+        self.link_directory(self.repo / "workspace alias", self.store)
+        report = self.holdout(1)
+        self.assertIn("links into private holdout storage", report["failures"][0]["symptom"])
+        add = self.loop("holdout", "add", "--root", str(self.repo), "--name", "another", "--cmd", "exit 0")
+        self.assertEqual(add.returncode, 1)
+        self.assert_redacted(add.stdout + add.stderr)
+        self.goal()
+        (self.repo / "ok.txt").touch()
+        run = self.loop("run", "goals/g.md")
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn("already passes", run.stdout)
+        self.assert_redacted(run.stdout + run.stderr)
+
+    def test_source_links_cannot_copy_checkout_files(self):
+        source = self.tmp / "with-link"
+        source.mkdir()
+        self.link_directory(source / "nested", self.repo)
+        add = self.loop("holdout", "add", "--root", str(self.repo), "--name", "bad", "--cmd", "exit 0",
+                        "--suite-dir", str(source))
+        self.assertEqual(add.returncode, 1)
+        self.assertIn("suite files must not contain links", add.stdout)
+        self.assertEqual(self.holdout(1)["failures"], [{"id": "registry", "symptom": "no suites registered"}])
+
+    def test_registration_follows_linked_worktree_but_not_an_unrelated_repo(self):
+        self.install("passing", "assert pathlib.Path('check.sh').exists()\nreport(1)\n")
+        linked = self.tmp / "linked"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(linked))
+        self.assertEqual(self.holdout(0, linked)["passed"], 1)
+        unrelated = self.tmp / "unrelated"
+        unrelated.mkdir()
+        git(unrelated, "init", "-q")
+        self.assertEqual(self.holdout(1, unrelated)["failures"], [{"id": "registry", "symptom": "no suites registered"}])
+
+    def test_visible_checks_precede_holdouts_and_feedback_drives_next_iteration(self):
+        self.goal(max_iterations=2)
+        self.install("composed", "assert pathlib.Path('ok.txt').exists()\n"
+                     "report(1) if pathlib.Path('composed.txt').exists() else report(0, 1)\n")
+        run = self.loop("run", "goals/g.md", action="holdout-repair")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual([row.split("\t")[-1] for row in self.trail_rows()], ["holdout", "pass"])
+        prompts = sorted((self.repo / ".scratch" / "goals" / "g").glob("*-prompt.txt"))
+        first_prompt, second_prompt = [path.read_text(encoding="utf-8") for path in prompts]
+        self.assertNotIn("holdout:", first_prompt)
+        self.assertIn("observed output did not match the contract", second_prompt)
+        self.assert_redacted(second_prompt + run.stdout + run.stderr)
+
+    def test_already_passing_visible_checks_still_require_holdouts(self):
+        self.goal(max_iterations=1)
+        (self.repo / "ok.txt").touch()
+        self.install("composed", "report(1) if pathlib.Path('composed.txt').exists() else report(0, 1)\n")
+        failed = self.loop("run", "goals/g.md", action="noop")
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertEqual(self.latest_summary()["stage"], "holdout")
+        self.assertNotIn("already passes", failed.stdout)
+        (self.repo / "composed.txt").touch()
+        passed = self.loop("run", "goals/g.md", action="fail")
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertEqual(self.latest_summary()["iterations_run"], 0)
+        self.assertIn("1 passed, 0 failed tests", passed.stdout)
+        self.assert_redacted(failed.stdout + passed.stdout + failed.stderr + passed.stderr)
 
 
 if __name__ == "__main__":
