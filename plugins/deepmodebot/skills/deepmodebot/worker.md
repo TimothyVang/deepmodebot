@@ -11,6 +11,7 @@ You work for the operator who owns the run. Follow the kickoff's acceptance bar 
 
 - Edit only your assigned `owned_files`. Escalate shared contract changes to the coordinator before touching another slice.
 - Build the full first-principles implementation. Prove it on the real system under test, keep assertions, types, coverage and thresholds strict, and preserve provenance receipts. Zero reward hacking.
+- For behavior changes, follow the Fail-to-Pass gate in `references/techniques/tdd.md`: freeze tests before repair and verify against BASE; return `NEEDS_CONTRACT_CHANGE` for a defective frozen test.
 - Put invariants in types, names, and tests. Keep comments for legal requirements or external constraints the code cannot express; zero narration, banners, or workaround comments.
 - Run fast file-scoped checks. In parallel work, leave repository-wide builds and suites to the build owner.
 - Before editing harness files (`SKILL.md`, `AGENTS.md`, hooks, gates, policy), stage `sim.py propose` or use the coordinator's staged attempt. In repos with `.deepmodebot/rules/ledger.json`, propose rule edits via `rule_ledger.py propose`.

@@ -42,7 +42,7 @@ Usage: deepmodebot <command>
              --check                          exit 1 if project setup is incomplete
     --install-hooks  install <1s .git/hooks/pre-commit running zero-token slop gate
     --dependabot     also generate .github/dependabot.yml with 7-day cooldown
-  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker)
+  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p)
   sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
@@ -257,7 +257,7 @@ function runNativeSlop(nativeBin, passArgs, root) {
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["seo", "docs", "sec", "rules", "worker"]);
+  const pyOnly = new Set(["seo", "docs", "sec", "rules", "worker", "f2p"]);
   const advisory = (sub === "perf" || sub === "sec") && passArgs.includes("--advisory");
   if (advisory) passArgs.splice(passArgs.indexOf("--advisory"), 1);
   if (sub === "perf" && !advisory && !passArgs.includes("--fail-on-high")) passArgs.push("--fail-on-high");
@@ -298,10 +298,11 @@ function gate() {
     rules: join(RULES_DIR, "rule_ledger.py"),
     sim: SIM_SCRIPT,
     worker: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "worker-gate", "worker_gate.py"),
+    f2p: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "f2p-gate", "f2p_gate.py"),
   };
   const script = map[sub] || map.slop;
-  if (sub === "worker" && !existsSync(script)) {
-    console.error(`Worker gate is not present in this installation: ${script}`);
+  if ((sub === "worker" || sub === "f2p") && !existsSync(script)) {
+    console.error(`${sub === "worker" ? "Worker" : "F2P"} gate is not present in this installation: ${script}`);
     return 1;
   }
   const [exe, prefix] = py;
