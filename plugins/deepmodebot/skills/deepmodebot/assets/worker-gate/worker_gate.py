@@ -2,6 +2,7 @@
 """Initialize exclusive worker slices, fence file writes, and verify receipts against Git."""
 import argparse
 from datetime import datetime, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,15 @@ WORKER_ID = re.compile(r"[A-Za-z0-9._-]+")
 OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 RECEIPT_FENCE = re.compile(r"^[ \t]*```json[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.M | re.S)
 STATUSES = {"DONE", "BLOCKED", "NEEDS_CONTRACT_CHANGE"}
+TRACE_AUDIT = Path(__file__).resolve().parent.parent / "quota-guard" / "trace_audit.py"
+
+
+def load_trace_audit():
+    spec = importlib.util.spec_from_file_location("trace_audit", TRACE_AUDIT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def is_repo_relative(value):
@@ -136,8 +146,9 @@ def extract_receipt(text):
     return value
 
 
-def verify_receipt(root, manifest, receipt, strict):
+def verify_receipt(root, manifest, receipt, strict, trace=None):
     issues = []
+    warnings = []
     status = receipt.get("status")
     if not isinstance(status, str) or status not in STATUSES:
         issues.append("status must be DONE, BLOCKED, or NEEDS_CONTRACT_CHANGE")
@@ -167,7 +178,16 @@ def verify_receipt(root, manifest, receipt, strict):
             issues.extend(f"failed check ({c['exit_code']}): {c['cmd']}" for c in checks if c["exit_code"] != 0)
             if not checks and not (deferred is True and manifest and not manifest["build_owner"]):
                 issues.append("DONE requires a passing check or deferral to the build owner")
-    return {"ok": not issues, "violations": issues, "actual_files": sorted(actual)}
+        if trace is not None:
+            audit, events = trace
+            issues.extend(audit.check_claims(events, checks))
+            for loop in audit.find_loops(events):
+                unresolved_done = status == "DONE" and not loop["resolved"]
+                (issues if unresolved_done else warnings).append(audit.loop_message(loop))
+    result = {"ok": not issues, "violations": issues, "actual_files": sorted(actual)}
+    if trace is not None:
+        result["warnings"] = warnings
+    return result
 
 
 def init_slice(root, opts):
@@ -203,6 +223,8 @@ def main():
     source.add_argument("--receipt-stdin", action="store_true")
     source.add_argument("--from-text", type=Path)
     verify.add_argument("--strict", action="store_true", help="also reject declared files with no Git change")
+    verify.add_argument("--transcript", type=Path, help="cross-check checks_ran against the shell calls in this transcript")
+    verify.add_argument("--transcript-format", default="auto", choices=("auto", "omp", "claude", "antigravity"))
     for command in (init, check, verify):
         command.add_argument("--root", required=True, type=Path)
         command.add_argument("--worker", required=command is not verify)
@@ -221,7 +243,11 @@ def main():
             manifest = load_slice(root, opts.worker) if opts.worker is not None else None
             source_path = opts.receipt_file or opts.from_text
             raw = sys.stdin.read() if opts.receipt_stdin else source_path.read_text(encoding="utf-8")
-            result = verify_receipt(root, manifest, extract_receipt(raw), opts.strict)
+            trace = None
+            if opts.transcript is not None:
+                audit = load_trace_audit()
+                trace = (audit, audit.parse_transcript(opts.transcript, opts.transcript_format)["events"])
+            result = verify_receipt(root, manifest, extract_receipt(raw), opts.strict, trace)
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         result = {"ok": False, "reason": str(exc)}
     if opts.json:
@@ -230,6 +256,9 @@ def main():
         print("\n".join(result["violations"]))
     else:
         print(result.get("reason") or result.get("path") or "Worker Receipt verified")
+    if not opts.json:
+        for warning in result.get("warnings", []):
+            print(f"warning: {warning}", file=sys.stderr)
     return 0 if result["ok"] else 2 if opts.action == "check-write" else 1
 
 

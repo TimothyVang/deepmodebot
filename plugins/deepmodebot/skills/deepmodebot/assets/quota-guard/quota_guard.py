@@ -44,6 +44,15 @@ def _load_self_grill():
     return mod
 
 
+def _load_trace_audit():
+    path = Path(__file__).resolve().parent / "trace_audit.py"
+    spec = importlib.util.spec_from_file_location("trace_audit", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def detect_outer_harness(root: Path | None = None, explicit: str = "auto") -> str:
     choice = (explicit or "auto").strip().lower()
     if choice in {"none", "teamwork", "swarm", "subagent"}:
@@ -237,6 +246,8 @@ def audit_transcripts(brain_dir: Path, root_conv_id: str | None = None) -> dict:
     else:
         target_dirs = [d for d in sorted(resolved.iterdir()) if d.is_dir()]
     conv_count = 0
+    trace_findings: list[dict] = []
+    trace_audit = _load_trace_audit()
     total_steps = 0
     total_bytes = 0
     subagent_spawns = 0
@@ -267,6 +278,12 @@ def audit_transcripts(brain_dir: Path, root_conv_id: str | None = None) -> dict:
         except OSError:
             continue
         total_steps += len(lines)
+        finding: dict = {"conversation": d.name}
+        try:
+            finding.update(trace_audit.trace_findings(tfile, "antigravity"))
+        except trace_audit.TraceError as exc:
+            finding["parse_error"] = str(exc)
+        trace_findings.append(finding)
         for line in lines:
             if '"invoke_subagent"' not in line:
                 continue
@@ -324,6 +341,7 @@ def audit_transcripts(brain_dir: Path, root_conv_id: str | None = None) -> dict:
         "heavy_reviewer_spawns": heavy_reviewer_spawns,
         "respawn_hits": respawn_suffix_hits,
         "warnings": warnings,
+        "trace_findings": trace_findings,
     }
 
 
