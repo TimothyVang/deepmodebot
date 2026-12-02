@@ -51,7 +51,11 @@ Usage: deepmodebot <command>
              --user                           the user-level rules in ~/.omp, ~/.claude, ~/.codex, ~/.gemini, ~/.agents
              watch [--notify toast,orca]      list rule changes you have not approved (the hourly task notifies)
   net [sub]          Run native concurrent Go engine (trending|pr-overlap|fetch-papers|webhook)
-  build-native       Compile zero-dep Rust (dmb-gate) and Go (dmb-net) release binaries
+  studio [args]      Launch self-hosted Deepmode Studio (LangSmith + LangGraph + Sandbox + 109 omp OAuth providers + Web UI)
+  serve [args]       Run headless Deepmode Studio control-plane daemon (--addr, --stdio MCP)
+  providers [sub]    List or OAuth-login any of the 109 omp / custom models.yml providers (list|login|apikey)
+  harnesses [--json] Detect installed subscription CLIs (agy, claude, codex, omp, direct)
+  build-native       Compile native Rust (dmb-gate) and Go (dmb-net, dmb-studio) release binaries
   update             Upgrade this npm package, then re-sync the tools setup configured (--quiet for the hourly task)
   doctor             Show each tool's installed version next to this package's version
   uninstall  Remove the plugin from the configured tools and stop auto-update
@@ -370,6 +374,45 @@ function net() {
   if (res.out.trim()) console.log(res.out.trim());
   return res.code;
 }
+function findNativeStudio() {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const localBin = join(pkgRoot, "native", "dmb-studio", "bin", `dmb-studio${ext}`);
+  if (existsSync(localBin)) return localBin;
+  if (which(`dmb-studio${ext}`)) return `dmb-studio${ext}`;
+  return null;
+}
+
+function runStudioSubcommand(sub) {
+  const passArgs = args.slice(1);
+  let bin = findNativeStudio();
+  if (!bin) {
+    const studioDir = join(pkgRoot, "native", "dmb-studio");
+    if (existsSync(join(studioDir, "go.mod")) && which("go")) {
+      say("Building native Go dmb-studio binary (one-time)...");
+      const ext = process.platform === "win32" ? ".exe" : "";
+      const outBin = join(studioDir, "bin", `dmb-studio${ext}`);
+      const b = run("go", ["build", "-C", studioDir, "-ldflags=-s -w", "-o", outBin, "."]);
+      if (b.code !== 0) {
+        console.error(b.out || "failed to build dmb-studio");
+        return b.code;
+      }
+      bin = outBin;
+    } else {
+      console.error("dmb-studio binary not built yet. Run: deepmodebot build-native");
+      return 1;
+    }
+  }
+  const res = spawnSync(bin, [sub, ...passArgs], {
+    stdio: "inherit",
+    env: { ...process.env, DMB_DEEPMODE_ROOT: pkgRoot },
+  });
+  return res.status ?? 1;
+}
+
+const studio = () => runStudioSubcommand("studio");
+const serve = () => runStudioSubcommand("serve");
+const providers = () => runStudioSubcommand("providers");
+const harnesses = () => runStudioSubcommand("harnesses");
 
 function buildNative() {
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -380,12 +423,14 @@ function buildNative() {
     if (r.out.trim()) console.log(r.out.trim());
     if (r.code !== 0) code = r.code;
   }
-  const goDir = join(pkgRoot, "native", "dmb-net");
-  if (existsSync(join(goDir, "go.mod")) && which("go")) {
-    const outBin = join(goDir, "bin", `dmb-net${ext}`);
-    const r = run("go", ["build", "-C", goDir, "-ldflags=-s -w", "-o", outBin, "."]);
-    if (r.out.trim()) console.log(r.out.trim());
-    if (r.code !== 0) code = r.code;
+  for (const name of ["dmb-net", "dmb-studio"]) {
+    const goDir = join(pkgRoot, "native", name);
+    if (existsSync(join(goDir, "go.mod")) && which("go")) {
+      const outBin = join(goDir, "bin", `${name}${ext}`);
+      const r = run("go", ["build", "-C", goDir, "-ldflags=-s -w", "-o", outBin, "."]);
+      if (r.out.trim()) console.log(r.out.trim());
+      if (r.code !== 0) code = r.code;
+    }
   }
   return code;
 }
@@ -485,7 +530,7 @@ function uninstall() {
   return 0;
 }
 
-const commands = { setup, init, gate, rules, sim, net, "build-native": buildNative, update, doctor, uninstall, version: () => (console.log(version), 0), help: () => (console.log(HELP), 0) };
+const commands = { setup, init, gate, rules, sim, net, studio, serve, providers, harnesses, "build-native": buildNative, update, doctor, uninstall, version: () => (console.log(version), 0), help: () => (console.log(HELP), 0) };
 const handler = flag("version") ? commands.version : flag("help") || flag("h") ? commands.help : commands[cmd];
 if (!handler) {
   console.error(`Unknown command: ${cmd}\n\n${HELP}`);

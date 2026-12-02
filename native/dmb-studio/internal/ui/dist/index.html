@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Deepmode Studio — Self-Hosted LangSmith &amp; Subscription Runtime</title>
+  <style>
+    :root {
+      --bg: #0b0e14; --panel: #121722; --panel2: #181f2e; --border: #263044;
+      --text: #e6edf3; --muted: #8b9bb4; --accent: #58a6ff; --green: #3fb950;
+      --red: #f85149; --amber: #d29922; --purple: #bc8cff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+    aside { width: 225px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 6px; }
+    .brand { font-weight: 700; font-size: 15px; padding: 6px 10px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    nav button { background: transparent; color: var(--muted); border: 0; text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; width: 100%; display: flex; justify-content: space-between; align-items: center; }
+    nav button:hover { background: var(--panel2); color: var(--text); }
+    nav button.active { background: #1c2940; color: var(--accent); font-weight: 600; }
+    .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); font-family: var(--mono); }
+    main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    header { padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .kpis { display: flex; gap: 16px; font-size: 12px; color: var(--muted); }
+    .kpis strong { color: var(--text); font-family: var(--mono); }
+    .content { flex: 1; overflow: auto; padding: 18px 20px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .card h3 { margin: 0 0 10px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+    tr:hover td { background: rgba(88,166,255,0.05); cursor: pointer; }
+    .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; font-family: var(--mono); font-weight: 600; }
+    .ok { background: rgba(63,185,80,.15); color: var(--green); }
+    .err { background: rgba(248,81,73,.15); color: var(--red); }
+    .run { background: rgba(210,153,34,.15); color: var(--amber); }
+    .info { background: rgba(88,166,255,.15); color: var(--accent); }
+    input, select, textarea { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 8px 10px; font-family: inherit; font-size: 13px; }
+    textarea { width: 100%; font-family: var(--mono); resize: vertical; }
+    .btn { background: var(--accent); color: #08111e; border: 0; border-radius: 7px; padding: 8px 14px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+    .btn.sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    pre { background: #080b10; border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow: auto; font-family: var(--mono); font-size: 12px; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+    .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; }
+    .msg.user { background: #1a2438; border: 1px solid #2b3d5c; }
+    .msg.assistant { background: #111926; border: 1px solid var(--border); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mono { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand"><span class="dot"></span>Deepmode Studio</div>
+    <nav>
+      <button class="active" data-tab="traces">Traces &amp; Runs <span class="pill" id="cnt-runs">0</span></button>
+      <button data-tab="threads">Threads &amp; Chat <span class="pill" id="cnt-threads">0</span></button>
+      <button data-tab="arena">Multi-Agent Arena <span class="pill" id="cnt-arena">0</span></button>
+      <button data-tab="providers">Providers &amp; OAuth <span class="pill" id="cnt-provs">0</span></button>
+      <button data-tab="gates">Guards &amp; Quotas <span class="pill" id="cnt-gates">0</span></button>
+      <button data-tab="evals">Datasets &amp; Evals <span class="pill" id="cnt-ds">0</span></button>
+      <button data-tab="memory">Memory, SIM &amp; Rules</button>
+      <button data-tab="sandboxes">Sandboxes &amp; MCP</button>
+    </nav>
+    <div style="margin-top:auto;padding:8px;font-size:11px;color:var(--muted);border-top:1px solid var(--border)">
+      <div>Zero LangSmith Key</div>
+      <div id="env-omp" class="mono" style="margin-top:4px">omp DB: checking…</div>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div class="kpis">
+        <span>Runs: <strong id="k-runs">0</strong></span>
+        <span>Threads: <strong id="k-threads">0</strong></span>
+        <span>Gates: <strong id="k-gates">0/0</strong></span>
+        <span>Providers: <strong id="k-provs">0/0</strong></span>
+        <span>Tokens: <strong id="k-tokens">0</strong></span>
+      </div>
+      <div class="row">
+        <button class="btn sec" onclick="refreshAll()">Refresh</button>
+      </div>
+    </header>
+    <div class="content">
+      <!-- TRACES -->
+      <section id="tab-traces" class="tab active">
+        <div class="card">
+          <h3><span>LangSmith-Compatible Trace Explorer (SQLite FTS5)</span>
+            <div class="row">
+              <input id="trace-q" placeholder="Full-text search traces…" oninput="loadTraces()" style="width:240px" />
+              <select id="trace-harness" onchange="loadTraces()">
+                <option value="">All Harnesses</option>
+                <option value="agy">agy</option><option value="claude">claude</option>
+                <option value="codex">codex</option><option value="omp">omp</option>
+                <option value="direct">direct</option><option value="langsmith-sdk">langsmith-sdk</option>
+                <option value="provider-gateway">provider-gateway</option><option value="otel">otel</option>
+              </select>
+            </div>
+          </h3>
+          <table>
+            <thead><tr><th>Name</th><th>Type</th><th>Harness / Model</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Started</th></tr></thead>
+            <tbody id="traces-body"></tbody>
+          </table>
+        </div>
+        <div class="card" id="trace-detail" style="display:none">
+          <h3><span id="td-title">Span Gantt Waterfall</span>
+            <div class="row">
+              <button class="btn sec" onclick="promoteTraceToDataset()">+ Promote to Eval Dataset</button>
+              <button class="btn sec" onclick="document.getElementById('trace-detail').style.display='none'">Close</button>
+            </div>
+          </h3>
+          <div id="td-waterfall" style="margin-bottom:10px"></div>
+          <details><summary class="muted" style="cursor:pointer">Raw Span JSON</summary><pre id="td-json"></pre></details>
+        </div>
+      </section>
+
+      <!-- THREADS -->
+      <section id="tab-threads" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Durable Threads</span>
+              <div class="row">
+                <select id="new-harness">
+                  <option value="auto">auto</option><option value="agy">agy</option><option value="claude">claude</option>
+                  <option value="codex">codex</option><option value="omp">omp</option><option value="direct">direct (omp OAuth/Maven)</option>
+                </select>
+                <input id="new-model" list="all-models" placeholder="any provider/model (auto or pick)" style="width:230px" />
+                <datalist id="all-models"></datalist>
+                <button class="btn" onclick="createThread()">+ New Thread</button>
+              </div>
+            </h3>
+            <table>
+              <thead><tr><th>ID</th><th>Harness</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead>
+              <tbody id="threads-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3><span id="chat-title">Select a Thread</span>
+              <div class="row">
+                <button class="btn sec" onclick="loadThreadDiff()">Git Diff</button>
+                <button class="btn sec" onclick="forkCurrentThread()">Time-Travel Fork</button>
+              </div>
+            </h3>
+            <div id="chat-messages" style="max-height:320px;overflow:auto;margin-bottom:10px"></div>
+            <pre id="live-stream" style="display:none;max-height:160px;border-color:var(--accent);margin-bottom:8px"></pre>
+            <textarea id="chat-input" rows="3" placeholder="Send prompt to thread (streams live via SSE; uses your subscription CLI or Go tool loop over omp OAuth/Maven)…"></textarea>
+            <div class="row" style="margin-top:8px">
+              <button class="btn" id="btn-send" onclick="sendPrompt()">Stream Turn</button>
+              <button class="btn sec" id="btn-cancel" onclick="steerThread('cancel')" style="display:none">Stop Run</button>
+              <button class="btn sec" onclick="steerThread('steer')">Steer Mid-Run</button>
+              <label class="muted"><input type="checkbox" id="chk-force-gates" /> Force code gates</label>
+            </div>
+            <pre id="chat-diff" style="display:none;margin-top:10px"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- MULTI-AGENT ARENA -->
+      <section id="tab-arena" class="tab">
+        <div class="card">
+          <h3><span>Parallel Multi-Agent Arena (Isolated Worktrees + 1-Click Merge Winner)</span></h3>
+          <textarea id="arena-prompt" rows="2" placeholder="Describe a bug fix or feature to race across 2–3 harnesses/models in parallel…"></textarea>
+          <div class="row" style="margin-top:8px">
+            <select id="ar-h1"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="direct">direct</option><option value="omp">omp</option></select>
+            <input id="ar-m1" list="all-models" placeholder="model #1 (optional)" style="width:170px" />
+            <span class="muted">vs</span>
+            <select id="ar-h2"><option value="claude">claude</option><option value="agy">agy</option><option value="codex">codex</option><option value="direct">direct</option><option value="omp">omp</option></select>
+            <input id="ar-m2" list="all-models" placeholder="model #2 (optional)" style="width:170px" />
+            <span class="muted">vs</span>
+            <select id="ar-h3"><option value="">(none)</option><option value="direct">direct</option><option value="codex">codex</option><option value="agy">agy</option><option value="claude">claude</option></select>
+            <input id="ar-m3" list="all-models" placeholder="model #3 (e.g. maven/...)" style="width:170px" />
+            <button class="btn" onclick="launchArena()">Launch Parallel Race</button>
+          </div>
+        </div>
+        <div id="arena-matches"></div>
+      </section>
+
+      <!-- PROVIDERS -->
+      <section id="tab-providers" class="tab">
+        <div class="card">
+          <h3><span>All 109 omp Providers + Custom models.yml (OAuth, Maven, Spark, Qwen)</span>
+            <div class="row">
+              <input id="prov-q" placeholder="Filter providers…" oninput="loadProviders()" />
+              <label class="muted"><input type="checkbox" id="prov-conn" onchange="loadProviders()" /> Connected only</label>
+            </div>
+          </h3>
+          <div id="oauth-banner" class="card" style="display:none;background:#162235;border-color:var(--accent)"></div>
+          <table>
+            <thead><tr><th>Provider</th><th>Auth Mode</th><th>Status</th><th>Accounts (Redacted)</th><th>Endpoint / Default Model</th><th>Action</th></tr></thead>
+            <tbody id="providers-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- GATES & QUOTAS -->
+      <section id="tab-gates" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3>Installed Subscription Harnesses</h3>
+            <table><thead><tr><th>Harness</th><th>Status</th><th>Mode</th><th>Binary</th></tr></thead><tbody id="harnesses-body"></tbody></table>
+          </div>
+          <div class="card">
+            <h3>Quota &amp; Rate-Limit Failover Events</h3>
+            <table><thead><tr><th>Harness</th><th>Kind</th><th>Detail</th><th>Time</th></tr></thead><tbody id="quotas-body"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>DeepmodeGuard Verdicts (Trace / Worker / F2P / Slop / Mutate)</h3>
+          <table><thead><tr><th>Gate</th><th>Result</th><th>Thread</th><th>Attempt</th><th>Problems</th><th>Time</th></tr></thead><tbody id="gates-body"></tbody></table>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3>Live Quota Windows (~/.omp/agent/agent.db)</h3>
+            <div id="analytics-quotas" class="muted">Loading…</div>
+          </div>
+          <div class="card">
+            <h3>Model Speed Analytics (tok/s &amp; TTFT)</h3>
+            <table><thead><tr><th>Model</th><th>tok/s</th><th>Avg TTFT</th><th>Samples</th></tr></thead><tbody id="analytics-perf"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- EVALS -->
+      <section id="tab-evals" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Datasets</span>
+              <div class="row">
+                <input id="ds-name" placeholder="dataset name" style="width:150px" />
+                <button class="btn" onclick="createDataset()">Create</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody id="datasets-body"></tbody></table>
+            <div style="margin-top:10px" class="row">
+              <input id="ex-ds" placeholder="dataset_id" style="width:160px" />
+              <input id="ex-prompt" placeholder="prompt" style="flex:1" />
+              <input id="ex-expected" placeholder="expected substring" style="width:150px" />
+              <button class="btn sec" onclick="addExample()">Add Example</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3><span>Cross-Harness Eval Arena</span>
+              <div class="row">
+                <input id="ev-ds" placeholder="dataset_id" style="width:150px" />
+                <select id="ev-harness"><option value="auto">auto</option><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="omp">omp</option><option value="direct">direct</option></select>
+                <button class="btn" onclick="runEval()">Run Eval</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Experiment</th><th>Harness / Model</th><th>Status</th><th>Summary</th></tr></thead><tbody id="experiments-body"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SANDBOXES & MCP -->
+      <section id="tab-sandboxes" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3>Keyless LangSmith SDK &amp; OpenAI Gateway Wiring</h3>
+            <pre id="env-snippets"></pre>
+          </div>
+          <div class="card">
+            <h3><span>Active Sandboxes (Tier 1 Worktree / Tier 2 Docker / Tier 3 SSH)</span>
+              <div class="row">
+                <button class="btn" onclick="createSandbox('worktree')">+ Worktree</button>
+                <button class="btn sec" onclick="createSSHSandbox()">+ SSH / Spark</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Name</th><th>Tier</th><th>Status</th><th>Root / Host</th></tr></thead><tbody id="sandboxes-body"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>External MCP Client Bridge (Usable by Direct Go Agents: Maven / Spark / Qwen / Anthropic)</h3>
+          <table><thead><tr><th>Server</th><th>Source</th><th>Command</th><th>Action</th></tr></thead><tbody id="mcp-servers-body"></tbody></table>
+          <pre id="mcp-tools-out" style="display:none;margin-top:8px"></pre>
+        </div>
+        <div class="card">
+          <h3><span>Durable Cron Schedules</span>
+            <div class="row">
+              <input id="cron-name" placeholder="job name" style="width:130px" />
+              <input id="cron-expr" placeholder="*/15 * * * *" style="width:120px" class="mono" />
+              <input id="cron-prompt" placeholder="prompt to run on schedule" style="width:240px" />
+              <button class="btn" onclick="createCron()">+ Schedule</button>
+            </div>
+          </h3>
+          <table><thead><tr><th>Name</th><th>Schedule</th><th>Harness</th><th>Last Run</th></tr></thead><tbody id="crons-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- MEMORY, SIM & RULES INBOX -->
+      <section id="tab-memory" class="tab">
+        <div class="card">
+          <h3><span>Project Memory Explorer (.scratch/deepmode-memory.db)</span>
+            <input id="mem-q" placeholder="Search memories…" oninput="loadMemoryAndRules()" style="width:240px" />
+          </h3>
+          <table><thead><tr><th>Key</th><th>Kind</th><th>Content</th><th>Tags</th><th>Updated</th></tr></thead><tbody id="memory-body"></tbody></table>
+        </div>
+        <div class="card">
+          <h3><span>Prompt &amp; Skill Hub (SKILL.md / AGENTS.md / CLAUDE.md SHA-256)</span></h3>
+          <table><thead><tr><th>Path</th><th>SHA-256</th><th>Size</th><th>Updated</th><th>Action</th></tr></thead><tbody id="prompts-body"></tbody></table>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Rule Ledger &amp; Human-in-the-Loop Approvals</span>
+              <div class="row">
+                <input id="rule-id-in" placeholder="rule id" style="width:130px" />
+                <button class="btn" onclick="decideRule('approved')">Approve</button>
+                <button class="btn sec" onclick="decideRule('rejected')">Reject</button>
+              </div>
+            </h3>
+            <pre id="rules-json"></pre>
+          </div>
+          <div class="card">
+            <h3>Self-Improvement Memory (SIM)</h3>
+            <pre id="sim-json"></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+<script>
+let activeThread = null;
+let activeRunId = null;
+const api = async (url, opts) => {
+  const r = await fetch(url, opts);
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch { return { raw: txt, status: r.status }; }
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  };
+});
+
+async function loadStats() {
+  const d = await api('/api/studio/stats');
+  const st = d.stats || {};
+  document.getElementById('k-runs').textContent = st.total_runs || 0;
+  document.getElementById('k-threads').textContent = st.total_threads || 0;
+  document.getElementById('k-gates').textContent = `${st.passed_gates||0}/${st.total_gates||0}`;
+  document.getElementById('k-provs').textContent = `${d.connected_providers||0}/${d.total_providers||0}`;
+  document.getElementById('k-tokens').textContent = st.total_tokens || 0;
+  document.getElementById('cnt-runs').textContent = st.total_runs || 0;
+  document.getElementById('cnt-threads').textContent = st.total_threads || 0;
+  document.getElementById('cnt-provs').textContent = d.connected_providers || 0;
+  document.getElementById('cnt-gates').textContent = st.total_gates || 0;
+  document.getElementById('cnt-ds').textContent = st.total_datasets || 0;
+  document.getElementById('env-omp').textContent = d.omp_db_connected ? 'omp DB: connected' : 'omp DB: local only';
+  const origin = location.origin;
+  document.getElementById('env-snippets').textContent =
+`# 1. Point ANY LangSmith / LangChain / deepagents app here (NO API KEY):
+export LANGSMITH_ENDPOINT="${origin}"
+export LANGSMITH_TRACING="true"
+
+# 2. Point ANY OpenAI SDK at all 109 omp OAuth / Maven / Spark providers:
+export OPENAI_BASE_URL="${origin}/v1"
+export OPENAI_API_KEY="local-deepmode"
+
+# 3. Connect MCP clients (agy / claude / omp / codex / Cursor):
+Streamable HTTP MCP: ${origin}/mcp
+Stdio MCP:           dmb-studio serve --stdio`;
+}
+
+async function loadTraces() {
+  const q = encodeURIComponent(document.getElementById('trace-q').value || '');
+  const h = encodeURIComponent(document.getElementById('trace-harness').value || '');
+  const d = await api(`/runs?limit=80&q=${q}&harness=${h}`);
+  const rows = (d.runs || []).map(r => `
+    <tr onclick="inspectRun('${esc(r.id)}')">
+      <td class="mono">${esc(r.name)}</td>
+      <td><span class="badge info">${esc(r.run_type)}</span></td>
+      <td class="mono">${esc(r.harness || '')} ${r.model ? '/ '+esc(r.model) : ''}</td>
+      <td><span class="badge ${r.status==='error'?'err':r.status==='running'?'run':'ok'}">${esc(r.status)}</span></td>
+      <td class="mono">${r.latency_ms||0}ms</td>
+      <td class="mono">${r.total_tokens||0}</td>
+      <td class="muted mono">${esc((r.start_time||'').slice(11,19))}</td>
+    </tr>`).join('');
+  document.getElementById('traces-body').innerHTML = rows || '<tr><td colspan="7" class="muted">No traces yet. Run a thread or set LANGSMITH_ENDPOINT='+location.origin+'</td></tr>';
+}
+
+let lastInspectedRun = null;
+async function inspectRun(id) {
+  const d = await api('/runs/' + id);
+  lastInspectedRun = d.run;
+  const spans = (d.trace_runs && d.trace_runs.length) ? d.trace_runs : (d.run ? [d.run] : []);
+  document.getElementById('td-title').textContent = `Trace ${(d.run?.trace_id||'').slice(0,8)} — ${spans.length} spans`;
+  const times = spans.map(s => Date.parse(s.start_time || '') || 0).filter(Boolean);
+  const tMin = times.length ? Math.min(...times) : 0;
+  const tMax = Math.max(tMin + 1, ...spans.map(s => (Date.parse(s.end_time || '') || Date.parse(s.start_time || '') || tMin) + Math.max(1, s.latency_ms || 0)));
+  const totalMs = Math.max(1, tMax - tMin);
+  const html = spans.map(s => {
+    const st = Date.parse(s.start_time || '') || tMin;
+    const left = Math.max(0, Math.min(92, ((st - tMin) / totalMs) * 100));
+    const width = Math.max(4, Math.min(100 - left, (Math.max(1, s.latency_ms || 10) / totalMs) * 100));
+    const color = s.status === 'error' ? 'var(--red)' : s.run_type === 'tool' ? 'var(--purple)' : s.run_type === 'llm' ? 'var(--green)' : 'var(--accent)';
+    const indent = s.parent_run_id ? 18 : 0;
+    return `<div style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px">
+      <div class="mono" style="width:240px;padding-left:${indent}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</div>
+      <div style="flex:1;background:#080b10;height:16px;border-radius:4px;position:relative">
+        <div style="position:absolute;left:${left.toFixed(1)}%;width:${width.toFixed(1)}%;height:100%;background:${color};border-radius:4px"></div>
+      </div>
+      <div class="mono muted" style="width:70px;text-align:right">${s.latency_ms||0}ms</div>
+    </div>`;
+  }).join('');
+  document.getElementById('td-waterfall').innerHTML = html || '<div class="muted">No spans</div>';
+  document.getElementById('td-json').textContent = JSON.stringify(d, null, 2);
+  document.getElementById('trace-detail').style.display = 'block';
+}
+
+async function promoteTraceToDataset() {
+  if (!lastInspectedRun) return;
+  const dsList = await api('/datasets');
+  let dsId = Array.isArray(dsList) && dsList.length ? dsList[0].id : '';
+  if (!dsId) {
+    const created = await api('/datasets', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: 'studio-promoted' }) });
+    dsId = created.id;
+  }
+  await api('/examples', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ dataset_id: dsId, inputs: lastInspectedRun.inputs || {}, outputs: lastInspectedRun.outputs || {}, source_run_id: lastInspectedRun.id })
+  });
+  alert('Promoted trace to dataset ' + dsId.slice(0,8));
+  loadEvals();
+}
+
+async function loadThreads() {
+  const list = await api('/threads');
+  const rows = (Array.isArray(list) ? list : []).map(t => `
+    <tr onclick="selectThread('${esc(t.thread_id)}')">
+      <td class="mono">${esc(t.thread_id.slice(0,8))}</td>
+      <td><span class="badge info">${esc(t.harness)}</span></td>
+      <td><span class="badge ${t.status==='error'?'err':t.status==='busy'?'run':'ok'}">${esc(t.status)}</span></td>
+      <td class="muted mono">${esc((t.updated_at||'').slice(11,19))}</td>
+      <td><button class="btn sec" onclick="event.stopPropagation();selectThread('${esc(t.thread_id)}')">Open</button></td>
+    </tr>`).join('');
+  document.getElementById('threads-body').innerHTML = rows || '<tr><td colspan="5" class="muted">No threads yet.</td></tr>';
+}
+
+async function createThread() {
+  const harness = document.getElementById('new-harness').value;
+  const model = document.getElementById('new-model').value;
+  const t = await api('/threads', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ harness, model }) });
+  await loadThreads();
+  if (t.thread_id) selectThread(t.thread_id);
+}
+
+async function selectThread(id) {
+  activeThread = id;
+  const t = await api('/threads/' + id);
+  document.getElementById('chat-title').textContent = `Thread ${id.slice(0,8)} (${t.harness}${t.model?' / '+t.model:''})`;
+  const msgs = (t.values && t.values.messages) ? t.values.messages : [];
+  document.getElementById('chat-messages').innerHTML = msgs.map(m =>
+    `<div class="msg ${m.role==='user'?'user':'assistant'}"><div class="muted">${esc(m.role)}</div><div style="white-space:pre-wrap;margin-top:4px">${esc(m.content)}</div></div>`
+  ).join('') || '<div class="muted">Empty thread — send a prompt below.</div>';
+}
+
+async function sendPrompt() {
+  if (!activeThread) await createThread();
+  const prompt = document.getElementById('chat-input').value.trim();
+  if (!prompt) return;
+  document.getElementById('btn-send').disabled = true;
+  document.getElementById('btn-cancel').style.display = 'inline-block';
+  const live = document.getElementById('live-stream');
+  live.style.display = 'block';
+  live.textContent = 'Streaming turn...\n';
+  const force_code_gates = document.getElementById('chk-force-gates').checked;
+  try {
+    const resp = await fetch(`/threads/${activeThread}/runs/stream`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ prompt, force_code_gates })
+    });
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const chunks = buf.split('\n\n');
+      buf = chunks.pop() || '';
+      for (const ch of chunks) {
+        const evLine = ch.split('\n').find(l => l.startsWith('event:'));
+        const dataLine = ch.split('\n').find(l => l.startsWith('data:'));
+        if (!dataLine) continue;
+        const evType = evLine ? evLine.slice(6).trim() : 'update';
+        let d = {};
+        try { d = JSON.parse(dataLine.slice(5).trim()); } catch {}
+        if (evType === 'metadata' && d.run_id) activeRunId = d.run_id;
+        if (evType === 'updates') {
+          if (d.kind === 'tool_call') live.textContent += `[tool] ${d.tool_name} ${d.command || d.file_path || ''}\n`;
+          else if (d.kind === 'text' && d.text) live.textContent += d.text + '\n';
+        } else if (evType === 'gate') {
+          live.textContent += `[gate] ${d.action}: ${d.message || ''}\n`;
+        } else if (evType === 'error') {
+          live.textContent += `[error] ${d.error || ''}\n`;
+        }
+        live.scrollTop = live.scrollHeight;
+      }
+    }
+  } catch (e) {
+    live.textContent += '[stream error] ' + e + '\n';
+  }
+  document.getElementById('chat-input').value = '';
+  document.getElementById('btn-send').disabled = false;
+  document.getElementById('btn-cancel').style.display = 'none';
+  activeRunId = null;
+  await selectThread(activeThread);
+  await refreshAll();
+}
+
+async function steerThread(action) {
+  if (!activeThread) return;
+  let message = '';
+  if (action === 'steer') {
+    message = prompt('Enter mid-run steering instruction for this thread:') || '';
+    if (!message.trim()) return;
+  }
+  await api(`/threads/${activeThread}/steer`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ action, run_id: activeRunId || '', message })
+  });
+  await selectThread(activeThread);
+}
+
+async function loadThreadDiff() {
+  if (!activeThread) return;
+  const d = await api(`/api/studio/threads/${activeThread}/diff`);
+  const pre = document.getElementById('chat-diff');
+  pre.style.display = 'block';
+  pre.textContent = d.diff || '(clean working tree — no diff vs base commit)';
+}
+
+async function forkCurrentThread() {
+  if (!activeThread) return;
+  const child = await api(`/threads/${activeThread}/copy`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  await loadThreads();
+  if (child.thread_id) selectThread(child.thread_id);
+}
+
+async function loadProviders() {
+  const q = encodeURIComponent(document.getElementById('prov-q').value || '');
+  const conn = document.getElementById('prov-conn').checked ? '1' : '0';
+  const d = await api(`/api/studio/providers?q=${q}&connected=${conn}`);
+  const rows = (d.providers || []).map(p => {
+    const accs = (p.accounts || []).map(a => `<span class="badge ${a.active?'ok':'err'}">${esc(a.source)}:${esc(a.email||a.identity||a.credential_type)}</span>`).join(' ');
+    let act = `<button class="btn sec" onclick="saveKey('${esc(p.id)}')">API Key</button>`;
+    if (p.login_kind === 'oauth-code' || p.login_kind === 'device-code') {
+      act = `<button class="btn" onclick="startOAuth('${esc(p.id)}')">OAuth Login</button> ` + act;
+    }
+    return `<tr>
+      <td><strong>${esc(p.id)}</strong><div class="muted">${esc(p.name)}</div></td>
+      <td class="mono">${esc(p.login_kind)}</td>
+      <td><span class="badge ${p.connected?'ok':'info'}">${p.connected?'connected':'available'}</span></td>
+      <td>${accs || '<span class="muted">—</span>'}</td>
+      <td class="mono muted">${esc(p.base_url||'')}<br/>${esc(p.default_model||'')}</td>
+      <td>${act}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('providers-body').innerHTML = rows;
+}
+
+async function startOAuth(id) {
+  const s = await api('/api/studio/providers/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id }) });
+  const b = document.getElementById('oauth-banner');
+  b.style.display = 'block';
+  if (s.error) { b.innerHTML = `<span class="badge err">Error</span> ${esc(s.error)}`; return; }
+  b.innerHTML = `<strong>OAuth Login: ${esc(s.provider_name)}</strong> (${esc(s.flow_kind)})<br/>
+    ${s.user_code ? `User Code: <strong class="mono">${esc(s.user_code)}</strong><br/>` : ''}
+    <a href="${esc(s.auth_url)}" target="_blank" style="color:var(--accent)">Open Authorization Page</a>
+    <div class="row" style="margin-top:8px">
+      <input id="manual-code" placeholder="Optional: paste redirect URL or code" style="width:320px" />
+      <button class="btn sec" onclick="submitManualCode('${esc(s.session_id)}')">Complete Code</button>
+    </div>`;
+}
+
+async function submitManualCode(sid) {
+  const code = document.getElementById('manual-code').value;
+  const res = await api('/api/studio/providers/login/code', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ session_id: sid, code }) });
+  alert(res.error || 'Connected!');
+  loadProviders();
+}
+
+async function saveKey(id) {
+  const k = prompt(`Enter API key for ${id} (stored locally in studio.db):`);
+  if (!k) return;
+  await api('/api/studio/providers/apikey', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id, api_key: k }) });
+  loadProviders();
+}
+
+async function loadGatesAndHarnesses() {
+  const h = await api('/api/studio/harnesses');
+  document.getElementById('harnesses-body').innerHTML = (h.harnesses || []).map(x =>
+    `<tr><td class="mono"><strong>${esc(x.id)}</strong></td><td><span class="badge ${x.installed&&x.allowed?'ok':'err'}">${x.installed?(x.allowed?'ready':'disabled'):'missing'}</span></td><td class="mono">${esc(x.mode)}</td><td class="mono muted">${esc(x.binary||'gateway')}</td></tr>`
+  ).join('');
+  const g = await api('/api/studio/gates');
+  document.getElementById('gates-body').innerHTML = (g.verdicts || []).map(v =>
+    `<tr><td class="mono">${esc(v.gate_name)}</td><td><span class="badge ${v.ok?'ok':'err'}">${v.ok?'PASS':'FAIL'}</span></td><td class="mono">${esc((v.thread_id||'').slice(0,8))}</td><td>${v.attempt}</td><td class="mono">${esc((v.problems||[]).join('; ')||'—')}</td><td class="muted mono">${esc((v.created_at||'').slice(11,19))}</td></tr>`
+  ).join('') || '<tr><td colspan="6" class="muted">No gate verdicts yet.</td></tr>';
+  const q = await api('/api/studio/quotas');
+  document.getElementById('quotas-body').innerHTML = (q.events || []).map(e =>
+    `<tr><td class="mono">${esc(e.harness)}</td><td><span class="badge run">${esc(e.kind)}</span></td><td class="muted">${esc((e.detail||'').slice(0,80))}</td><td class="muted mono">${esc((e.created_at||'').slice(11,19))}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No quota events.</td></tr>';
+}
+
+async function loadEvals() {
+  const ds = await api('/datasets');
+  document.getElementById('datasets-body').innerHTML = (Array.isArray(ds)?ds:[]).map(d =>
+    `<tr><td><strong>${esc(d.name)}</strong></td><td class="mono">${esc(d.id)}</td><td class="muted mono">${esc((d.created_at||'').slice(0,19))}</td></tr>`
+  ).join('') || '<tr><td colspan="3" class="muted">No datasets yet.</td></tr>';
+  const ex = await api('/api/studio/experiments');
+  document.getElementById('experiments-body').innerHTML = (ex.experiments || []).map(e =>
+    `<tr><td><strong>${esc(e.name)}</strong></td><td class="mono">${esc(e.harness)} ${esc(e.model||'')}</td><td><span class="badge ok">${esc(e.status)}</span></td><td class="mono">${esc(JSON.stringify(e.summary))}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No eval runs yet.</td></tr>';
+}
+
+async function createDataset() {
+  const name = document.getElementById('ds-name').value.trim();
+  if (!name) return;
+  const d = await api('/datasets', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name }) });
+  if (d.id) { document.getElementById('ex-ds').value = d.id; document.getElementById('ev-ds').value = d.id; }
+  loadEvals();
+}
+
+async function addExample() {
+  const dataset_id = document.getElementById('ex-ds').value.trim();
+  const prompt = document.getElementById('ex-prompt').value.trim();
+  const expected = document.getElementById('ex-expected').value.trim();
+  if (!dataset_id || !prompt) return;
+  await api('/examples', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, inputs: { prompt }, outputs: { expected } }) });
+  document.getElementById('ex-prompt').value = '';
+  document.getElementById('ex-expected').value = '';
+  alert('Example added!');
+}
+
+async function runEval() {
+  const dataset_id = document.getElementById('ev-ds').value.trim();
+  const harness = document.getElementById('ev-harness').value;
+  if (!dataset_id) return;
+  await api('/api/studio/evals/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, harness }) });
+  loadEvals(); loadTraces();
+}
+
+async function loadSandboxes() {
+  const d = await api('/api/v2/sandboxes/boxes');
+  document.getElementById('sandboxes-body').innerHTML = (d.sandboxes || []).map(b =>
+    `<tr><td class="mono">${esc(b.name)}</td><td><span class="badge info">${esc(b.tier)}</span></td><td><span class="badge ok">${esc(b.status)}</span></td><td class="mono muted">${esc(b.root_path)}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No active sandboxes.</td></tr>';
+}
+
+async function createSandbox() {
+  await api('/api/v2/sandboxes/boxes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tier: 'worktree' }) });
+  loadSandboxes();
+}
+
+async function loadModels() {
+  const d = await api('/v1/models');
+  const opts = (d.data || []).map(m => `<option value="${esc(m.id)}"></option>`).join('');
+  document.getElementById('all-models').innerHTML = opts;
+}
+
+async function loadCrons() {
+  const list = await api('/crons');
+  document.getElementById('crons-body').innerHTML = (Array.isArray(list) ? list : []).map(c =>
+    `<tr><td><strong>${esc(c.name)}</strong></td><td class="mono">${esc(c.schedule)}</td><td class="mono">${esc(c.harness||'auto')}</td><td class="muted mono">${esc(c.last_run_at||'never')}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No scheduled jobs yet.</td></tr>';
+}
+
+async function createCron() {
+  const name = document.getElementById('cron-name').value.trim();
+  const schedule = document.getElementById('cron-expr').value.trim();
+  const promptText = document.getElementById('cron-prompt').value.trim();
+  if (!name || !schedule) return;
+  await api('/crons', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, schedule, harness: 'auto', payload: { prompt: promptText } }) });
+  document.getElementById('cron-name').value = '';
+  loadCrons();
+}
+
+async function loadMemoryAndRules() {
+  const q = encodeURIComponent(document.getElementById('mem-q')?.value || '');
+  const mem = await api('/api/studio/memory?q=' + q);
+  document.getElementById('memory-body').innerHTML = (mem.records || []).map(r =>
+    `<tr><td class="mono">${esc(r.key)}</td><td><span class="badge info">${esc(r.kind)}</span></td><td>${esc(r.content)}</td><td class="muted mono">${esc(r.tags)}</td><td class="muted mono">${esc(r.updated_at)}</td></tr>`
+  ).join('') || `<tr><td colspan="5" class="muted">${mem.exists ? 'No matching memories.' : 'No .scratch/deepmode-memory.db in repo yet.'}</td></tr>`;
+  const rules = await api('/api/studio/rules');
+  document.getElementById('rules-json').textContent = JSON.stringify(rules, null, 2);
+  const sim = await api('/api/studio/sim');
+  document.getElementById('sim-json').textContent = JSON.stringify(sim, null, 2);
+  const pr = await api('/api/studio/prompts');
+  document.getElementById('prompts-body').innerHTML = (pr.prompts || []).map(p =>
+    `<tr><td class="mono">${esc(p.path)}</td><td class="mono muted">${esc(p.sha256)}</td><td class="mono">${p.size_bytes}B</td><td class="muted mono">${esc((p.updated_at||'').slice(0,19))}</td><td><button class="btn sec" onclick="snapshotPrompt('${esc(p.path)}')">Snapshot</button></td></tr>`
+  ).join('') || '<tr><td colspan="5" class="muted">No SKILL.md / AGENTS.md found in repo root.</td></tr>';
+}
+
+async function snapshotPrompt(path) {
+  const res = await api('/api/studio/prompts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path, note: 'studio snapshot' }) });
+  alert(res.ok ? `Snapshotted ${path} @ ${res.sha256}` : (res.error || 'failed'));
+}
+
+async function decideRule(decision) {
+  const rule_id = document.getElementById('rule-id-in').value.trim();
+  if (!rule_id) return alert('Enter a rule ID first.');
+  const res = await api('/api/studio/rules/decide', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ rule_id, decision }) });
+  alert(res.ok ? `Rule ${rule_id} -> ${decision}` : (res.error || 'failed'));
+  loadMemoryAndRules();
+}
+
+async function loadAnalytics() {
+  const d = await api('/api/studio/analytics');
+  const qs = d.quota_windows || [];
+  document.getElementById('analytics-quotas').innerHTML = qs.map(q => {
+    const pct = Math.min(100, Math.round((q.used_fraction || 0) * 100));
+    const col = pct > 85 ? 'var(--red)' : pct > 60 ? 'var(--amber)' : 'var(--green)';
+    return `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><span class="mono">${esc(q.provider)} (${esc(q.label||q.window_label)})</span><span class="mono">${pct}%</span></div><div style="height:8px;background:#080b10;border-radius:4px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${col}"></div></div></div>`;
+  }).join('') || '<div class="muted">No quota history rows in ~/.omp/agent/agent.db yet.</div>';
+  document.getElementById('analytics-perf').innerHTML = (d.model_perf || []).slice(0, 15).map(m =>
+    `<tr><td class="mono">${esc(m.model_key)}</td><td class="mono">${(m.tok_per_sec||0).toFixed(1)}</td><td class="mono">${Math.round(m.avg_ttft_ms||0)}ms</td><td class="mono">${Math.round(m.samples||0)}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No model performance samples yet.</td></tr>';
+}
+
+async function loadArena() {
+  const d = await api('/api/studio/arena');
+  const matches = d.matches || [];
+  document.getElementById('cnt-arena').textContent = matches.length;
+  document.getElementById('arena-matches').innerHTML = matches.map(m => `
+    <div class="card">
+      <h3><span>Arena ${esc(m.id.slice(0,8))} — ${esc(m.prompt.slice(0,90))}</span><span class="badge ${m.status==='merged'?'ok':m.status==='running'?'run':'info'}">${esc(m.status)}</span></h3>
+      <div class="grid2">${(m.candidates||[]).map(c => `
+        <div class="card" style="background:var(--panel2);margin:0;border-color:${c.index===m.winner_index?'var(--green)':'var(--border)'}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <strong>#${c.index+1} ${esc(c.label)} ${c.index===m.winner_index?'★':''}</strong>
+            <div class="row">
+              <span class="badge ${c.status==='error'?'err':c.status==='running'?'run':'ok'}">${esc(c.status)} (${(c.score||0).toFixed(0)}pts)</span>
+              <button class="btn" onclick="mergeArenaWinner('${esc(m.id)}',${c.index})">Merge Winner</button>
+            </div>
+          </div>
+          <div class="muted mono">Gates: ${c.gates_passed}/${c.gates_total} | Diff: ${c.diff_lines} lines | ${c.duration_ms}ms</div>
+          <pre style="max-height:180px;margin-top:6px">${esc(c.diff || c.answer || c.error || 'Running…')}</pre>
+        </div>`).join('')}
+      </div>
+    </div>`).join('') || '<div class="card muted">No parallel arena matches yet. Launch one above!</div>';
+}
+
+async function launchArena() {
+  const prompt = document.getElementById('arena-prompt').value.trim();
+  if (!prompt) return;
+  const candidates = [
+    { harness: document.getElementById('ar-h1').value, model: document.getElementById('ar-m1').value.trim() },
+    { harness: document.getElementById('ar-h2').value, model: document.getElementById('ar-m2').value.trim() },
+  ];
+  const h3 = document.getElementById('ar-h3').value;
+  if (h3) candidates.push({ harness: h3, model: document.getElementById('ar-m3').value.trim() });
+  await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt, candidates }) });
+  document.getElementById('arena-prompt').value = '';
+  loadArena();
+}
+
+async function mergeArenaWinner(id, idx) {
+  const res = await api(`/api/studio/arena/${id}/merge`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ candidate_index: idx }) });
+  alert(res.ok ? res.message : ('Merge blocked: ' + (res.error || 'unknown')));
+  loadArena();
+}
+
+async function loadMCPBridge() {
+  const d = await api('/api/studio/mcp/servers');
+  document.getElementById('mcp-servers-body').innerHTML = (d.servers || []).map(s =>
+    `<tr><td class="mono"><strong>${esc(s.name)}</strong></td><td class="mono">${esc(s.source)}</td><td class="mono muted">${esc(s.command)} ${esc((s.args||[]).join(' '))}</td><td><button class="btn sec" onclick="inspectMCPServer('${esc(s.name)}')">List Tools</button></td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No external stdio MCP servers discovered.</td></tr>';
+}
+
+async function inspectMCPServer(name) {
+  const pre = document.getElementById('mcp-tools-out');
+  pre.style.display = 'block';
+  pre.textContent = 'Probing ' + name + '…';
+  const d = await api('/api/studio/mcp/tools?server=' + encodeURIComponent(name));
+  pre.textContent = JSON.stringify(d, null, 2);
+}
+
+async function createSSHSandbox() {
+  const host = prompt('SSH host (e.g. spark-10686.tail48ade4.ts.net or user@host:/tmp/work):', 'spark-10686.tail48ade4.ts.net');
+  if (!host) return;
+  await api('/api/v2/sandboxes/boxes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tier: 'ssh', repo_root: host }) });
+  loadSandboxes();
+}
+
+async function refreshAll() {
+  await Promise.all([loadStats(), loadModels(), loadTraces(), loadThreads(), loadArena(), loadProviders(), loadGatesAndHarnesses(), loadAnalytics(), loadEvals(), loadSandboxes(), loadMCPBridge(), loadCrons(), loadMemoryAndRules()]);
+}
+refreshAll();
+</script>
+</body>
+</html>
