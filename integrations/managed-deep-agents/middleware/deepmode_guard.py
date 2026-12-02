@@ -6,6 +6,8 @@ Runs outside the model's control, so a worker cannot talk its way past it:
 * ``abefore_model`` records the Git baseline once the repo exists.
 * ``aafter_model`` refuses to let the run end until the Deepmode gates pass inside the sandbox,
   feeding the failures back to the model until they do, an identical failure repeats, or the cap hits.
+  The ``trace`` pseudo-gate cross-checks the final Worker Receipt against the run's ``execute`` calls,
+  and the slow ``mutate`` gate runs once, only after every cheaper gate passed.
 """
 
 from __future__ import annotations
@@ -89,7 +91,7 @@ class DeepmodeGuard(AgentMiddleware[DeepmodeState]):
         if verdict.allowed:
             return await handler(request)
         return ToolMessage(
-            content="BLOCKED by Deepmode guard: " + "; ".join(verdict.reasons)
+            content=f"{logic.BLOCKED_PREFIX}: " + "; ".join(verdict.reasons)
             + ". Fix the root cause instead of bypassing the check.",
             tool_call_id=request.tool_call["id"],
             name=name,
@@ -99,10 +101,12 @@ class DeepmodeGuard(AgentMiddleware[DeepmodeState]):
     def _backend(self, runtime: Any) -> Any:
         return getattr(runtime, "backend", None)
 
-    async def _execute(self, backend: Any, command: str, *, name: str | None = None) -> logic.GateResult:
+    async def _execute(
+        self, backend: Any, command: str, *, name: str | None = None, timeout: int | None = None
+    ) -> logic.GateResult:
         name = name or command.split(maxsplit=1)[0]
         try:
-            response = await backend.aexecute(command, timeout=self.gate_timeout)
+            response = await backend.aexecute(command, timeout=timeout or self.gate_timeout)
         except Exception as exc:  # gate infrastructure failure must fail closed
             return logic.GateResult(name, 127, f"{type(exc).__name__}: {exc}")
         exit_code = response.exit_code if response.exit_code is not None else 1
@@ -154,20 +158,22 @@ class DeepmodeGuard(AgentMiddleware[DeepmodeState]):
         owned: tuple[str, ...],
         final_text: str,
     ) -> list[logic.GateResult]:
+        trace = logic.trace_result(state["messages"], final_text)
         if backend is None:
-            return [logic.GateResult("sandbox", 1, "no sandbox is attached; the gates cannot run")]
+            return [trace, logic.GateResult("sandbox", 1, "no sandbox is attached; the gates cannot run")]
         if not state.get("slice_ready") and not await self._ensure_slice(backend, root, worker, owned):
             return [
+                trace,
                 logic.GateResult(
                     "baseline",
                     1,
                     f"no Git repo with a baseline commit at {root}; clone or `git init` and commit a baseline, then continue",
-                )
+                ),
             ]
         receipt_path = f"{root}/.scratch/receipt-{worker}.md"
         written = await backend.awrite(receipt_path, final_text)
         if getattr(written, "error", None):
-            return [logic.GateResult("receipt", 1, f"cannot stage receipt: {written.error}")]
+            return [trace, logic.GateResult("receipt", 1, f"cannot stage receipt: {written.error}")]
         base_result = await self._execute(
             backend,
             "python3 -B -c \"import json;print(json.load(open('"
@@ -175,7 +181,14 @@ class DeepmodeGuard(AgentMiddleware[DeepmodeState]):
             + "'))['base_head'] or '')\"",
         )
         base = base_result.output.strip() if base_result.ok else None
-        return await asyncio.gather(*(
-            self._execute(backend, gate.command, name=gate.name)
-            for gate in logic.gate_commands(root, worker, receipt_path, base)
+        gates = logic.gate_commands(root, worker, receipt_path, base)
+        results = [trace, *await self._run_batch(backend, [g for g in gates if not g.after_cheap_gates])]
+        if all(r.ok for r in results):
+            results.extend(await self._run_batch(backend, [g for g in gates if g.after_cheap_gates]))
+        return results
+
+    async def _run_batch(self, backend: Any, gates: list[logic.GateCommand]) -> list[logic.GateResult]:
+        results = await asyncio.gather(*(
+            self._execute(backend, gate.command, name=gate.name, timeout=gate.timeout) for gate in gates
         ))
+        return [logic.enforce_json_ok(r) if g.require_json_ok else r for g, r in zip(gates, results)]

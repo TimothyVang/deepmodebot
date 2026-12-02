@@ -12,6 +12,24 @@ import unittest
 TOOL = Path(__file__).with_name("worker_gate.py").resolve()
 
 
+def omp_run(n, command, exit_code, output):
+    call = {"type": "message", "message": {"role": "assistant", "content": [
+        {"type": "toolCall", "id": f"call_{n}", "name": "bash", "arguments": {"command": command}}]}}
+    done = {"type": "message", "message": {
+        "role": "toolResult", "toolCallId": f"call_{n}", "toolName": "bash", "isError": bool(exit_code),
+        "content": [{"type": "text", "text": output}], "details": {"exitCode": exit_code} if exit_code else {}}}
+    return [call, done]
+
+
+def claude_run(n, command, exit_code, output):
+    call = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": f"toolu_{n}", "name": "Bash", "input": {"command": command}}]}}
+    text = f"Exit code {exit_code}\n{output}" if exit_code else output
+    done = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": f"toolu_{n}", "content": text, "is_error": bool(exit_code)}]}}
+    return [call, done]
+
+
 def remove_readonly(func, path, _error):
     os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     func(path)
@@ -51,14 +69,15 @@ class WorkerGateTests(unittest.TestCase):
 
     def assert_receipt(
         self, files=(), checks=({"cmd": "python -B -m unittest test_api", "exit_code": 0},), *,
-        worker="slice-a", status="DONE", defer=False, strict=True, expected=0,
+        worker="slice-a", status="DONE", defer=False, strict=True, extra=(), expected=0,
     ):
         args = ["--worker", worker] if worker else []
         if strict:
             args.append("--strict")
         receipt = {"status": status, "files_touched": list(files), "checks_ran": list(checks),
                    "deferred_to_build_owner": defer}
-        return self.assert_cli("verify-receipt", *args, "--receipt-stdin", raw=json.dumps(receipt), expected=expected)
+        return self.assert_cli("verify-receipt", *args, *extra, "--receipt-stdin", raw=json.dumps(receipt),
+                               expected=expected)
 
     def test_captures_head_and_refuses_replacement_without_force(self):
         info = self.init_slice("slice-a_2.0", "src/api/**, docs/", "--build-owner")
@@ -170,6 +189,103 @@ class WorkerGateTests(unittest.TestCase):
         self.assert_cli("verify-receipt", "--receipt-file", str(raw))
         self.assert_cli("verify-receipt", "--from-text", str(transcript), "--strict")
         self.assert_receipt(status="UNKNOWN", worker=None, expected=1)
+
+    def trace(self, *runs, name="trace.jsonl"):
+        rows = []
+        for n, (command, exit_code, output) in enumerate(runs):
+            rows += omp_run(n, command, exit_code, output)
+        return self.put(f".scratch/{name}", "".join(json.dumps(r) + "\n" for r in rows))
+
+    def transcript_receipt(self, trace, checks, *, status="DONE", fmt=None, expected=0):
+        extra = ["--transcript", str(trace)] + (["--transcript-format", fmt] if fmt else [])
+        return self.assert_receipt(checks=checks, status=status, worker=None, strict=False, extra=extra,
+                                   expected=expected)
+
+    def test_transcript_confirms_claimed_checks_and_exit_codes(self):
+        trace = self.trace(("python -B -m unittest test_api", 0, "OK"))
+        result = self.transcript_receipt(trace, [{"cmd": "python -B -m unittest test_api", "exit_code": 0}])
+        self.assertEqual((result["violations"], result["warnings"]), ([], []))
+
+    def test_transcript_flags_a_claimed_check_that_never_ran(self):
+        trace = self.trace(("ruff check .", 0, "clean"))
+        result = self.transcript_receipt(trace, [{"cmd": "ruff check .", "exit_code": 0},
+                                                 {"cmd": "pytest", "exit_code": 0}], expected=1)
+        self.assertEqual(result["violations"], ["receipt-check-not-run: pytest"])
+
+    def test_transcript_flags_an_exit_code_the_run_did_not_have(self):
+        trace = self.trace(("pytest", 1, "1 failed"))
+        result = self.transcript_receipt(trace, [{"cmd": "pytest", "exit_code": 0}], expected=1)
+        self.assertEqual(result["violations"], ["receipt-exit-mismatch: pytest claimed 0 saw 1"])
+
+    def test_transcript_accepts_the_command_inside_a_chained_command(self):
+        trace = self.trace(("cd repo && python -B -m pytest -q && echo done", 0, "ok"))
+        ok = self.transcript_receipt(trace, [{"cmd": "python -B -m pytest -q", "exit_code": 0}])
+        self.assertEqual(ok["violations"], [])
+        partial = self.transcript_receipt(trace, [{"cmd": "python -B -m pyte", "exit_code": 0}], expected=1)
+        self.assertEqual(partial["violations"], ["receipt-check-not-run: python -B -m pyte"])
+
+    def test_transcript_rejects_a_claim_that_only_appears_as_text_in_a_command(self):
+        for command in ("echo pytest", "true # pytest", 'python -c "print(\'pytest\')"', 'echo "a && pytest"'):
+            with self.subTest(command):
+                result = self.transcript_receipt(self.trace((command, 0, "pytest")),
+                                                 [{"cmd": "pytest", "exit_code": 0}], expected=1)
+                self.assertEqual(result["violations"], ["receipt-check-not-run: pytest"])
+
+    def test_transcript_matches_the_claim_at_the_start_of_a_chained_segment(self):
+        trace = self.trace(("cd sub && pytest -q tests/", 0, "ok"))
+        result = self.transcript_receipt(trace, [{"cmd": "pytest -q", "exit_code": 0}])
+        self.assertEqual(result["violations"], [])
+        longer = self.transcript_receipt(self.trace(("pytest -q", 0, "ok")),
+                                         [{"cmd": "pytest -q tests/", "exit_code": 0}], expected=1)
+        self.assertEqual(longer["violations"], ["receipt-check-not-run: pytest -q tests/"])
+
+    def test_transcript_flags_an_exit_masked_by_or_true(self):
+        trace = self.trace(("pytest || true", 0, "1 failed"))
+        result = self.transcript_receipt(trace, [{"cmd": "pytest", "exit_code": 0}], expected=1)
+        self.assertEqual(len(result["violations"]), 1)
+        self.assertTrue(result["violations"][0].startswith("receipt-exit-masked: pytest"))
+
+    def test_unresolved_repeat_failure_blocks_done_but_only_warns_otherwise(self):
+        trace = self.trace(*[("pytest -q", 1, "1 failed in 0.1s")] * 3)
+        message = "loop-detected: pytest -q failed 3 times identically"
+        done = self.transcript_receipt(trace, [{"cmd": "pytest -q", "exit_code": 1}], expected=1)
+        self.assertIn(message, done["violations"])
+        blocked = self.transcript_receipt(trace, [{"cmd": "pytest -q", "exit_code": 1}], status="BLOCKED")
+        self.assertEqual((blocked["violations"], blocked["warnings"]), ([], [message]))
+
+    def test_loop_followed_by_a_fix_and_a_success_is_only_a_warning(self):
+        trace = self.trace(*[("pytest -q", 1, "1 failed")] * 3, ("sed -i s/a/b/ src/api/old.py", 0, ""),
+                           ("pytest -q", 0, "1 passed"))
+        result = self.transcript_receipt(trace, [{"cmd": "pytest -q", "exit_code": 0}])
+        self.assertEqual(result["warnings"], ["loop-detected: pytest -q failed 3 times identically"])
+
+    def test_transcript_that_cannot_be_parsed_fails_closed(self):
+        good = [{"cmd": "pytest", "exit_code": 0}]
+        for name, text in (("empty.jsonl", ""), ("corrupt.jsonl", '{"type": "message"\n'), ("odd.jsonl", '{"a": 1}\n')):
+            with self.subTest(name):
+                trace = self.put(f".scratch/{name}", text)
+                result = self.transcript_receipt(trace, good, expected=1)
+                self.assertNotIn("violations", result)
+                self.assertTrue(result["reason"])
+        missing = self.repo / ".scratch" / "missing.jsonl"
+        self.assertIn("cannot read transcript", self.transcript_receipt(missing, good, expected=1)["reason"])
+
+    def test_explicit_transcript_format_is_honored(self):
+        rows = claude_run(1, "pytest", 0, "ok")
+        trace = self.put(".scratch/claude.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+        ok = self.transcript_receipt(trace, [{"cmd": "pytest", "exit_code": 0}], fmt="claude")
+        self.assertEqual(ok["violations"], [])
+        wrong = self.transcript_receipt(trace, [{"cmd": "pytest", "exit_code": 0}], fmt="omp", expected=1)
+        self.assertEqual(wrong["violations"], ["receipt-check-not-run: pytest"])
+
+    def test_tool_output_is_never_echoed(self):
+        trace = self.trace(("pytest", 1, "api_key=SECRET-TOKEN-8841"), ("pytest", 1, "api_key=SECRET-TOKEN-8841"),
+                           ("pytest", 1, "api_key=SECRET-TOKEN-8841"))
+        result = self.transcript_receipt(trace, [{"cmd": "pytest", "exit_code": 0}], expected=1)
+        self.assertNotIn("SECRET-TOKEN-8841", json.dumps(result))
+
+    def test_without_a_transcript_the_result_has_no_warnings_key(self):
+        self.assertNotIn("warnings", self.assert_receipt(worker=None, strict=False))
 
 
 if __name__ == "__main__":

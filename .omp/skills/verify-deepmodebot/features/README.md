@@ -54,6 +54,24 @@ Model-backed examples require separate approved provider/data/spend boundaries; 
 
 From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-agents/), run `uv sync`, `uv run python -B -m unittest discover -s tests`, and `uv run mda build` to check the Deepmode worker guard and compile the agent locally. `mda dev` and `mda deploy` require real LangSmith and model credentials and were not run.
 
+## Receipt-vs-transcript cross-check and loop detector (G9)
+
+Lives in `assets/quota-guard/trace_audit.py` (matching, loop detection, `trace_findings` surfaced by `quota_guard.py audit-transcripts`), `assets/worker-gate/worker_gate.py verify-receipt --transcript <path> [--transcript-format omp|claude|antigravity]`, and mirrored in `integrations/managed-deep-agents/middleware/gate_logic.py` (`trace_violations`).
+Each `checks_ran` command must equal the start of an executed shell segment: split on unquoted `&&`, `||`, `;`, `|` and newline; `cd`, `VAR=`, `time`, `sudo`, `env` prefixes and `#` comments are dropped; `echo`/`printf`/`true`/`:`/`cat`/`type` never match.
+`echo pytest`, `true # pytest` and `python -c "print('pytest')"` report `receipt-check-not-run`; `pytest || true` claimed as exit 0 reports `receipt-exit-masked`; a wrong exit reports `receipt-exit-mismatch`.
+Three identical failures with no later success report `loop-detected` (a violation on `DONE`, a warning otherwise).
+Verify with `python -B -m unittest quota-guard/test_trace_audit.py` and `worker-gate/test_worker_gate.py` from `plugins/deepmodebot/skills/deepmodebot/assets`, and `uv run python -B -m unittest discover -s tests` in the MDA integration; live, run `worker_gate.py verify-receipt --transcript` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
+
+## Arena discriminating test (G10: `deepmodebot gate arena`, `arena_discriminate.py`)
+
+Lives in `assets/arena/arena_discriminate.py`, routed through `bin/deepmodebot.mjs` (`gate arena run --root R --base BASE --candidates A B --test T [--test-cmd CMD]`) and described in the arena technique: one judge-written test runs against BASE and every candidate; it must fail on BASE and separate the candidates, otherwise it is rejected as ignoring the task, toxic or non-discriminating.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/arena -p "test_*.py"`; live, run it in a disposable repo with a test that passes on BASE (must be rejected) and one that fails on BASE and splits two candidates (must pass).
+
+## Managed Deep Agents completion-gate additions
+
+In `integrations/managed-deep-agents/middleware/gate_logic.py` and `deepmode_guard.py`: the `trace` pseudo-gate (the G9 cross-check above, run locally against the `execute` calls before the sandbox gates) and the `mutate` gate, which runs last (`after_cheap_gates`) only once `trace`, `worker-receipt`, `f2p` and `slop` pass, and rejects surviving mutants.
+Verify with `uv run python -B -m unittest discover -s tests` from `integrations/managed-deep-agents`; gate ordering and the mutate cases are covered by `tests/test_guard.py`. A live run needs real model credentials, which were not used.
+
 ## Plugin release upgrades
 
 For a release bump, install the previous release through the real harness CLI in isolated state under `.scratch/`, then refresh its marketplace to the candidate revision and upgrade that existing installation.

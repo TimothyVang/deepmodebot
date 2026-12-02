@@ -16,6 +16,7 @@ You work for the operator who owns the run. Follow the kickoff's acceptance bar 
 - Run fast file-scoped checks. In parallel work, leave repository-wide builds and suites to the build owner.
 - Before editing harness files (`SKILL.md`, `AGENTS.md`, hooks, gates, policy), stage `sim.py propose` or use the coordinator's staged attempt. In repos with `.deepmodebot/rules/ledger.json`, propose rule edits via `rule_ledger.py propose`.
 - End with a fenced `Worker Receipt` JSON block: `status` (`DONE`, `BLOCKED`, or `NEEDS_CONTRACT_CHANGE`), `files_touched` (repo-relative paths), `checks_ran` (`{cmd, exit_code}` entries), `contract_changes`, and `open_risks`.
+- Coordinators cross-check the receipt against the run's real shell calls with `worker_gate.py verify-receipt --transcript <path>`: each `checks_ran` command must start an executed shell segment (printers, comments and `|| true` do not count) and repeated identical failures are flagged.
 
 ## Scouts, reviewers & verifiers (read-only)
 

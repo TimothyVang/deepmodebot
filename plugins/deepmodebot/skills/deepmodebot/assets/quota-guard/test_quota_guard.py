@@ -82,6 +82,36 @@ class QuotaGuardTests(unittest.TestCase):
             self.assertIn("HEAVY_MODEL_INHERITANCE", joined)
             self.assertIn("HEAVY_REVIEWER_BURN", joined)
             self.assertIn("RESPAWN_TAX", joined)
+            self.assertEqual(audit["trace_findings"], [{
+                "conversation": "conv-1", "format": "antigravity", "events": 0, "loops": 0,
+                "unresolved_loops": 0, "unmatched_claims": 0}])
+
+    def test_transcript_audit_reports_loops_and_unmatched_claims_and_tolerates_corrupt_transcripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            rows = []
+            for step in range(3):
+                rows.append({"step_index": 2 * step, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                             "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}]})
+                rows.append({"step_index": 2 * step + 1, "source": "MODEL", "type": "GENERIC",
+                             "content": "Command exited with code 1.\nCommand output:\n1 failed in 0.2s"})
+            claim = '{"status": "DONE", "files_touched": [], "checks_ran": [{"cmd": "pytest -q", "exit_code": 0}]}'
+            rows.append({"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                         "content": f"Done.\n```json\n{claim}\n```"})
+            looping = brain / "conv-loop" / ".system_generated" / "logs"
+            broken = brain / "conv-broken" / ".system_generated" / "logs"
+            looping.mkdir(parents=True)
+            broken.mkdir(parents=True)
+            (looping / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            (broken / "transcript.jsonl").write_text("{truncated", encoding="utf-8")
+
+            audit = audit_transcripts(brain)
+            self.assertEqual(audit["conversations_scanned"], 2)
+            by_name = {f["conversation"]: f for f in audit["trace_findings"]}
+            self.assertEqual(by_name["conv-loop"], {
+                "conversation": "conv-loop", "format": "antigravity", "events": 3, "loops": 1,
+                "unresolved_loops": 1, "unmatched_claims": 1})
+            self.assertEqual(set(by_name["conv-broken"]), {"conversation", "parse_error"})
 
 
 if __name__ == "__main__":
