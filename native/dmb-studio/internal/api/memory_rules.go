@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -8,9 +9,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"deepmodebot/dmb-studio/internal/orchestrator"
 	"deepmodebot/dmb-studio/internal/store"
@@ -19,9 +22,10 @@ import (
 
 // handleStudioMemory queries .scratch/deepmode-memory.db (FTS5 + recent records + transmissible-hack audit).
 func (s *Server) handleStudioMemory(w http.ResponseWriter, r *http.Request) {
-	repo := r.URL.Query().Get("repo")
-	if repo == "" {
-		repo = s.Cfg.RepoRoot
+	repo, err := s.resolveRepoRoot(r.URL.Query().Get("repo"))
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	dbPath := filepath.Join(repo, ".scratch", "deepmode-memory.db")
@@ -29,8 +33,8 @@ func (s *Server) handleStudioMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"exists": false, "db_path": dbPath, "records": []any{}, "audits": []any{}})
 		return
 	}
-	dsn := "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=busy_timeout(2000)"
-	db, err := sql.Open("sqlite", dsn)
+	dsnURL := url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath), RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
+	db, err := sql.Open("sqlite", dsnURL.String())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -79,9 +83,10 @@ func (s *Server) handleStudioMemory(w http.ResponseWriter, r *http.Request) {
 
 // handleStudioSIM reads .deepmodebot/sim/ Self-Improvement Memory ledger & proposals.
 func (s *Server) handleStudioSIM(w http.ResponseWriter, r *http.Request) {
-	repo := r.URL.Query().Get("repo")
-	if repo == "" {
-		repo = s.Cfg.RepoRoot
+	repo, err := s.resolveRepoRoot(r.URL.Query().Get("repo"))
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
 	}
 	simDir := filepath.Join(repo, ".deepmodebot", "sim")
 	entries, err := os.ReadDir(simDir)
@@ -106,9 +111,10 @@ func (s *Server) handleStudioSIM(w http.ResponseWriter, r *http.Request) {
 
 // handleStudioRules reads .deepmodebot/rules/ledger.json for the Human-in-the-Loop Approvals Inbox.
 func (s *Server) handleStudioRules(w http.ResponseWriter, r *http.Request) {
-	repo := r.URL.Query().Get("repo")
-	if repo == "" {
-		repo = s.Cfg.RepoRoot
+	repo, err := s.resolveRepoRoot(r.URL.Query().Get("repo"))
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
 	}
 	ledgerPath := filepath.Join(repo, ".deepmodebot", "rules", "ledger.json")
 	raw, err := os.ReadFile(ledgerPath)
@@ -134,23 +140,26 @@ func (s *Server) handleThreadSteer(w http.ResponseWriter, r *http.Request, tid s
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	cancelled := false
 	if body.RunID != "" {
-		s.Orchestrator.CancelRun(body.RunID)
+		cancelled = s.Orchestrator.CancelRun(body.RunID)
 	}
 	if body.Action == "cancel" {
-		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true, "thread_id": tid})
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled, "thread_id": tid})
 		return
 	}
 	if strings.TrimSpace(body.Message) != "" {
 		go func() {
-			_, _ = s.Orchestrator.ExecuteRun(r.Context(), tid, orchestrator.RunInput{
+			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			_, _ = s.Orchestrator.ExecuteRun(bgCtx, tid, orchestrator.RunInput{
 				Prompt:  "[Live Steering Override] " + body.Message,
 				Harness: body.Harness,
 				Model:   body.Model,
 			})
 		}()
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"steered": true, "thread_id": tid})
+	writeJSON(w, http.StatusAccepted, map[string]any{"steered": true, "cancelled": cancelled, "thread_id": tid})
 }
 
 // verifyWebhookSignature validates GitHub X-Hub-Signature-256 when DMB_WEBHOOK_SECRET is configured.
@@ -169,7 +178,8 @@ func verifyWebhookSignature(secret string, body []byte, sigHeader string) bool {
 func (s *Server) handleChannelWebhook(w http.ResponseWriter, r *http.Request) {
 	source := strings.TrimPrefix(r.URL.Path, "/webhooks/")
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if !verifyWebhookSignature(os.Getenv("DMB_WEBHOOK_SECRET"), body, r.Header.Get("X-Hub-Signature-256")) {
+	webhookSecret := strings.TrimSpace(os.Getenv("DMB_WEBHOOK_SECRET"))
+	if !verifyWebhookSignature(webhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid webhook signature"})
 		return
 	}
@@ -195,11 +205,13 @@ func (s *Server) handleChannelWebhook(w http.ResponseWriter, r *http.Request) {
 		Tags:        []string{"webhook", source},
 	})
 	triggeredThread := ""
-	if prompt != "" && (r.URL.Query().Get("dispatch") == "1" || strings.Contains(strings.ToLower(prompt), "@deepmodebot")) {
+	if prompt != "" && webhookSecret != "" && (r.URL.Query().Get("dispatch") == "1" || strings.Contains(strings.ToLower(prompt), "@deepmodebot")) {
 		if t, err := s.Orchestrator.CreateThread(r.Context(), "deepmode-worker", s.Cfg.DefaultHarness, "", s.Cfg.RepoRoot, "worktree", json.RawMessage(`{"source":"webhook"}`)); err == nil {
 			triggeredThread = t.ThreadID
 			go func() {
-				_, _ = s.Orchestrator.ExecuteRun(r.Context(), t.ThreadID, orchestrator.RunInput{Prompt: prompt})
+				bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+				defer cancel()
+				_, _ = s.Orchestrator.ExecuteRun(bgCtx, t.ThreadID, orchestrator.RunInput{Prompt: prompt})
 			}()
 		}
 	}

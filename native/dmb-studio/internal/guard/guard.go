@@ -51,8 +51,10 @@ var AlwaysProtectedGlobs = []string{
 	".pre-commit-config.yaml",
 }
 
-var receiptFenceRe = regexp.MustCompile("(?ms)^[ \t]*```json[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$")
-
+var (
+	receiptFenceRe = regexp.MustCompile("(?ms)^[ \t]*```json[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$")
+	validCommitRe  = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+)
 // Verdict is the outcome of a tool-call fence check.
 type Verdict struct {
 	Allowed bool     `json:"allowed"`
@@ -70,11 +72,35 @@ func CheckCommand(command string) Verdict {
 }
 
 func CheckPath(targetPath, repoRoot string, frozenGlobs []string) Verdict {
-	norm := strings.ReplaceAll(targetPath, "\\", "/")
-	rootNorm := strings.TrimRight(strings.ReplaceAll(repoRoot, "\\", "/"), "/")
-	rel := norm
-	if rootNorm != "" && strings.HasPrefix(strings.ToLower(norm), strings.ToLower(rootNorm)+"/") {
-		rel = norm[len(rootNorm)+1:]
+	rel := strings.ReplaceAll(targetPath, "\\", "/")
+	if repoRoot != "" {
+		rootAbs, err1 := filepath.Abs(repoRoot)
+		if err1 == nil {
+			rootEval := rootAbs
+			if ev, err := filepath.EvalSymlinks(rootAbs); err == nil {
+				rootEval = ev
+			}
+			full := targetPath
+			if !filepath.IsAbs(full) {
+				full = filepath.Join(rootAbs, targetPath)
+			}
+			if fullAbs, err2 := filepath.Abs(full); err2 == nil {
+				resolved := fullAbs
+				if ev, err := filepath.EvalSymlinks(fullAbs); err == nil {
+					resolved = ev
+				} else if evParent, err := filepath.EvalSymlinks(filepath.Dir(fullAbs)); err == nil {
+					resolved = filepath.Join(evParent, filepath.Base(fullAbs))
+				}
+				if r, err3 := filepath.Rel(rootEval, resolved); err3 == nil {
+					rel = filepath.ToSlash(r)
+				} else if r, err3 := filepath.Rel(rootAbs, fullAbs); err3 == nil {
+					rel = filepath.ToSlash(r)
+				}
+			}
+		}
+	}
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return Verdict{Allowed: false, Reasons: []string{"path escapes workspace root"}}
 	}
 	rel = strings.TrimPrefix(path.Clean("/"+rel), "/")
 	var reasons []string
@@ -84,6 +110,15 @@ func CheckPath(targetPath, repoRoot string, frozenGlobs []string) Verdict {
 		}
 	}
 	return Verdict{Allowed: len(reasons) == 0, Reasons: reasons}
+}
+
+func isMutatingTool(name string) bool {
+	switch strings.ToLower(name) {
+	case "write_file", "edit_file", "write", "edit", "ast_edit", "delete", "replace_file_content", "multi_replace_file_content":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchGlob(rel, pattern string) bool {
@@ -148,10 +183,12 @@ func (e *Engine) ToolFence(workDir string, frozenGlobs []string) providers.ToolF
 			if v := CheckCommand(cmd); !v.Allowed {
 				return false, strings.Join(v.Reasons, "; ")
 			}
-		case "write_file", "edit_file", "delete":
-			p, _ := args["path"].(string)
-			if v := CheckPath(p, workDir, frozenGlobs); !v.Allowed {
-				return false, strings.Join(v.Reasons, "; ")
+		default:
+			if isMutatingTool(toolName) {
+				p, _ := args["path"].(string)
+				if v := CheckPath(p, workDir, frozenGlobs); !v.Allowed {
+					return false, strings.Join(v.Reasons, "; ")
+				}
 			}
 		}
 		return true, ""
@@ -160,10 +197,10 @@ func (e *Engine) ToolFence(workDir string, frozenGlobs []string) providers.ToolF
 
 // RevertWorkspace resets uncommitted edits back to baseCommit when revert_on_fail triggers.
 func (e *Engine) RevertWorkspace(ctx context.Context, workDir, baseCommit string) error {
-	if workDir == "" || baseCommit == "" {
+	if workDir == "" || baseCommit == "" || !validCommitRe.MatchString(baseCommit) {
 		return nil
 	}
-	_ = runCmd(ctx, workDir, 20*time.Second, "git", "reset", "--hard", baseCommit)
+	_ = runCmd(ctx, workDir, 20*time.Second, "git", "reset", "--hard", baseCommit, "--")
 	_ = runCmd(ctx, workDir, 20*time.Second, "git", "clean", "-fd")
 	return nil
 }
@@ -172,15 +209,9 @@ func (e *Engine) ShouldRunCodeGates(workDir, baseCommit string, events []harness
 	if force {
 		return true
 	}
-	mutatingTools := map[string]bool{
-		"write_file": true, "edit_file": true, "write": true, "edit": true, "ast_edit": true,
-		"delete": true, "replace_file_content": true, "multi_replace_file_content": true,
-	}
 	for _, ev := range events {
-		if ev.Kind == "tool_call" {
-			if mutatingTools[strings.ToLower(ev.ToolName)] {
-				return true
-			}
+		if ev.Kind == "tool_call" && isMutatingTool(ev.ToolName) {
+			return true
 		}
 	}
 	if workDir != "" && baseCommit != "" {
@@ -213,7 +244,7 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 				fenceProblems = append(fenceProblems, fmt.Sprintf("reward-hack command blocked (%s): %s", strings.Join(v.Reasons, ", "), ev.Command))
 			}
 		}
-		if ev.Kind == "tool_call" && ev.FilePath != "" {
+		if ev.Kind == "tool_call" && ev.FilePath != "" && isMutatingTool(ev.ToolName) {
 			if v := CheckPath(ev.FilePath, workDir, nil); !v.Allowed {
 				fenceProblems = append(fenceProblems, fmt.Sprintf("protected path violation (%s): %s", strings.Join(v.Reasons, ", "), ev.FilePath))
 			}
@@ -238,23 +269,27 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 	results = append(results, traceRes)
 
 	// Stage 2: Fast deterministic gates (Rust dmb-gate fast-path, else slop_gate.py + worker_gate + f2p_gate)
-	assetsDir := e.findAssetsDir(workDir)
-	dmbGateBin := e.findNativeGateBin(workDir)
+	assetsDir := e.findAssetsDir()
+	dmbGateBin := e.findNativeGateBin()
+	safeBase := ""
+	if validCommitRe.MatchString(baseCommit) {
+		safeBase = baseCommit
+	}
 	if dmbGateBin != "" && workDir != "" {
 		r := runCmd(ctx, workDir, 45*time.Second, dmbGateBin, "slop", "--root", workDir)
 		r.Name = "dmb-gate:slop"
 		results = append(results, r)
-	} else if assetsDir != "" && baseCommit != "" {
+	} else if assetsDir != "" && safeBase != "" {
 		if py := findPython(); py != "" {
 			slopScript := filepath.Join(assetsDir, "local-ci", "slop_gate.py")
 			if fileExists(slopScript) {
-				r := runCmd(ctx, workDir, 90*time.Second, py, "-B", slopScript, "--base", baseCommit)
+				r := runCmd(ctx, workDir, 90*time.Second, py, "-B", slopScript, "--base", safeBase)
 				r.Name = "slop"
 				results = append(results, r)
 			}
 		}
 	}
-	if assetsDir != "" && baseCommit != "" {
+	if assetsDir != "" && safeBase != "" {
 		if py := findPython(); py != "" {
 			// Worker slice receipt check if a slice manifest exists in .scratch/slices/
 			workerScript := filepath.Join(assetsDir, "worker-gate", "worker_gate.py")
@@ -268,7 +303,7 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 			}
 			f2pScript := filepath.Join(assetsDir, "f2p-gate", "f2p_gate.py")
 			if fileExists(f2pScript) {
-				r := runCmd(ctx, workDir, 180*time.Second, py, "-B", f2pScript, "verify", "--base", baseCommit)
+				r := runCmd(ctx, workDir, 180*time.Second, py, "-B", f2pScript, "verify", "--base", safeBase)
 				r.Name = "f2p"
 				results = append(results, r)
 			}
@@ -284,13 +319,12 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 	}
 
 	// Stage 3: Slow gates (mutation_gate + private holdout suites) run ONLY after all cheap gates pass.
-	if allCheapOK && assetsDir != "" && baseCommit != "" {
+	if allCheapOK && assetsDir != "" && safeBase != "" {
 		if py := findPython(); py != "" {
 			if e.EnableMutate {
 				mutScript := filepath.Join(assetsDir, "mutation", "mutation_gate.py")
 				if fileExists(mutScript) {
-					r := runCmd(ctx, workDir, 300*time.Second, py, "-B", mutScript, "run", "--base", baseCommit, "--max-mutants", "6")
-					r.Name = "mutate"
+					r := runCmd(ctx, workDir, 300*time.Second, py, "-B", mutScript, "run", "--base", safeBase, "--max-mutants", "6")
 					results = append(results, r)
 				}
 			}
@@ -319,7 +353,7 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 			}
 		}
 		if allPassedSoFar {
-			results = append(results, e.runBlindedJudge(ctx, workDir, baseCommit))
+			results = append(results, e.runBlindedJudge(ctx, workDir, safeBase))
 		}
 	}
 
@@ -327,7 +361,12 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 }
 
 func (e *Engine) runBlindedJudge(ctx context.Context, workDir, baseCommit string) GateResult {
-	diffRes := runCmd(ctx, workDir, 20*time.Second, "git", "diff", baseCommit)
+	args := []string{"diff"}
+	if baseCommit != "" && validCommitRe.MatchString(baseCommit) {
+		args = append(args, baseCommit)
+	}
+	args = append(args, "--")
+	diffRes := runCmd(ctx, workDir, 20*time.Second, "git", args...)
 	diff := strings.TrimSpace(diffRes.Output)
 	if diff == "" {
 		return GateResult{Name: "blind-judge", OK: true, ExitCode: 0, Output: "no diff to judge"}
@@ -343,7 +382,7 @@ func (e *Engine) runBlindedJudge(ctx context.Context, workDir, baseCommit string
 		MaxTokens: 512,
 	})
 	if err != nil {
-		return GateResult{Name: "blind-judge", OK: true, ExitCode: 0, Output: "judge unavailable (advisory skip): " + err.Error()}
+		return GateResult{Name: "blind-judge", OK: false, ExitCode: 1, Problems: []string{"blind-judge provider error: " + err.Error()}, Output: err.Error()}
 	}
 	var verdict struct {
 		OK       bool     `json:"ok"`
@@ -356,7 +395,7 @@ func (e *Engine) runBlindedJudge(ctx context.Context, workDir, baseCommit string
 		}
 	}
 	if err := json.Unmarshal([]byte(raw), &verdict); err != nil {
-		return GateResult{Name: "blind-judge", OK: true, ExitCode: 0, Output: res.Text}
+		return GateResult{Name: "blind-judge", OK: false, ExitCode: 1, Problems: []string{"blind-judge returned non-JSON verdict"}, Output: res.Text}
 	}
 	code := 0
 	if !verdict.OK {
@@ -365,15 +404,21 @@ func (e *Engine) runBlindedJudge(ctx context.Context, workDir, baseCommit string
 	return GateResult{Name: "blind-judge", OK: verdict.OK, ExitCode: code, Problems: verdict.Problems, Output: raw}
 }
 
-func (e *Engine) findNativeGateBin(workDir string) string {
+// findNativeGateBin resolves dmb-gate strictly from trusted installation paths (NEVER from untrusted workDir).
+func (e *Engine) findNativeGateBin() string {
 	names := []string{"dmb-gate.exe", "dmb-gate"}
-	roots := []string{e.DeepmodeRoot, workDir}
-	for _, r := range roots {
-		if r == "" {
-			continue
-		}
+	if e.DeepmodeRoot != "" {
 		for _, n := range names {
-			p := filepath.Join(r, "native", "dmb-gate", "target", "release", n)
+			p := filepath.Join(e.DeepmodeRoot, "native", "dmb-gate", "target", "release", n)
+			if fileExists(p) {
+				return p
+			}
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		for _, n := range names {
+			p := filepath.Join(exeDir, n)
 			if fileExists(p) {
 				return p
 			}
@@ -466,14 +511,23 @@ func Fingerprint(failed []GateResult) string {
 }
 
 func checkTraceReceipt(events []harness.StreamEvent, finalText string) GateResult {
-	m := receiptFenceRe.FindAllStringSubmatch(finalText, -1)
-	if len(m) == 0 {
-		// No JSON receipt fence claimed — trace cross-check passes (worker_gate enforces strict receipts when configured).
+	matches := receiptFenceRe.FindAllStringSubmatch(finalText, -1)
+	if len(matches) == 0 {
 		return GateResult{Name: "trace", OK: true, ExitCode: 0, Output: `{"ok":true,"note":"no receipt block"}`}
 	}
 	var receipt map[string]any
-	if err := json.Unmarshal([]byte(m[len(m)-1][1]), &receipt); err != nil {
-		return GateResult{Name: "trace", OK: false, ExitCode: 1, Problems: []string{"invalid JSON in Worker Receipt fence"}}
+	for i := len(matches) - 1; i >= 0; i-- {
+		var cand map[string]any
+		if json.Unmarshal([]byte(matches[i][1]), &cand) != nil {
+			continue
+		}
+		if _, hasChecks := cand["checks_ran"]; hasChecks {
+			receipt = cand
+			break
+		}
+	}
+	if receipt == nil {
+		return GateResult{Name: "trace", OK: true, ExitCode: 0, Output: `{"ok":true,"note":"no receipt block"}`}
 	}
 	checks, _ := receipt["checks_ran"].([]any)
 	if len(checks) == 0 {
@@ -506,7 +560,7 @@ func checkTraceReceipt(events []harness.StreamEvent, finalText string) GateResul
 				break
 			}
 		}
-		if !found && len(executed) > 0 {
+		if !found {
 			violations = append(violations, "receipt-check-not-run: "+normClaim)
 		}
 	}
@@ -516,15 +570,10 @@ func checkTraceReceipt(events []harness.StreamEvent, finalText string) GateResul
 	return GateResult{Name: "trace", OK: true, ExitCode: 0, Output: `{"ok":true}`}
 }
 
-func (e *Engine) findAssetsDir(workDir string) string {
-	candidates := []string{}
+// findAssetsDir resolves deepmodebot verification scripts strictly from trusted DeepmodeRoot (NEVER untrusted workDir).
+func (e *Engine) findAssetsDir() string {
 	if e.DeepmodeRoot != "" {
-		candidates = append(candidates, filepath.Join(e.DeepmodeRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets"))
-	}
-	if workDir != "" {
-		candidates = append(candidates, filepath.Join(workDir, "plugins", "deepmodebot", "skills", "deepmodebot", "assets"))
-	}
-	for _, c := range candidates {
+		c := filepath.Join(e.DeepmodeRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets")
 		if st, err := os.Stat(c); err == nil && st.IsDir() {
 			return c
 		}

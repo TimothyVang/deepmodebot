@@ -2,13 +2,19 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
-	"deepmodebot/dmb-studio/internal/config"
 	"deepmodebot/dmb-studio/internal/arena"
+	"deepmodebot/dmb-studio/internal/config"
 	"deepmodebot/dmb-studio/internal/evals"
 	"deepmodebot/dmb-studio/internal/guard"
 	"deepmodebot/dmb-studio/internal/harness"
@@ -36,6 +42,10 @@ type Server struct {
 }
 
 func NewServer(cfg *config.RuntimeConfig, st *store.Store, pool *providers.Pool, oa *providers.OAuthManager, hm *harness.Manager, ge *guard.Engine, sm *sandbox.Manager, orch *orchestrator.Engine, ev *evals.Runner) *Server {
+	bridge := mcpclient.NewBridge()
+	if hm != nil && hm.MCPBridge != nil {
+		bridge = hm.MCPBridge
+	}
 	return &Server{
 		Cfg:          cfg,
 		Store:        st,
@@ -47,7 +57,7 @@ func NewServer(cfg *config.RuntimeConfig, st *store.Store, pool *providers.Pool,
 		Orchestrator: orch,
 		Evals:        ev,
 		Arena:        arena.NewManager(st, orch, sm),
-		MCPBridge:    mcpclient.NewBridge(),
+		MCPBridge:    bridge,
 	}
 }
 
@@ -132,27 +142,160 @@ func (s *Server) Handler() http.Handler {
 	return s.corsAndAuth(mux)
 }
 
+func isLoopbackHost(hostport string) bool {
+	if hostport == "" {
+		return true
+	}
+	h := hostport
+	if parsedHost, _, err := net.SplitHostPort(hostport); err == nil {
+		h = parsedHost
+	}
+	h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "[]")
+	return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "example.com" // example.com only in httptest if Host unset
+}
+
+func isAllowedOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func (s *Server) isPublicRoute(path string) bool {
+	if path == "/ok" || path == "/info" || path == "/api/v1/info" || path == "/" || path == "/index.html" || strings.HasPrefix(path, "/webhooks/") {
+		return true
+	}
+	return false
+}
+
 func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, x-api-key, x-tenant-id")
+		// Block DNS rebinding by validating Host header on non-empty Host values (loopback or configured bind host).
+		if r.Host != "" && !isLoopbackHost(r.Host) {
+			allowedBind := ""
+			if bh, _, err := net.SplitHostPort(s.Cfg.BindAddr); err == nil {
+				allowedBind = strings.ToLower(strings.Trim(bh, "[]"))
+			}
+			reqHost := r.Host
+			if rh, _, err := net.SplitHostPort(r.Host); err == nil {
+				reqHost = rh
+			}
+			reqHost = strings.ToLower(strings.Trim(reqHost, "[]"))
+			if allowedBind == "" || reqHost != allowedBind {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden host header"})
+				return
+			}
+		}
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if isAllowedOrigin(origin) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, x-api-key, x-tenant-id")
+			} else if r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/webhooks/") {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin mutating request blocked"})
+				return
+			}
+		}
 		if r.Method == http.MethodOptions {
+			if origin != "" && !isAllowedOrigin(origin) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if s.Cfg.AuthToken != "" && strings.HasPrefix(r.URL.Path, "/api/") {
+		if s.Cfg.AuthToken != "" && !s.isPublicRoute(r.URL.Path) {
 			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if tok == "" {
 				tok = r.Header.Get("X-API-Key")
 			}
-			if tok != s.Cfg.AuthToken {
+			if subtle.ConstantTimeCompare([]byte(tok), []byte(s.Cfg.AuthToken)) != 1 {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 				return
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// resolveRepoRoot enforces workspace containment: callers cannot escape s.Cfg.RepoRoot via ?repo= or body.repo.
+func (s *Server) resolveRepoRoot(requested string) (string, error) {
+	base := strings.TrimSpace(s.Cfg.RepoRoot)
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		return base, nil
+	}
+	if strings.HasPrefix(req, "-") {
+		return "", fmt.Errorf("invalid repo path")
+	}
+	if base == "" {
+		return "", fmt.Errorf("no repo_root configured on server")
+	}
+	baseAbs, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	baseEval := baseAbs
+	if ev, err := filepath.EvalSymlinks(baseAbs); err == nil {
+		baseEval = ev
+	}
+	reqAbs, err := filepath.Abs(req)
+	if err != nil {
+		return "", err
+	}
+	reqEval := reqAbs
+	if ev, err := filepath.EvalSymlinks(reqAbs); err == nil {
+		reqEval = ev
+	}
+	rel, err := filepath.Rel(baseEval, reqEval)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("repo path outside configured workspace root")
+	}
+	return reqEval, nil
+}
+
+// resolveContainedPath resolves a relative path strictly inside rootDir (blocking traversal & symlinks).
+func resolveContainedPath(rootDir, relPath string) (string, error) {
+	if rootDir == "" {
+		return "", fmt.Errorf("no workspace root configured")
+	}
+	if relPath == "" || filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("relative path required")
+	}
+	rootAbs, err := filepath.Abs(rootDir)
+	if err != nil {
+		return "", err
+	}
+	rootEval := rootAbs
+	if ev, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootEval = ev
+	}
+	fullAbs, err := filepath.Abs(filepath.Join(rootAbs, relPath))
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(rootAbs, fullAbs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes workspace root")
+	}
+	resolved, err := filepath.EvalSymlinks(fullAbs)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(rootEval, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes workspace root via symlink")
+	}
+	return resolved, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

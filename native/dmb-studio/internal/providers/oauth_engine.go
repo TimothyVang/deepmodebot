@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -59,7 +60,37 @@ func (m *OAuthManager) Get(id string) (*OAuthSession, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
-	return s, ok
+	if !ok || s == nil {
+		return nil, false
+	}
+	cp := *s
+	cp.cancel = nil
+	cp.srv = nil
+	return &cp, true
+}
+
+func (m *OAuthManager) pruneSessionsLocked() error {
+	cutoff := time.Now().UTC().Add(-15 * time.Minute)
+	active := 0
+	for id, s := range m.sessions {
+		if s.CreatedAt.Before(cutoff) {
+			if s.cancel != nil {
+				s.cancel()
+			}
+			if s.srv != nil {
+				_ = s.srv.Close()
+			}
+			delete(m.sessions, id)
+			continue
+		}
+		if s.Status == "pending" {
+			active++
+		}
+	}
+	if active >= 32 {
+		return errors.New("too many concurrent pending oauth sessions")
+	}
+	return nil
 }
 
 func generatePKCE() (verifier, challenge string) {
@@ -197,7 +228,18 @@ func (m *OAuthManager) startOAuthCode(rule AuthProviderRule) (*OAuthSession, err
 	}
 
 	m.mu.Lock()
+	if err := m.pruneSessionsLocked(); err != nil {
+		m.mu.Unlock()
+		cancel()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return nil, err
+	}
 	m.sessions[sess.SessionID] = sess
+	cp := *sess
+	cp.cancel = nil
+	cp.srv = nil
 	m.mu.Unlock()
 
 	if ln != nil {
@@ -211,7 +253,7 @@ func (m *OAuthManager) startOAuthCode(rule AuthProviderRule) (*OAuthSession, err
 				_, _ = io.WriteString(w, "Deepmode OAuth failed. You may close this window.")
 				return
 			}
-			if code == "" || (gotState != "" && gotState != sess.state) {
+			if code == "" || gotState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(sess.state)) != 1 {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = io.WriteString(w, "Invalid or mismatched OAuth callback state.")
 				return
@@ -235,7 +277,7 @@ func (m *OAuthManager) startOAuthCode(rule AuthProviderRule) (*OAuthSession, err
 			_ = srv.Close()
 		}()
 	}
-	return sess, nil
+	return &cp, nil
 }
 
 // CompleteManualCode lets a headless/SSH user paste a redirect URL or raw authorization code.
@@ -250,6 +292,9 @@ func (m *OAuthManager) CompleteManualCode(ctx context.Context, sessionID, pasted
 	code := strings.TrimSpace(pasted)
 	if strings.Contains(code, "://") {
 		if u, err := url.Parse(code); err == nil {
+			if st := u.Query().Get("state"); st != "" && sess.state != "" && subtle.ConstantTimeCompare([]byte(st), []byte(sess.state)) != 1 {
+				return errors.New("oauth state mismatch in pasted redirect URL")
+			}
 			if c := u.Query().Get("code"); c != "" {
 				code = c
 			}
@@ -310,13 +355,21 @@ func (m *OAuthManager) exchangeCode(ctx context.Context, rule AuthProviderRule, 
 	}
 	m.mu.Lock()
 	sess.Status = "complete"
-	if sess.srv != nil {
-		_ = sess.srv.Close()
-	}
-	if sess.cancel != nil {
-		sess.cancel()
-	}
+	srv := sess.srv
+	sess.srv = nil
+	cancel := sess.cancel
 	m.mu.Unlock()
+	if srv != nil || cancel != nil {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			if srv != nil {
+				_ = srv.Close()
+			}
+			if cancel != nil {
+				cancel()
+			}
+		}()
+	}
 	return nil
 }
 
@@ -385,7 +438,14 @@ func (m *OAuthManager) startDeviceCode(ctx context.Context, rule AuthProviderRul
 		cancel:       cancel,
 	}
 	m.mu.Lock()
+	if err := m.pruneSessionsLocked(); err != nil {
+		m.mu.Unlock()
+		cancel()
+		return nil, err
+	}
 	m.sessions[sess.SessionID] = sess
+	cp := *sess
+	cp.cancel = nil
 	m.mu.Unlock()
 
 	go func() {
@@ -410,14 +470,24 @@ func (m *OAuthManager) startDeviceCode(ctx context.Context, rule AuthProviderRul
 				}
 				body, err := m.pool.postTokenRequest(flowCtx, lr.Token, pollParams, pollVars)
 				if err != nil {
-					if strings.Contains(err.Error(), "authorization_pending") || strings.Contains(err.Error(), "slow_down") {
+					if strings.Contains(err.Error(), "slow_down") {
+						intervalSec += 5
+						ticker.Reset(time.Duration(intervalSec) * time.Second)
+						continue
+					}
+					if strings.Contains(err.Error(), "authorization_pending") {
 						continue
 					}
 					m.failSession(sess, err.Error())
 					return
 				}
 				if errCode := jsonStringPath(body, "error"); errCode != "" {
-					if errCode == "authorization_pending" || errCode == "slow_down" {
+					if errCode == "slow_down" {
+						intervalSec += 5
+						ticker.Reset(time.Duration(intervalSec) * time.Second)
+						continue
+					}
+					if errCode == "authorization_pending" {
 						continue
 					}
 					m.failSession(sess, errCode)
@@ -440,7 +510,7 @@ func (m *OAuthManager) startDeviceCode(ctx context.Context, rule AuthProviderRul
 		}
 	}()
 
-	return sess, nil
+	return &cp, nil
 }
 
 // SaveAPIKey stores a direct API key credential in Studio's local SQLite credential table.

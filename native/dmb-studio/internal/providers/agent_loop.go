@@ -216,11 +216,11 @@ func (p *Pool) RunAgentLoop(ctx context.Context, req AgentLoopRequest) (*AgentLo
 		case useAnthropic:
 			text, calls, inTok, outTok, err = p.stepAnthropicTools(ctx, baseURL, modelID, cred, sys, rawTurns, tools)
 		case useGemini:
-			text, calls, inTok, outTok, err = p.stepGeminiTools(ctx, providerID, baseURL, modelID, cred.BearerToken(), sys, rawTurns, tools)
+			text, calls, inTok, outTok, err = p.stepGeminiTools(ctx, providerID, baseURL, modelID, cred, cred.BearerToken(), sys, rawTurns, tools)
 		case useResponses:
-			text, calls, inTok, outTok, err = p.stepOpenAIResponsesTools(ctx, providerID, baseURL, modelID, cred.BearerToken(), rawTurns, tools)
+			text, calls, inTok, outTok, err = p.stepOpenAIResponsesTools(ctx, providerID, baseURL, modelID, cred, cred.BearerToken(), rawTurns, tools)
 		default:
-			text, calls, inTok, outTok, err = p.stepOpenAIChatTools(ctx, providerID, baseURL, modelID, cred.BearerToken(), rawTurns, tools)
+			text, calls, inTok, outTok, err = p.stepOpenAIChatTools(ctx, providerID, baseURL, modelID, cred, cred.BearerToken(), rawTurns, tools)
 		}
 		if err != nil {
 			return out, err
@@ -290,7 +290,7 @@ func (p *Pool) RunAgentLoop(ctx context.Context, req AgentLoopRequest) (*AgentLo
 	return out, nil
 }
 
-func (p *Pool) stepOpenAIChatTools(ctx context.Context, providerID, baseURL, modelID, token string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
+func (p *Pool) stepOpenAIChatTools(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
 	oaiTools := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		oaiTools = append(oaiTools, map[string]any{"type": "function", "function": t})
@@ -316,6 +316,9 @@ func (p *Pool) stepOpenAIChatTools(ctx context.Context, providerID, baseURL, mod
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, 0, 0, fmt.Errorf("%s chat tools %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -351,7 +354,7 @@ func (p *Pool) stepOpenAIChatTools(ctx context.Context, providerID, baseURL, mod
 	return msg.Content, calls, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, nil
 }
 
-func (p *Pool) stepOpenAIResponsesTools(ctx context.Context, providerID, baseURL, modelID, token string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
+func (p *Pool) stepOpenAIResponsesTools(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
 	respTools := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		respTools = append(respTools, map[string]any{
@@ -373,6 +376,9 @@ func (p *Pool) stepOpenAIResponsesTools(ctx context.Context, providerID, baseURL
 			continue
 		}
 		if tcs, ok := turn["tool_calls"].([]map[string]any); ok && len(tcs) > 0 {
+			if c, _ := turn["content"].(string); c != "" {
+				inputItems = append(inputItems, map[string]any{"role": "assistant", "content": c})
+			}
 			for _, tc := range tcs {
 				fn := tc["function"].(map[string]any)
 				inputItems = append(inputItems, map[string]any{
@@ -396,12 +402,20 @@ func (p *Pool) stepOpenAIResponsesTools(ctx context.Context, providerID, baseURL
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if custom, ok := p.Registry.Custom[providerID]; ok {
+		for k, v := range custom.Headers {
+			req.Header.Set(k, v)
+		}
+	}
 	resp, err := p.HTTPClient.Do(req)
 	if err != nil {
 		return "", nil, 0, 0, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, 0, 0, fmt.Errorf("%s responses tools %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -463,13 +477,20 @@ func (p *Pool) stepAnthropicTools(ctx context.Context, baseURL, modelID string, 
 			continue
 		}
 		if role == "tool" {
+			block := map[string]any{
+				"type":        "tool_result",
+				"tool_use_id": turn["tool_call_id"],
+				"content":     turn["content"],
+			}
+			if len(msgs) > 0 && msgs[len(msgs)-1]["role"] == "user" {
+				if prevBlocks, ok := msgs[len(msgs)-1]["content"].([]map[string]any); ok {
+					msgs[len(msgs)-1]["content"] = append(prevBlocks, block)
+					continue
+				}
+			}
 			msgs = append(msgs, map[string]any{
-				"role": "user",
-				"content": []map[string]any{{
-					"type":        "tool_result",
-					"tool_use_id": turn["tool_call_id"],
-					"content":     turn["content"],
-				}},
+				"role":    "user",
+				"content": []map[string]any{block},
 			})
 			continue
 		}
@@ -509,6 +530,9 @@ func (p *Pool) stepAnthropicTools(ctx context.Context, baseURL, modelID string, 
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, 0, 0, fmt.Errorf("anthropic tools %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -538,7 +562,7 @@ func (p *Pool) stepAnthropicTools(ctx context.Context, baseURL, modelID string, 
 	return text.String(), calls, parsed.Usage.InputTokens, parsed.Usage.OutputTokens, nil
 }
 
-func (p *Pool) stepGeminiTools(ctx context.Context, providerID, baseURL, modelID, token, sys string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
+func (p *Pool) stepGeminiTools(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token, sys string, turns []map[string]any, tools []map[string]any) (string, []ToolCall, int64, int64, error) {
 	var contents []map[string]any
 	for _, turn := range turns {
 		role, _ := turn["role"].(string)
@@ -546,14 +570,23 @@ func (p *Pool) stepGeminiTools(ctx context.Context, providerID, baseURL, modelID
 			continue
 		}
 		if role == "tool" {
+			part := map[string]any{
+				"functionResponse": map[string]any{
+					"name":     turn["name"],
+					"response": map[string]any{"result": turn["content"]},
+				},
+			}
+			if len(contents) > 0 && contents[len(contents)-1]["role"] == "user" {
+				if prevParts, ok := contents[len(contents)-1]["parts"].([]map[string]any); ok {
+					if len(prevParts) > 0 && prevParts[0]["functionResponse"] != nil {
+						contents[len(contents)-1]["parts"] = append(prevParts, part)
+						continue
+					}
+				}
+			}
 			contents = append(contents, map[string]any{
-				"role": "user",
-				"parts": []map[string]any{{
-					"functionResponse": map[string]any{
-						"name":     turn["name"],
-						"response": map[string]any{"result": turn["content"]},
-					},
-				}},
+				"role":  "user",
+				"parts": []map[string]any{part},
 			})
 			continue
 		}
@@ -594,12 +627,20 @@ func (p *Pool) stepGeminiTools(ctx context.Context, providerID, baseURL, modelID
 			req.Header.Set("x-goog-api-key", token)
 		}
 	}
+	if custom, ok := p.Registry.Custom[providerID]; ok {
+		for k, v := range custom.Headers {
+			req.Header.Set(k, v)
+		}
+	}
 	resp, err := p.HTTPClient.Do(req)
 	if err != nil {
 		return "", nil, 0, 0, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, 0, 0, fmt.Errorf("%s gemini tools %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -649,6 +690,10 @@ func resolveSafePath(workDir, target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	rootEval := rootAbs
+	if ev, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootEval = ev
+	}
 	full := target
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(rootAbs, target)
@@ -657,9 +702,30 @@ func resolveSafePath(workDir, target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(rootAbs, fullAbs)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	// Check lexical containment first
+	if rel, err := filepath.Rel(rootAbs, fullAbs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q escapes workspace %q", target, rootAbs)
+	}
+	// Resolve symlinks on the target or its deepest existing ancestor to prevent symlink escape.
+	checkPath := fullAbs
+	var tail []string
+	for {
+		if ev, err := filepath.EvalSymlinks(checkPath); err == nil {
+			resolved := ev
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			if rel, err := filepath.Rel(rootEval, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("path %q escapes workspace via symlink", target)
+			}
+			return resolved, nil
+		}
+		parent := filepath.Dir(checkPath)
+		if parent == checkPath {
+			break
+		}
+		tail = append(tail, filepath.Base(checkPath))
+		checkPath = parent
 	}
 	return fullAbs, nil
 }

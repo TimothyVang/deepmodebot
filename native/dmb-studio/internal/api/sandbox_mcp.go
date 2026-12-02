@@ -34,12 +34,17 @@ func (s *Server) handleSandboxesRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if body.RepoRoot == "" {
-			body.RepoRoot = s.Cfg.RepoRoot
+		if body.Tier != "ssh" {
+			resolved, rErr := s.resolveRepoRoot(body.RepoRoot)
+			if rErr != nil {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": rErr.Error()})
+				return
+			}
+			body.RepoRoot = resolved
 		}
 		sb, err := s.Sandbox.Create(r.Context(), body.Name, body.Tier, body.RepoRoot, body.ThreadID, body.ProxyRules)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusCreated, sb)
@@ -68,6 +73,8 @@ func (s *Server) handleSandboxSubroutes(w http.ResponseWriter, r *http.Request) 
 		case http.MethodDelete:
 			_ = s.Sandbox.Delete(r.Context(), name)
 			writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET or DELETE required"})
 		}
 		return
 	}
@@ -112,6 +119,10 @@ func (s *Server) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
 	var req rpcRequest
 	if err := decodeBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.ID == nil && strings.HasPrefix(req.Method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	resp := s.dispatchMCP(r.Context(), req)

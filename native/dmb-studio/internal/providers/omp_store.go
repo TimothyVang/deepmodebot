@@ -81,9 +81,11 @@ type Pool struct {
 	OmpDBPath  string
 	HTTPClient *http.Client
 
-	mu       sync.Mutex
-	blocks   map[string]int64 // "provider:source:rowID" -> blockedUntilMs
-	rrCursor map[string]int
+	mu        sync.Mutex
+	blocks    map[string]int64 // "provider:source:rowID" -> blockedUntilMs
+	rrCursor  map[string]int
+	refreshed map[string]CredentialData
+	refreshMu map[string]*sync.Mutex
 }
 
 func NewPool(reg *Registry, studioDB *store.Store, ompAgentDir string, httpClient *http.Client) *Pool {
@@ -104,7 +106,27 @@ func NewPool(reg *Registry, studioDB *store.Store, ompAgentDir string, httpClien
 		HTTPClient: httpClient,
 		blocks:     make(map[string]int64),
 		rrCursor:   make(map[string]int),
+		refreshed:  make(map[string]CredentialData),
+		refreshMu:  make(map[string]*sync.Mutex),
 	}
+}
+
+func credKey(c ResolvedCredential) string {
+	return fmt.Sprintf("%s:%s:%d", c.Provider, c.Source, c.RowID)
+}
+
+func (p *Pool) lockForCred(key string) *sync.Mutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refreshMu == nil {
+		p.refreshMu = make(map[string]*sync.Mutex)
+	}
+	m := p.refreshMu[key]
+	if m == nil {
+		m = &sync.Mutex{}
+		p.refreshMu[key] = m
+	}
+	return m
 }
 
 func (p *Pool) readOmpCredentials(ctx context.Context, provider string) []ResolvedCredential {
@@ -157,6 +179,11 @@ func (p *Pool) readOmpCredentials(ctx context.Context, provider string) []Resolv
 		rc.Source = "omp"
 		rc.Data = cd
 		rc.BlockedUntilMs = blockMap[rc.RowID]
+		p.mu.Lock()
+		if cached, ok := p.refreshed[credKey(rc)]; ok && cached.Expires > rc.Data.Expires {
+			rc.Data = cached
+		}
+		p.mu.Unlock()
 		out = append(out, rc)
 	}
 	return out
@@ -235,7 +262,7 @@ func (p *Pool) Acquire(ctx context.Context, providerID string) (*ResolvedCredent
 		if c.DisabledCause != "" {
 			continue
 		}
-		key := fmt.Sprintf("%s:%s:%d", c.Provider, c.Source, c.RowID)
+		key := credKey(c)
 		until := c.BlockedUntilMs
 		if localUntil := p.blocks[key]; localUntil > until {
 			until = localUntil
@@ -249,28 +276,73 @@ func (p *Pool) Acquire(ctx context.Context, providerID string) (*ResolvedCredent
 		p.mu.Unlock()
 		return nil, fmt.Errorf("no active credentials available for provider %q", providerID)
 	}
-	idx := p.rrCursor[providerID] % len(eligible)
-	p.rrCursor[providerID] = idx + 1
-	chosen := eligible[idx]
+	startIdx := p.rrCursor[providerID] % len(eligible)
+	p.rrCursor[providerID] = startIdx + 1
 	p.mu.Unlock()
 
-	// Auto-refresh OAuth credentials nearing expiry (within 60s).
-	if chosen.CredentialType == "oauth" && chosen.Data.Refresh != "" && chosen.Data.Expires > 0 && chosen.Data.Expires < nowMs+60_000 {
-		if refreshed, err := p.RefreshOAuth(ctx, providerID, chosen.Data, "proactive_expiry"); err == nil && refreshed.Access != "" {
-			chosen.Data = refreshed
-			if chosen.Source == "local" && p.StudioDB != nil {
-				raw, _ := json.Marshal(refreshed)
-				_ = p.StudioDB.SaveLocalCredential(ctx, &store.LocalCredential{
-					ID:             chosen.RowID,
-					Provider:       providerID,
-					CredentialType: "oauth",
-					Data:           raw,
-					IdentityKey:    chosen.IdentityKey,
-				})
+	var lastErr error
+	for offset := 0; offset < len(eligible); offset++ {
+		chosen := eligible[(startIdx+offset)%len(eligible)]
+		key := credKey(chosen)
+		// Auto-refresh OAuth credentials nearing expiry (within 60s), serialized per credential key.
+		if chosen.CredentialType == "oauth" && chosen.Data.Expires > 0 && chosen.Data.Expires < nowMs+60_000 {
+			if chosen.Data.Refresh == "" {
+				if chosen.Data.Expires <= nowMs {
+					lastErr = fmt.Errorf("oauth token expired for %s with no refresh token", providerID)
+					continue
+				}
+				return &chosen, nil
+			}
+			rm := p.lockForCred(key)
+			rm.Lock()
+			p.mu.Lock()
+			if cached, ok := p.refreshed[key]; ok && cached.Expires >= time.Now().UnixMilli()+60_000 {
+				chosen.Data = cached
+				p.mu.Unlock()
+				rm.Unlock()
+				return &chosen, nil
+			}
+			p.mu.Unlock()
+
+			refreshed, err := p.RefreshOAuth(ctx, providerID, chosen.Data, "proactive_expiry")
+			if err == nil && refreshed.Access != "" {
+				chosen.Data = refreshed
+				p.mu.Lock()
+				if p.refreshed == nil {
+					p.refreshed = make(map[string]CredentialData)
+				}
+				p.refreshed[key] = refreshed
+				p.mu.Unlock()
+				if p.StudioDB != nil {
+					raw, _ := json.Marshal(refreshed)
+					rowID := chosen.RowID
+					if chosen.Source != "local" {
+						rowID = 0
+					}
+					_ = p.StudioDB.SaveLocalCredential(ctx, &store.LocalCredential{
+						ID:             rowID,
+						Provider:       providerID,
+						CredentialType: "oauth",
+						Data:           raw,
+						IdentityKey:    chosen.IdentityKey,
+					})
+				}
+				rm.Unlock()
+				return &chosen, nil
+			}
+			rm.Unlock()
+			if chosen.Data.Expires <= nowMs {
+				p.MarkBlocked(&chosen, 60*time.Second)
+				lastErr = fmt.Errorf("oauth refresh failed for %s: %w", providerID, err)
+				continue
 			}
 		}
+		return &chosen, nil
 	}
-	return &chosen, nil
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("no valid credentials available for provider %q", providerID)
 }
 
 // MarkBlocked puts a credential in temporary cooldown after a 429 or quota error.
@@ -340,9 +412,19 @@ func (p *Pool) ListSummaries(ctx context.Context, connectedOnly bool) []Provider
 
 		var accounts []AccountSummary
 		connected := false
+		p.mu.Lock()
+		blocksCopy := make(map[string]int64, len(p.blocks))
+		for bk, bv := range p.blocks {
+			blocksCopy[bk] = bv
+		}
+		p.mu.Unlock()
 		for _, c := range creds {
+			until := c.BlockedUntilMs
+			if localUntil := blocksCopy[credKey(c)]; localUntil > until {
+				until = localUntil
+			}
 			expired := c.CredentialType == "oauth" && c.Data.Expires > 0 && c.Data.Expires < nowMs
-			active := c.DisabledCause == "" && (c.BlockedUntilMs == 0 || c.BlockedUntilMs <= nowMs)
+			active := c.DisabledCause == "" && (until == 0 || until <= nowMs)
 			if active {
 				connected = true
 			}
@@ -359,8 +441,8 @@ func (p *Pool) ListSummaries(ctx context.Context, connectedOnly bool) []Provider
 			if c.Data.Expires > 0 {
 				acc.ExpiresAt = time.UnixMilli(c.Data.Expires).UTC().Format(time.RFC3339)
 			}
-			if c.BlockedUntilMs > nowMs {
-				acc.BlockedUntil = time.UnixMilli(c.BlockedUntilMs).UTC().Format(time.RFC3339)
+			if until > nowMs {
+				acc.BlockedUntil = time.UnixMilli(until).UTC().Format(time.RFC3339)
 			}
 			accounts = append(accounts, acc)
 		}

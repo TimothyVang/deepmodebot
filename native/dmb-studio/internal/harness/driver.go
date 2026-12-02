@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"deepmodebot/dmb-studio/internal/config"
+	"deepmodebot/dmb-studio/internal/mcpclient"
 	"deepmodebot/dmb-studio/internal/providers"
 )
 
@@ -94,12 +95,13 @@ type RunResult struct {
 
 // Manager discovers installed harnesses and executes turns respecting user allowlist & subscription rules.
 type Manager struct {
-	Cfg  *config.RuntimeConfig
-	Pool *providers.Pool
+	Cfg       *config.RuntimeConfig
+	Pool      *providers.Pool
+	MCPBridge *mcpclient.Bridge
 }
 
 func NewManager(cfg *config.RuntimeConfig, pool *providers.Pool) *Manager {
-	return &Manager{Cfg: cfg, Pool: pool}
+	return &Manager{Cfg: cfg, Pool: pool, MCPBridge: mcpclient.NewBridge()}
 }
 
 // DetectAll probes PATH for agy, claude, codex, omp and reports provider-gateway availability.
@@ -209,13 +211,43 @@ func (m *Manager) runDirect(ctx context.Context, req RunRequest) (*RunResult, er
 	// When a WorkDir is attached, run the full Go multi-step coding-agent tool loop with DeepmodeGuard pre-tool fencing!
 	if req.WorkDir != "" {
 		var events []StreamEvent
+		var extTools []map[string]any
+		var extCall func(context.Context, string, map[string]any) (string, error)
+		if m.MCPBridge != nil {
+			if envServers := strings.TrimSpace(os.Getenv("DMB_DIRECT_MCP_SERVERS")); envServers != "" {
+				for _, srvName := range strings.Split(envServers, ",") {
+					srvName = strings.TrimSpace(srvName)
+					if srvName == "" {
+						continue
+					}
+					if rtools, err := m.MCPBridge.ListServerTools(ctx, srvName); err == nil {
+						for _, rt := range rtools {
+							extTools = append(extTools, map[string]any{
+								"name":        rt.FullName,
+								"description": rt.Description,
+								"parameters":  rt.InputSchema,
+							})
+						}
+					}
+				}
+				extCall = func(cctx context.Context, fullName string, args map[string]any) (string, error) {
+					parts := strings.SplitN(strings.TrimPrefix(fullName, "mcp__"), "__", 2)
+					if len(parts) != 2 {
+						return "", fmt.Errorf("invalid mcp tool name %q", fullName)
+					}
+					return m.MCPBridge.CallTool(cctx, parts[0], parts[1], args)
+				}
+			}
+		}
 		loopRes, err := m.Pool.RunAgentLoop(ctx, providers.AgentLoopRequest{
-			Model:        req.Model,
-			SystemPrompt: req.SystemPrompt,
-			Prompt:       req.Prompt,
-			WorkDir:      req.WorkDir,
-			MaxSteps:     req.MaxAgentSteps,
-			Fence:        req.ToolFence,
+			Model:            req.Model,
+			SystemPrompt:     req.SystemPrompt,
+			Prompt:           req.Prompt,
+			WorkDir:          req.WorkDir,
+			MaxSteps:         req.MaxAgentSteps,
+			Fence:            req.ToolFence,
+			ExternalTools:    extTools,
+			ExternalToolCall: extCall,
 			OnEvent: func(aev providers.AgentEvent) {
 				ev := StreamEvent{
 					Kind:      aev.Kind,

@@ -13,26 +13,27 @@
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
-    aside { width: 225px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 6px; }
-    .brand { font-weight: 700; font-size: 15px; padding: 6px 10px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+    aside { width: 225px; background: var(--panel); box-shadow: inset -1px 0 0 var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 6px; }
+    .brand { font-weight: 700; font-size: 15px; padding: 6px 10px 12px; box-shadow: inset 0 -1px 0 var(--border); display: flex; align-items: center; gap: 8px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
     nav button { background: transparent; color: var(--muted); border: 0; text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; width: 100%; display: flex; justify-content: space-between; align-items: center; }
     nav button:hover { background: var(--panel2); color: var(--text); }
     nav button.active { background: #1c2940; color: var(--accent); font-weight: 600; }
     .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); font-family: var(--mono); }
     main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-    header { padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    header { padding: 12px 20px; box-shadow: inset 0 -1px 0 var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .kpis { display: flex; gap: 16px; font-size: 12px; color: var(--muted); }
     .kpis strong { color: var(--text); font-family: var(--mono); }
     .content { flex: 1; overflow: auto; padding: 18px 20px; }
     .tab { display: none; }
     .tab.active { display: block; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .card { background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
     .card h3 { margin: 0 0 10px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th, td { text-align: left; padding: 8px 10px; box-shadow: inset 0 -1px 0 var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
     tr:hover td { background: rgba(88,166,255,0.05); cursor: pointer; }
     .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; font-family: var(--mono); font-weight: 600; }
@@ -43,13 +44,13 @@
     input, select, textarea { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 8px 10px; font-family: inherit; font-size: 13px; }
     textarea { width: 100%; font-family: var(--mono); resize: vertical; }
     .btn { background: var(--accent); color: #08111e; border: 0; border-radius: 7px; padding: 8px 14px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
-    .btn.sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+    .btn.sec { background: var(--panel2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    pre { background: #080b10; border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow: auto; font-family: var(--mono); font-size: 12px; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+    pre { background: #080b10; box-shadow: inset 0 0 0 1px var(--border); border-radius: 8px; padding: 10px; overflow: auto; font-family: var(--mono); font-size: 12px; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
     .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; }
-    .msg.user { background: #1a2438; border: 1px solid #2b3d5c; }
-    .msg.assistant { background: #111926; border: 1px solid var(--border); }
+    .msg.user { background: #1a2438; box-shadow: inset 0 0 0 1px #2b3d5c; }
+    .msg.assistant { background: #111926; box-shadow: inset 0 0 0 1px var(--border); }
     .muted { color: var(--muted); font-size: 12px; }
     .mono { font-family: var(--mono); }
   </style>
@@ -325,12 +326,42 @@
 <script>
 let activeThread = null;
 let activeRunId = null;
-const api = async (url, opts) => {
-  const r = await fetch(url, opts);
+let oauthPollTimer = null;
+
+const authHeaders = (extra = {}) => {
+  const h = { ...extra };
+  const tok = localStorage.getItem('dmb_token');
+  if (tok) h['Authorization'] = 'Bearer ' + tok;
+  return h;
+};
+const api = async (url, opts = {}) => {
+  const merged = { ...opts, headers: authHeaders(opts.headers || {}) };
+  const r = await fetch(url, merged);
   const txt = await r.text();
   try { return JSON.parse(txt); } catch { return { raw: txt, status: r.status }; }
 };
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+    else node.setAttribute(k, String(v));
+  }
+  for (const ch of children.flat()) {
+    if (ch === undefined || ch === null || ch === false) continue;
+    node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
+  }
+  return node;
+};
+const emptyRow = (cols, msg) => el('tr', {}, el('td', { colspan: cols, class: 'muted' }, msg));
+const safeHTTPURL = (raw) => {
+  try {
+    const u = new URL(String(raw || ''));
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.toString() : '';
+  } catch { return ''; }
+};
 
 document.querySelectorAll('nav button').forEach(btn => {
   btn.onclick = () => {
@@ -374,22 +405,26 @@ async function loadTraces() {
   const q = encodeURIComponent(document.getElementById('trace-q').value || '');
   const h = encodeURIComponent(document.getElementById('trace-harness').value || '');
   const d = await api(`/runs?limit=80&q=${q}&harness=${h}`);
-  const rows = (d.runs || []).map(r => `
-    <tr onclick="inspectRun('${esc(r.id)}')">
-      <td class="mono">${esc(r.name)}</td>
-      <td><span class="badge info">${esc(r.run_type)}</span></td>
-      <td class="mono">${esc(r.harness || '')} ${r.model ? '/ '+esc(r.model) : ''}</td>
-      <td><span class="badge ${r.status==='error'?'err':r.status==='running'?'run':'ok'}">${esc(r.status)}</span></td>
-      <td class="mono">${r.latency_ms||0}ms</td>
-      <td class="mono">${r.total_tokens||0}</td>
-      <td class="muted mono">${esc((r.start_time||'').slice(11,19))}</td>
-    </tr>`).join('');
-  document.getElementById('traces-body').innerHTML = rows || '<tr><td colspan="7" class="muted">No traces yet. Run a thread or set LANGSMITH_ENDPOINT='+location.origin+'</td></tr>';
+  const tbody = document.getElementById('traces-body');
+  const runs = d.runs || [];
+  if (!runs.length) {
+    tbody.replaceChildren(emptyRow(7, 'No traces yet. Run a thread or set LANGSMITH_ENDPOINT=' + location.origin));
+    return;
+  }
+  tbody.replaceChildren(...runs.map(r => el('tr', { onclick: () => inspectRun(r.id) },
+    el('td', { class: 'mono' }, r.name || ''),
+    el('td', {}, el('span', { class: 'badge info' }, r.run_type || '')),
+    el('td', { class: 'mono' }, (r.harness || '') + (r.model ? ' / ' + r.model : '')),
+    el('td', {}, el('span', { class: 'badge ' + (r.status==='error'?'err':r.status==='running'?'run':'ok') }, r.status || '')),
+    el('td', { class: 'mono' }, (r.latency_ms || 0) + 'ms'),
+    el('td', { class: 'mono' }, r.total_tokens || 0),
+    el('td', { class: 'muted mono' }, (r.start_time || '').slice(11, 19))
+  )));
 }
 
 let lastInspectedRun = null;
 async function inspectRun(id) {
-  const d = await api('/runs/' + id);
+  const d = await api('/runs/' + encodeURIComponent(id));
   lastInspectedRun = d.run;
   const spans = (d.trace_runs && d.trace_runs.length) ? d.trace_runs : (d.run ? [d.run] : []);
   document.getElementById('td-title').textContent = `Trace ${(d.run?.trace_id||'').slice(0,8)} — ${spans.length} spans`;
@@ -397,21 +432,25 @@ async function inspectRun(id) {
   const tMin = times.length ? Math.min(...times) : 0;
   const tMax = Math.max(tMin + 1, ...spans.map(s => (Date.parse(s.end_time || '') || Date.parse(s.start_time || '') || tMin) + Math.max(1, s.latency_ms || 0)));
   const totalMs = Math.max(1, tMax - tMin);
-  const html = spans.map(s => {
-    const st = Date.parse(s.start_time || '') || tMin;
-    const left = Math.max(0, Math.min(92, ((st - tMin) / totalMs) * 100));
-    const width = Math.max(4, Math.min(100 - left, (Math.max(1, s.latency_ms || 10) / totalMs) * 100));
-    const color = s.status === 'error' ? 'var(--red)' : s.run_type === 'tool' ? 'var(--purple)' : s.run_type === 'llm' ? 'var(--green)' : 'var(--accent)';
-    const indent = s.parent_run_id ? 18 : 0;
-    return `<div style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px">
-      <div class="mono" style="width:240px;padding-left:${indent}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</div>
-      <div style="flex:1;background:#080b10;height:16px;border-radius:4px;position:relative">
-        <div style="position:absolute;left:${left.toFixed(1)}%;width:${width.toFixed(1)}%;height:100%;background:${color};border-radius:4px"></div>
-      </div>
-      <div class="mono muted" style="width:70px;text-align:right">${s.latency_ms||0}ms</div>
-    </div>`;
-  }).join('');
-  document.getElementById('td-waterfall').innerHTML = html || '<div class="muted">No spans</div>';
+  const wf = document.getElementById('td-waterfall');
+  if (!spans.length) {
+    wf.replaceChildren(el('div', { class: 'muted' }, 'No spans'));
+  } else {
+    wf.replaceChildren(...spans.map(s => {
+      const st = Date.parse(s.start_time || '') || tMin;
+      const left = Math.max(0, Math.min(92, ((st - tMin) / totalMs) * 100));
+      const width = Math.max(4, Math.min(100 - left, (Math.max(1, s.latency_ms || 10) / totalMs) * 100));
+      const color = s.status === 'error' ? 'var(--red)' : s.run_type === 'tool' ? 'var(--purple)' : s.run_type === 'llm' ? 'var(--green)' : 'var(--accent)';
+      const indent = s.parent_run_id ? '18px' : '0px';
+      return el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', padding: '4px 0', boxShadow: 'inset 0 -1px 0 var(--border)', fontSize: '12px' } },
+        el('div', { class: 'mono', style: { width: '240px', paddingLeft: indent, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, s.name || ''),
+        el('div', { style: { flex: '1', background: '#080b10', height: '16px', borderRadius: '4px', position: 'relative' } },
+          el('div', { style: { position: 'absolute', left: left.toFixed(1) + '%', width: width.toFixed(1) + '%', height: '100%', background: color, borderRadius: '4px' } })
+        ),
+        el('div', { class: 'mono muted', style: { width: '70px', textAlign: 'right' } }, (s.latency_ms || 0) + 'ms')
+      );
+    }));
+  }
   document.getElementById('td-json').textContent = JSON.stringify(d, null, 2);
   document.getElementById('trace-detail').style.display = 'block';
 }
@@ -434,15 +473,19 @@ async function promoteTraceToDataset() {
 
 async function loadThreads() {
   const list = await api('/threads');
-  const rows = (Array.isArray(list) ? list : []).map(t => `
-    <tr onclick="selectThread('${esc(t.thread_id)}')">
-      <td class="mono">${esc(t.thread_id.slice(0,8))}</td>
-      <td><span class="badge info">${esc(t.harness)}</span></td>
-      <td><span class="badge ${t.status==='error'?'err':t.status==='busy'?'run':'ok'}">${esc(t.status)}</span></td>
-      <td class="muted mono">${esc((t.updated_at||'').slice(11,19))}</td>
-      <td><button class="btn sec" onclick="event.stopPropagation();selectThread('${esc(t.thread_id)}')">Open</button></td>
-    </tr>`).join('');
-  document.getElementById('threads-body').innerHTML = rows || '<tr><td colspan="5" class="muted">No threads yet.</td></tr>';
+  const tbody = document.getElementById('threads-body');
+  const arr = Array.isArray(list) ? list : [];
+  if (!arr.length) {
+    tbody.replaceChildren(emptyRow(5, 'No threads yet.'));
+    return;
+  }
+  tbody.replaceChildren(...arr.map(t => el('tr', { onclick: () => selectThread(t.thread_id) },
+    el('td', { class: 'mono' }, (t.thread_id || '').slice(0, 8)),
+    el('td', {}, el('span', { class: 'badge info' }, t.harness || '')),
+    el('td', {}, el('span', { class: 'badge ' + (t.status==='error'?'err':t.status==='busy'?'run':'ok') }, t.status || '')),
+    el('td', { class: 'muted mono' }, (t.updated_at || '').slice(11, 19)),
+    el('td', {}, el('button', { class: 'btn sec', onclick: (ev) => { ev.stopPropagation(); selectThread(t.thread_id); } }, 'Open'))
+  )));
 }
 
 async function createThread() {
@@ -455,12 +498,18 @@ async function createThread() {
 
 async function selectThread(id) {
   activeThread = id;
-  const t = await api('/threads/' + id);
+  const t = await api('/threads/' + encodeURIComponent(id));
   document.getElementById('chat-title').textContent = `Thread ${id.slice(0,8)} (${t.harness}${t.model?' / '+t.model:''})`;
   const msgs = (t.values && t.values.messages) ? t.values.messages : [];
-  document.getElementById('chat-messages').innerHTML = msgs.map(m =>
-    `<div class="msg ${m.role==='user'?'user':'assistant'}"><div class="muted">${esc(m.role)}</div><div style="white-space:pre-wrap;margin-top:4px">${esc(m.content)}</div></div>`
-  ).join('') || '<div class="muted">Empty thread — send a prompt below.</div>';
+  const box = document.getElementById('chat-messages');
+  if (!msgs.length) {
+    box.replaceChildren(el('div', { class: 'muted' }, 'Empty thread — send a prompt below.'));
+    return;
+  }
+  box.replaceChildren(...msgs.map(m => el('div', { class: 'msg ' + (m.role==='user'?'user':'assistant') },
+    el('div', { class: 'muted' }, m.role || ''),
+    el('div', { style: { whiteSpace: 'pre-wrap', marginTop: '4px' } }, m.content || '')
+  )));
 }
 
 async function sendPrompt() {
@@ -474,36 +523,41 @@ async function sendPrompt() {
   live.textContent = 'Streaming turn...\n';
   const force_code_gates = document.getElementById('chk-force-gates').checked;
   try {
-    const resp = await fetch(`/threads/${activeThread}/runs/stream`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
+    const resp = await fetch(`/threads/${encodeURIComponent(activeThread)}/runs/stream`, {
+      method: 'POST', headers: authHeaders({'Content-Type':'application/json'}),
       body: JSON.stringify({ prompt, force_code_gates })
     });
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const chunks = buf.split('\n\n');
-      buf = chunks.pop() || '';
-      for (const ch of chunks) {
-        const evLine = ch.split('\n').find(l => l.startsWith('event:'));
-        const dataLine = ch.split('\n').find(l => l.startsWith('data:'));
-        if (!dataLine) continue;
-        const evType = evLine ? evLine.slice(6).trim() : 'update';
-        let d = {};
-        try { d = JSON.parse(dataLine.slice(5).trim()); } catch {}
-        if (evType === 'metadata' && d.run_id) activeRunId = d.run_id;
-        if (evType === 'updates') {
-          if (d.kind === 'tool_call') live.textContent += `[tool] ${d.tool_name} ${d.command || d.file_path || ''}\n`;
-          else if (d.kind === 'text' && d.text) live.textContent += d.text + '\n';
-        } else if (evType === 'gate') {
-          live.textContent += `[gate] ${d.action}: ${d.message || ''}\n`;
-        } else if (evType === 'error') {
-          live.textContent += `[error] ${d.error || ''}\n`;
+    if (!resp.ok || !resp.body) {
+      const errTxt = await resp.text();
+      live.textContent += `[HTTP ${resp.status}] ${errTxt}\n`;
+    } else {
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop() || '';
+        for (const ch of chunks) {
+          const evLine = ch.split('\n').find(l => l.startsWith('event:'));
+          const dataLine = ch.split('\n').find(l => l.startsWith('data:'));
+          if (!dataLine) continue;
+          const evType = evLine ? evLine.slice(6).trim() : 'update';
+          let d = {};
+          try { d = JSON.parse(dataLine.slice(5).trim()); } catch {}
+          if (evType === 'metadata' && d.run_id) activeRunId = d.run_id;
+          if (evType === 'updates') {
+            if (d.kind === 'tool_call') live.textContent += `[tool] ${d.tool_name} ${d.command || d.file_path || ''}\n`;
+            else if (d.kind === 'text' && d.text) live.textContent += d.text + '\n';
+          } else if (evType === 'gate') {
+            live.textContent += `[gate] ${d.action}: ${d.message || ''}\n`;
+          } else if (evType === 'error') {
+            live.textContent += `[error] ${d.error || ''}\n`;
+          }
+          live.scrollTop = live.scrollHeight;
         }
-        live.scrollTop = live.scrollHeight;
       }
     }
   } catch (e) {
@@ -524,7 +578,7 @@ async function steerThread(action) {
     message = prompt('Enter mid-run steering instruction for this thread:') || '';
     if (!message.trim()) return;
   }
-  await api(`/threads/${activeThread}/steer`, {
+  await api(`/threads/${encodeURIComponent(activeThread)}/steer`, {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ action, run_id: activeRunId || '', message })
   });
@@ -533,7 +587,7 @@ async function steerThread(action) {
 
 async function loadThreadDiff() {
   if (!activeThread) return;
-  const d = await api(`/api/studio/threads/${activeThread}/diff`);
+  const d = await api(`/api/studio/threads/${encodeURIComponent(activeThread)}/diff`);
   const pre = document.getElementById('chat-diff');
   pre.style.display = 'block';
   pre.textContent = d.diff || '(clean working tree — no diff vs base commit)';
@@ -541,7 +595,7 @@ async function loadThreadDiff() {
 
 async function forkCurrentThread() {
   if (!activeThread) return;
-  const child = await api(`/threads/${activeThread}/copy`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  const child = await api(`/threads/${encodeURIComponent(activeThread)}/copy`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
   await loadThreads();
   if (child.thread_id) selectThread(child.thread_id);
 }
@@ -550,42 +604,73 @@ async function loadProviders() {
   const q = encodeURIComponent(document.getElementById('prov-q').value || '');
   const conn = document.getElementById('prov-conn').checked ? '1' : '0';
   const d = await api(`/api/studio/providers?q=${q}&connected=${conn}`);
-  const rows = (d.providers || []).map(p => {
-    const accs = (p.accounts || []).map(a => `<span class="badge ${a.active?'ok':'err'}">${esc(a.source)}:${esc(a.email||a.identity||a.credential_type)}</span>`).join(' ');
-    let act = `<button class="btn sec" onclick="saveKey('${esc(p.id)}')">API Key</button>`;
+  const tbody = document.getElementById('providers-body');
+  tbody.replaceChildren(...(d.providers || []).map(p => {
+    const accNodes = (p.accounts || []).map(a => el('span', { class: 'badge ' + (a.active?'ok':'err'), style: { marginRight: '4px' } }, `${a.source}:${a.email||a.identity||a.credential_type}`));
+    const acts = [];
     if (p.login_kind === 'oauth-code' || p.login_kind === 'device-code') {
-      act = `<button class="btn" onclick="startOAuth('${esc(p.id)}')">OAuth Login</button> ` + act;
+      acts.push(el('button', { class: 'btn', onclick: () => startOAuth(p.id) }, 'OAuth Login'));
     }
-    return `<tr>
-      <td><strong>${esc(p.id)}</strong><div class="muted">${esc(p.name)}</div></td>
-      <td class="mono">${esc(p.login_kind)}</td>
-      <td><span class="badge ${p.connected?'ok':'info'}">${p.connected?'connected':'available'}</span></td>
-      <td>${accs || '<span class="muted">—</span>'}</td>
-      <td class="mono muted">${esc(p.base_url||'')}<br/>${esc(p.default_model||'')}</td>
-      <td>${act}</td>
-    </tr>`;
-  }).join('');
-  document.getElementById('providers-body').innerHTML = rows;
+    acts.push(el('button', { class: 'btn sec', onclick: () => saveKey(p.id) }, 'API Key'));
+    return el('tr', {},
+      el('td', {}, el('strong', {}, p.id), el('div', { class: 'muted' }, p.name || '')),
+      el('td', { class: 'mono' }, p.login_kind || ''),
+      el('td', {}, el('span', { class: 'badge ' + (p.connected?'ok':'info') }, p.connected ? 'connected' : 'available')),
+      el('td', {}, ...(accNodes.length ? accNodes : [el('span', { class: 'muted' }, '—')])),
+      el('td', { class: 'mono muted' }, p.base_url || '', el('br'), p.default_model || ''),
+      el('td', {}, el('div', { class: 'row' }, ...acts))
+    );
+  }));
 }
 
 async function startOAuth(id) {
+  if (oauthPollTimer) { clearInterval(oauthPollTimer); oauthPollTimer = null; }
   const s = await api('/api/studio/providers/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id }) });
   const b = document.getElementById('oauth-banner');
   b.style.display = 'block';
-  if (s.error) { b.innerHTML = `<span class="badge err">Error</span> ${esc(s.error)}`; return; }
-  b.innerHTML = `<strong>OAuth Login: ${esc(s.provider_name)}</strong> (${esc(s.flow_kind)})<br/>
-    ${s.user_code ? `User Code: <strong class="mono">${esc(s.user_code)}</strong><br/>` : ''}
-    <a href="${esc(s.auth_url)}" target="_blank" style="color:var(--accent)">Open Authorization Page</a>
-    <div class="row" style="margin-top:8px">
-      <input id="manual-code" placeholder="Optional: paste redirect URL or code" style="width:320px" />
-      <button class="btn sec" onclick="submitManualCode('${esc(s.session_id)}')">Complete Code</button>
-    </div>`;
+  if (s.error) {
+    b.replaceChildren(el('span', { class: 'badge err' }, 'Error'), ' ', s.error);
+    return;
+  }
+  const nodes = [
+    el('strong', {}, 'OAuth Login: ' + (s.provider_name || id)),
+    ' (' + (s.flow_kind || '') + ')',
+    el('br')
+  ];
+  if (s.user_code) {
+    nodes.push('User Code: ', el('strong', { class: 'mono' }, s.user_code), el('br'));
+  }
+  const safeLink = safeHTTPURL(s.auth_url);
+  if (safeLink) {
+    nodes.push(el('a', { href: safeLink, target: '_blank', rel: 'noopener noreferrer', style: { color: 'var(--accent)' } }, 'Open Authorization Page'));
+  }
+  const statusEl = el('div', { class: 'muted', style: { marginTop: '6px' } }, 'Waiting for OAuth completion…');
+  const codeInput = el('input', { id: 'manual-code', placeholder: 'Optional: paste redirect URL or code', style: { width: '320px' } });
+  const completeBtn = el('button', { class: 'btn sec', onclick: () => submitManualCode(s.session_id) }, 'Complete Code');
+  nodes.push(statusEl, el('div', { class: 'row', style: { marginTop: '8px' } }, codeInput, completeBtn));
+  b.replaceChildren(...nodes);
+
+  if (s.session_id) {
+    oauthPollTimer = setInterval(async () => {
+      const st = await api('/api/studio/providers/login/status?session_id=' + encodeURIComponent(s.session_id));
+      if (st.status === 'complete') {
+        clearInterval(oauthPollTimer); oauthPollTimer = null;
+        statusEl.textContent = 'Connected! Refreshing providers…';
+        await loadProviders();
+        await loadStats();
+      } else if (st.status === 'error') {
+        clearInterval(oauthPollTimer); oauthPollTimer = null;
+        statusEl.textContent = 'OAuth error: ' + (st.error || 'failed');
+      }
+    }, 2000);
+  }
 }
 
 async function submitManualCode(sid) {
   const code = document.getElementById('manual-code').value;
   const res = await api('/api/studio/providers/login/code', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ session_id: sid, code }) });
   alert(res.error || 'Connected!');
+  if (oauthPollTimer) { clearInterval(oauthPollTimer); oauthPollTimer = null; }
   loadProviders();
 }
 
@@ -598,28 +683,48 @@ async function saveKey(id) {
 
 async function loadGatesAndHarnesses() {
   const h = await api('/api/studio/harnesses');
-  document.getElementById('harnesses-body').innerHTML = (h.harnesses || []).map(x =>
-    `<tr><td class="mono"><strong>${esc(x.id)}</strong></td><td><span class="badge ${x.installed&&x.allowed?'ok':'err'}">${x.installed?(x.allowed?'ready':'disabled'):'missing'}</span></td><td class="mono">${esc(x.mode)}</td><td class="mono muted">${esc(x.binary||'gateway')}</td></tr>`
-  ).join('');
+  document.getElementById('harnesses-body').replaceChildren(...(h.harnesses || []).map(x => el('tr', {},
+    el('td', { class: 'mono' }, el('strong', {}, x.id || '')),
+    el('td', {}, el('span', { class: 'badge ' + (x.installed&&x.allowed?'ok':'err') }, x.installed ? (x.allowed ? 'ready' : 'disabled') : 'missing')),
+    el('td', { class: 'mono' }, x.mode || ''),
+    el('td', { class: 'mono muted' }, x.binary || 'gateway')
+  )));
   const g = await api('/api/studio/gates');
-  document.getElementById('gates-body').innerHTML = (g.verdicts || []).map(v =>
-    `<tr><td class="mono">${esc(v.gate_name)}</td><td><span class="badge ${v.ok?'ok':'err'}">${v.ok?'PASS':'FAIL'}</span></td><td class="mono">${esc((v.thread_id||'').slice(0,8))}</td><td>${v.attempt}</td><td class="mono">${esc((v.problems||[]).join('; ')||'—')}</td><td class="muted mono">${esc((v.created_at||'').slice(11,19))}</td></tr>`
-  ).join('') || '<tr><td colspan="6" class="muted">No gate verdicts yet.</td></tr>';
+  const verdicts = g.verdicts || [];
+  document.getElementById('gates-body').replaceChildren(...(verdicts.length ? verdicts.map(v => el('tr', {},
+    el('td', { class: 'mono' }, v.gate_name || ''),
+    el('td', {}, el('span', { class: 'badge ' + (v.ok?'ok':'err') }, v.ok ? 'PASS' : 'FAIL')),
+    el('td', { class: 'mono' }, (v.thread_id || '').slice(0, 8)),
+    el('td', {}, v.attempt || 0),
+    el('td', { class: 'mono' }, (v.problems || []).join('; ') || '—'),
+    el('td', { class: 'muted mono' }, (v.created_at || '').slice(11, 19))
+  )) : [emptyRow(6, 'No gate verdicts yet.')]));
   const q = await api('/api/studio/quotas');
-  document.getElementById('quotas-body').innerHTML = (q.events || []).map(e =>
-    `<tr><td class="mono">${esc(e.harness)}</td><td><span class="badge run">${esc(e.kind)}</span></td><td class="muted">${esc((e.detail||'').slice(0,80))}</td><td class="muted mono">${esc((e.created_at||'').slice(11,19))}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No quota events.</td></tr>';
+  const events = q.events || [];
+  document.getElementById('quotas-body').replaceChildren(...(events.length ? events.map(e => el('tr', {},
+    el('td', { class: 'mono' }, e.harness || ''),
+    el('td', {}, el('span', { class: 'badge run' }, e.kind || '')),
+    el('td', { class: 'muted' }, (e.detail || '').slice(0, 80)),
+    el('td', { class: 'muted mono' }, (e.created_at || '').slice(11, 19))
+  )) : [emptyRow(4, 'No quota events.')]));
 }
 
 async function loadEvals() {
   const ds = await api('/datasets');
-  document.getElementById('datasets-body').innerHTML = (Array.isArray(ds)?ds:[]).map(d =>
-    `<tr><td><strong>${esc(d.name)}</strong></td><td class="mono">${esc(d.id)}</td><td class="muted mono">${esc((d.created_at||'').slice(0,19))}</td></tr>`
-  ).join('') || '<tr><td colspan="3" class="muted">No datasets yet.</td></tr>';
+  const dsArr = Array.isArray(ds) ? ds : [];
+  document.getElementById('datasets-body').replaceChildren(...(dsArr.length ? dsArr.map(d => el('tr', {},
+    el('td', {}, el('strong', {}, d.name || '')),
+    el('td', { class: 'mono' }, d.id || ''),
+    el('td', { class: 'muted mono' }, (d.created_at || '').slice(0, 19))
+  )) : [emptyRow(3, 'No datasets yet.')]));
   const ex = await api('/api/studio/experiments');
-  document.getElementById('experiments-body').innerHTML = (ex.experiments || []).map(e =>
-    `<tr><td><strong>${esc(e.name)}</strong></td><td class="mono">${esc(e.harness)} ${esc(e.model||'')}</td><td><span class="badge ok">${esc(e.status)}</span></td><td class="mono">${esc(JSON.stringify(e.summary))}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No eval runs yet.</td></tr>';
+  const exArr = ex.experiments || [];
+  document.getElementById('experiments-body').replaceChildren(...(exArr.length ? exArr.map(e => el('tr', {},
+    el('td', {}, el('strong', {}, e.name || '')),
+    el('td', { class: 'mono' }, `${e.harness||''} ${e.model||''}`.trim()),
+    el('td', {}, el('span', { class: 'badge ok' }, e.status || '')),
+    el('td', { class: 'mono' }, JSON.stringify(e.summary || {}))
+  )) : [emptyRow(4, 'No eval runs yet.')]));
 }
 
 async function createDataset() {
@@ -632,10 +737,10 @@ async function createDataset() {
 
 async function addExample() {
   const dataset_id = document.getElementById('ex-ds').value.trim();
-  const prompt = document.getElementById('ex-prompt').value.trim();
+  const promptText = document.getElementById('ex-prompt').value.trim();
   const expected = document.getElementById('ex-expected').value.trim();
-  if (!dataset_id || !prompt) return;
-  await api('/examples', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, inputs: { prompt }, outputs: { expected } }) });
+  if (!dataset_id || !promptText) return;
+  await api('/examples', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, inputs: { prompt: promptText }, outputs: { expected } }) });
   document.getElementById('ex-prompt').value = '';
   document.getElementById('ex-expected').value = '';
   alert('Example added!');
@@ -651,9 +756,13 @@ async function runEval() {
 
 async function loadSandboxes() {
   const d = await api('/api/v2/sandboxes/boxes');
-  document.getElementById('sandboxes-body').innerHTML = (d.sandboxes || []).map(b =>
-    `<tr><td class="mono">${esc(b.name)}</td><td><span class="badge info">${esc(b.tier)}</span></td><td><span class="badge ok">${esc(b.status)}</span></td><td class="mono muted">${esc(b.root_path)}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No active sandboxes.</td></tr>';
+  const boxes = d.sandboxes || [];
+  document.getElementById('sandboxes-body').replaceChildren(...(boxes.length ? boxes.map(b => el('tr', {},
+    el('td', { class: 'mono' }, b.name || ''),
+    el('td', {}, el('span', { class: 'badge info' }, b.tier || '')),
+    el('td', {}, el('span', { class: 'badge ok' }, b.status || '')),
+    el('td', { class: 'mono muted' }, b.root_path || '')
+  )) : [emptyRow(4, 'No active sandboxes.')]));
 }
 
 async function createSandbox() {
@@ -663,15 +772,18 @@ async function createSandbox() {
 
 async function loadModels() {
   const d = await api('/v1/models');
-  const opts = (d.data || []).map(m => `<option value="${esc(m.id)}"></option>`).join('');
-  document.getElementById('all-models').innerHTML = opts;
+  document.getElementById('all-models').replaceChildren(...(d.data || []).map(m => el('option', { value: m.id || '' })));
 }
 
 async function loadCrons() {
   const list = await api('/crons');
-  document.getElementById('crons-body').innerHTML = (Array.isArray(list) ? list : []).map(c =>
-    `<tr><td><strong>${esc(c.name)}</strong></td><td class="mono">${esc(c.schedule)}</td><td class="mono">${esc(c.harness||'auto')}</td><td class="muted mono">${esc(c.last_run_at||'never')}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No scheduled jobs yet.</td></tr>';
+  const arr = Array.isArray(list) ? list : [];
+  document.getElementById('crons-body').replaceChildren(...(arr.length ? arr.map(c => el('tr', {},
+    el('td', {}, el('strong', {}, c.name || '')),
+    el('td', { class: 'mono' }, c.schedule || ''),
+    el('td', { class: 'mono' }, c.harness || 'auto'),
+    el('td', { class: 'muted mono' }, c.last_run_at || 'never')
+  )) : [emptyRow(4, 'No scheduled jobs yet.')]));
 }
 
 async function createCron() {
@@ -687,17 +799,27 @@ async function createCron() {
 async function loadMemoryAndRules() {
   const q = encodeURIComponent(document.getElementById('mem-q')?.value || '');
   const mem = await api('/api/studio/memory?q=' + q);
-  document.getElementById('memory-body').innerHTML = (mem.records || []).map(r =>
-    `<tr><td class="mono">${esc(r.key)}</td><td><span class="badge info">${esc(r.kind)}</span></td><td>${esc(r.content)}</td><td class="muted mono">${esc(r.tags)}</td><td class="muted mono">${esc(r.updated_at)}</td></tr>`
-  ).join('') || `<tr><td colspan="5" class="muted">${mem.exists ? 'No matching memories.' : 'No .scratch/deepmode-memory.db in repo yet.'}</td></tr>`;
+  const recs = mem.records || [];
+  document.getElementById('memory-body').replaceChildren(...(recs.length ? recs.map(r => el('tr', {},
+    el('td', { class: 'mono' }, r.key || ''),
+    el('td', {}, el('span', { class: 'badge info' }, r.kind || '')),
+    el('td', {}, r.content || ''),
+    el('td', { class: 'muted mono' }, r.tags || ''),
+    el('td', { class: 'muted mono' }, r.updated_at || '')
+  )) : [emptyRow(5, mem.exists ? 'No matching memories.' : 'No .scratch/deepmode-memory.db in repo yet.')]));
   const rules = await api('/api/studio/rules');
   document.getElementById('rules-json').textContent = JSON.stringify(rules, null, 2);
   const sim = await api('/api/studio/sim');
   document.getElementById('sim-json').textContent = JSON.stringify(sim, null, 2);
   const pr = await api('/api/studio/prompts');
-  document.getElementById('prompts-body').innerHTML = (pr.prompts || []).map(p =>
-    `<tr><td class="mono">${esc(p.path)}</td><td class="mono muted">${esc(p.sha256)}</td><td class="mono">${p.size_bytes}B</td><td class="muted mono">${esc((p.updated_at||'').slice(0,19))}</td><td><button class="btn sec" onclick="snapshotPrompt('${esc(p.path)}')">Snapshot</button></td></tr>`
-  ).join('') || '<tr><td colspan="5" class="muted">No SKILL.md / AGENTS.md found in repo root.</td></tr>';
+  const prompts = pr.prompts || [];
+  document.getElementById('prompts-body').replaceChildren(...(prompts.length ? prompts.map(p => el('tr', {},
+    el('td', { class: 'mono' }, p.path || ''),
+    el('td', { class: 'mono muted' }, p.sha256 || ''),
+    el('td', { class: 'mono' }, (p.size_bytes || 0) + 'B'),
+    el('td', { class: 'muted mono' }, (p.updated_at || '').slice(0, 19)),
+    el('td', {}, el('button', { class: 'btn sec', onclick: () => snapshotPrompt(p.path) }, 'Snapshot'))
+  )) : [emptyRow(5, 'No SKILL.md / AGENTS.md found in repo root.')]));
 }
 
 async function snapshotPrompt(path) {
@@ -716,64 +838,93 @@ async function decideRule(decision) {
 async function loadAnalytics() {
   const d = await api('/api/studio/analytics');
   const qs = d.quota_windows || [];
-  document.getElementById('analytics-quotas').innerHTML = qs.map(q => {
-    const pct = Math.min(100, Math.round((q.used_fraction || 0) * 100));
-    const col = pct > 85 ? 'var(--red)' : pct > 60 ? 'var(--amber)' : 'var(--green)';
-    return `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><span class="mono">${esc(q.provider)} (${esc(q.label||q.window_label)})</span><span class="mono">${pct}%</span></div><div style="height:8px;background:#080b10;border-radius:4px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${col}"></div></div></div>`;
-  }).join('') || '<div class="muted">No quota history rows in ~/.omp/agent/agent.db yet.</div>';
-  document.getElementById('analytics-perf').innerHTML = (d.model_perf || []).slice(0, 15).map(m =>
-    `<tr><td class="mono">${esc(m.model_key)}</td><td class="mono">${(m.tok_per_sec||0).toFixed(1)}</td><td class="mono">${Math.round(m.avg_ttft_ms||0)}ms</td><td class="mono">${Math.round(m.samples||0)}</td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No model performance samples yet.</td></tr>';
+  const qWrap = document.getElementById('analytics-quotas');
+  if (!qs.length) {
+    qWrap.replaceChildren(el('div', { class: 'muted' }, 'No quota history rows in ~/.omp/agent/agent.db yet.'));
+  } else {
+    qWrap.replaceChildren(...qs.map(q => {
+      const pct = Math.min(100, Math.round((q.used_fraction || 0) * 100));
+      const col = pct > 85 ? 'var(--red)' : pct > 60 ? 'var(--amber)' : 'var(--green)';
+      return el('div', { style: { marginBottom: '8px' } },
+        el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '12px' } },
+          el('span', { class: 'mono' }, `${q.provider||''} (${q.label||q.window_label||''})`),
+          el('span', { class: 'mono' }, pct + '%')
+        ),
+        el('div', { style: { height: '8px', background: '#080b10', borderRadius: '4px', overflow: 'hidden' } },
+          el('div', { style: { width: pct + '%', height: '100%', background: col } })
+        )
+      );
+    }));
+  }
+  const perf = (d.model_perf || []).slice(0, 15);
+  document.getElementById('analytics-perf').replaceChildren(...(perf.length ? perf.map(m => el('tr', {},
+    el('td', { class: 'mono' }, m.model_key || ''),
+    el('td', { class: 'mono' }, (m.tok_per_sec || 0).toFixed(1)),
+    el('td', { class: 'mono' }, Math.round(m.avg_ttft_ms || 0) + 'ms'),
+    el('td', { class: 'mono' }, Math.round(m.samples || 0))
+  )) : [emptyRow(4, 'No model performance samples yet.')]));
 }
 
 async function loadArena() {
   const d = await api('/api/studio/arena');
   const matches = d.matches || [];
   document.getElementById('cnt-arena').textContent = matches.length;
-  document.getElementById('arena-matches').innerHTML = matches.map(m => `
-    <div class="card">
-      <h3><span>Arena ${esc(m.id.slice(0,8))} — ${esc(m.prompt.slice(0,90))}</span><span class="badge ${m.status==='merged'?'ok':m.status==='running'?'run':'info'}">${esc(m.status)}</span></h3>
-      <div class="grid2">${(m.candidates||[]).map(c => `
-        <div class="card" style="background:var(--panel2);margin:0;border-color:${c.index===m.winner_index?'var(--green)':'var(--border)'}">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-            <strong>#${c.index+1} ${esc(c.label)} ${c.index===m.winner_index?'★':''}</strong>
-            <div class="row">
-              <span class="badge ${c.status==='error'?'err':c.status==='running'?'run':'ok'}">${esc(c.status)} (${(c.score||0).toFixed(0)}pts)</span>
-              <button class="btn" onclick="mergeArenaWinner('${esc(m.id)}',${c.index})">Merge Winner</button>
-            </div>
-          </div>
-          <div class="muted mono">Gates: ${c.gates_passed}/${c.gates_total} | Diff: ${c.diff_lines} lines | ${c.duration_ms}ms</div>
-          <pre style="max-height:180px;margin-top:6px">${esc(c.diff || c.answer || c.error || 'Running…')}</pre>
-        </div>`).join('')}
-      </div>
-    </div>`).join('') || '<div class="card muted">No parallel arena matches yet. Launch one above!</div>';
+  const wrap = document.getElementById('arena-matches');
+  if (!matches.length) {
+    wrap.replaceChildren(el('div', { class: 'card muted' }, 'No parallel arena matches yet. Launch one above!'));
+    return;
+  }
+  wrap.replaceChildren(...matches.map(m => el('div', { class: 'card' },
+    el('h3', {},
+      el('span', {}, `Arena ${(m.id||'').slice(0,8)} — ${(m.prompt||'').slice(0,90)}`),
+      el('span', { class: 'badge ' + (m.status==='merged'?'ok':m.status==='running'?'run':'info') }, m.status || '')
+    ),
+    el('div', { class: 'grid2' }, ...(m.candidates || []).map(c => el('div', {
+      class: 'card',
+      style: { background: 'var(--panel2)', margin: '0', boxShadow: c.index===m.winner_index ? 'inset 0 0 0 1px var(--green)' : 'inset 0 0 0 1px var(--border)' }
+    },
+      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' } },
+        el('strong', {}, `#${c.index+1} ${c.label||''}${c.index===m.winner_index?' ★':''}`),
+        el('div', { class: 'row' },
+          el('span', { class: 'badge ' + (c.status==='error'?'err':c.status==='running'?'run':'ok') }, `${c.status||''} (${(c.score||0).toFixed(0)}pts)`),
+          el('button', { class: 'btn', onclick: () => mergeArenaWinner(m.id, c.index) }, 'Merge Winner')
+        )
+      ),
+      el('div', { class: 'muted mono' }, `Gates: ${c.gates_passed}/${c.gates_total} | Diff: ${c.diff_lines} lines | ${c.duration_ms}ms`),
+      el('pre', { style: { maxHeight: '180px', marginTop: '6px' } }, c.diff || c.answer || c.error || 'Running…')
+    )))
+  )));
 }
 
 async function launchArena() {
-  const prompt = document.getElementById('arena-prompt').value.trim();
-  if (!prompt) return;
+  const promptText = document.getElementById('arena-prompt').value.trim();
+  if (!promptText) return;
   const candidates = [
     { harness: document.getElementById('ar-h1').value, model: document.getElementById('ar-m1').value.trim() },
     { harness: document.getElementById('ar-h2').value, model: document.getElementById('ar-m2').value.trim() },
   ];
   const h3 = document.getElementById('ar-h3').value;
   if (h3) candidates.push({ harness: h3, model: document.getElementById('ar-m3').value.trim() });
-  await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt, candidates }) });
+  await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: promptText, candidates }) });
   document.getElementById('arena-prompt').value = '';
   loadArena();
 }
 
 async function mergeArenaWinner(id, idx) {
-  const res = await api(`/api/studio/arena/${id}/merge`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ candidate_index: idx }) });
+  const res = await api(`/api/studio/arena/${encodeURIComponent(id)}/merge`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ candidate_index: idx }) });
   alert(res.ok ? res.message : ('Merge blocked: ' + (res.error || 'unknown')));
   loadArena();
 }
 
 async function loadMCPBridge() {
   const d = await api('/api/studio/mcp/servers');
-  document.getElementById('mcp-servers-body').innerHTML = (d.servers || []).map(s =>
-    `<tr><td class="mono"><strong>${esc(s.name)}</strong></td><td class="mono">${esc(s.source)}</td><td class="mono muted">${esc(s.command)} ${esc((s.args||[]).join(' '))}</td><td><button class="btn sec" onclick="inspectMCPServer('${esc(s.name)}')">List Tools</button></td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">No external stdio MCP servers discovered.</td></tr>';
+  const servers = d.servers || [];
+  document.getElementById('mcp-servers-body').replaceChildren(...(servers.length ? servers.map(s => el('tr', {},
+    el('td', { class: 'mono' }, el('strong', {}, s.name || '')),
+    el('td', { class: 'mono' }, s.source || ''),
+    el('td', { class: 'mono muted' }, `${s.command||''} ${(s.args||[]).join(' ')}`.trim()),
+    el('td', {}, el('button', { class: 'btn sec', onclick: () => inspectMCPServer(s.name) }, 'List Tools'))
+  )) : [emptyRow(4, 'No external stdio MCP servers discovered.')]));
 }
 
 async function inspectMCPServer(name) {

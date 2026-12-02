@@ -36,11 +36,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	if path == ":memory:" {
-		db.SetMaxOpenConns(1)
-	} else {
-		db.SetMaxOpenConns(4)
-	}
+	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: path}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
@@ -305,42 +301,81 @@ func (s *Store) UpsertRun(ctx context.Context, r *RunRecord) error {
 	if r.ID == "" {
 		r.ID = uuid.NewString()
 	}
-	if existing, _ := s.GetRun(ctx, r.ID); existing != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var ex RunRecord
+	var exTags string
+	var exIn, exOut, exExtra string
+	row := tx.QueryRowContext(ctx, `SELECT id, trace_id, parent_run_id, thread_id, session_name, name, run_type, status,
+		harness, provider, model, dotted_order, start_time, end_time, latency_ms,
+		prompt_tokens, completion_tokens, total_tokens, inputs_json, outputs_json, extra_json, tags_json, error
+		FROM runs WHERE id = ?`, r.ID)
+	hasExisting := row.Scan(
+		&ex.ID, &ex.TraceID, &ex.ParentRunID, &ex.ThreadID, &ex.SessionName, &ex.Name, &ex.RunType, &ex.Status,
+		&ex.Harness, &ex.Provider, &ex.Model, &ex.DottedOrder, &ex.StartTime, &ex.EndTime, &ex.LatencyMs,
+		&ex.PromptTokens, &ex.CompletionTokens, &ex.TotalTokens, &exIn, &exOut, &exExtra, &exTags, &ex.Error,
+	) == nil
+	if hasExisting {
+		ex.Inputs = json.RawMessage(exIn)
+		ex.Outputs = json.RawMessage(exOut)
+		ex.Extra = json.RawMessage(exExtra)
+		_ = json.Unmarshal([]byte(exTags), &ex.Tags)
 		if r.TraceID == "" || r.TraceID == r.ID {
-			r.TraceID = existing.TraceID
+			r.TraceID = ex.TraceID
 		}
 		if r.ParentRunID == "" {
-			r.ParentRunID = existing.ParentRunID
+			r.ParentRunID = ex.ParentRunID
 		}
 		if r.ThreadID == "" {
-			r.ThreadID = existing.ThreadID
+			r.ThreadID = ex.ThreadID
 		}
 		if r.SessionName == "" || r.SessionName == "default" {
-			r.SessionName = existing.SessionName
+			r.SessionName = ex.SessionName
 		}
 		if r.Name == "" {
-			r.Name = existing.Name
+			r.Name = ex.Name
 		}
 		if r.RunType == "" {
-			r.RunType = existing.RunType
+			r.RunType = ex.RunType
+		}
+		if r.Harness == "" || r.Harness == "langsmith-sdk" {
+			if ex.Harness != "" {
+				r.Harness = ex.Harness
+			}
+		}
+		if r.Provider == "" {
+			r.Provider = ex.Provider
+		}
+		if r.Model == "" {
+			r.Model = ex.Model
 		}
 		if r.StartTime == "" {
-			r.StartTime = existing.StartTime
+			r.StartTime = ex.StartTime
+		}
+		if r.EndTime == "" {
+			r.EndTime = ex.EndTime
 		}
 		if ensureJSON(r.Inputs, "{}") == "{}" {
-			r.Inputs = existing.Inputs
+			r.Inputs = ex.Inputs
 		}
 		if ensureJSON(r.Outputs, "{}") == "{}" {
-			r.Outputs = existing.Outputs
+			r.Outputs = ex.Outputs
 		}
 		if ensureJSON(r.Extra, "{}") == "{}" {
-			r.Extra = existing.Extra
+			r.Extra = ex.Extra
 		}
 		if len(r.Tags) == 0 {
-			r.Tags = existing.Tags
+			r.Tags = ex.Tags
 		}
 		if r.Error == "" {
-			r.Error = existing.Error
+			r.Error = ex.Error
+		}
+		if r.Status == "" && r.Error == "" && r.EndTime == "" && ex.Status != "" {
+			r.Status = ex.Status
 		}
 	}
 	if r.TraceID == "" {
@@ -378,9 +413,9 @@ func (s *Store) UpsertRun(ctx context.Context, r *RunRecord) error {
 	inputsStr := ensureJSON(r.Inputs, "{}")
 	outputsStr := ensureJSON(r.Outputs, "{}")
 	extraStr := ensureJSON(r.Extra, "{}")
-	_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO sessions(id, name, created_at) VALUES (?, ?, ?)`, uuid.NewString(), r.SessionName, NowISO())
+	_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO sessions(id, name, created_at) VALUES (?, ?, ?)`, uuid.NewString(), r.SessionName, NowISO())
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO runs(
 			id, trace_id, parent_run_id, thread_id, session_name, name, run_type, status,
 			harness, provider, model, dotted_order, start_time, end_time, latency_ms,
@@ -388,6 +423,9 @@ func (s *Store) UpsertRun(ctx context.Context, r *RunRecord) error {
 		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			status = CASE WHEN excluded.status != '' THEN excluded.status ELSE runs.status END,
+			harness = CASE WHEN excluded.harness != '' THEN excluded.harness ELSE runs.harness END,
+			provider = CASE WHEN excluded.provider != '' THEN excluded.provider ELSE runs.provider END,
+			model = CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
 			end_time = CASE WHEN excluded.end_time != '' THEN excluded.end_time ELSE runs.end_time END,
 			latency_ms = CASE WHEN excluded.latency_ms > 0 THEN excluded.latency_ms ELSE runs.latency_ms END,
 			prompt_tokens = CASE WHEN excluded.prompt_tokens > 0 THEN excluded.prompt_tokens ELSE runs.prompt_tokens END,
@@ -402,10 +440,27 @@ func (s *Store) UpsertRun(ctx context.Context, r *RunRecord) error {
 	if err != nil {
 		return err
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM runs_fts WHERE id = ?`, r.ID)
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO runs_fts(id, name, inputs_json, outputs_json, error, tags_json) VALUES (?,?,?,?,?,?)`,
-		r.ID, r.Name, inputsStr, outputsStr, r.Error, string(tagsBytes))
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runs_fts WHERE id = ?`, r.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO runs_fts(id, name, inputs_json, outputs_json, error, tags_json) VALUES (?,?,?,?,?,?)`,
+		r.ID, r.Name, inputsStr, outputsStr, r.Error, string(tagsBytes)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func sanitizeFTS5Query(q string) string {
+	fields := strings.Fields(strings.TrimSpace(q))
+	if len(fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		escaped := strings.ReplaceAll(tok, `"`, `""`)
+		parts = append(parts, `"`+escaped+`"`)
+	}
+	return strings.Join(parts, " ")
 }
 
 // RunFilter queries runs with optional FTS search and trace/thread/session filtering.
@@ -425,6 +480,9 @@ type RunFilter struct {
 func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunRecord, error) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
 	}
 	var where []string
 	var args []any
@@ -456,10 +514,10 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunRecord, error) 
 		where = append(where, "r.parent_run_id = ''")
 	}
 	join := ""
-	if strings.TrimSpace(f.Query) != "" {
+	if q := sanitizeFTS5Query(f.Query); q != "" {
 		join = " JOIN runs_fts f ON f.id = r.id"
 		where = append(where, "runs_fts MATCH ?")
-		args = append(args, f.Query)
+		args = append(args, q)
 	}
 	q := `SELECT r.id, r.trace_id, r.parent_run_id, r.thread_id, r.session_name, r.name, r.run_type, r.status,
 		r.harness, r.provider, r.model, r.dotted_order, r.start_time, r.end_time, r.latency_ms,
@@ -984,6 +1042,32 @@ func (s *Store) GetStoreItem(ctx context.Context, namespace, key string) (json.R
 		return nil, false, err
 	}
 	return json.RawMessage(v), true, nil
+}
+
+type StoreItem struct {
+	Namespace string          `json:"namespace"`
+	Key       string          `json:"key"`
+	Value     json.RawMessage `json:"value"`
+	UpdatedAt string          `json:"updated_at"`
+}
+
+func (s *Store) ListStoreItems(ctx context.Context, namespace string) ([]StoreItem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT namespace, key, value_json, updated_at FROM store_items WHERE namespace = ? ORDER BY updated_at DESC`, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoreItem
+	for rows.Next() {
+		var it StoreItem
+		var valStr string
+		if err := rows.Scan(&it.Namespace, &it.Key, &valStr, &it.UpdatedAt); err != nil {
+			return nil, err
+		}
+		it.Value = json.RawMessage(valStr)
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // Schedules (LangGraph /crons)

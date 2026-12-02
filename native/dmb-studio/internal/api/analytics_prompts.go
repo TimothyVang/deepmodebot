@@ -28,6 +28,14 @@ func (s *Server) handleArenaRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		if req.RepoRoot != "" {
+			resolved, rErr := s.resolveRepoRoot(req.RepoRoot)
+			if rErr != nil {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": rErr.Error()})
+				return
+			}
+			req.RepoRoot = resolved
+		}
 		match, err := s.Arena.StartMatch(r.Context(), req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -172,10 +180,20 @@ type promptFileEntry struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+func isAllowedPromptExt(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".md", ".txt", ".xml", ".yml", ".yaml", ".json":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleStudioPrompts(w http.ResponseWriter, r *http.Request) {
-	repo := r.URL.Query().Get("repo")
-	if repo == "" {
-		repo = s.Cfg.RepoRoot
+	repo, err := s.resolveRepoRoot(r.URL.Query().Get("repo"))
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
 	}
 	if r.Method == http.MethodPost {
 		var body struct {
@@ -186,9 +204,23 @@ func (s *Server) handleStudioPrompts(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path required"})
 			return
 		}
-		full := body.Path
-		if !filepath.IsAbs(full) && repo != "" {
-			full = filepath.Join(repo, body.Path)
+		if !isAllowedPromptExt(body.Path) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "only prompt/instruction files (.md/.txt/.xml/.yml/.yaml/.json) may be snapshotted"})
+			return
+		}
+		full, err := resolveContainedPath(repo, body.Path)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+			return
+		}
+		fi, err := os.Stat(full)
+		if err != nil || fi.IsDir() {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "prompt file not found"})
+			return
+		}
+		if fi.Size() > 1<<20 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "prompt file exceeds 1 MiB snapshot limit"})
+			return
 		}
 		raw, err := os.ReadFile(full)
 		if err != nil {
@@ -271,17 +303,18 @@ func (s *Server) handleStudioRulesDecide(w http.ResponseWriter, r *http.Request)
 		Decision string `json:"decision"` // "approved" | "rejected"
 		Note     string `json:"note"`
 	}
-	if err := decodeBody(r, &body); err != nil || body.RuleID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "rule_id and decision required"})
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.RuleID) == "" || strings.Contains(body.RuleID, "..") || strings.ContainsAny(body.RuleID, "\n\r\x00") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid rule_id and decision required"})
 		return
 	}
 	if body.Decision != "approved" && body.Decision != "rejected" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be approved or rejected"})
 		return
 	}
-	repo := body.Repo
-	if repo == "" {
-		repo = s.Cfg.RepoRoot
+	repo, err := s.resolveRepoRoot(body.Repo)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+		return
 	}
 	ledgerPath := filepath.Join(repo, ".deepmodebot", "rules", "ledger.json")
 	var doc map[string]any

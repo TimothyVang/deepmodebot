@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -194,12 +195,28 @@ type modelsYAMLFile struct {
 	Providers map[string]CustomProviderEntry `yaml:"providers"`
 }
 
+type cachedAPIKey struct {
+	val     string
+	expires time.Time
+}
+
+type inFlightKey struct {
+	done chan struct{}
+	val  string
+	err  error
+}
+
 // Registry combines the 109 embedded omp providers with user custom providers from models.yml.
 type Registry struct {
 	Catalog *Catalog
 	ByID    map[string]AuthProviderRule
 	Custom  map[string]CustomProviderEntry
 	OmpDir  string
+
+	keyMu       sync.Mutex
+	keyCache    map[string]cachedAPIKey
+	keyInFlight map[string]*inFlightKey
+	keyTTL      time.Duration
 }
 
 // LoadRegistry loads the embedded omp catalog and merges ~/.omp/agent/models.yml.
@@ -209,10 +226,13 @@ func LoadRegistry(ompAgentDir string) (*Registry, error) {
 		return nil, fmt.Errorf("parse embedded catalog: %w", err)
 	}
 	reg := &Registry{
-		Catalog: &cat,
-		ByID:    make(map[string]AuthProviderRule, len(cat.Auth.Providers)),
-		Custom:  make(map[string]CustomProviderEntry),
-		OmpDir:  ompAgentDir,
+		Catalog:     &cat,
+		ByID:        make(map[string]AuthProviderRule, len(cat.Auth.Providers)),
+		Custom:      make(map[string]CustomProviderEntry),
+		OmpDir:      ompAgentDir,
+		keyCache:    make(map[string]cachedAPIKey),
+		keyInFlight: make(map[string]*inFlightKey),
+		keyTTL:      60 * time.Second,
 	}
 	for _, p := range cat.Auth.Providers {
 		reg.ByID[p.ID] = p
@@ -310,9 +330,36 @@ func (r *Registry) ResolveCustomAPIKey(ctx context.Context, raw string) (string,
 		return "", nil
 	}
 	if strings.HasPrefix(spec, "!") {
+		ttl := r.keyTTL
+		if ttl <= 0 {
+			ttl = 60 * time.Second
+		}
+		r.keyMu.Lock()
+		if r.keyCache == nil {
+			r.keyCache = make(map[string]cachedAPIKey)
+		}
+		if r.keyInFlight == nil {
+			r.keyInFlight = make(map[string]*inFlightKey)
+		}
+		if hit, ok := r.keyCache[spec]; ok && time.Now().Before(hit.expires) {
+			r.keyMu.Unlock()
+			return hit.val, nil
+		}
+		if fl, ok := r.keyInFlight[spec]; ok {
+			r.keyMu.Unlock()
+			select {
+			case <-fl.done:
+				return fl.val, fl.err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		fl := &inFlightKey{done: make(chan struct{})}
+		r.keyInFlight[spec] = fl
+		r.keyMu.Unlock()
+
 		cmdline := strings.TrimSpace(strings.TrimPrefix(spec, "!"))
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
 			cmd = exec.CommandContext(cctx, "cmd", "/C", cmdline)
@@ -324,10 +371,22 @@ func (r *Registry) ResolveCustomAPIKey(ctx context.Context, raw string) (string,
 		}
 		var out bytes.Buffer
 		cmd.Stdout = &out
-		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("resolve custom apiKey command: %w", err)
+		err := cmd.Run()
+		cancel()
+		val := strings.TrimSpace(out.String())
+		if err != nil {
+			err = fmt.Errorf("resolve custom apiKey command: %w", err)
 		}
-		return strings.TrimSpace(out.String()), nil
+
+		r.keyMu.Lock()
+		fl.val, fl.err = val, err
+		if err == nil && val != "" {
+			r.keyCache[spec] = cachedAPIKey{val: val, expires: time.Now().Add(ttl)}
+		}
+		delete(r.keyInFlight, spec)
+		close(fl.done)
+		r.keyMu.Unlock()
+		return val, err
 	}
 	if v := strings.TrimSpace(os.Getenv(spec)); v != "" {
 		return v, nil

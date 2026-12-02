@@ -133,23 +133,14 @@ func mergeRepoConfig(path string, cfg *RuntimeConfig) {
 	var wrapper repoConfigFile
 	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Studio != nil {
 		s := wrapper.Studio
-		if s.BindAddr != "" {
-			cfg.BindAddr = s.BindAddr
-		}
 		if s.DefaultHarness != "" {
 			cfg.DefaultHarness = s.DefaultHarness
 		}
 		if s.DefaultSandbox != "" {
 			cfg.DefaultSandbox = s.DefaultSandbox
 		}
-		if len(s.AllowedHarnesses) > 0 {
-			cfg.AllowedHarnesses = s.AllowedHarnesses
-		}
 		if len(s.HarnessPriority) > 0 {
 			cfg.HarnessPriority = s.HarnessPriority
-		}
-		if s.CABundle != "" {
-			cfg.CABundle = s.CABundle
 		}
 		if s.MaxRejections > 0 {
 			cfg.MaxRejections = s.MaxRejections

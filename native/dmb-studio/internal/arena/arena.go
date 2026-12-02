@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -87,46 +88,78 @@ func NewManager(st *store.Store, orch *orchestrator.Engine, sm *sandbox.Manager)
 	return m
 }
 
+func cloneMatch(src *MatchRecord) *MatchRecord {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.MergedByIndex != nil {
+		v := *src.MergedByIndex
+		cp.MergedByIndex = &v
+	}
+	if len(src.Candidates) > 0 {
+		cp.Candidates = make([]CandidateResult, len(src.Candidates))
+		for i, c := range src.Candidates {
+			cc := c
+			if len(c.Verdicts) > 0 {
+				cc.Verdicts = append([]store.GateVerdictRecord(nil), c.Verdicts...)
+			}
+			cp.Candidates[i] = cc
+		}
+	}
+	return &cp
+}
+
 func (m *Manager) loadFromStore() {
 	if m.Store == nil {
 		return
 	}
-	raw, ok, err := m.Store.GetStoreItem(context.Background(), "arena", "index")
-	if err != nil || !ok {
-		return
+	// Load legacy single-key index if present, plus per-match keys
+	if raw, ok, err := m.Store.GetStoreItem(context.Background(), "arena", "index"); err == nil && ok {
+		var list []*MatchRecord
+		if json.Unmarshal(raw, &list) == nil {
+			for _, rec := range list {
+				if rec != nil && rec.ID != "" {
+					m.matches[rec.ID] = rec
+				}
+			}
+		}
 	}
-	var list []*MatchRecord
-	if json.Unmarshal(raw, &list) == nil {
-		for _, rec := range list {
-			if rec != nil && rec.ID != "" {
-				m.matches[rec.ID] = rec
+	if rows, err := m.Store.ListStoreItems(context.Background(), "arena_match"); err == nil {
+		for _, row := range rows {
+			var rec MatchRecord
+			if json.Unmarshal(row.Value, &rec) == nil && rec.ID != "" {
+				m.matches[rec.ID] = &rec
 			}
 		}
 	}
 }
 
-func (m *Manager) persist() {
+func (m *Manager) persistMatch(id string) {
 	if m.Store == nil {
 		return
 	}
 	m.mu.RLock()
-	list := make([]*MatchRecord, 0, len(m.matches))
-	for _, rec := range m.matches {
-		list = append(list, rec)
-	}
+	cp := cloneMatch(m.matches[id])
 	m.mu.RUnlock()
-	if raw, err := json.Marshal(list); err == nil {
-		_ = m.Store.PutStoreItem(context.Background(), "arena", "index", raw)
+	if cp == nil {
+		return
+	}
+	if raw, err := json.Marshal(cp); err == nil {
+		_ = m.Store.PutStoreItem(context.Background(), "arena_match", cp.ID, raw)
 	}
 }
 
 func (m *Manager) List() []*MatchRecord {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	out := make([]*MatchRecord, 0, len(m.matches))
 	for _, rec := range m.matches {
-		out = append(out, rec)
+		out = append(out, cloneMatch(rec))
 	}
+	m.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
 	return out
 }
 
@@ -134,7 +167,10 @@ func (m *Manager) Get(id string) (*MatchRecord, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	rec, ok := m.matches[id]
-	return rec, ok
+	if !ok {
+		return nil, false
+	}
+	return cloneMatch(rec), true
 }
 
 // StartMatch spawns all candidates concurrently in isolated git worktrees and grades them on completion.
@@ -145,9 +181,12 @@ func (m *Manager) StartMatch(ctx context.Context, req RunRequest) (*MatchRecord,
 	if len(req.Candidates) == 0 {
 		return nil, fmt.Errorf("at least one candidate is required")
 	}
-	repoRoot := req.RepoRoot
+	repoRoot := strings.TrimSpace(req.RepoRoot)
 	if repoRoot == "" {
 		repoRoot = m.Orchestrator.Cfg.RepoRoot
+	}
+	if strings.HasPrefix(repoRoot, "-") {
+		return nil, fmt.Errorf("invalid repo_root")
 	}
 	match := &MatchRecord{
 		ID:          uuid.NewString(),
@@ -176,11 +215,12 @@ func (m *Manager) StartMatch(ctx context.Context, req RunRequest) (*MatchRecord,
 	}
 	m.mu.Lock()
 	m.matches[match.ID] = match
+	snap := cloneMatch(match)
 	m.mu.Unlock()
-	m.persist()
+	m.persistMatch(match.ID)
 
 	go m.executeMatch(context.Background(), match, req)
-	return match, nil
+	return snap, nil
 }
 
 func (m *Manager) executeMatch(ctx context.Context, match *MatchRecord, req RunRequest) {
@@ -266,14 +306,14 @@ func (m *Manager) executeMatch(ctx context.Context, match *MatchRecord, req RunR
 	match.Status = "completed"
 	match.FinishedAt = store.NowISO()
 	m.mu.Unlock()
-	m.persist()
+	m.persistMatch(match.ID)
 }
 
 func (m *Manager) updateCandidate(match *MatchRecord, idx int, fn func(*CandidateResult)) {
 	m.mu.Lock()
 	fn(&match.Candidates[idx])
 	m.mu.Unlock()
-	m.persist()
+	m.persistMatch(match.ID)
 }
 
 func scoreCandidate(cr *CandidateResult) float64 {
@@ -306,8 +346,8 @@ func (m *Manager) MergeWinner(ctx context.Context, matchID string, candidateInde
 		return "", fmt.Errorf("invalid candidate index %d", candidateIndex)
 	}
 	cand := match.Candidates[candidateIndex]
-	if match.RepoRoot == "" {
-		return "", fmt.Errorf("match has no target repo_root")
+	if match.RepoRoot == "" || strings.HasPrefix(match.RepoRoot, "-") {
+		return "", fmt.Errorf("match has no valid target repo_root")
 	}
 	diff := cand.Diff
 	if diff == "" && cand.Worktree != "" && cand.BaseCommit != "" {
@@ -332,10 +372,12 @@ func (m *Manager) MergeWinner(ctx context.Context, matchID string, candidateInde
 		return "", fmt.Errorf("git apply failed: %s", strings.TrimSpace(applyErr.String()))
 	}
 	m.mu.Lock()
-	idxCopy := candidateIndex
-	match.MergedByIndex = &idxCopy
-	match.Status = "merged"
+	if live, exists := m.matches[matchID]; exists {
+		idxCopy := candidateIndex
+		live.MergedByIndex = &idxCopy
+		live.Status = "merged"
+	}
 	m.mu.Unlock()
-	m.persist()
+	m.persistMatch(matchID)
 	return fmt.Sprintf("Merged candidate #%d (%s) into %s (%d diff lines)", candidateIndex, cand.Label, match.RepoRoot, cand.DiffLines), nil
 }

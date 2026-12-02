@@ -86,12 +86,12 @@ func (p *Pool) Complete(ctx context.Context, req CompletionRequest) (*Completion
 		return p.completeAnthropic(ctx, providerID, baseURL, modelID, cred, req)
 	}
 	if dialect == "google-generative-ai" || providerID == "google" || strings.Contains(providerID, "gemini") {
-		return p.completeGoogleGemini(ctx, providerID, baseURL, modelID, token, req)
+		return p.completeGoogleGemini(ctx, providerID, baseURL, modelID, cred, token, req)
 	}
 	if dialect == "openai-responses" || dialect == "openai-codex-responses" {
-		return p.completeOpenAIResponses(ctx, providerID, baseURL, modelID, token, req)
+		return p.completeOpenAIResponses(ctx, providerID, baseURL, modelID, cred, token, req)
 	}
-	return p.completeOpenAIChat(ctx, providerID, baseURL, modelID, token, req)
+	return p.completeOpenAIChat(ctx, providerID, baseURL, modelID, cred, token, req)
 }
 
 func (p *Pool) completeAnthropic(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, req CompletionRequest) (*CompletionResult, error) {
@@ -119,6 +119,9 @@ func (p *Pool) completeAnthropic(ctx context.Context, providerID, baseURL, model
 	}
 	if len(sysParts) > 0 {
 		payload["system"] = strings.Join(sysParts, "\n\n")
+	}
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/v1/messages"
@@ -174,7 +177,7 @@ func (p *Pool) completeAnthropic(ctx context.Context, providerID, baseURL, model
 	}, nil
 }
 
-func (p *Pool) completeOpenAIResponses(ctx context.Context, providerID, baseURL, modelID, token string, req CompletionRequest) (*CompletionResult, error) {
+func (p *Pool) completeOpenAIResponses(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token string, req CompletionRequest) (*CompletionResult, error) {
 	input := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		input = append(input, map[string]any{"role": m.Role, "content": m.Content})
@@ -182,6 +185,12 @@ func (p *Pool) completeOpenAIResponses(ctx context.Context, providerID, baseURL,
 	payload := map[string]any{
 		"model": modelID,
 		"input": input,
+	}
+	if req.MaxTokens > 0 {
+		payload["max_output_tokens"] = req.MaxTokens
+	}
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/responses"
@@ -204,6 +213,9 @@ func (p *Pool) completeOpenAIResponses(ctx context.Context, providerID, baseURL,
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s responses %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -246,13 +258,16 @@ func (p *Pool) completeOpenAIResponses(ctx context.Context, providerID, baseURL,
 	}, nil
 }
 
-func (p *Pool) completeOpenAIChat(ctx context.Context, providerID, baseURL, modelID, token string, req CompletionRequest) (*CompletionResult, error) {
+func (p *Pool) completeOpenAIChat(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token string, req CompletionRequest) (*CompletionResult, error) {
 	payload := map[string]any{
 		"model":    modelID,
 		"messages": req.Messages,
 	}
 	if req.MaxTokens > 0 {
 		payload["max_tokens"] = req.MaxTokens
+	}
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
@@ -275,6 +290,9 @@ func (p *Pool) completeOpenAIChat(ctx context.Context, providerID, baseURL, mode
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s chat %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -306,7 +324,7 @@ func (p *Pool) completeOpenAIChat(ctx context.Context, providerID, baseURL, mode
 	}, nil
 }
 
-func (p *Pool) completeGoogleGemini(ctx context.Context, providerID, baseURL, modelID, token string, req CompletionRequest) (*CompletionResult, error) {
+func (p *Pool) completeGoogleGemini(ctx context.Context, providerID, baseURL, modelID string, cred *ResolvedCredential, token string, req CompletionRequest) (*CompletionResult, error) {
 	var contents []map[string]any
 	var sysParts []map[string]string
 	for _, m := range req.Messages {
@@ -327,6 +345,16 @@ func (p *Pool) completeGoogleGemini(ctx context.Context, providerID, baseURL, mo
 	if len(sysParts) > 0 {
 		payload["systemInstruction"] = map[string]any{"parts": sysParts}
 	}
+	genCfg := map[string]any{}
+	if req.MaxTokens > 0 {
+		genCfg["maxOutputTokens"] = req.MaxTokens
+	}
+	if req.Temperature != nil {
+		genCfg["temperature"] = *req.Temperature
+	}
+	if len(genCfg) > 0 {
+		payload["generationConfig"] = genCfg
+	}
 	bodyBytes, _ := json.Marshal(payload)
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent", strings.TrimRight(baseURL, "/"), modelID)
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
@@ -341,12 +369,20 @@ func (p *Pool) completeGoogleGemini(ctx context.Context, providerID, baseURL, mo
 			hreq.Header.Set("x-goog-api-key", token)
 		}
 	}
+	if custom, ok := p.Registry.Custom[providerID]; ok {
+		for k, v := range custom.Headers {
+			hreq.Header.Set(k, v)
+		}
+	}
 	resp, err := p.HTTPClient.Do(hreq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.MarkBlocked(cred, 60*time.Second)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s gemini %d: %s", providerID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}

@@ -144,22 +144,33 @@ func (s *Server) handleRunsMultipart(w http.ResponseWriter, r *http.Request) {
 		s.handleRunsBatch(w, r)
 		return
 	}
-	var bodyReader io.Reader = r.Body
+	var bodyReader io.Reader = io.LimitReader(r.Body, 32<<20)
 	if strings.EqualFold(r.Header.Get("Content-Encoding"), "zstd") {
-		if zr, zErr := zstd.NewReader(r.Body); zErr == nil {
-			defer zr.Close()
-			bodyReader = zr
+		zr, zErr := zstd.NewReader(io.LimitReader(r.Body, 16<<20))
+		if zErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid zstd stream"})
+			return
 		}
+		defer zr.Close()
+		bodyReader = io.LimitReader(zr, 32<<20)
 	}
 	mr := multipart.NewReader(bodyReader, params["boundary"])
 	runsByID := map[string]*langsmithRunPayload{}
+	partCount := 0
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			break
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed multipart payload: " + err.Error()})
+			return
+		}
+		partCount++
+		if partCount > 500 {
+			_ = part.Close()
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "too many multipart parts"})
+			return
 		}
 		name := part.FormName()
 		raw, _ := io.ReadAll(io.LimitReader(part, 8<<20))

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -143,6 +145,9 @@ func cmdServe(args []string, openUI bool) error {
 	}
 	defer cleanup()
 	if *addr != "" {
+		if _, _, err := net.SplitHostPort(*addr); err != nil {
+			return fmt.Errorf("invalid --addr %q: %w", *addr, err)
+		}
 		srv.Cfg.BindAddr = *addr
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -353,15 +358,20 @@ func cmdEnv(args []string) {
 	}
 }
 
-func openBrowser(url string) {
+func openBrowser(rawURL string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return
+	}
+	safeURL := u.String()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeURL)
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.Command("open", safeURL)
 	default:
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.Command("xdg-open", safeURL)
 	}
 	_ = cmd.Start()
 }

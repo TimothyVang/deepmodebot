@@ -3,6 +3,7 @@ package autostart
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -88,6 +89,10 @@ func IsHealthy(addr string) bool {
 func Enable(addr string) (string, error) {
 	if addr == "" {
 		addr = "127.0.0.1:8765"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || port == "" || strings.ContainsAny(addr, " \t\r\n\"'`;|&$") {
+		return "", fmt.Errorf("invalid bind address %q", addr)
 	}
 	bin, err := InstallBinary()
 	if err != nil {

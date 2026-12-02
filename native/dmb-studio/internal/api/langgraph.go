@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -54,7 +55,16 @@ func (s *Server) handleThreadsRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		t, err := s.Orchestrator.CreateThread(r.Context(), body.AssistantID, body.Harness, body.Model, body.RepoRoot, body.SandboxTier, body.Metadata)
+		repoRoot := body.RepoRoot
+		if body.SandboxTier != "ssh" && repoRoot != "" {
+			resolved, rErr := s.resolveRepoRoot(repoRoot)
+			if rErr != nil {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": rErr.Error()})
+				return
+			}
+			repoRoot = resolved
+		}
+		t, err := s.Orchestrator.CreateThread(r.Context(), body.AssistantID, body.Harness, body.Model, repoRoot, body.SandboxTier, body.Metadata)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
@@ -154,8 +164,11 @@ func (s *Server) handleThreadRuns(w http.ResponseWriter, r *http.Request, tid st
 				return
 			}
 			runID := uuid.NewString()
+			in.RunID = runID
 			go func() {
-				_, _ = s.Orchestrator.ExecuteRun(r.Context(), tid, in)
+				bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+				defer cancel()
+				_, _ = s.Orchestrator.ExecuteRun(bgCtx, tid, in)
 			}()
 			writeJSON(w, http.StatusAccepted, map[string]any{
 				"run_id":     runID,
@@ -194,26 +207,51 @@ func (s *Server) handleThreadRuns(w http.ResponseWriter, r *http.Request, tid st
 		ch, unsub := s.Orchestrator.Subscribe(tid)
 		defer unsub()
 
-		done := make(chan struct{})
+		done := make(chan error, 1)
 		go func() {
-			defer close(done)
-			_, _ = s.Orchestrator.ExecuteRun(r.Context(), tid, in)
+			_, runErr := s.Orchestrator.ExecuteRun(r.Context(), tid, in)
+			done <- runErr
+			close(done)
 		}()
+
+		emitEvent := func(ev orchestrator.ThreadEvent) bool {
+			raw, _ := json.Marshal(ev.Data)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(raw))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return ev.Event == "end" || ev.Event == "error"
+		}
 
 		for {
 			select {
 			case <-r.Context().Done():
 				return
 			case ev := <-ch:
-				raw, _ := json.Marshal(ev.Data)
-				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(raw))
-				if flusher != nil {
-					flusher.Flush()
-				}
-				if ev.Event == "end" || ev.Event == "error" {
+				if emitEvent(ev) {
 					return
 				}
-			case <-done:
+			case runErr := <-done:
+				// Drain any remaining buffered events before returning
+				terminated := false
+				for {
+					select {
+					case ev := <-ch:
+						if emitEvent(ev) {
+							terminated = true
+						}
+					default:
+						goto drained
+					}
+				}
+			drained:
+				if !terminated && runErr != nil {
+					raw, _ := json.Marshal(map[string]any{"error": runErr.Error()})
+					_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(raw))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
 				return
 			}
 		}

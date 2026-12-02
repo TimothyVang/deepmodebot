@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -561,5 +563,195 @@ func TestDirectAgentExternalMCPToolDispatch(t *testing.T) {
 	})
 	if err != nil || !calledMCP || !strings.Contains(res.FinalText, "MCP status checked") {
 		t.Fatalf("expected external MCP tool call dispatch, called=%v res=%+v err=%v", calledMCP, res, err)
+	}
+}
+
+func TestSecurityHardeningAuthCORSPathContainmentAndSSRF(t *testing.T) {
+	srv, ts := newTestServer(t)
+	srv.Cfg.AuthToken = "super-secret-studio-token"
+
+	// 1. AuthToken protects /threads, /mcp, /v1/models, /api/v2/sandboxes/boxes, /api/studio/providers
+	for _, ep := range []string{"/threads", "/mcp", "/v1/models", "/api/v2/sandboxes/boxes", "/api/studio/providers"} {
+		resp, err := http.Get(ts.URL + ep)
+		if err != nil {
+			t.Fatalf("GET %s error: %v", ep, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on %s without token, got %d", ep, resp.StatusCode)
+		}
+	}
+
+	// Authorized request succeeds and never sends wildcard ACAO
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer super-secret-studio-token")
+	req.Header.Set("Origin", "http://127.0.0.1:8765")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("expected 200 with bearer token, got %v %v", resp, err)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:8765" {
+		t.Fatalf("expected reflected loopback ACAO, got %q", got)
+	}
+	resp.Body.Close()
+
+	// 2. Cross-origin mutating request from evil site blocked (403)
+	evilReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	evilReq.Header.Set("Authorization", "Bearer super-secret-studio-token")
+	evilReq.Header.Set("Origin", "https://evil.example")
+	evilResp, err := http.DefaultClient.Do(evilReq)
+	if err != nil || evilResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %v %v", evilResp, err)
+	}
+	evilResp.Body.Close()
+
+	// 3. DNS rebinding Host header rejected (403)
+	rebindReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/ok", nil)
+	rebindReq.Host = "evil.attacker.com:8765"
+	rebindResp, err := http.DefaultClient.Do(rebindReq)
+	if err != nil || rebindResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS rebinding Host header, got %v %v", rebindResp, err)
+	}
+	rebindResp.Body.Close()
+
+	// 4. Path traversal / arbitrary file read & write rejected (403)
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.md")
+	_ = os.WriteFile(outsideFile, []byte("TOP SECRET"), 0o600)
+
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodPost, "/api/studio/prompts", `{"path":"` + filepath.ToSlash(outsideFile) + `"}`},
+		{http.MethodPost, "/api/studio/prompts", `{"path":"../../outside.md"}`},
+		{http.MethodGet, "/api/studio/memory?repo=" + filepath.ToSlash(outsideDir), ""},
+		{http.MethodPost, "/api/studio/rules/decide", `{"repo":"` + filepath.ToSlash(outsideDir) + `","rule_id":"r1","decision":"approved"}`},
+	} {
+		r, _ := http.NewRequest(tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer super-secret-studio-token")
+		r.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("%s %s err: %v", tc.method, tc.path, err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s %s, got %d", tc.method, tc.path, res.StatusCode)
+		}
+	}
+
+	// 5. Sandbox name traversal & SSH option injection blocked
+	if _, err := srv.Sandbox.Create(context.Background(), "../escape", "worktree", srv.Cfg.RepoRoot, "", nil); err == nil {
+		t.Fatal("expected sandbox name traversal to be rejected")
+	}
+	if _, err := srv.Sandbox.Create(context.Background(), "ssh-bad", "ssh", "-oProxyCommand=id", "", nil); err == nil {
+		t.Fatal("expected SSH option injection host to be rejected")
+	}
+
+	// 6. Secret proxy blocks unauthenticated and loopback/HTTP SSRF
+	sb, err := srv.Sandbox.Create(context.Background(), "proxy-sec-test", "local", srv.Cfg.RepoRoot, "", map[string]map[string]string{
+		"api.example.com": {"Authorization": "Bearer host-secret"},
+	})
+	if err != nil || sb.ProxyPort == 0 {
+		t.Fatalf("create proxy sandbox failed: %v", err)
+	}
+	defer srv.Sandbox.Delete(context.Background(), "proxy-sec-test")
+	pReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(sb.ProxyPort)+"/", nil)
+	pReq.Header.Set("X-DMB-Target-URL", ts.URL+"/ok")
+	pResp, err := http.DefaultClient.Do(pReq)
+	if err != nil || pResp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 from secret proxy without token, got %v %v", pResp, err)
+	}
+	pResp.Body.Close()
+
+	// 7. Guard CheckPath stops non-canonical ../repo/.git/hooks bypass; read_file on AGENTS.md allowed
+	repo := srv.Cfg.RepoRoot
+	nonCanon := filepath.Join(filepath.Dir(repo), "other", "..", filepath.Base(repo), ".git", "hooks", "pre-commit")
+	if v := guard.CheckPath(nonCanon, repo, nil); v.Allowed {
+		t.Fatalf("expected non-canonical .git/hooks path to be blocked")
+	}
+	fence := srv.Guard.ToolFence(repo, nil)
+	if ok, _ := fence("read_file", map[string]any{"path": "AGENTS.md"}); !ok {
+		t.Fatalf("expected read_file on AGENTS.md to be allowed")
+	}
+	if ok, _ := fence("write_file", map[string]any{"path": "AGENTS.md"}); ok {
+		t.Fatalf("expected write_file on AGENTS.md to be blocked")
+	}
+}
+
+func TestPerfCustomKeyCachingFTS5PunctuationAndAsyncRun(t *testing.T) {
+	srv, ts := newTestServer(t)
+
+	// 1. Custom !command API key resolution is cached across repeated calls
+	counterFile := filepath.Join(t.TempDir(), "count.txt")
+	var spec string
+	if runtime.GOOS == "windows" {
+		spec = `!echo x>>"` + counterFile + `" & echo cached-secret-token`
+	} else {
+		spec = `!echo x >> '` + counterFile + `' && echo cached-secret-token`
+	}
+	for i := 0; i < 5; i++ {
+		tok, err := srv.Providers.Registry.ResolveCustomAPIKey(context.Background(), spec)
+		if err != nil || tok != "cached-secret-token" {
+			t.Fatalf("call %d unexpected key=%q err=%v", i, tok, err)
+		}
+	}
+	rawCount, _ := os.ReadFile(counterFile)
+	lines := strings.Split(strings.TrimSpace(string(rawCount)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected custom key command to execute once (cached), executed %d times", len(lines))
+	}
+
+	// 2. FTS5 search with hyphens, slashes, and colons succeeds without syntax error
+	_ = srv.Store.UpsertRun(context.Background(), &store.RunRecord{
+		ID: "run-hyphen-123", Name: "foo/bar:baz", RunType: "chain", Status: "success",
+		StartTime: store.NowISO(), EndTime: store.NowISO(),
+	})
+	r, err := http.Get(ts.URL + "/runs?q=foo/bar:baz")
+	if err != nil || r.StatusCode != 200 {
+		t.Fatalf("expected 200 for punctuated FTS5 query, got %v %v", r, err)
+	}
+	r.Body.Close()
+
+	// 3. Async POST /threads/{id}/runs completes in background after 202 Accepted using returned run_id
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "Async background complete"}}},
+		})
+	}))
+	defer mockLLM.Close()
+	srv.Providers.Registry.Custom["mock-async"] = providers.CustomProviderEntry{
+		BaseURL: mockLLM.URL, API: "openai-completions", APIKey: "ASYNC_KEY",
+		Models: []providers.CustomModelDef{{ID: "m1"}},
+	}
+	srv.Providers.Registry.ByID["mock-async"] = providers.AuthProviderRule{ID: "mock-async", Name: "Mock Async"}
+	t.Setenv("ASYNC_KEY", "dummy")
+
+	th, err := srv.Orchestrator.CreateThread(context.Background(), "deepmode-worker", "direct", "mock-async/m1", "", "none", nil)
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	ar, err := http.Post(ts.URL+"/threads/"+th.ThreadID+"/runs", "application/json", strings.NewReader(`{"prompt":"hello async"}`))
+	if err != nil || ar.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /threads/{id}/runs failed: %v %v", ar, err)
+	}
+	var accepted struct {
+		RunID string `json:"run_id"`
+	}
+	_ = json.NewDecoder(ar.Body).Decode(&accepted)
+	ar.Body.Close()
+
+	var doneRun *store.RunRecord
+	for i := 0; i < 30; i++ {
+		doneRun, _ = srv.Store.GetRun(context.Background(), accepted.RunID)
+		if doneRun != nil && doneRun.Status == "success" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if doneRun == nil || doneRun.Status != "success" {
+		t.Fatalf("expected async run %s to finish with status=success after 202, got %+v", accepted.RunID, doneRun)
 	}
 }

@@ -19,7 +19,7 @@ type ServerConfig struct {
 	Name    string            `json:"name"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
+	Env     map[string]string `json:"-"`
 	URL     string            `json:"url,omitempty"`
 	Source  string            `json:"source,omitempty"`
 }
@@ -195,25 +195,27 @@ func stdioCall(ctx context.Context, cfg ServerConfig, method string, params any)
 		_ = cmd.Wait()
 	}()
 
-	writeMsg := func(id int, m string, p any) error {
-		payload := map[string]any{"jsonrpc": "2.0", "id": id, "method": m, "params": p}
+	writeJSON := func(payload map[string]any) error {
 		b, _ := json.Marshal(payload)
 		_, err := io.WriteString(stdin, string(b)+"\n")
 		return err
 	}
-	if err := writeMsg(1, "initialize", map[string]any{
-		"protocolVersion": "2025-11-25",
-		"clientInfo":      map[string]any{"name": "deepmode-studio", "version": "0.12.0"},
-		"capabilities":    map[string]any{},
+	if err := writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-11-25",
+			"clientInfo":      map[string]any{"name": "deepmode-studio", "version": "0.12.0"},
+			"capabilities":    map[string]any{},
+		},
 	}); err != nil {
-		return nil, err
-	}
-	if err := writeMsg(2, method, params); err != nil {
 		return nil, err
 	}
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	initialized := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "{") {
@@ -225,6 +227,26 @@ func stdioCall(ctx context.Context, cfg ServerConfig, method string, params any)
 			Error  map[string]any `json:"error"`
 		}
 		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+		if !initialized && fmt.Sprint(msg.ID) == "1" {
+			if msg.Error != nil {
+				return nil, fmt.Errorf("mcp %s initialize error: %v", cfg.Name, msg.Error["message"])
+			}
+			initialized = true
+			_ = writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "notifications/initialized",
+				"params":  map[string]any{},
+			})
+			if err := writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      2,
+				"method":  method,
+				"params":  params,
+			}); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if fmt.Sprint(msg.ID) == "2" {
