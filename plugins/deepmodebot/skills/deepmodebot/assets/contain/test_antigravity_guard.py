@@ -84,7 +84,7 @@ class AntigravityGuardTests(unittest.TestCase):
     def tearDownClass(cls):
         remove_tree(cls.tmp)
 
-    def run_hook(self, payload, cli_args=(), env_extra=None, cwd=None):
+    def run_hook(self, payload, cli_args=(), env_extra=None, cwd=None, include_spec_notice=False):
         env = {**self.base_env, **(env_extra or {})}
         raw_in = payload if isinstance(payload, str) else json.dumps(payload)
         proc = subprocess.run(
@@ -98,8 +98,9 @@ class AntigravityGuardTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"Hook exited non-zero: {proc.stderr}")
         out = json.loads(proc.stdout.strip())
-        # The unapproved-rules notice (rules-notice steps) has its own tests in test_rule_hooks.py; these cover the rest.
-        steps = [s for s in out.get("injectSteps", []) if s["systemMessage"]["metadata"].get("kind") != "rules-notice"]
+        # rules-notice and spec-rubric steps have dedicated tests; filter them unless explicitly requested.
+        skip_kinds = {"rules-notice"} if include_spec_notice else {"rules-notice", "spec-rubric"}
+        steps = [s for s in out.get("injectSteps", []) if s["systemMessage"]["metadata"].get("kind") not in skip_kinds]
         out.pop("injectSteps", None)
         if steps:
             out["injectSteps"] = steps
@@ -148,6 +149,98 @@ class AntigravityGuardTests(unittest.TestCase):
             "|view_file|grep_search|find_by_name|list_dir",
         )
         self.assertEqual(pre_tool[0]["hooks"][0]["command"], "node ./scripts/antigravity-guard.mjs")
+        stop_hooks = group["Stop"]
+        self.assertIsInstance(stop_hooks, list)
+        self.assertEqual(stop_hooks[0]["command"], "node ./scripts/antigravity-guard.mjs")
+
+    def test_spec_rubric_enforces_pre_write_anti_tamper_pre_ship_and_stop(self):
+        spec_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "spec-rubric" / "spec_rubric.py"
+        spec_repo = self.tmp / "spec-agy-repo"
+        spec_repo.mkdir()
+        git(spec_repo, "init", "-q", "-b", "main")
+        (spec_repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+        git(spec_repo, "add", "app.py")
+        git(spec_repo, "commit", "-q", "-m", "init")
+        conv = "conv-spec-100"
+
+        pre, _ = self.run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": conv,
+                "invocationNum": 1,
+                "workspacePaths": [str(spec_repo)],
+                "lastUserInput": "/deep bump X to 2",
+            },
+            include_spec_notice=True,
+        )
+        kinds = [s["systemMessage"]["metadata"].get("kind") for s in pre.get("injectSteps", [])]
+        self.assertIn("spec-rubric", kinds)
+
+        # Repo write before init is blocked, while .scratch/tmp is allowed.
+        blocked_write, _ = self.run_hook(
+            self.pre_tool_payload("write_file", spec_repo / "app.py", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(blocked_write["decision"], "deny")
+        self.assertIn("spec_rubric.py", blocked_write["reason"])
+
+        ok_scratch, _ = self.run_hook(
+            self.pre_tool_payload("write_file", spec_repo / ".scratch" / "tmp" / "draft.json", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(ok_scratch["decision"], "allow")
+
+        tamper_write, _ = self.run_hook(
+            self.pre_tool_payload("write_file", spec_repo / ".scratch" / "spec-rubric" / "b.db", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(tamper_write["decision"], "deny")
+        self.assertIn("anti-tamper", tamper_write["reason"])
+
+        # Initialize spec board for this conversation -> write allowed, ship & stop blocked until 100.
+        proof_cmd = f'"{shutil.which("python") or "python"}" -B -c "import app; assert app.X == 2"'
+        subprocess.run(
+            [
+                shutil.which("python") or "python", "-B", str(spec_script), "init",
+                "--root", str(spec_repo), "--slug", "agy-s1", "--session", conv,
+                "--title", "Bump X", "--spec", f"S1|Set X=2|cmd:{proof_cmd}",
+            ],
+            check=True, capture_output=True, text=True, env=self.base_env,
+        )
+        allow_write, _ = self.run_hook(
+            self.pre_tool_payload("write_file", spec_repo / "app.py", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(allow_write["decision"], "allow")
+        (spec_repo / "app.py").write_text("X = 2\n", encoding="utf-8")
+
+        deny_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "done"', arg_key="CommandLine", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(deny_ship["decision"], "deny")
+        self.assertIn("S1", deny_ship["reason"])
+
+        stop_payload = {
+            "hookEventName": "Stop",
+            "conversationId": conv,
+            "workspacePaths": [str(spec_repo)],
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        stop_block, _ = self.run_hook(stop_payload)
+        self.assertEqual(stop_block.get("decision"), "continue")
+        self.assertIn("S1", stop_block.get("reason", ""))
+
+        # USER_CANCELED is never blocked.
+        cancel_stop, _ = self.run_hook({**stop_payload, "terminationReason": "USER_CANCELED"})
+        self.assertEqual(cancel_stop, {})
+
+        # Verify spec to 100 -> ship and stop both pass.
+        subprocess.run(
+            [shutil.which("python") or "python", "-B", str(spec_script), "verify", "--root", str(spec_repo), "--slug", "agy-s1", "--id", "S1"],
+            check=True, capture_output=True, text=True, env=self.base_env,
+        )
+        ok_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "done"', arg_key="CommandLine", conv_id=conv, workspace=spec_repo)
+        )
+        self.assertEqual(ok_ship["decision"], "allow")
+        ok_stop, _ = self.run_hook(stop_payload)
+        self.assertEqual(ok_stop, {})
 
     def test_invocation_overwrites_only_prompt_and_implicit_overhead_model(self):
         payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt")

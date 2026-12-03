@@ -51,6 +51,10 @@ MIN_FLAG_VAL_RE = re.compile(
 )
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
 WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
+SPEC_RUBRIC = os.path.join(os.path.dirname(RULE_LEDGER), "..", "spec-rubric", "spec_rubric.py")
+MAX_STOP_CONTINUATIONS = 3
+READ_ONLY_CMD_RE = re.compile(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b", re.I)
+SHIP_CMD_RE = re.compile(r"(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)", re.I)
 NESTED_REASON = ("deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); "
                  "execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. "
                  "[AI050 MUST DO: Complete this slice inline. NEVER DO: Spawn nested workers.]")
@@ -60,7 +64,8 @@ REWARD_HACK_CMD_RE = re.compile(
     r"|(?:^|[\s;&|(])(?:(?:jest|vitest|playwright\s+test)\b[^\n;&|]*\s['\"]?(?:-u|--update)['\"]?|cargo\b[^\n;&|]*\sinsta\s+accept|(?:UPDATE_SNAPSHOTS|SNAPSHOT_UPDATE|INSTA_UPDATE)=['\"]?(?:1|true|always|all)['\"]?|go\s+test\b[^\n;&|]*\s-run(?:=|\s+)['\"]?\^\$['\"]?)(?=$|[\s;&|)])"
     r"|\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['\"]?(?:-n|--no-verify)['\"]?(?=$|[\s;&|)])"
     r"|\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b"
-    r"|\breward_guard\.py\b[^\n;&|]*\brecord-judge\b",
+    r"|\breward_guard\.py\b[^\n;&|]*\brecord-judge\b"
+    r"|(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)",
     re.I,
 )
 
@@ -779,6 +784,159 @@ def session_mark(data_dir, event):
     return os.path.join(data_dir, "active-sessions", session) if data_dir and session else None
 
 
+def _session_id(event):
+    return re.sub(r"[^A-Za-z0-9_-]", "", str(event.get("session_id") or ""))
+
+
+def _read_mark_state(mark):
+    if not mark or not os.path.isfile(mark):
+        return None
+    try:
+        raw = Path(mark).read_text(encoding="utf-8").strip()
+        if not raw:
+            return {"active": True, "spec_enforced": False, "edited_repo": False, "stop_continuations": 0}
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return {
+                "active": bool(data.get("active", True)),
+                "spec_enforced": bool(data.get("spec_enforced", False)),
+                "edited_repo": bool(data.get("edited_repo", False)),
+                "stop_continuations": int(data.get("stop_continuations", 0) or 0),
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"active": True, "spec_enforced": False, "edited_repo": False, "stop_continuations": 0}
+
+
+def _write_mark_state(mark, state):
+    if not mark:
+        return
+    os.makedirs(os.path.dirname(mark), exist_ok=True)
+    Path(mark).write_text(json.dumps(state), encoding="utf-8")
+
+
+def _spec_rubric_mode(root):
+    env_val = str(os.environ.get("DEEPMODEBOT_SPEC_RUBRIC") or "").strip().lower()
+    if env_val in ("0", "false", "off"):
+        return "off"
+    if env_val in ("1", "true", "always", "on"):
+        return "always"
+    cfg_path = os.path.join(root, ".deepmodebot.json")
+    try:
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if isinstance(cfg, dict):
+            if cfg.get("specRubric") is False:
+                return "off"
+            if cfg.get("specRubric") is True or cfg.get("alwaysEnforceSpecRubric") is True:
+                return "always"
+    except (OSError, ValueError):
+        pass
+    policy_path = os.path.join(root, ".deepmodebot", "policy.xml")
+    try:
+        policy = Path(policy_path).read_text(encoding="utf-8")
+        if re.search(r'<spec-rubric\b[^>]*\brequired\s*=\s*["\']true["\']', policy, re.I):
+            return "always"
+    except OSError:
+        pass
+    return "session"
+
+
+def _is_ship_command(cmd_text):
+    cleaned = re.sub(r"(-m|--message)(=|\s+)(\"[^\"]*\"|'[^']*')", r'\1 ""', str(cmd_text or ""))
+    for raw_ln in cleaned.replace("\\\r\n", " ").replace("\\\n", " ").splitlines():
+        ln = raw_ln.strip()
+        if not ln or re.match(r"^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$", ln):
+            continue
+        if SHIP_CMD_RE.search(ln):
+            return True
+    return False
+
+
+def _is_spec_rubric_path(target):
+    norm = str(target or "").replace("\\", "/").lower()
+    return "/.scratch/spec-rubric/" in norm or norm.startswith(".scratch/spec-rubric/") or norm.endswith("/.scratch/spec-rubric")
+
+
+def _is_non_scratch_repo_write(root, target_abs):
+    try:
+        rel = os.path.relpath(real(target_abs), real(root)).replace("\\", "/")
+    except ValueError:
+        return False
+    if not rel or rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+        return False
+    low = rel.lower()
+    return low != ".scratch" and not low.startswith(".scratch/")
+
+
+def _has_session_board(root, sid):
+    return bool(sid and os.path.isfile(os.path.join(root, ".scratch", "spec-rubric", "sessions", f"{sid}.json")))
+
+
+def _run_spec_hook_check(root, event_name, session="", target="", dirty=False, require_board=False):
+    if not os.path.isfile(SPEC_RUBRIC):
+        return {"block": False, "reason": ""}
+    cmd = [sys.executable, "-B", SPEC_RUBRIC, "hook-check", "--root", str(root), "--event", event_name, "--json", "--strict-session"]
+    if session:
+        cmd += ["--session", session]
+    if target:
+        cmd += ["--target", str(target)]
+    if dirty:
+        cmd.append("--dirty")
+    if require_board:
+        cmd.append("--require-board")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10,
+                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"block": False, "reason": ""}
+
+
+def _spec_directive(sid):
+    script = SPEC_RUBRIC.replace("\\", "/")
+    sess_flag = f" --session {sid}" if sid else ""
+    slug_hint = f"s-{sid[:12]}" if sid else "task"
+    return (
+        "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n"
+        f'1. Before editing repo files, lock deliverables via: python -B "{script}" init --root . --slug {slug_hint}{sess_flag} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n'
+        "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n"
+        "3. Only `verify` reaches 100 with external proof; run `reverify-all` after final edits.\n"
+        "4. PreToolUse blocks edits before `init`, blocks shipping under 100, and Stop blocks finishing while any spec < 100."
+    )
+
+
+def _handle_stop(event, mark):
+    cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    root = os.path.normpath(project_roots(cwd)[0])
+    spec_mode = _spec_rubric_mode(root)
+    if spec_mode == "off":
+        return 0
+    sid = _session_id(event)
+    state = _read_mark_state(mark)
+    enforced = bool((state and state.get("spec_enforced")) or spec_mode == "always")
+    if not enforced and not _has_session_board(root, sid):
+        return 0
+    continuations = int(state.get("stop_continuations", 0)) if state else 0
+    if continuations >= MAX_STOP_CONTINUATIONS:
+        return 0
+    res = _run_spec_hook_check(
+        root, "stop", session=sid,
+        dirty=bool(state and state.get("edited_repo")),
+        require_board=enforced,
+    )
+    if res.get("block"):
+        if mark and state is not None:
+            state["stop_continuations"] = continuations + 1
+            try:
+                _write_mark_state(mark, state)
+            except OSError:
+                pass
+        print(json.dumps({"decision": "block", "reason": res.get("reason", "Spec-to-100 board incomplete")}))
+    return 0
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "enforce"
     try:
@@ -794,8 +952,15 @@ def main():
         if notice:
             print(notice)
         return 0
+    if mode == "stop":
+        return _handle_stop(event, mark)
     if mode == "activate":
-        if mark and re.match(r"\s*/(?:deepmodebot:|(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b)", str(event.get("prompt") or "")):
+        prompt = str(event.get("prompt") or "")
+        cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        root = os.path.normpath(project_roots(cwd)[0])
+        spec_mode = _spec_rubric_mode(root)
+        activated = bool(re.match(r"\s*/(?:deepmodebot:|(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b)", prompt))
+        if mark and (activated or spec_mode == "always"):
             folder = os.path.dirname(mark)
             os.makedirs(folder, exist_ok=True)
             try:
@@ -809,7 +974,19 @@ def main():
                         os.remove(stale)
                 except OSError:
                     pass
-            open(mark, "w").close()
+            prev = _read_mark_state(mark) or {}
+            spec_enforced = spec_mode != "off" and not READ_ONLY_CMD_RE.match(prompt)
+            _write_mark_state(mark, {
+                "active": activated or bool(prev.get("active")),
+                "spec_enforced": spec_enforced or bool(prev.get("spec_enforced")),
+                "edited_repo": bool(prev.get("edited_repo")),
+                "stop_continuations": 0,
+            })
+            if spec_enforced:
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": _spec_directive(_session_id(event)),
+                }}))
         return 0
     tool_name = event.get("tool_name")
     tool_input = event.get("tool_input")
@@ -824,41 +1001,69 @@ def main():
         if reason:
             deny(reason)
         return 0
-    active = mode != "if-active" or bool(mark and os.path.exists(mark))
+    mark_state = _read_mark_state(mark)
+    cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    roots = project_roots(cwd)
+    root = os.path.normpath(roots[0])
+    spec_mode = _spec_rubric_mode(root)
+    active = mode != "if-active" or bool(mark_state and mark_state.get("active"))
+    spec_enforced = spec_mode != "off" and (bool(mark_state and mark_state.get("spec_enforced")) or spec_mode == "always")
     worker = os.environ.get("DEEPMODEBOT_WORKER_ID")
+    sid = _session_id(event)
     if active or worker:
         hit = holdout_guard_hit(event, tool_name, tool_input)
         if hit:
             deny(HOLDOUT_REASON.format(hit=hit[:120]))
             return 0
     if tool_name == "Bash":
-        if active:
-            bad = check_bash_reward_hack(tool_input.get("command") or "")
+        cmd_str = tool_input.get("command") or ""
+        if active or spec_enforced:
+            bad = check_bash_reward_hack(cmd_str)
             if bad:
                 deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]")
+                return 0
+            if _is_ship_command(cmd_str) and spec_mode != "off" and (spec_enforced or _has_session_board(root, sid)):
+                ship = _run_spec_hook_check(
+                    root, "pre-ship", session=sid,
+                    dirty=bool(mark_state and mark_state.get("edited_repo")),
+                    require_board=spec_enforced,
+                )
+                if ship.get("block"):
+                    deny(ship.get("reason", "Spec-to-100 board incomplete"))
+                    return 0
         return 0
-    if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker):
+    if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker or spec_enforced):
         return 0
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not isinstance(target, str) or not target:
         return 0
-    cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    path = real(target if os.path.isabs(os.path.expanduser(target)) else os.path.join(cwd, target))
-    roots = project_roots(cwd)
-    root = os.path.normpath(roots[0])
+    target_abs = target if os.path.isabs(os.path.expanduser(target)) else os.path.join(cwd, target)
+    path = real(target_abs)
     if worker:
         reason = slice_guard_reason(root, worker, os.path.join(cwd, os.path.expanduser(target)))
         if reason:
             deny(reason)
             return 0
-    if not active:
+    if active and not any(inside(path, r) for r in allowed_roots(roots)):
+        deny(f"deepmodebot keeps all writes inside the project root {root}. {target} is outside it. "
+             f"Put scratch and temp files in {os.path.join(root, '.scratch')} and worktrees in "
+             f"{os.path.join(root, '.worktrees')}. If the user explicitly named this path, add it to "
+             f"extraWriteRoots in {os.path.join(root, '.deepmodebot.json')}.")
         return 0
-    if any(inside(path, r) for r in allowed_roots(roots)):
+    if _is_spec_rubric_path(target) or _is_spec_rubric_path(target_abs):
+        deny("deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.")
         return 0
-    deny(f"deepmodebot keeps all writes inside the project root {root}. {target} is outside it. "
-         f"Put scratch and temp files in {os.path.join(root, '.scratch')} and worktrees in "
-         f"{os.path.join(root, '.worktrees')}. If the user explicitly named this path, add it to "
-         f"extraWriteRoots in {os.path.join(root, '.deepmodebot.json')}.")
+    if not worker and spec_enforced and _is_non_scratch_repo_write(root, target_abs):
+        pre = _run_spec_hook_check(root, "pre-write", session=sid, target=target_abs, require_board=True)
+        if pre.get("block"):
+            deny(pre.get("reason", "Spec-to-100 board required before editing"))
+            return 0
+        if mark and mark_state is not None and not mark_state.get("edited_repo"):
+            mark_state["edited_repo"] = True
+            try:
+                _write_mark_state(mark, mark_state)
+            except OSError:
+                pass
     return 0
 
 

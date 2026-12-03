@@ -35,6 +35,8 @@ const RULES_DIR = path.resolve(SCRIPT_DIR, "../skills/deepmodebot/assets/rules")
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const WORKER_GATE = path.resolve(RULES_DIR, "../worker-gate/worker_gate.py");
+const SPEC_RUBRIC = path.resolve(RULES_DIR, "../spec-rubric/spec_rubric.py");
+const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
 function resolveAssetScript(relFromAssets, bundled) {
@@ -80,9 +82,11 @@ const REWARD_HACK_CMD_RE = new RegExp(
     String.raw`\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['"]?(?:-n|--no-verify)['"]?(?=$|[\s;&|)])`,
     String.raw`\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b`,
     String.raw`\breward_guard\.py\b[^\n;&|]*\brecord-judge\b`,
+    String.raw`(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)`,
   ].join("|"),
   "i",
 );
+const SHIP_CMD_RE = /(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)/i;
 
 function minFlagFloor(rawTok) {
   const tok = (rawTok ?? "").toLowerCase().replace(/_/g, "-");
@@ -262,6 +266,87 @@ function findShellRewardHack(rawCmd) {
     if (m) return m[0].trim();
   }
   return null;
+}
+
+function isShipCommand(rawCmd) {
+  const cleaned = String(rawCmd ?? "").replace(/(-m|--message)(=|\s+)("[^"]*"|'[^']*')/g, '$1 ""');
+  for (const rawLine of cleaned.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$/.test(line)) continue;
+    if (SHIP_CMD_RE.test(line)) return true;
+  }
+  return false;
+}
+
+function specRubricMode(root) {
+  const envVal = String(process.env.DEEPMODEBOT_SPEC_RUBRIC ?? "").trim().toLowerCase();
+  if (envVal === "0" || envVal === "false" || envVal === "off") return "off";
+  if (envVal === "1" || envVal === "true" || envVal === "always" || envVal === "on") return "always";
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, ".deepmodebot.json"), "utf8"));
+    if (cfg && typeof cfg === "object") {
+      if (cfg.specRubric === false) return "off";
+      if (cfg.specRubric === true || cfg.alwaysEnforceSpecRubric === true) return "always";
+    }
+  } catch {
+    // No .deepmodebot.json override.
+  }
+  try {
+    const policy = fs.readFileSync(path.join(root, ".deepmodebot", "policy.xml"), "utf8");
+    if (/<spec-rubric\b[^>]*\brequired\s*=\s*["']true["']/i.test(policy)) return "always";
+  } catch {
+    // No policy.xml override.
+  }
+  return "session";
+}
+
+function isSpecRubricPath(targetPath) {
+  const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
+  return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
+}
+
+function isNonScratchRepoWrite(root, absTarget) {
+  const rel = path.relative(real(root), real(absTarget)).replace(/\\/g, "/");
+  if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return false;
+  const low = rel.toLowerCase();
+  return low !== ".scratch" && !low.startsWith(".scratch/");
+}
+
+function hasSessionBoard(root, sessionId) {
+  if (!sessionId) return false;
+  return fs.existsSync(path.join(root, ".scratch", "spec-rubric", "sessions", `${sessionId}.json`));
+}
+
+function runSpecHookCheck(root, eventName, opts = {}) {
+  const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC);
+  if (!fs.existsSync(script)) return { block: false, reason: "" };
+  const cliArgs = ["hook-check", "--root", root, "--event", eventName, "--json"];
+  if (opts.session) cliArgs.push("--session", opts.session);
+  if (opts.target) cliArgs.push("--target", opts.target);
+  if (opts.dirty) cliArgs.push("--dirty");
+  if (opts.requireBoard) cliArgs.push("--require-board");
+  if (opts.strictSession) cliArgs.push("--strict-session");
+  const out = runPython(script, cliArgs, "", 10_000);
+  if (!out) return { block: false, reason: "" };
+  try {
+    const parsed = JSON.parse(out.trim());
+    return { block: Boolean(parsed.block), reason: String(parsed.reason ?? "") };
+  } catch {
+    return { block: false, reason: "" };
+  }
+}
+
+function specRubricDirective(sessionId) {
+  const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC).split(path.sep).join("/");
+  const sessFlag = sessionId ? ` --session ${sessionId}` : "";
+  const slugHint = sessionId ? `s-${sessionId.slice(0, 12)}` : "task";
+  return (
+    "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n" +
+    `1. Before editing repo files, lock every deliverable via: py -3 -B "${script}" init --root . --slug ${slugHint}${sessFlag} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n` +
+    "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n" +
+    "3. Only `verify` can promote a spec to 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n" +
+    "4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100, and Stop blocks finishing while any spec < 100."
+  );
 }
 
 function spawnVerdict(args) {
@@ -519,12 +604,35 @@ function claimRulesNotice(event) {
 function readMarkState(markPath) {
   try {
     const raw = fs.readFileSync(markPath, "utf8").trim();
-    if (!raw) return { active: true, mapInjected: false };
+    if (!raw) {
+      return {
+        active: true,
+        mapInjected: false,
+        specInjected: false,
+        specEnforced: false,
+        editedRepo: false,
+        stopContinuations: 0,
+      };
+    }
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
-      return { active: true, mapInjected: Boolean(parsed.mapInjected) };
+      return {
+        active: parsed.active !== false,
+        mapInjected: Boolean(parsed.mapInjected),
+        specInjected: Boolean(parsed.specInjected),
+        specEnforced: Boolean(parsed.specEnforced),
+        editedRepo: Boolean(parsed.editedRepo),
+        stopContinuations: Number.isInteger(parsed.stopContinuations) ? parsed.stopContinuations : 0,
+      };
     }
-    return { active: true, mapInjected: false };
+    return {
+      active: true,
+      mapInjected: false,
+      specInjected: false,
+      specEnforced: false,
+      editedRepo: false,
+      stopContinuations: 0,
+    };
   } catch {
     return null;
   }
@@ -534,12 +642,19 @@ function writeMarkState(markPath, state) {
   fs.mkdirSync(path.dirname(markPath), { recursive: true });
   fs.writeFileSync(
     markPath,
-    JSON.stringify({ active: true, mapInjected: Boolean(state && state.mapInjected) }),
+    JSON.stringify({
+      active: Boolean(state && state.active !== false),
+      mapInjected: Boolean(state && state.mapInjected),
+      specInjected: Boolean(state && state.specInjected),
+      specEnforced: Boolean(state && state.specEnforced),
+      editedRepo: Boolean(state && state.editedRepo),
+      stopContinuations: Number.isInteger(state && state.stopContinuations) ? state.stopContinuations : 0,
+    }),
     "utf8",
   );
 }
 
-function markSessionActive(markPath, prevState = null) {
+function markSessionActive(markPath, prevState = null, overrides = {}) {
   const folder = path.dirname(markPath);
   fs.mkdirSync(folder, { recursive: true });
   const now = Date.now();
@@ -558,8 +673,17 @@ function markSessionActive(markPath, prevState = null) {
   } catch {
     // Ignore directory scan errors.
   }
-  const existing = prevState ?? readMarkState(markPath);
-  writeMarkState(markPath, { active: true, mapInjected: Boolean(existing && existing.mapInjected) });
+  const existing = prevState ?? readMarkState(markPath) ?? {};
+  const next = {
+    active: overrides.active !== undefined ? Boolean(overrides.active) : true,
+    mapInjected: overrides.mapInjected !== undefined ? Boolean(overrides.mapInjected) : Boolean(existing.mapInjected),
+    specInjected: overrides.specInjected !== undefined ? Boolean(overrides.specInjected) : Boolean(existing.specInjected),
+    specEnforced: overrides.specEnforced !== undefined ? Boolean(overrides.specEnforced) : Boolean(existing.specEnforced),
+    editedRepo: overrides.editedRepo !== undefined ? Boolean(overrides.editedRepo) : Boolean(existing.editedRepo),
+    stopContinuations: overrides.stopContinuations !== undefined ? overrides.stopContinuations : (existing.stopContinuations ?? 0),
+  };
+  writeMarkState(markPath, next);
+  return next;
 }
 
 function resolveSessionCwd(event) {
@@ -1134,36 +1258,103 @@ function main() {
   }
 
   const markPath = sessionMarkPath(event);
+  const convId = conversationId(event);
   const promptText = String(event.lastUserInput ?? event.prompt ?? "");
+  const isStop = event.hookEventName === "Stop";
   const isPreToolUse =
     event.hookEventName === "PreToolUse" ||
     (event.hookEventName == null && event.toolCall != null);
 
+  if (isStop) {
+    const termReason = String(event.terminationReason ?? "NO_TOOL_CALL");
+    if (termReason && termReason !== "NO_TOOL_CALL") {
+      writeJsonAndExit({});
+      return;
+    }
+    const stopCwd = resolveSessionCwd(event);
+    const stopRoots = projectRoots(stopCwd);
+    const stopRoot = stopRoots[0];
+    const specMode = specRubricMode(stopRoot);
+    if (specMode === "off") {
+      writeJsonAndExit({});
+      return;
+    }
+    const state = markPath ? readMarkState(markPath) : null;
+    const enforced = Boolean((state && state.specEnforced) || specMode === "always");
+    const boardExists = hasSessionBoard(stopRoot, convId);
+    if (!enforced && !boardExists) {
+      writeJsonAndExit({});
+      return;
+    }
+    const continuations = state ? state.stopContinuations : 0;
+    if (continuations >= MAX_STOP_CONTINUATIONS) {
+      writeJsonAndExit({});
+      return;
+    }
+    const verdict = runSpecHookCheck(stopRoot, "stop", {
+      session: convId,
+      dirty: Boolean(state && state.editedRepo),
+      requireBoard: enforced,
+      strictSession: true,
+    });
+    if (verdict.block) {
+      if (markPath && state) {
+        try {
+          writeMarkState(markPath, { ...state, stopContinuations: continuations + 1 });
+        } catch {
+          // Non-fatal.
+        }
+      }
+      writeJsonAndExit({ decision: "continue", reason: verdict.reason });
+      return;
+    }
+    writeJsonAndExit({});
+    return;
+  }
+
   if (!isPreToolUse) {
     const steps = [];
+    const preCwd = resolveSessionCwd(event);
+    const preRoots = projectRoots(preCwd);
+    const specMode = specRubricMode(preRoots[0]);
     if (claimRulesNotice(event)) {
-      const notice = rulesNoticeStep(resolveSessionCwd(event));
+      const notice = rulesNoticeStep(preCwd);
       if (notice) steps.push(notice);
     }
-    if (ACTIVATION_RE.test(promptText)) {
+    const activated = ACTIVATION_RE.test(promptText);
+    const invocationNum = typeof event.invocationNum === "number" ? event.invocationNum : null;
+    const isFreshTurn = invocationNum === null || invocationNum <= 1;
+    if (activated || specMode === "always") {
       const prevState = markPath ? readMarkState(markPath) : null;
+      const specEnforced = specMode !== "off";
+      let curState = prevState ?? {
+        active: activated,
+        mapInjected: false,
+        specInjected: false,
+        specEnforced,
+        editedRepo: false,
+        stopContinuations: 0,
+      };
       if (markPath) {
         try {
-          markSessionActive(markPath, prevState);
+          curState = markSessionActive(markPath, prevState, {
+            active: activated || Boolean(prevState && prevState.active),
+            specEnforced: specEnforced || Boolean(prevState && prevState.specEnforced),
+            stopContinuations: isFreshTurn ? 0 : (prevState ? prevState.stopContinuations : 0),
+          });
         } catch {
           // Unable to persist session mark; continue without failing the turn.
         }
       }
-      const invocationNum = typeof event.invocationNum === "number" ? event.invocationNum : null;
-      const alreadyInjected = Boolean(prevState && prevState.mapInjected);
-      if (!alreadyInjected && (invocationNum === null || invocationNum <= 1)) {
+      if (activated && !curState.mapInjected && isFreshTurn) {
         try {
           const onlyIfDbExists = READ_ONLY_MAP_RE.test(promptText);
-          const overview = buildWorkspaceMapOverview(resolveSessionCwd(event), { onlyIfDbExists });
+          const overview = buildWorkspaceMapOverview(preCwd, { onlyIfDbExists });
           if (overview) {
+            curState = { ...curState, mapInjected: true };
             if (markPath) {
               try {
-                writeMarkState(markPath, { active: true, mapInjected: true });
+                writeMarkState(markPath, curState);
               } catch {
                 // Non-fatal: still return the overview for this invocation.
               }
@@ -1178,6 +1369,22 @@ function main() {
         } catch {
           // Fail open cleanly if workspace-map overview cannot be generated.
         }
+      }
+      if (specEnforced && !curState.specInjected && isFreshTurn && !READ_ONLY_MAP_RE.test(promptText)) {
+        curState = { ...curState, specInjected: true };
+        if (markPath) {
+          try {
+            writeMarkState(markPath, curState);
+          } catch {
+            // Non-fatal.
+          }
+        }
+        steps.push({
+          systemMessage: {
+            systemMessage: specRubricDirective(convId),
+            metadata: { source: "deepmodebot", kind: "spec-rubric" },
+          },
+        });
       }
     }
     writeJsonAndExit(steps.length ? { injectSteps: steps } : {});
@@ -1202,8 +1409,14 @@ function main() {
     return;
   }
 
+  const markState = markPath ? readMarkState(markPath) : null;
   const parentMark = sessionMarkPath({ conversationId: process.env.AGY_PARENT_CONVERSATION_ID });
-  const active = mode === "enforce" || [markPath, parentMark].some(p => p && fs.existsSync(p));
+  const parentState = parentMark ? readMarkState(parentMark) : null;
+  const active = mode === "enforce" || Boolean(markState && markState.active) || Boolean(parentState && parentState.active);
+  const sessionRoots = projectRoots(sessionCwd);
+  const specMode = specRubricMode(sessionRoots[0]);
+  const specEnforced = specMode !== "off" && (Boolean(markState && markState.specEnforced) || specMode === "always");
+
   if (active || process.env.DEEPMODEBOT_WORKER_ID) {
     const holdoutHit = SHELL_TOOLS.has(toolName)
       ? holdoutCommandHit(String(args.CommandLine ?? args.command ?? args.cmd ?? ""), ruleCwd)
@@ -1213,7 +1426,7 @@ function main() {
       return;
     }
   }
-  if (!active) {
+  if (!active && !specEnforced) {
     writeJsonAndExit({ decision: "allow" });
     return;
   }
@@ -1232,6 +1445,19 @@ function main() {
         reason: `deepmodebot anti-reward-hacking guard blocked "${hit}": builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]`,
       });
       return;
+    }
+    const shipRoot = projectRoots(ruleCwd)[0];
+    if (isShipCommand(cmdStr) && specMode !== "off" && (specEnforced || hasSessionBoard(shipRoot, convId))) {
+      const shipVerdict = runSpecHookCheck(shipRoot, "pre-ship", {
+        session: convId,
+        dirty: Boolean(markState && markState.editedRepo),
+        requireBoard: specEnforced,
+        strictSession: true,
+      });
+      if (shipVerdict.block) {
+        writeJsonAndExit({ decision: "deny", reason: shipVerdict.reason });
+        return;
+      }
     }
     writeJsonAndExit({ decision: "allow" });
     return;
@@ -1266,18 +1492,46 @@ function main() {
   }
   const resolvedTarget = real(absTarget);
   const allowed = allowedRoots(roots, event);
-  if (allowed.some(r => inside(resolvedTarget, r))) {
-    writeJsonAndExit({ decision: "allow" });
+  if (active && !allowed.some(r => inside(resolvedTarget, r))) {
+    const root = path.normalize(roots[0]);
+    const reason =
+      `deepmodebot keeps all writes inside the project root ${root}. ${target} is outside it. ` +
+      `Put scratch and temp files in ${path.join(root, ".scratch")} and worktrees in ` +
+      `${path.join(root, ".worktrees")}. If the user explicitly named this path, add it to ` +
+      `extraWriteRoots in ${path.join(root, ".deepmodebot.json")}.`;
+    writeJsonAndExit({ decision: "deny", reason });
     return;
   }
 
-  const root = path.normalize(roots[0]);
-  const reason =
-    `deepmodebot keeps all writes inside the project root ${root}. ${target} is outside it. ` +
-    `Put scratch and temp files in ${path.join(root, ".scratch")} and worktrees in ` +
-    `${path.join(root, ".worktrees")}. If the user explicitly named this path, add it to ` +
-    `extraWriteRoots in ${path.join(root, ".deepmodebot.json")}.`;
-  writeJsonAndExit({ decision: "deny", reason });
+  if (isSpecRubricPath(absTarget) || isSpecRubricPath(target)) {
+    writeJsonAndExit({
+      decision: "deny",
+      reason: "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.",
+    });
+    return;
+  }
+
+  if (!process.env.DEEPMODEBOT_WORKER_ID && specEnforced && isNonScratchRepoWrite(roots[0], absTarget)) {
+    const preWrite = runSpecHookCheck(roots[0], "pre-write", {
+      session: convId,
+      target: absTarget,
+      requireBoard: true,
+      strictSession: true,
+    });
+    if (preWrite.block) {
+      writeJsonAndExit({ decision: "deny", reason: preWrite.reason });
+      return;
+    }
+    if (markPath && markState && !markState.editedRepo) {
+      try {
+        writeMarkState(markPath, { ...markState, editedRepo: true });
+      } catch {
+        // Non-fatal.
+      }
+    }
+  }
+
+  writeJsonAndExit({ decision: "allow" });
 }
 
 main();

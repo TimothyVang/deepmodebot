@@ -133,3 +133,40 @@ test("deepmodebot gate guardrails lists 100 rules and emits guardrail directives
   assert.equal(merged.ok, false);
   assert.equal(merged.findings.some((f) => f.guardrail_id === "AI081"), true);
 });
+
+test("deepmodebot gate spec enforces 0-80 WIP cap and proof-gated 100 verdict", () => {
+  const demo = join(tmp, "spec-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  writeFileSync(join(demo, "val.txt"), "1\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  const proofCmd = `node -e "const fs=require('fs');if(fs.readFileSync('val.txt','utf8').trim()!=='2')process.exit(1)"`;
+  const initRun = spawnSync(
+    process.execPath,
+    [cliBin, "gate", "spec", "init", "--root", demo, "--slug", "cli-s", "--title", "Bump val", "--spec", `S1|Val is 2|cmd:${proofCmd}`, "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(initRun.status, 0, initRun.stdout + initRun.stderr);
+
+  const badUpd = spawnSync(
+    process.execPath,
+    [cliBin, "gate", "spec", "update", "--root", demo, "--slug", "cli-s", "--id", "S1", "--score", "100", "--gap", "fake 100", "--next", "stop now"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(badUpd.status, 2);
+
+  const failVerdict = spawnSync(process.execPath, [cliBin, "gate", "spec", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(failVerdict.status, 1);
+
+  writeFileSync(join(demo, "val.txt"), "2\n");
+  const verRun = spawnSync(process.execPath, [cliBin, "gate", "spec", "verify", "--root", demo, "--slug", "cli-s", "--id", "S1", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(verRun.status, 0, verRun.stdout + verRun.stderr);
+
+  const okVerdict = spawnSync(process.execPath, [cliBin, "gate", "spec", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(okVerdict.status, 0, okVerdict.stdout + okVerdict.stderr);
+  assert.equal(JSON.parse(okVerdict.stdout).verdict, "SPEC_RUBRIC_100_PASSED");
+});

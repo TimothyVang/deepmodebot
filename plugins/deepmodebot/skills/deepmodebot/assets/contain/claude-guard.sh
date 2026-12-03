@@ -33,6 +33,8 @@ case "$mode" in
   session-notice)
     echo '{"systemMessage": "deepmodebot: no Python 3.8+ on PATH, so it cannot check your agent rules for changes you have not approved."}'
     exit 0 ;;
+  stop)
+    exit 0 ;;
   activate)
     if [ -n "$data" ] && [ -n "$session" ] &&
         printf '%s' "$input" | grep -Eq '"prompt"[[:space:]]*:[[:space:]]*"([[:space:]]|\\[nrt])*/deepmodebot:'; then

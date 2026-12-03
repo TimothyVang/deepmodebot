@@ -171,3 +171,8 @@ Run `bun plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts 
 - For `agents/*.md` and `.omp/RULES.md`, run `python scripts/check.py` and verify the installed worker loads the intended role and rules.
 - Exercise `worker_gate.py` in a disposable repo with an in-scope edit and an out-of-scope edit; capture the allow and deny verdicts.
 - Exercise `slop_gate.py` and `dmb-gate` on disposable commits. Compare post-commit verdicts for weakened assertions and skipped tests in multiple languages, with valid tests as passing controls.
+
+## Spec-to-100 Rubric Gate (`spec_rubric.py` + Antigravity/Claude/omp hooks)
+- Run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric -p "test_*.py"` and verify `update` hard-caps WIP at `80`, rejects trivial/bypass proof commands, detects SQLite tampering and spec deletion, marks earlier `100` specs stale after later edits, and auto-demotes regressions during `reverify-all`.
+- Run `test_antigravity_guard.py`, `test_contain.py`, `test_loop.py`, `test_self_grill.py`, and `npm test` to prove Antigravity (`PreInvocation`/`PreToolUse`/`Stop`), Claude Code (`UserPromptSubmit`/`PreToolUse`/`Stop`), and `omp` (`before_agent_start`/`tool_call`/`session_stop`) all enforce spec-first writes, anti-tamper, no-ship-under-100, and stop-blocking until every spec reaches fresh `100/100`.
+

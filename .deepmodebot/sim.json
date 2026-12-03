@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 11,
+  "next_id": 12,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -775,6 +775,70 @@
           "split": "evolve",
           "cause_key": "loop.py exits at 0 iterations when baseline checks already pass instead of running a 3-stage project improvement cycle; gates lack non-code prompt linters and a 100-rule guardrail catalog; live omp hooks lock out or fail open across plugin upgrades; f2p/arena/trace_audit/Rust slop/suggest have Windows, CJS, staged-index, and false-positive gaps",
           "proposal_sha256": "c296244034c34dce7b433967998e750965296c59e41d98f079095075c5960b75"
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "name": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits across Antigravity, Claude Code, and omp",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add fail-closed spec_rubric.py (anchored 0-80 WIP cap, proof-gated 100, tree-hash staleness, reverify-all regression demotion, unified hook-check), enforce via PreInvocation/before_agent_start, PreToolUse/tool_call (spec-first, anti-tamper, no-ship-under-100), and Stop/session_stop hooks across Antigravity, Claude Code, and omp, plus deepmodebot gate spec, loop.py 0-100 slice gaps, self_grill prosecutor challenge, and mandatory skill instructions",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/spec_rubric.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/test_spec_rubric.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude-guard.sh",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/test_self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/.antigravity-plugin/skills/deep/SKILL.md",
+            "plugins/deepmodebot/commands/deep.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "bin/deepmodebot.mjs",
+            ".deepmodebot/ci.yml",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "spec-rubric-unit-tests",
+            "agy-hook-spec-enforcement",
+            "claude-hook-spec-enforcement",
+            "omp-hook-spec-enforcement",
+            "loop-and-self-grill-spec-integration",
+            "cli-gate-spec-and-check-py"
+          ],
+          "fixed": [
+            "spec-rubric-unit-tests",
+            "agy-hook-spec-enforcement",
+            "claude-hook-spec-enforcement",
+            "omp-hook-spec-enforcement",
+            "loop-and-self-grill-spec-integration",
+            "cli-gate-spec-and-check-py"
+          ],
+          "missed": [],
+          "passed": 6,
+          "total": 6,
+          "domain": "agent-harness-spec-rubric-enforcement",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits across Antigravity, Claude Code, and omp",
+          "proposal_sha256": "fe488cbf72736b180994f649b4c5c1cb89a762b5aab6cd72b39665ea71c7da2b"
         }
       ]
     }
