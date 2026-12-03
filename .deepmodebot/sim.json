@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 11,
+  "next_id": 12,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -775,6 +775,68 @@
           "split": "evolve",
           "cause_key": "loop.py exits at 0 iterations when baseline checks already pass instead of running a 3-stage project improvement cycle; gates lack non-code prompt linters and a 100-rule guardrail catalog; live omp hooks lock out or fail open across plugin upgrades; f2p/arena/trace_audit/Rust slop/suggest have Windows, CJS, staged-index, and false-positive gaps",
           "proposal_sha256": "c296244034c34dce7b433967998e750965296c59e41d98f079095075c5960b75"
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "name": "Factory execution lacks base-SHA environment-vs-code triage and targeted flaky reruns, red-main hosted base-CI merge pause, failure-signature circuit breaker and cross-run failure harvester, tool-less verbatim-cited stuck-run steward, and monotonic PR-comment resumable state; dmb-studio has unwired guard toggles, Host-header example.com bypass, missing CI job, and arena/guard parity drift",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add base-SHA checker triage and targeted flaky rerun (base_triage.py), red-main hosted base-CI merge pause and monotonic PR-comment run state (pr_run_state.py + bot.py), failure-signature circuit breaker and self-improving failure harvester (failure_harvester.py), tool-less verbatim-cited stuck-run steward (stuck_steward.py), and fix all 4 dmb-studio config/host/CI/arena-guard parity bugs while keeping autonomousMerge enabled by default",
+          "files": [
+            "native/dmb-studio/internal/config/config.go",
+            "native/dmb-studio/main.go",
+            "native/dmb-studio/internal/api/server.go",
+            "native/dmb-studio/internal/api/sandbox_mcp.go",
+            "native/dmb-studio/internal/guard/guard.go",
+            "native/dmb-studio/internal/arena/arena.go",
+            "native/dmb-studio/studio_test.go",
+            ".deepmodebot/ci.yml",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/base_triage.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/github-app/pr_run_state.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/github-app/bot.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/harvester/failure_harvester.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/steward/stuck_steward.py",
+            "bin/deepmodebot.mjs"
+          ],
+          "predicted": [
+            "studio-guard-toggles-wired",
+            "studio-loopback-host-hardened",
+            "studio-ci-job-wired",
+            "studio-arena-discriminate-and-guard-parity",
+            "base-sha-triage-and-flaky-rerun",
+            "red-main-hosted-base-ci-pause",
+            "failure-signature-breaker-and-harvester",
+            "toolless-verbatim-cited-stuck-steward",
+            "monotonic-pr-comment-run-state"
+          ],
+          "fixed": [
+            "studio-guard-toggles-wired",
+            "studio-loopback-host-hardened",
+            "studio-ci-job-wired",
+            "studio-arena-discriminate-and-guard-parity",
+            "base-sha-triage-and-flaky-rerun",
+            "red-main-hosted-base-ci-pause",
+            "failure-signature-breaker-and-harvester",
+            "toolless-verbatim-cited-stuck-steward",
+            "monotonic-pr-comment-run-state"
+          ],
+          "missed": [],
+          "passed": 9,
+          "total": 9,
+          "domain": "factory-ops-resilience-and-studio-parity",
+          "benchmark": "deepmodebot-local-ci-and-factory-ops",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "Factory execution lacks base-SHA environment-vs-code triage and targeted flaky reruns, red-main hosted base-CI merge pause, failure-signature circuit breaker and cross-run failure harvester, tool-less verbatim-cited stuck-run steward, and monotonic PR-comment resumable state; dmb-studio has unwired guard toggles, Host-header example.com bypass, missing CI job, and arena/guard parity drift",
+          "proposal_sha256": "af827a1d92e36da77e111f628afbecd443df1e010e5fc352981eb8895be16b14"
         }
       ]
     }

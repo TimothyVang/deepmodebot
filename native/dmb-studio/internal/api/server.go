@@ -151,7 +151,7 @@ func isLoopbackHost(hostport string) bool {
 		h = parsedHost
 	}
 	h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "[]")
-	return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "example.com" // example.com only in httptest if Host unset
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func isAllowedOrigin(origin string) bool {

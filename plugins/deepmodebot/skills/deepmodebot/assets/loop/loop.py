@@ -99,6 +99,34 @@ def _improve_mod():
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def _triage_mod():
+    import importlib.util
+    name = "dmb_base_triage"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "base_triage.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _steward_mod():
+    import importlib.util
+    name = "dmb_stuck_steward"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "steward", "stuck_steward.py")
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
 REQUIRED = ("goal", "check", "protect", "max_iterations")
 INVENTORY_STATUSES = ("included", "duplicate", "non_target", "blocked", "pending")
@@ -2551,6 +2579,9 @@ def main():
     parser.add_argument("--json", action="store_true", help="print JSON output (audit, manifest, and status)")
     parser.add_argument("--strict", action="store_true", help="exit 1 when static or test inner-loop checks are missing (audit only)")
     parser.add_argument("--write-goal", help="write a starter goal contract inside the project root (audit only)")
+    parser.add_argument("--base-triage", action="store_true", help="compare round-1 check failures against cached base SHA to skip environment failures")
+    parser.add_argument("--flaky-rerun", action="store_true", help="rerun only failing test IDs serially once before spending a rework round")
+    parser.add_argument("--steward", action="store_true", help="emit a bounded sanitized stuck-run steward packet on iteration_cap or stall")
     opts = parser.parse_args()
 
     if opts.sprint is not None and opts.sprint < 1:
@@ -2578,6 +2609,9 @@ def main():
     forbid_slop = parse_bool(fields, "forbid_slop", True, opts.goal)
     forbid_reward_hacks = parse_bool(fields, "forbid_reward_hacks", True, opts.goal)
     revert_on_fail = parse_bool(fields, "revert_on_fail", False, opts.goal)
+    base_triage_on = opts.base_triage or parse_bool(fields, "base_triage", False, opts.goal)
+    flaky_rerun_on = opts.flaky_rerun or parse_bool(fields, "flaky_rerun", False, opts.goal)
+    steward_on = opts.steward or parse_bool(fields, "steward", False, opts.goal)
     sim_on = _sim_mod().sim_enforced(root)
     manifest_arg = fields.get("manifest", "").strip()
     manifest_rel, manifest_data = load_manifest(manifest_arg, root, opts.goal) if manifest_arg else ("", None)
@@ -2925,6 +2959,11 @@ def main():
         with open(trail, "a", encoding="utf-8") as handle:
             handle.write(f"{ts}\t{run_id}\t{iteration}\t{harness}\t-\tswitch:{tier}({clean_args})\t0\tswitch\n")
 
+    last_failure_signature = ""
+    base_triage_result = None
+    flaky_recovered_count = 0
+    rework_history = []
+
     def finish(exit_code, exit_reason):
         payload = {
             "run_id": run_id,
@@ -2941,6 +2980,37 @@ def main():
             "elapsed_seconds": round(time.time() - run_started, 3),
             "trail": trail_rel,
         }
+        if last_failure_signature:
+            payload["last_failure_signature"] = last_failure_signature
+        if flaky_recovered_count:
+            payload["flaky_recovered_count"] = flaky_recovered_count
+        if base_triage_result is not None:
+            payload["base_triage"] = {
+                "classification": base_triage_result.get("classification"),
+                "reason": base_triage_result.get("reason"),
+                "new_failing_tests": base_triage_result.get("new_failing_tests", []),
+                "dropped_base_tests": base_triage_result.get("dropped_base_tests", []),
+            }
+        if steward_on and exit_reason in ("iteration_cap", "stalled"):
+            smod = _steward_mod()
+            if smod is not None and smod.should_trigger(exit_reason)[0]:
+                pkt = smod.build_steward_packet(
+                    trigger=exit_reason,
+                    run_id=run_id,
+                    item_id=f"goal:{slug}",
+                    failure_signature=last_failure_signature,
+                    rounds_used=iterations_run,
+                    goal_title=fields["goal"],
+                    goal_body=plan,
+                    failing_checks=[{"name": stage, "verdict": "FAIL", "details": output}],
+                    baseline_comparison=base_triage_result,
+                    rework_history=rework_history,
+                    raw_log_path=trail_rel,
+                )
+                pkt_path = os.path.join(log_dir, f"{run_id}-steward-packet.json")
+                with open(pkt_path, "w", encoding="utf-8") as sh:
+                    sh.write(json.dumps(pkt, indent=2) + "\n")
+                payload["steward_packet"] = os.path.relpath(pkt_path, root).replace(os.sep, "/")
         if manifest_data is not None:
             payload["scope"] = build_scope_summary(
                 manifest_rel, manifest_data, active_sprint, last_manifest_summary, sprint_source=sprint_source
@@ -3113,6 +3183,30 @@ def main():
             if code == 0 and not sim_ok:
                 code, stage = 1, "sim_guard"
         code, output, stage = after_visible_checks(code, output, stage)
+        if code == 78:
+            print(f"iteration {i}: check exited 78 (sandbox/environment error); stopping without blaming agent")
+            return finish(7, "environment_error")
+        if code not in (0, None) and stage == "check" and flaky_rerun_on:
+            from pathlib import Path as _Path
+            fl = _triage_mod().rerun_failing_tests(_Path(root), fields["check"], output, env=env)
+            if fl.get("verdict") == "passed":
+                flaky_recovered_count += 1
+                code, stage = 0, "check_flaky_recovered"
+                output = output + "\n[flaky_rerun: targeted serial rerun passed — recovered from flake]\n"
+        if code not in (0, None) and stage == "check" and base_triage_on and i == 1:
+            from pathlib import Path as _Path
+            base_triage_result = _triage_mod().triage_failure(
+                _Path(root), fields["check"], code, output, stage=stage, env=env
+            )
+            last_failure_signature = base_triage_result.get("failure_signature") or ""
+            if base_triage_result.get("classification") == "environment":
+                print(f"iteration {i}: base-SHA triage classified failure as environment ({base_triage_result.get('reason')}); stopping")
+                return finish(7, "environment_base_red")
+            if base_triage_result.get("prompt_note"):
+                output = base_triage_result["prompt_note"] + output
+        elif code not in (0, None):
+            last_failure_signature = _triage_mod().failure_signature(stage, code, output)
+            rework_history.append({"iteration": i, "stage": stage, "signature": last_failure_signature})
         cur_files = {}
         if code == 0 and is_improve:
             imp_mod = _improve_mod()

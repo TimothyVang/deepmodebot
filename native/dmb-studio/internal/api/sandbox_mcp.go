@@ -381,11 +381,14 @@ func (s *Server) handleStudioHarnesses(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStudioConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
 		var patch struct {
-			AllowedHarnesses []string `json:"allowed_harnesses"`
-			HarnessPriority  []string `json:"harness_priority"`
-			DefaultHarness   string   `json:"default_harness"`
-			DefaultSandbox   string   `json:"default_sandbox"`
-			UseSubscription  *bool    `json:"use_subscription"`
+			AllowedHarnesses   []string `json:"allowed_harnesses"`
+			HarnessPriority    []string `json:"harness_priority"`
+			DefaultHarness     string   `json:"default_harness"`
+			DefaultSandbox     string   `json:"default_sandbox"`
+			UseSubscription    *bool    `json:"use_subscription"`
+			EnableMutate       *bool    `json:"enable_mutate"`
+			EnableBlindedJudge *bool    `json:"enable_blinded_judge"`
+			RevertOnFail       *bool    `json:"revert_on_fail"`
 		}
 		if err := decodeBody(r, &patch); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -405,6 +408,24 @@ func (s *Server) handleStudioConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if patch.UseSubscription != nil {
 			s.Cfg.UseSubscription = *patch.UseSubscription
+		}
+		if patch.EnableMutate != nil {
+			s.Cfg.EnableMutate = *patch.EnableMutate
+			if s.Guard != nil {
+				s.Guard.EnableMutate = *patch.EnableMutate
+			}
+		}
+		if patch.EnableBlindedJudge != nil {
+			s.Cfg.EnableBlindedJudge = *patch.EnableBlindedJudge
+			if s.Guard != nil {
+				s.Guard.EnableBlindedJudge = *patch.EnableBlindedJudge
+			}
+		}
+		if patch.RevertOnFail != nil {
+			s.Cfg.RevertOnFail = *patch.RevertOnFail
+			if s.Guard != nil {
+				s.Guard.RevertOnFail = *patch.RevertOnFail
+			}
 		}
 		_ = config.SaveUserConfig(s.Cfg)
 	}

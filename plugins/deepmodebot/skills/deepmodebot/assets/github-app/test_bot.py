@@ -2178,5 +2178,43 @@ class InstallAcpTest(unittest.TestCase):
                 self.assertEqual(agents["agy"], {"command": "agy", "args": ["acp"]})
 
 
+class FactoryResilienceTest(unittest.TestCase):
+    def test_red_main_gate_pauses_and_clears_on_green_base_while_keeping_automerge_default(self):
+        self.assertTrue(bot.DEFAULTS["autonomousMerge"])
+        state = {}
+        paused = bot.update_red_main_state(state, "o/r", "main", {"state": "red", "sha": "abc1234", "failing": ["ci"]})
+        self.assertIsNotNone(paused)
+        self.assertIn("o/r:main", state["redMain"])
+
+        base_facts = GateTest.facts(
+            self,
+            baseHealth={"state": "red", "sha": "abc1234", "failing": ["ci"], "pending": []},
+            redMainPaused=True,
+        )
+        ok, admin, reasons = bot.gate_decision(base_facts)
+        self.assertFalse(ok)
+        self.assertFalse(admin)
+        self.assertTrue(any("red-main" in r for r in reasons))
+
+        cleared = bot.update_red_main_state(state, "o/r", "main", {"state": "green", "sha": "def5678", "failing": []})
+        self.assertIsNone(cleared)
+        self.assertNotIn("o/r:main", state["redMain"])
+
+        green_facts = GateTest.facts(
+            self,
+            baseHealth={"state": "green", "sha": "def5678", "failing": [], "pending": []},
+            redMainPaused=False,
+        )
+        self.assertEqual(bot.gate_decision(green_facts), (True, False, []))
+
+    def test_repo_failure_breaker_pauses_after_threshold_and_resets(self):
+        state = {}
+        self.assertEqual(bot.record_repo_failure_breaker(state, "o/r", "check:deadbeef", threshold=3), (False, 1))
+        self.assertEqual(bot.record_repo_failure_breaker(state, "o/r", "check:deadbeef", threshold=3), (False, 2))
+        self.assertEqual(bot.record_repo_failure_breaker(state, "o/r", "check:deadbeef", threshold=3), (True, 3))
+        bot.reset_repo_failure_breaker(state, "o/r")
+        self.assertNotIn("o/r", state["breakers"])
+
+
 if __name__ == "__main__":
     unittest.main()
