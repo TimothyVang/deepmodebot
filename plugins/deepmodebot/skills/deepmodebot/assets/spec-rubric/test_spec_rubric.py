@@ -66,6 +66,13 @@ class SpecRubricTests(unittest.TestCase):
             "S1|Bad mask|cmd:pytest || true",
             "S1|Bad nocov|cmd:pytest --no-cov",
             "S1|Bad bypass|cmd:python check.py --skip-gates",
+            'S1|Bad py pass|cmd:python -c "pass"',
+            'S1|Bad py print|cmd:py -3 -B -c "print(\'ok\')"',
+            'S1|Bad py sysexit|cmd:python3 -c "import sys; sys.exit(0)"',
+            'S1|Bad node empty|cmd:node -e ""',
+            'S1|Bad node log|cmd:node -e "console.log(\'ok\')"',
+            'S1|Bad bash true|cmd:bash -c "true"',
+            'S1|Bad nested py|cmd:sh -c "python -c pass"',
         ):
             with self.subTest(spec=bad):
                 res = self.run_cli("init", "--root", str(self.repo), "--slug", "bad", "--title", "test", "--spec", bad)
@@ -294,6 +301,43 @@ class SpecRubricTests(unittest.TestCase):
             "--session", "s-hook", "--dirty", "--require-board", "--strict-session", "--json",
         ).stdout)
         self.assertFalse(allow_stop["block"])
+
+    def test_dotfile_edits_and_staged_index_changes_mark_verified_specs_stale(self) -> None:
+        wf = self.repo / ".github" / "workflows" / "ci.yml"
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: v1\n", encoding="utf-8")
+        _git(self.repo, "add", ".github/workflows/ci.yml")
+        _git(self.repo, "commit", "-q", "-m", "add workflow")
+
+        # Leave dotfile already dirty when verifying S1, then mutate it again before shipping.
+        wf.write_text("name: v2\n", encoding="utf-8")
+        s1_cmd = f'"{sys.executable}" -B -c "import app; assert app.VALUE == 1"'
+        self.assertEqual(
+            self.run_cli("init", "--root", str(self.repo), "--slug", "dot", "--title", "Dotfile", "--spec", f"S1|Check|cmd:{s1_cmd}").returncode,
+            0,
+        )
+        self.assertEqual(self.run_cli("verify", "--root", str(self.repo), "--slug", "dot", "--id", "S1").returncode, 0)
+        self.assertEqual(self.run_cli("verdict", "--root", str(self.repo), "--slug", "dot", "--strict").returncode, 0)
+
+        wf.write_text("name: v3-tampered\n", encoding="utf-8")
+        stale_dot = self.run_cli("verdict", "--root", str(self.repo), "--slug", "dot", "--strict", "--json")
+        self.assertEqual(stale_dot.returncode, 1)
+        self.assertEqual(json.loads(stale_dot.stdout)["stale_ids"], ["S1"])
+
+        # Reverify with both staged and unstaged changes on app.py (MM), then change only the staged blob.
+        (self.repo / "app.py").write_text("VALUE = 1\n# staged v1\n", encoding="utf-8")
+        _git(self.repo, "add", "app.py")
+        (self.repo / "app.py").write_text("VALUE = 1\n# unstaged work\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("reverify-all", "--root", str(self.repo), "--slug", "dot").returncode, 0)
+        self.assertEqual(self.run_cli("verdict", "--root", str(self.repo), "--slug", "dot", "--strict").returncode, 0)
+
+        # Swap staged blob without changing working-tree bytes (status stays MM, worktree digest unchanged).
+        (self.repo / "app.py").write_text("VALUE = 999\n# staged v2\n", encoding="utf-8")
+        _git(self.repo, "add", "app.py")
+        (self.repo / "app.py").write_text("VALUE = 1\n# unstaged work\n", encoding="utf-8")
+        stale_idx = self.run_cli("verdict", "--root", str(self.repo), "--slug", "dot", "--strict", "--json")
+        self.assertEqual(stale_idx.returncode, 1)
+        self.assertEqual(json.loads(stale_idx.stdout)["stale_ids"], ["S1"])
 
 
 if __name__ == "__main__":

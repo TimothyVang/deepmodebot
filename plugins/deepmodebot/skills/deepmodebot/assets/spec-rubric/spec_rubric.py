@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -175,6 +177,13 @@ def compute_tree_fingerprint(root: Path) -> str:
             capture_output=True, text=True, timeout=15, env=env, creationflags=NO_WINDOW,
         )
         h.update(f"HEAD:{head.stdout.strip()}\n".encode("utf-8"))
+        index_state = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "-C", str(root), "ls-files", "-s"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, env=env, creationflags=NO_WINDOW,
+        )
+        if index_state.returncode == 0:
+            h.update(f"INDEX:{hashlib.sha256(index_state.stdout.encode('utf-8')).hexdigest()}\n".encode("utf-8"))
         status = subprocess.run(
             ["git", "-c", "core.quotePath=false", "-C", str(root), "status", "--porcelain=v1", "-uall"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -187,7 +196,11 @@ def compute_tree_fingerprint(root: Path) -> str:
                 rel = row[3:].strip()
                 if " -> " in rel:
                     rel = rel.split(" -> ", 1)[1].strip()
-                norm = rel.replace("\\", "/").lstrip("./")
+                if len(rel) >= 2 and rel[0] == '"' and rel[-1] == '"':
+                    rel = rel[1:-1]
+                norm = rel.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
                 if norm == ".scratch" or norm.startswith(".scratch/") or "__pycache__" in norm:
                     continue
                 digest = _file_digest(root / norm)
@@ -271,11 +284,95 @@ def _connect(db_file: Path):
         conn.close()
 
 
+JS_TRIVIAL_STMT_RE = re.compile(
+    r"^(?:true|false|null|undefined|0|1|'[^']*'|\"[^\"]*\"|`[^`]*`|return(?:\s+0)?|"
+    r"(?:process|Deno)\.exit\(\s*(?:0\s*)?\)|console\.(?:log|info|debug)\([^;]*\))$",
+    re.I,
+)
+
+
+def _is_trivial_py_stmt(node: ast.stmt) -> bool:
+    if isinstance(node, ast.Pass):
+        return True
+    if isinstance(node, ast.Import):
+        return all(alias.name in ("sys", "os") for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return node.module in ("sys", "os")
+    if isinstance(node, ast.Expr):
+        val = node.value
+        if isinstance(val, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(val, ast.Call):
+            fn = val.func
+            name = fn.id if isinstance(fn, ast.Name) else (
+                f"{fn.value.id}.{fn.attr}" if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ""
+            )
+            if name == "print":
+                return all(isinstance(a, (ast.Constant, ast.Name)) for a in val.args)
+            if name in ("exit", "quit", "sys.exit", "os._exit"):
+                if not val.args:
+                    return True
+                first = val.args[0]
+                return isinstance(first, ast.Constant) and first.value in (0, None)
+    return False
+
+
+def _is_trivial_python_code(code: str) -> bool:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    return not tree.body or all(_is_trivial_py_stmt(stmt) for stmt in tree.body)
+
+
+def _is_trivial_js_code(code: str) -> bool:
+    cleaned = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", code).strip()
+    if not cleaned:
+        return True
+    parts = [p.strip() for p in cleaned.split(";") if p.strip()]
+    return not parts or all(JS_TRIVIAL_STMT_RE.match(p) is not None for p in parts)
+
+
+def _is_trivial_interpreter_cmd(cmd: str, depth: int = 0) -> bool:
+    if depth > 3:
+        return False
+    try:
+        tokens = shlex.split(cmd, posix=True)
+    except ValueError:
+        return False
+    if not tokens:
+        return True
+    base = Path(tokens[0].replace("\\", "/")).name.lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    if base in ("python", "python3", "py") or re.fullmatch(r"python3(?:\.\d+)?", base):
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok == "-c" and i + 1 < len(tokens):
+                return _is_trivial_python_code(tokens[i + 1])
+            if tok.startswith("-c") and len(tok) > 2:
+                return _is_trivial_python_code(tok[2:])
+    if base in ("node", "bun", "deno"):
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok in ("-e", "--eval", "-p", "--print") and i + 1 < len(tokens):
+                return _is_trivial_js_code(tokens[i + 1])
+    if base in ("sh", "bash", "zsh", "dash", "pwsh", "powershell", "cmd"):
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok.lower() in ("-c", "-command", "/c") and i + 1 < len(tokens):
+                inner = tokens[i + 1].strip()
+                return bool(
+                    not inner
+                    or TRIVIAL_PROOF_RE.match(inner)
+                    or REWARD_HACK_PROOF_RE.search(inner)
+                    or _is_trivial_interpreter_cmd(inner, depth + 1)
+                )
+    return False
+
+
 def _validate_proof_cmd(proof_cmd: str) -> str:
     cmd = str(proof_cmd or "").strip()
     if not cmd:
         raise ValueError("cmd proof requires a non-empty verification command")
-    if TRIVIAL_PROOF_RE.match(cmd):
+    if TRIVIAL_PROOF_RE.match(cmd) or _is_trivial_interpreter_cmd(cmd):
         raise ValueError(f"trivial no-op proof command rejected: {cmd!r}")
     hit = REWARD_HACK_PROOF_RE.search(cmd)
     if hit:

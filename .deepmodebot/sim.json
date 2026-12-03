@@ -839,6 +839,36 @@
           "split": "evolve",
           "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits across Antigravity, Claude Code, and omp",
           "proposal_sha256": "fe488cbf72736b180994f649b4c5c1cb89a762b5aab6cd72b39665ea71c7da2b"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Fix all 3 PR #138 review findings in spec_rubric.py: preserve leading dots in dotfile fingerprint paths, include git staged index tree in compute_tree_fingerprint, and reject trivial interpreter no-op proof commands (python -c pass/print, node -e, bash -c true)",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/spec_rubric.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/test_spec_rubric.py"
+          ],
+          "predicted": [
+            "dotfile-fingerprint-staleness",
+            "staged-index-fingerprint-staleness",
+            "trivial-interpreter-proof-rejected"
+          ],
+          "fixed": [
+            "dotfile-fingerprint-staleness",
+            "staged-index-fingerprint-staleness",
+            "trivial-interpreter-proof-rejected"
+          ],
+          "missed": [],
+          "passed": 3,
+          "total": 3,
+          "domain": "agent-harness-spec-rubric-enforcement",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "db4be2bfd6c1ed7933cb4f5c39291b3f9be57fa172448511f57c6ce6a713cc9f"
         }
       ]
     }
