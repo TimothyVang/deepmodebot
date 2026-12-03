@@ -276,7 +276,11 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 		safeBase = baseCommit
 	}
 	if dmbGateBin != "" && workDir != "" {
-		r := runCmd(ctx, workDir, 45*time.Second, dmbGateBin, "slop", "--root", workDir)
+		slopArgs := []string{"slop", "--root", workDir}
+		if safeBase != "" {
+			slopArgs = append(slopArgs, "--base", safeBase)
+		}
+		r := runCmd(ctx, workDir, 45*time.Second, dmbGateBin, slopArgs...)
 		r.Name = "dmb-gate:slop"
 		results = append(results, r)
 	} else if assetsDir != "" && safeBase != "" {
@@ -291,6 +295,19 @@ func (e *Engine) Evaluate(ctx context.Context, workDir, baseCommit, finalText st
 	}
 	if assetsDir != "" && safeBase != "" {
 		if py := findPython(); py != "" {
+			guardrailsScript := filepath.Join(assetsDir, "guardrails", "guardrails.py")
+			if fileExists(guardrailsScript) {
+				r := runCmd(ctx, workDir, 60*time.Second, py, "-B", guardrailsScript, "scan", "--root", workDir, "--base", safeBase, "--no-linters", "--json")
+				r.Name = "guardrails"
+				results = append(results, r)
+			}
+			rulesScript := filepath.Join(assetsDir, "rules", "rule_ledger.py")
+			rulesDir := filepath.Join(workDir, ".deepmodebot", "rules")
+			if fileExists(rulesScript) && dirExists(rulesDir) {
+				r := runCmd(ctx, workDir, 45*time.Second, py, "-B", rulesScript, "check", "--root", workDir, "--base", safeBase, "--json")
+				r.Name = "rules"
+				results = append(results, r)
+			}
 			// Worker slice receipt check if a slice manifest exists in .scratch/slices/
 			workerScript := filepath.Join(assetsDir, "worker-gate", "worker_gate.py")
 			sliceFile := filepath.Join(workDir, ".scratch", "slices", "studio.json")

@@ -272,7 +272,7 @@ function runNativeSlop(nativeBin, passArgs, root) {
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["guardrails", "seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena"]);
+  const pyOnly = new Set(["guardrails", "seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena", "triage", "harvest", "steward"]);
   const advisory = (sub === "perf" || sub === "sec") && passArgs.includes("--advisory");
   if (advisory) passArgs.splice(passArgs.indexOf("--advisory"), 1);
   if (sub === "perf" && !advisory && !passArgs.includes("--fail-on-high")) passArgs.push("--fail-on-high");
@@ -303,6 +303,9 @@ function gate() {
   if (sub === "agents" && !["build", "check", "user"].includes(rest[0])) rest.unshift("check");
   if (sub === "sec" && !advisory && !rest.includes("--strict")) rest.push("--strict");
   if (sub === "sim" && !["init", "read", "propose", "record", "transfer", "status", "check"].includes(rest[0])) rest.unshift("check");
+  if (sub === "harvest" && !["harvest", "breaker"].includes(rest[0])) rest.unshift("harvest");
+  if (sub === "triage" && !["triage", "flaky", "signature"].includes(rest[0])) rest.unshift("triage");
+  if (sub === "steward" && !["packet", "verify"].includes(rest[0])) rest.unshift("packet");
   const map = {
     slop: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "local-ci", "slop_gate.py"),
     reward: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "reward-guard", "reward_guard.py"),
@@ -322,6 +325,9 @@ function gate() {
     mutate: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "mutation", "mutation_gate.py"),
     arena: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "arena", "arena_discriminate.py"),
     guardrails: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "guardrails", "guardrails.py"),
+    triage: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "loop", "base_triage.py"),
+    harvest: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "harvester", "failure_harvester.py"),
+    steward: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "steward", "stuck_steward.py"),
   };
   const script = map[sub] || map.slop;
   if ((sub === "worker" || sub === "f2p" || sub === "mutate" || sub === "arena") && !existsSync(script)) {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"deepmodebot/dmb-studio/internal/api"
+	"deepmodebot/dmb-studio/internal/arena"
 	"deepmodebot/dmb-studio/internal/config"
 	"deepmodebot/dmb-studio/internal/evals"
 	"deepmodebot/dmb-studio/internal/guard"
@@ -753,5 +754,55 @@ func TestPerfCustomKeyCachingFTS5PunctuationAndAsyncRun(t *testing.T) {
 	}
 	if doneRun == nil || doneRun.Status != "success" {
 		t.Fatalf("expected async run %s to finish with status=success after 202, got %+v", accepted.RunID, doneRun)
+	}
+}
+
+func TestStudioParityFixes(t *testing.T) {
+	// 1. example.com Host header must be rejected (DNS-rebinding defense)
+	srv, ts := newTestServer(t)
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/studio/config", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Host = "example.com"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do(example.com): %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Host: example.com, got %d", resp.StatusCode)
+	}
+
+	// 2. Guard toggles wire through config Load (env + repo config) and POST /api/studio/config -> live Guard
+	t.Setenv("DMB_STUDIO_ENABLE_MUTATE", "1")
+	t.Setenv("DMB_STUDIO_ENABLE_BLINDED_JUDGE", "true")
+	t.Setenv("DMB_STUDIO_REVERT_ON_FAIL", "1")
+	loaded := config.Load(t.TempDir())
+	if !loaded.EnableMutate || !loaded.EnableBlindedJudge || !loaded.RevertOnFail {
+		t.Fatalf("expected env guard toggles true, got %+v", loaded)
+	}
+
+	body := `{"enable_mutate":true,"enable_blinded_judge":true,"revert_on_fail":true}`
+	cfgResp, err := http.Post(ts.URL+"/api/studio/config", "application/json", strings.NewReader(body))
+	if err != nil || cfgResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/studio/config failed: %v %v", cfgResp, err)
+	}
+	cfgResp.Body.Close()
+	if !srv.Cfg.EnableMutate || !srv.Guard.EnableMutate || !srv.Guard.EnableBlindedJudge || !srv.Guard.RevertOnFail {
+		t.Fatalf("expected live Guard toggles synced, cfg=%+v guard=%+v", srv.Cfg, srv.Guard)
+	}
+
+	// 3. LatestAttemptVerdicts counts only the final attempt per run, not earlier failed retries
+	verdicts := []store.GateVerdictRecord{
+		{RunID: "r1", Attempt: 1, GateName: "slop", OK: false},
+		{RunID: "r1", Attempt: 1, GateName: "f2p", OK: false},
+		{RunID: "r1", Attempt: 2, GateName: "slop", OK: true},
+		{RunID: "r1", Attempt: 2, GateName: "f2p", OK: true},
+		{RunID: "r0", Attempt: 3, GateName: "slop", OK: false},
+	}
+	latest := arena.LatestAttemptVerdicts(verdicts, "r1")
+	if len(latest) != 2 || !latest[0].OK || !latest[1].OK {
+		t.Fatalf("expected 2 passing verdicts from attempt 2 of r1, got %+v", latest)
 	}
 }

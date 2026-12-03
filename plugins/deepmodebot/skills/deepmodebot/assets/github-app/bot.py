@@ -34,6 +34,7 @@ import ctypes
 import datetime as dt
 import functools
 import hashlib
+import importlib
 import json
 import os
 import plistlib
@@ -55,6 +56,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import brand  # noqa: E402
 import ghapp  # noqa: E402
+pr_run_state = importlib.import_module("pr_run_state")
 import review_context  # noqa: E402
 import local_updates  # noqa: E402
 import workspace_cleanup  # noqa: E402
@@ -98,6 +100,7 @@ MERGE_SETTLE = 60  # seconds a merge read-back polls for MERGED before calling t
 # Statuses after which the next cycle runs the item again without a new push or comment.
 AWAITING = {"awaiting-checks": "required checks were pending", "awaiting-issues": "linked issues were waiting",
             "awaiting-base": "the base moved past the panel's head",
+            "awaiting-base-ci": "base branch hosted CI was red or pending",
             "awaiting-hold": "the hold label or the base branch changed"}
 # A PR carrying one of these labels is reviewed, fixed and verified, but never merged by the bots.
 HOLD_LABELS = frozenset({"hold", "do-not-merge", "stack-only"})
@@ -112,7 +115,7 @@ PR_FIELDS = ("number,title,body,url,isDraft,author,headRefName,headRefOid,baseRe
 ISSUE_FIELDS = "number,title,body,url,author,createdAt,labels"
 # Comments come from GraphQL, not `gh pr/issue list --json comments`: that returns the oldest 100 and names an
 # app `slug` like a person. Here the newest 100 arrive with the author's type.
-COMMENT_FIELDS = "comments(last: 100) { nodes { author { __typename login } body createdAt } }"
+COMMENT_FIELDS = "comments(last: 100) { nodes { databaseId author { __typename login } body createdAt } }"
 OPEN_COMMENTS_QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     items: KIND(states: OPEN, first: 50, after: $endCursor) {
@@ -596,6 +599,16 @@ def gate_decision(f: dict):
     if f["stackBase"]:
         reasons.append(f"the base `{f['stackBase']}` is neither the default branch nor a protected branch: a stack "
                        "lands bottom-up, so this PR waits until it targets the trunk")
+    base_health = f.get("baseHealth")
+    if f.get("redMainPaused"):
+        failing = ", ".join(f"`{n}`" for n in (base_health or {}).get("failing") or [])
+        extra = f" (failing: {failing})" if failing else ""
+        reasons.append(f"base branch hosted CI is paused on red-main{extra}; merges resume once the base turns green")
+    elif isinstance(base_health, dict) and base_health.get("state") in ("red", "pending", "unknown"):
+        st = base_health["state"]
+        failing = ", ".join(f"`{n}`" for n in base_health.get("failing") or [])
+        extra = f" ({failing})" if failing else ""
+        reasons.append(f"base branch hosted CI is {st}{extra}; waiting for green base before merging")
     admin = False
     state = f["mergeStateStatus"]
     if state == "BLOCKED":
@@ -820,6 +833,40 @@ class Identity:
         else:
             run(["gh", "api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "--input", "-"],
                 stdin=json.dumps({"body": body}))
+
+    def expected_state_login(self) -> str | None:
+        if self.app:
+            bot_logins = sorted(l for l in self.logins if l.endswith("[bot]"))
+            if bot_logins:
+                return bot_logins[0]
+            return sorted(self.logins)[0] if self.logins else None
+        return self.owner or None
+
+    def upsert_comment(self, repo: str, number: int, body: str, comment_id=None):
+        """Update an existing bot-owned comment by ID, or create a new one and return its ID."""
+        if self.app:
+            if repo not in self.installs:
+                self.installs[repo] = unlocked(ghapp.installation_for, self.app, repo)
+            token = unlocked(ghapp.installation_token, self.app, self.installs[repo])
+            if comment_id:
+                res = unlocked(ghapp.request, "PATCH", f"/repos/{repo}/issues/comments/{comment_id}",
+                               token, {"body": body}, bearer=False)
+            else:
+                res = unlocked(ghapp.request, "POST", f"/repos/{repo}/issues/{number}/comments",
+                               token, {"body": body}, bearer=False)
+            return (res or {}).get("id") or comment_id
+        if comment_id:
+            proc = run(["gh", "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment_id}", "--input", "-"],
+                       stdin=json.dumps({"body": body}), check=False)
+        else:
+            proc = run(["gh", "api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "--input", "-"],
+                       stdin=json.dumps({"body": body}), check=False)
+        if proc.returncode:
+            raise RuntimeError(f"comment upsert failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
+        try:
+            return json.loads(proc.stdout or "{}").get("id") or comment_id
+        except ValueError:
+            return comment_id
 
 
 # ---------------------------------------------------------------- git workspace
@@ -1071,8 +1118,12 @@ def as_comment(node: dict) -> dict:
     login = author.get("login") or ""
     if kind == "Bot" and not login.endswith("[bot]"):
         login += "[bot]"
-    return {"author": {"login": login, "__typename": kind},
-            "createdAt": node.get("createdAt") or node.get("created_at") or "", "body": node.get("body") or ""}
+    out = {"author": {"login": login, "__typename": kind},
+           "createdAt": node.get("createdAt") or node.get("created_at") or "", "body": node.get("body") or ""}
+    cid = node.get("databaseId") if node.get("databaseId") is not None else node.get("id")
+    if cid is not None:
+        out["id"] = cid
+    return out
 
 
 def open_comments(repo: str, kind: str) -> dict:
@@ -1125,6 +1176,105 @@ def pr_checks(repo: str, number: int, required=False, ident=None) -> list:
     if "checks reported" in proc.stderr:
         return []
     raise RuntimeError(f"gh pr checks failed: {proc.stderr.strip()[-300:]}")
+
+
+RED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "action_required", "startup_failure"})
+GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+
+
+def hosted_base_health(repo: str, base_sha: str, ident=None) -> dict:
+    """Query GitHub check-runs and commit status for `base_sha`. Returns state: green|red|pending|none|unknown."""
+    if not base_sha:
+        return {"state": "unknown", "sha": "", "failing": [], "pending": []}
+    try:
+        if ident and ident.app:
+            cr_data = ident.read(repo, f"/repos/{repo}/commits/{base_sha}/check-runs?per_page=100") or {}
+            st_data = ident.read(repo, f"/repos/{repo}/commits/{base_sha}/status") or {}
+        else:
+            p1 = ident.gh_read(repo, "api", f"repos/{repo}/commits/{base_sha}/check-runs?per_page=100") if ident else run(
+                ["gh", "api", f"repos/{repo}/commits/{base_sha}/check-runs?per_page=100"], check=False)
+            p2 = ident.gh_read(repo, "api", f"repos/{repo}/commits/{base_sha}/status") if ident else run(
+                ["gh", "api", f"repos/{repo}/commits/{base_sha}/status"], check=False)
+            if p1.returncode or p2.returncode:
+                return {"state": "unknown", "sha": base_sha, "failing": [], "pending": []}
+            cr_data = json.loads(p1.stdout or "{}")
+            st_data = json.loads(p2.stdout or "{}")
+    except Exception:
+        return {"state": "unknown", "sha": base_sha, "failing": [], "pending": []}
+
+    runs = cr_data.get("check_runs") or []
+    statuses = st_data.get("statuses") or []
+    if not runs and not statuses:
+        return {"state": "none", "sha": base_sha, "failing": [], "pending": []}
+    failing, pending = [], []
+    for r in runs:
+        name = str(r.get("name") or "check")
+        status = str(r.get("status") or "").lower()
+        conclusion = str(r.get("conclusion") or "").lower()
+        if status != "completed":
+            pending.append(name)
+        elif conclusion in RED_CONCLUSIONS or (conclusion and conclusion not in GREEN_CONCLUSIONS):
+            failing.append(name)
+    for s in statuses:
+        ctx = str(s.get("context") or "status")
+        st = str(s.get("state") or "").lower()
+        if st in ("failure", "error"):
+            failing.append(ctx)
+        elif st == "pending":
+            pending.append(ctx)
+    if failing:
+        state = "red"
+    elif pending:
+        state = "pending"
+    else:
+        state = "green"
+    return {"state": state, "sha": base_sha, "failing": sorted(set(failing)), "pending": sorted(set(pending))}
+
+
+def update_red_main_state(state: dict, repo: str, base: str, health: dict, *, cause: str = "hosted_ci"):
+    """Persist per-repo red-main merge pause on failed base CI; clear only when hosted base CI turns green."""
+    red_map = state.setdefault("redMain", {})
+    key = f"{repo}:{base}"
+    h_state = (health or {}).get("state")
+    if h_state == "red":
+        red_map[key] = {
+            "sha": health.get("sha") or "",
+            "failing": list(health.get("failing") or []),
+            "since": (red_map.get(key) or {}).get("since") or now_iso(),
+            "cause": cause,
+        }
+        return red_map[key]
+    if h_state == "green":
+        red_map.pop(key, None)
+        return None
+    existing = red_map.get(key)
+    if existing and h_state == "none" and existing.get("cause") != "trunk_check":
+        red_map.pop(key, None)
+        return None
+    return existing
+
+
+def record_repo_failure_breaker(state: dict, repo: str, signature: str | None, threshold: int = 3) -> tuple[bool, int]:
+    """Pause claiming in `repo` after `threshold` consecutive failures with the same non-empty failure signature."""
+    breakers = state.setdefault("breakers", {})
+    if not signature or threshold <= 0:
+        return False, 0
+    rec = breakers.get(repo) or {}
+    count = (int(rec.get("count") or 0) + 1) if rec.get("signature") == signature else 1
+    paused = count >= threshold
+    breakers[repo] = {
+        "signature": signature,
+        "count": count,
+        "paused": paused,
+        "since": rec.get("since") if rec.get("signature") == signature else now_iso(),
+    }
+    return paused, count
+
+
+def reset_repo_failure_breaker(state: dict, repo: str) -> None:
+    breakers = state.get("breakers")
+    if isinstance(breakers, dict):
+        breakers.pop(repo, None)
 
 
 def merge_pr(repo: str, number: int, sha: str, admin: bool, app=False) -> str:
@@ -1478,17 +1628,68 @@ class PRConversation:
                 self.review(1)
                 return "reviewed"
             # A held PR whose base changed since it was parked gets a fresh review and panel against the new base.
+            self.sync_pr_run_state(load=True, persist=False)
             parked = self.item.get("status") != "awaiting-hold" or \
                 (self.item.get("heldAt") or {}).get("base") == self.base
-            if self.item.get("status") in ("awaiting-checks", "awaiting-issues", "awaiting-hold") and parked \
-                    and current_panel(self.item, self.head) \
-                    and not self.comments:
-                return self.land(self.item.get("panelTally", "?"))
-            return self.converse()
+            if self.item.get("status") in ("awaiting-checks", "awaiting-issues", "awaiting-hold", "awaiting-base-ci") \
+                    and parked and current_panel(self.item, self.head) and not self.comments:
+                out_status = self.land(self.item.get("panelTally", "?"))
+                self.sync_pr_run_state(load=False, persist=True, status=out_status)
+                return out_status
+            out_status = self.converse()
+            self.sync_pr_run_state(load=False, persist=True, status=out_status)
+            return out_status
         except Blocked as err:
             self.it.say("coordinator", "bot.py", self.head,
                         f"Blocked: {err}\n\nA new push or an owner comment restarts the conversation.")
+            self.sync_pr_run_state(load=False, persist=True, status="blocked")
             return "blocked"
+
+    def sync_pr_run_state(self, *, load: bool = False, persist: bool = False, status: str | None = None) -> None:
+        """Monotonically sync resumable run state with a bot-owned PR comment (non-fatal on API errors)."""
+        if self.bot.dry or not self.own:
+            return
+        state_key = f"{self.repo}#{self.n}"
+        try:
+            local = {
+                "pr_number": self.n,
+                "status": status or str(self.item.get("status") or ""),
+                "head_sha": self.head or str(self.item.get("panelSha") or ""),
+                "rounds_used": int(self.item.get("roundsUsed") or 0),
+                "panel_attempts": int(self.item.get("panelAttempts") or 0),
+                "sync_rounds": int(self.item.get("syncRounds") or 0),
+                "handled_comment_ids": list(self.item.get("handledCommentIds") or []),
+                "handled_review_ids": list(self.item.get("handledReviewIds") or []),
+                "rounds": list(self.item.get("runRounds") or []),
+                "updated_at": now_iso(),
+            }
+            if load:
+                login = self.bot.ident.expected_state_login() if hasattr(self.bot.ident, "expected_state_login") else None
+                all_comments = self.pr.get("comments") or []
+                remote, cid, _ignored = pr_run_state.parse_trusted_run_state(
+                    all_comments, state_key, expected_login=login
+                )
+                if cid is not None:
+                    self.item["stateCommentId"] = cid
+                if remote:
+                    merged = pr_run_state.reconcile_run_state(local, remote, state_key)
+                    self.item["roundsUsed"] = merged["rounds_used"]
+                    self.item["panelAttempts"] = merged["panel_attempts"]
+                    self.item["syncRounds"] = merged["sync_rounds"]
+                    self.item["handledCommentIds"] = merged["handled_comment_ids"]
+                    self.item["handledReviewIds"] = merged["handled_review_ids"]
+                    self.item["runRounds"] = merged["rounds"]
+            if persist and hasattr(self.bot.ident, "upsert_comment"):
+                body = pr_run_state.encode_run_state_comment(local, state_key, rounds_cap=int(self.cfg.get("maxRounds") or 3))
+                if body != self.item.get("lastStateCommentBody"):
+                    cid = self.bot.ident.upsert_comment(
+                        self.repo, self.n, body, comment_id=self.item.get("stateCommentId")
+                    )
+                    if cid is not None:
+                        self.item["stateCommentId"] = cid
+                    self.item["lastStateCommentBody"] = body
+        except Exception as err:
+            log(f"{self.it.key}: pr_run_state sync skipped ({err})")
 
     def refresh(self) -> dict:
         git(self.clone, "fetch", "origin", "--prune", "--quiet", timeout=1800)
@@ -1825,12 +2026,17 @@ class PRConversation:
             f"+refs/pull/{self.n}/head:refs/{B['branchPrefix']}/pr/{self.n}", timeout=1800)
         self.item.setdefault("workspaceRefs", {})[f"refs/{B['branchPrefix']}/pr/{self.n}"] = \
             f"refs/pull/{self.n}/head"
+        base_sha_proc = run(["git", "rev-parse", "--verify", f"origin/{self.base}"], cwd=self.clone, check=False)
+        base_sha = base_sha_proc.stdout.strip() if base_sha_proc.returncode == 0 else ""
+        base_health = hosted_base_health(self.repo, base_sha, ident=self.bot.ident) if base_sha else None
+        red_pause = update_red_main_state(self.bot.state, self.repo, self.base, base_health) if base_health else None
         return {"head": head, "panelSha": panel_sha, "mergeable": view["mergeable"],
                 "mergeStateStatus": view["mergeStateStatus"], "reviewDecision": view.get("reviewDecision") or "",
                 "isAdmin": is_admin, "requiredContexts": contexts, "pinnedChecks": pinned, "otherRules": other,
                 "requiredError": error, "checks": checks, "required": required, "pending": pending,
                 "running": checks_running(contexts, checks, required, pinned),
                 "held": is_held(view.get("labels")), "stackBase": self.base if stacked else None,
+                "baseHealth": base_health, "redMainPaused": bool(red_pause),
                 "own": self.ownership(head), "behindBy": behind_by(self.clone, self.base, head),
                 "openIssues": self.open_issues(), "botAutonomous": bool(self.cfg["autonomousMerge"]),
                 "repoAutonomous": base_config(self.clone, self.base).get("autonomousMerge")}
@@ -1848,12 +2054,19 @@ class PRConversation:
         ok, admin, reasons = gate_decision(facts)
         if not ok:
             # Retried by the next cycle (AWAITING) when the head is the panel's and nothing else blocks.
-            rest = gate_decision({**facts, "openIssues": [], "behindBy": 0, "held": False, "stackBase": None})[2]
+            rest = gate_decision({**facts, "openIssues": [], "behindBy": 0, "held": False, "stackBase": None,
+                                  "baseHealth": None, "redMainPaused": False})[2]
+            base_ci_blocked = bool(facts.get("redMainPaused")) or (
+                isinstance(facts.get("baseHealth"), dict)
+                and facts["baseHealth"].get("state") in ("red", "pending", "unknown")
+            )
             if facts["pending"] and facts["head"] == sha:
                 # Running checks are looked at again next cycle. One that hasn't reported while nothing runs gets
                 # MISSING_LOOKS cycles (a check that starts only when another finishes), then blocks.
                 self.item["missingLooks"] = 0 if facts["running"] else self.item.get("missingLooks", 0) + 1
                 status = "awaiting-checks" if self.item["missingLooks"] < MISSING_LOOKS else "blocked"
+            elif not rest and facts["head"] == sha and base_ci_blocked:
+                status = "awaiting-base-ci"
             elif not rest and facts["head"] == sha and (facts["held"] or facts["stackBase"]):
                 status = "awaiting-hold"
                 self.item["heldAt"] = {"held": facts["held"], "base": self.base}
@@ -1987,6 +2200,16 @@ class PRConversation:
         return self.revert_red(merged, str(data.get("evidence") or "no parseable vote"))
 
     def revert_red(self, merged: str, evidence: str) -> str:
+        bot_obj = getattr(self, "bot", None)
+        if bot_obj is not None and isinstance(getattr(bot_obj, "state", None), dict):
+            update_red_main_state(
+                bot_obj.state,
+                self.repo,
+                self.base,
+                {"state": "red", "sha": merged, "failing": ["trunk_check"]},
+                cause="trunk_check",
+            )
+            bot_obj.save()
         try:
             url = self.open_revert(merged, evidence)
         except Exception as err:

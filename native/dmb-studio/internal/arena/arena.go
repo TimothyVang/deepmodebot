@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -26,45 +29,59 @@ type CandidateSpec struct {
 
 // RunRequest launches 2+ candidates concurrently in isolated git worktrees.
 type RunRequest struct {
-	Prompt         string          `json:"prompt"`
-	RepoRoot       string          `json:"repo_root,omitempty"`
-	ForceCodeGates bool            `json:"force_code_gates,omitempty"`
-	Candidates     []CandidateSpec `json:"candidates"`
+	Prompt             string          `json:"prompt"`
+	RepoRoot           string          `json:"repo_root,omitempty"`
+	ForceCodeGates     bool            `json:"force_code_gates,omitempty"`
+	DiscriminatingTest string          `json:"discriminating_test,omitempty"`
+	TestCmd            string          `json:"test_cmd,omitempty"`
+	Candidates         []CandidateSpec `json:"candidates"`
+}
+
+// DiscriminatingSummary records the result of running arena_discriminate.py across candidates.
+type DiscriminatingSummary struct {
+	Ran            bool            `json:"ran"`
+	Valid          bool            `json:"valid"`
+	BaseFailed     bool            `json:"base_failed"`
+	PassedByLabel  map[string]bool `json:"passed_by_label,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	RawOutput      string          `json:"raw_output,omitempty"`
 }
 
 // CandidateResult captures one racer's thread, diff, gate scores, and verdict.
 type CandidateResult struct {
-	Index       int                      `json:"index"`
-	Label       string                   `json:"label"`
-	Harness     string                   `json:"harness"`
-	Model       string                   `json:"model,omitempty"`
-	ThreadID    string                   `json:"thread_id"`
-	RunID       string                   `json:"run_id,omitempty"`
-	Worktree    string                   `json:"worktree,omitempty"`
-	BaseCommit  string                   `json:"base_commit,omitempty"`
-	Status      string                   `json:"status"` // "running" | "success" | "error"
-	Answer      string                   `json:"answer,omitempty"`
-	Error       string                   `json:"error,omitempty"`
-	Diff        string                   `json:"diff,omitempty"`
-	DiffLines   int                      `json:"diff_lines"`
-	GatesPassed int                      `json:"gates_passed"`
-	GatesTotal  int                      `json:"gates_total"`
-	Verdicts    []store.GateVerdictRecord `json:"verdicts,omitempty"`
-	DurationMs  int64                    `json:"duration_ms"`
-	Score       float64                  `json:"score"`
+	Index                int                       `json:"index"`
+	Label                string                    `json:"label"`
+	Harness              string                    `json:"harness"`
+	Model                string                    `json:"model,omitempty"`
+	ThreadID             string                    `json:"thread_id"`
+	RunID                string                    `json:"run_id,omitempty"`
+	Worktree             string                    `json:"worktree,omitempty"`
+	BaseCommit           string                    `json:"base_commit,omitempty"`
+	Status               string                    `json:"status"` // "running" | "success" | "error"
+	Answer               string                    `json:"answer,omitempty"`
+	Error                string                    `json:"error,omitempty"`
+	Diff                 string                    `json:"diff,omitempty"`
+	DiffLines            int                       `json:"diff_lines"`
+	GatesPassed          int                       `json:"gates_passed"`
+	GatesTotal           int                       `json:"gates_total"`
+	DiscriminatingPassed *bool                     `json:"discriminating_passed,omitempty"`
+	Verdicts             []store.GateVerdictRecord `json:"verdicts,omitempty"`
+	DurationMs           int64                     `json:"duration_ms"`
+	Score                float64                   `json:"score"`
 }
 
 // MatchRecord stores a full parallel Arena competition.
 type MatchRecord struct {
-	ID            string            `json:"id"`
-	Prompt        string            `json:"prompt"`
-	RepoRoot      string            `json:"repo_root"`
-	Status        string            `json:"status"` // "running" | "completed" | "merged"
-	WinnerIndex   int               `json:"winner_index"`
-	MergedByIndex *int              `json:"merged_index,omitempty"`
-	Candidates    []CandidateResult `json:"candidates"`
-	CreatedAt     string            `json:"created_at"`
-	FinishedAt    string            `json:"finished_at,omitempty"`
+	ID             string                 `json:"id"`
+	Prompt         string                 `json:"prompt"`
+	RepoRoot       string                 `json:"repo_root"`
+	Status         string                 `json:"status"` // "running" | "completed" | "merged"
+	WinnerIndex    int                    `json:"winner_index"`
+	MergedByIndex  *int                   `json:"merged_index,omitempty"`
+	Discriminating *DiscriminatingSummary `json:"discriminating,omitempty"`
+	Candidates     []CandidateResult      `json:"candidates"`
+	CreatedAt      string                 `json:"created_at"`
+	FinishedAt     string                 `json:"finished_at,omitempty"`
 }
 
 // Manager coordinates parallel multi-agent races and 1-click winner merges.
@@ -97,10 +114,24 @@ func cloneMatch(src *MatchRecord) *MatchRecord {
 		v := *src.MergedByIndex
 		cp.MergedByIndex = &v
 	}
+	if src.Discriminating != nil {
+		dcp := *src.Discriminating
+		if len(src.Discriminating.PassedByLabel) > 0 {
+			dcp.PassedByLabel = make(map[string]bool, len(src.Discriminating.PassedByLabel))
+			for k, v := range src.Discriminating.PassedByLabel {
+				dcp.PassedByLabel[k] = v
+			}
+		}
+		cp.Discriminating = &dcp
+	}
 	if len(src.Candidates) > 0 {
 		cp.Candidates = make([]CandidateResult, len(src.Candidates))
 		for i, c := range src.Candidates {
 			cc := c
+			if c.DiscriminatingPassed != nil {
+				dp := *c.DiscriminatingPassed
+				cc.DiscriminatingPassed = &dp
+			}
 			if len(c.Verdicts) > 0 {
 				cc.Verdicts = append([]store.GateVerdictRecord(nil), c.Verdicts...)
 			}
@@ -256,7 +287,12 @@ func (m *Manager) executeMatch(ctx context.Context, match *MatchRecord, req RunR
 				Model:          cs.Model,
 				ForceCodeGates: req.ForceCodeGates,
 			})
-			verdicts, _ := m.Store.ListGateVerdicts(ctx, th.ThreadID, 50)
+			allVerdicts, _ := m.Store.ListGateVerdicts(ctx, th.ThreadID, 50)
+			runID := ""
+			if run != nil {
+				runID = run.ID
+			}
+			verdicts := LatestAttemptVerdicts(allVerdicts, runID)
 			diff := m.Sandbox.Diff(ctx, th.WorktreePath, th.BaseCommit)
 			passed := 0
 			for _, v := range verdicts {
@@ -293,10 +329,15 @@ func (m *Manager) executeMatch(ctx context.Context, match *MatchRecord, req RunR
 	}
 	wg.Wait()
 
+	if strings.TrimSpace(req.DiscriminatingTest) != "" && match.RepoRoot != "" {
+		m.runDiscriminatingGate(ctx, match, req)
+	}
+
 	m.mu.Lock()
 	bestIdx := -1
 	bestScore := -1.0
 	for i := range match.Candidates {
+		match.Candidates[i].Score = scoreCandidate(&match.Candidates[i])
 		if match.Candidates[i].Score > bestScore {
 			bestScore = match.Candidates[i].Score
 			bestIdx = i
@@ -307,6 +348,154 @@ func (m *Manager) executeMatch(ctx context.Context, match *MatchRecord, req RunR
 	match.FinishedAt = store.NowISO()
 	m.mu.Unlock()
 	m.persistMatch(match.ID)
+}
+
+// LatestAttemptVerdicts filters historical retry verdicts down to the final attempt for the given run.
+func LatestAttemptVerdicts(verdicts []store.GateVerdictRecord, runID string) []store.GateVerdictRecord {
+	if len(verdicts) == 0 {
+		return nil
+	}
+	scoped := verdicts
+	if runID != "" {
+		var matched []store.GateVerdictRecord
+		for _, v := range verdicts {
+			if v.RunID == runID {
+				matched = append(matched, v)
+			}
+		}
+		if len(matched) > 0 {
+			scoped = matched
+		}
+	}
+	maxAttempt := -1
+	for _, v := range scoped {
+		if v.Attempt > maxAttempt {
+			maxAttempt = v.Attempt
+		}
+	}
+	var out []store.GateVerdictRecord
+	for _, v := range scoped {
+		if v.Attempt == maxAttempt {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (m *Manager) findDiscriminateScript() string {
+	var roots []string
+	if m.Orchestrator != nil && m.Orchestrator.Cfg != nil {
+		if m.Orchestrator.Cfg.DeepmodeRoot != "" {
+			roots = append(roots, m.Orchestrator.Cfg.DeepmodeRoot)
+		}
+		if m.Orchestrator.Cfg.RepoRoot != "" {
+			roots = append(roots, m.Orchestrator.Cfg.RepoRoot)
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		roots = append(roots, wd, filepath.Dir(wd), filepath.Dir(filepath.Dir(wd)))
+	}
+	for _, r := range roots {
+		for _, rel := range []string{
+			filepath.Join("plugins", "deepmodebot", "skills", "deepmodebot", "assets", "arena", "arena_discriminate.py"),
+			filepath.Join("skills", "deepmodebot", "assets", "arena", "arena_discriminate.py"),
+		} {
+			p := filepath.Join(r, rel)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func findArenaPython() string {
+	candidates := []string{"python3", "python"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"python", "py", "python3"}
+	}
+	for _, c := range candidates {
+		if p, err := exec.LookPath(c); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func (m *Manager) runDiscriminatingGate(ctx context.Context, match *MatchRecord, req RunRequest) {
+	script := m.findDiscriminateScript()
+	py := findArenaPython()
+	if script == "" || py == "" {
+		return
+	}
+	var dirs []string
+	idxByDir := map[string]int{}
+	baseCommit := ""
+	m.mu.RLock()
+	for i, c := range match.Candidates {
+		if c.Status != "error" && c.Worktree != "" {
+			dirs = append(dirs, c.Worktree)
+			idxByDir[c.Worktree] = i
+			if baseCommit == "" && c.BaseCommit != "" {
+				baseCommit = c.BaseCommit
+			}
+		}
+	}
+	m.mu.RUnlock()
+	if len(dirs) < 2 || baseCommit == "" {
+		return
+	}
+	args := []string{"-B", script, "run", "--root", match.RepoRoot, "--base", baseCommit, "--candidates"}
+	args = append(args, dirs...)
+	args = append(args, "--test", req.DiscriminatingTest)
+	if strings.TrimSpace(req.TestCmd) != "" {
+		args = append(args, "--test-cmd", req.TestCmd)
+	}
+	args = append(args, "--json")
+	runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, py, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+
+	summary := &DiscriminatingSummary{
+		Ran:           true,
+		PassedByLabel: map[string]bool{},
+		RawOutput:     strings.TrimSpace(out.String()),
+	}
+	var parsed struct {
+		OK         bool `json:"ok"`
+		Base       struct {
+			Passed bool `json:"passed"`
+		} `json:"base"`
+		Candidates []struct {
+			Target string `json:"target"`
+			Passed bool   `json:"passed"`
+		} `json:"candidates"`
+	}
+	if jErr := json.Unmarshal(out.Bytes(), &parsed); jErr == nil {
+		summary.Valid = parsed.OK
+		summary.BaseFailed = !parsed.Base.Passed
+		m.mu.Lock()
+		for _, cRes := range parsed.Candidates {
+			if idx, ok := idxByDir[cRes.Target]; ok {
+				p := cRes.Passed
+				match.Candidates[idx].DiscriminatingPassed = &p
+				summary.PassedByLabel[match.Candidates[idx].Label] = p
+			}
+		}
+		match.Discriminating = summary
+		m.mu.Unlock()
+		return
+	}
+	if err != nil {
+		summary.Error = err.Error()
+	}
+	m.mu.Lock()
+	match.Discriminating = summary
+	m.mu.Unlock()
 }
 
 func (m *Manager) updateCandidate(match *MatchRecord, idx int, fn func(*CandidateResult)) {
@@ -328,6 +517,13 @@ func scoreCandidate(cr *CandidateResult) float64 {
 	}
 	if cr.DiffLines > 0 {
 		score += 5.0
+	}
+	if cr.DiscriminatingPassed != nil {
+		if *cr.DiscriminatingPassed {
+			score += 50.0
+		} else {
+			score -= 50.0
+		}
 	}
 	// Mild speed tie-breaker (up to 5 points for faster runs under 60s)
 	if cr.DurationMs > 0 && cr.DurationMs < 60_000 {

@@ -28,9 +28,12 @@ type RuntimeConfig struct {
 	StallLimit        int               `json:"stall_limit"`
 	MaxIterations     int               `json:"max_iterations"`
 	ExtraEnv          map[string]string `json:"extra_env,omitempty"`
-	DeepmodeRoot      string            `json:"deepmode_root,omitempty"`
-	RepoRoot          string            `json:"repo_root,omitempty"`
-	EnableOmpReadSync bool              `json:"enable_omp_read_sync"`
+	DeepmodeRoot       string            `json:"deepmode_root,omitempty"`
+	RepoRoot           string            `json:"repo_root,omitempty"`
+	EnableOmpReadSync  bool              `json:"enable_omp_read_sync"`
+	EnableMutate       bool              `json:"enable_mutate"`
+	EnableBlindedJudge bool              `json:"enable_blinded_judge"`
+	RevertOnFail       bool              `json:"revert_on_fail"`
 }
 
 func homeDir() string {
@@ -107,10 +110,34 @@ func Load(repoRoot string) *RuntimeConfig {
 	if v := os.Getenv("DMB_DEEPMODE_ROOT"); v != "" {
 		cfg.DeepmodeRoot = v
 	}
+	if v, ok := parseEnvBool("DMB_STUDIO_ENABLE_MUTATE"); ok {
+		cfg.EnableMutate = v
+	}
+	if v, ok := parseEnvBool("DMB_STUDIO_ENABLE_BLINDED_JUDGE"); ok {
+		cfg.EnableBlindedJudge = v
+	}
+	if v, ok := parseEnvBool("DMB_STUDIO_REVERT_ON_FAIL"); ok {
+		cfg.RevertOnFail = v
+	}
 	if cfg.CABundle == "" {
 		cfg.CABundle = detectCABundle()
 	}
 	return cfg
+}
+
+func parseEnvBool(key string) (bool, bool) {
+	v, exists := os.LookupEnv(key)
+	if !exists {
+		return false, false
+	}
+	switch v {
+	case "1", "true", "TRUE", "yes", "on":
+		return true, true
+	case "0", "false", "FALSE", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func mergeJSONFile(path string, cfg *RuntimeConfig) {
@@ -121,8 +148,19 @@ func mergeJSONFile(path string, cfg *RuntimeConfig) {
 	_ = json.Unmarshal(raw, cfg)
 }
 
+type repoStudioPatch struct {
+	DefaultHarness     string   `json:"default_harness"`
+	DefaultSandbox     string   `json:"default_sandbox"`
+	HarnessPriority    []string `json:"harness_priority"`
+	MaxRejections      int      `json:"max_rejections"`
+	StallLimit         int      `json:"stall_limit"`
+	EnableMutate       *bool    `json:"enable_mutate"`
+	EnableBlindedJudge *bool    `json:"enable_blinded_judge"`
+	RevertOnFail       *bool    `json:"revert_on_fail"`
+}
+
 type repoConfigFile struct {
-	Studio *RuntimeConfig `json:"studio"`
+	Studio *repoStudioPatch `json:"studio"`
 }
 
 func mergeRepoConfig(path string, cfg *RuntimeConfig) {
@@ -147,6 +185,15 @@ func mergeRepoConfig(path string, cfg *RuntimeConfig) {
 		}
 		if s.StallLimit > 0 {
 			cfg.StallLimit = s.StallLimit
+		}
+		if s.EnableMutate != nil {
+			cfg.EnableMutate = *s.EnableMutate
+		}
+		if s.EnableBlindedJudge != nil {
+			cfg.EnableBlindedJudge = *s.EnableBlindedJudge
+		}
+		if s.RevertOnFail != nil {
+			cfg.RevertOnFail = *s.RevertOnFail
 		}
 	}
 }

@@ -105,6 +105,9 @@ func boot(repoRoot string) (*api.Server, func(), error) {
 	hm := harness.NewManager(cfg, pool)
 	ge := guard.NewEngine(cfg.DeepmodeRoot, cfg.MaxRejections, cfg.StallLimit)
 	ge.Pool = pool
+	ge.EnableMutate = cfg.EnableMutate
+	ge.EnableBlindedJudge = cfg.EnableBlindedJudge
+	ge.RevertOnFail = cfg.RevertOnFail
 	sm := sandbox.NewManager(cfg.WorktreesDir)
 	orch := orchestrator.NewEngine(cfg, st, hm, ge, sm)
 	ev := evals.NewRunner(st, hm)
