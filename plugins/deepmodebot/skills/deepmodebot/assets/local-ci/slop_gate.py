@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import re
@@ -99,7 +100,9 @@ GO_IGNORED_ERR_RE = re.compile(r"\b_\s*=\s*err\b")
 JS_IMPORT_RE = re.compile(r"""(?:import\s+(?:[^'"]+?\s+from\s+)?|require\s*\(\s*)['"]([^'"]+)['"]""")
 
 CODE_EXTS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".css", ".html", ".svelte", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".cs", ".gd"})
-UI_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte"})
+UI_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
+UI_ENTRY_PAGE_RE = re.compile(r"^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$", re.I)
+UI_RECEIPT_REL = Path(".scratch") / "ui-gate" / "ui-gate-receipt.json"
 TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?/|spec/|__tests__/)|(?:^|/)(?:test_[^/]+|[^/]+(?:_test|\.test|\.spec))\.[^/]+$", re.I)
 JS_EXTS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
 PROD_EXTS = JS_EXTS | {".py", ".rs", ".go"}
@@ -846,6 +849,57 @@ def _record_gotcha_memory(root: Path, findings: list[dict]) -> None:
         print(f"warning: slop memory record skipped: {exc}", file=sys.stderr)
 
 
+def _check_ui_receipt(root: Path, ui_changed: list[str], *, require_ui_receipt: bool = False) -> list[dict]:
+    entry_pages = [
+        rel for rel in ui_changed
+        if UI_ENTRY_PAGE_RE.match(Path(rel).name)
+        and not TEST_FILE_RE.search(rel)
+        and not rel.startswith(("plugins/deepmodebot/", ".scratch/", ".worktrees/", "evals/", "fixtures/"))
+    ]
+    if not entry_pages:
+        return []
+    receipt_path = root / UI_RECEIPT_REL
+    if not receipt_path.is_file():
+        sev = "P1" if require_ui_receipt else "P2"
+        return [{
+            "severity": sev, "rule": "ui-visual-receipt-missing", "file": entry_pages[0], "line": 1,
+            "message": f"Frontend entry page(s) ({', '.join(entry_pages[:3])}) changed without a Playwright visual receipt at {UI_RECEIPT_REL.as_posix()}.",
+            "fix": "Run `python -B <frontend-ui>/scripts/visual_gate.py <url-or-dir> --out-dir .scratch/ui-gate` before shipping.",
+        }]
+    try:
+        data = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [{
+            "severity": "P1", "rule": "ui-visual-receipt-invalid", "file": UI_RECEIPT_REL.as_posix(), "line": 1,
+            "message": f"Unreadable visual_gate receipt: {exc}",
+            "fix": "Re-run visual_gate.py to generate a valid ui-gate-receipt.json.",
+        }]
+    if not data.get("ok"):
+        return [{
+            "severity": "P1", "rule": "ui-visual-receipt-failed", "file": UI_RECEIPT_REL.as_posix(), "line": 1,
+            "message": f"Latest Playwright visual_gate receipt failed ({data.get('counts')}).",
+            "fix": "Fix the reported desktop/mobile/reduced-motion findings and re-run visual_gate.py.",
+        }]
+    file_hashes = data.get("file_hashes") or {}
+    if isinstance(file_hashes, dict) and file_hashes:
+        stale: list[str] = []
+        for rel in ui_changed:
+            p = root / rel
+            if not p.is_file():
+                continue
+            expected = file_hashes.get(rel) or file_hashes.get(Path(rel).name)
+            if expected:
+                actual = hashlib.sha256(p.read_bytes()).hexdigest()
+                if actual != expected:
+                    stale.append(rel)
+        if stale:
+            return [{
+                "severity": "P1", "rule": "ui-visual-receipt-stale", "file": stale[0], "line": 1,
+                "message": f"UI file(s) ({', '.join(stale[:3])}) changed after visual_gate.py ran (SHA-256 mismatch).",
+                "fix": "Re-run visual_gate.py after your final UI edit so ui-gate-receipt.json matches current files.",
+            }]
+    return []
+
 def run_slop_gate(
     root: Path,
     *,
@@ -856,6 +910,7 @@ def run_slop_gate(
     allow_config_change: bool = False,
     run_linters: bool = True,
     record_memory: bool = False,
+    require_ui_receipt: bool = False,
     max_func_lines: int = DEFAULT_MAX_FUNC_LINES,
     max_nesting: int = DEFAULT_MAX_NESTING,
 ) -> dict:
@@ -956,6 +1011,7 @@ def run_slop_gate(
                 if uf["severity"] in ("P0", "P1"):
                     findings.append({"severity": uf["severity"], "rule": uf["rule"], "file": rel, "line": uf["line"],
                                      "message": uf["message"], "fix": "Fix UI token/a11y/motion violation per frontend-ui."})
+        findings.extend(_check_ui_receipt(resolved_root, ui_changed, require_ui_receipt=require_ui_receipt))
 
     linters_ran: list[str] = []
     if run_linters and changed:
@@ -1058,6 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-untested", action="store_true", help="Allow large production changes without changed tests.")
     p.add_argument("--no-linters", action="store_true", help="Skip external PATH linters (ruff/shellcheck/node).")
     p.add_argument("--record-memory", action="store_true", help="Record failing rules as P1 gotchas in deepmode-memory.db.")
+    p.add_argument("--require-ui-receipt", action="store_true", help="Fail P1 when UI entry pages lack a fresh visual_gate receipt.")
     p.add_argument("--max-func-lines", type=int, default=DEFAULT_MAX_FUNC_LINES)
     p.add_argument("--max-nesting", type=int, default=DEFAULT_MAX_NESTING)
     p.add_argument("--json", action="store_true")
@@ -1070,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.root), staged=args.staged, explicit_files=explicit, base=args.base,
             allow_config_change=args.allow_config_change, allow_untested=args.allow_untested,
             run_linters=not args.no_linters, record_memory=args.record_memory,
+            require_ui_receipt=args.require_ui_receipt,
             max_func_lines=args.max_func_lines, max_nesting=args.max_nesting,
         )
     except ValueError as exc:

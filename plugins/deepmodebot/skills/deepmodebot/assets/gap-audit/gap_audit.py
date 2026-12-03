@@ -103,6 +103,19 @@ UI_RULE_EQUIV = {
     "ui-raw-hex-without-tokens": "semantic-color-tokens",
     "ui-scale-zero": "no-scale-zero-entry",
     "ui-transition-all": "no-transition-all",
+    "ui-ai-slop-copy": "no-ai-slop-copy",
+    "ui-gradient-text-slop": "no-gradient-text-slop",
+    "ui-purple-slop-glow": "no-purple-slop-glow",
+    "ui-cursor-none": "no-cursor-none",
+    "ui-heavy-blur": "no-heavy-blur",
+    "ui-keyframe-css-var": "no-keyframe-css-var",
+    "ui-nonpassive-scroll": "no-nonpassive-scroll",
+    "ui-clickable-div": "no-clickable-div",
+    "ui-will-change-overuse": "no-will-change-overuse",
+    "ui-scrolltrigger-killall": "no-scrolltrigger-killall",
+    "ui-generic-inter-only": "no-generic-inter-only",
+    "ui-raw-hex-soup": "no-raw-hex-soup",
+    "ui-uniform-fade-up-spam": "no-uniform-fade-up-spam",
 }
 
 
@@ -369,13 +382,17 @@ def _check_cross_lang_gate_parity(root: Path) -> list[dict]:
     if ui_py.is_file() and ui_rs.is_file():
         py_txt = ui_py.read_text(encoding="utf-8", errors="replace")
         rs_txt = ui_rs.read_text(encoding="utf-8", errors="replace")
-        py_rules = set(re.findall(r'Finding\(\s*"[P012]"\s*,\s*"([a-z0-9-]+)"', py_txt))
+        py_rules = set(re.findall(r'(?:Finding\(\s*"[P012]"\s*,\s*|"rule"\s*:\s*)"([a-z0-9-]+)"', py_txt))
         rs_raw = set(re.findall(r'rule:\s*"([a-z0-9-]+)"', rs_txt))
         rs_mapped = {UI_RULE_EQUIV.get(r, r.removeprefix("ui-")) for r in rs_raw}
         blocking_ui = {
             "no-transition-all", "no-layout-transition", "no-scale-zero-entry", "no-ease-in-ui",
             "checkbox-not-circular", "icon-button-label", "no-pure-black-surface", "no-100vw-overflow",
             "sticky-overflow-x-hidden", "no-zoom-disable", "no-paste-block", "no-fake-live-pulse",
+            "no-ai-slop-copy", "no-gradient-text-slop", "no-purple-slop-glow", "no-cursor-none",
+            "no-heavy-blur", "no-keyframe-css-var", "no-nonpassive-scroll", "no-clickable-div",
+            "no-will-change-overuse", "no-scrolltrigger-killall",
+            "no-generic-inter-only", "no-raw-hex-soup", "no-uniform-fade-up-spam",
         }
         for missing in sorted((py_rules & blocking_ui) - rs_mapped):
             findings.append({

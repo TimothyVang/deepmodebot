@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 12,
+  "next_id": 13,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -780,7 +780,7 @@
     },
     {
       "id": "P11",
-      "name": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits across Antigravity, Claude Code, and omp",
+      "name": "frontend-ui lacked Awwwards-level Persuade craft and deepmodebot lacked mechanical UI enforcement across ui_audit.py, dmb-gate ui, autoroute, project_setup, self_grill, and PreToolUse guards, allowing AI-slop sites to pass with 0 findings",
       "opened_round": 1,
       "attempts": [
         {
@@ -788,7 +788,183 @@
           "sample": "s1",
           "accepted": true,
           "backfilled": false,
-          "what": "Add fail-closed spec_rubric.py (anchored 0-80 WIP cap, proof-gated 100, tree-hash staleness, reverify-all regression demotion, unified hook-check), enforce via PreInvocation/before_agent_start, PreToolUse/tool_call (spec-first, anti-tamper, no-ship-under-100), and Stop/session_stop hooks across Antigravity, Claude Code, and omp, plus deepmodebot gate spec, loop.py 0-100 slice gaps, self_grill prosecutor challenge, and mandatory skill instructions",
+          "what": "Overhaul frontend-ui skill with Awwwards SOTD/SOTM craft and teardowns (05b-awwwards-choreography.md, awwwards-teardowns.md, updated SKILL.md/00-art-direction/02-review-rubric/03-ai-tells); add 10 fail-closed AI-slop and animation-perf rules in 1:1 parity across ui_audit.py, native/dmb-gate/src/ui.rs, and gap_audit.py; add self-contained Playwright visual_gate.py; enforce frontend routing, CI/pre-commit wiring, DESIGN.md guard, UI reward-hack blocks, and self_grill UI receipts",
+          "files": [
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/02-review-rubric.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/03-ai-tells.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/05b-awwwards-choreography.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/patterns/awwwards-teardowns.md",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py",
+            "native/dmb-gate/src/ui.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/gap_audit.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs"
+          ],
+          "predicted": [
+            "awwwards-craft-and-rubric",
+            "ai-slop-static-parity-py-rust",
+            "playwright-visual-runtime-gate",
+            "autoroute-website-triggers",
+            "setup-ci-precommit-ui-gate",
+            "pretooluse-design-contract-and-ui-anti-bypass",
+            "self-grill-ui-receipts"
+          ],
+          "fixed": [
+            "awwwards-craft-and-rubric",
+            "ai-slop-static-parity-py-rust",
+            "playwright-visual-runtime-gate",
+            "autoroute-website-triggers",
+            "setup-ci-precommit-ui-gate",
+            "pretooluse-design-contract-and-ui-anti-bypass",
+            "self-grill-ui-receipts"
+          ],
+          "missed": [],
+          "passed": 9,
+          "total": 9,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "frontend-ui lacked Awwwards-level Persuade craft and deepmodebot lacked mechanical UI enforcement across ui_audit.py, dmb-gate ui, autoroute, project_setup, self_grill, and PreToolUse guards, allowing AI-slop sites to pass with 0 findings",
+          "proposal_sha256": "303aafa5227a4d0434b3142ca1a5992031ba1dfe2a952cd91ce109e0d5a52be5"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Sync Rust native/dmb-gate/src/gap.rs UI parity pairs with ui_audit.py, native/dmb-gate/src/ui.rs, and gap_audit.py",
+          "files": [
+            "native/dmb-gate/src/gap.rs"
+          ],
+          "predicted": [
+            "rust-gap-ui-parity"
+          ],
+          "fixed": [
+            "rust-gap-ui-parity"
+          ],
+          "missed": [],
+          "passed": 27,
+          "total": 27,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "0d9b55ea5462cbc29bb49c2307c88a167525d65d3ae856fbfea205ae6b0e1c48"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Close all 5 loopholes: trigger DESIGN.md guard on large writes to existing/scaffolded entry pages; add .astro and fresh ui-gate-receipt check to slop_gate.py and self_grill.py; add structural AI-template rules (no-generic-inter-only, no-raw-hex-soup, no-uniform-fade-up-spam) in 1:1 Python/Rust/gap parity; add live hover probes, card-grid soup detection, source_sha256 receipt hashing, and auto-stitched contact-sheet.png in visual_gate.py; ship awwwards-monograph.css and awwwards-brutalist.css flagship starter kits",
+          "files": [
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/gap_audit.py",
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/gap.rs",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/awwwards-monograph.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/awwwards-brutalist.css"
+          ],
+          "predicted": [
+            "design-guard-covers-scaffolded-pages",
+            "slop-gate-auto-runs-ui-audit-and-receipts",
+            "structural-ai-template-rules-py-rust",
+            "visual-gate-hover-hash-contact-sheet",
+            "awwwards-flagship-css-starter-kits"
+          ],
+          "fixed": [
+            "design-guard-covers-scaffolded-pages",
+            "slop-gate-auto-runs-ui-audit-and-receipts",
+            "structural-ai-template-rules-py-rust",
+            "visual-gate-hover-hash-contact-sheet",
+            "awwwards-flagship-css-starter-kits"
+          ],
+          "missed": [],
+          "passed": 10,
+          "total": 10,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "3b330cd5d55cafd09d44704ce94f4c2bcdd9cba04fe111d01012569db8d0f350"
+        },
+        {
+          "round": 3,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Ship generalized 150-rule UX_RULES.md and per-project Web+Mobile TASTE.md constitution + taste_init.py workflow in frontend-ui, and enforce TASTE.md and UX_RULES.md in generated AGENTS.md/.omp/RULES.md, PreToolUse guards, and self_grill.py",
+          "files": [
+            "AGENTS.md",
+            ".omp/RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00a-taste-constitution.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/10-ux-rules.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/TASTE.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/taste_init.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py"
+          ],
+          "predicted": [
+            "agents-md-enforces-taste-and-ux-rules",
+            "taste-init-locks-web-and-mobile-prefs",
+            "guards-accept-taste-md-and-design-md",
+            "self-grill-checks-taste-and-ux-rules",
+            "skill-and-byte-budget-checks"
+          ],
+          "fixed": [
+            "agents-md-enforces-taste-and-ux-rules",
+            "taste-init-locks-web-and-mobile-prefs",
+            "guards-accept-taste-md-and-design-md",
+            "self-grill-checks-taste-and-ux-rules",
+            "skill-and-byte-budget-checks"
+          ],
+          "missed": [],
+          "passed": 5,
+          "total": 5,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "bdcbe1c39c917d994be495836b17ce46606fd191c07a8ef1dcaa951c8b54099a"
+        }
+      ]
+    },
+    {
+      "id": "P12",
+      "name": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits (including dotfile and staged-index mutations) across Antigravity, Claude Code, and omp",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add fail-closed spec_rubric.py (0-80 anchored WIP cap, proof-gated 100, non-trivial interpreter check, dotfile+staged-index tree fingerprint, reverify-all regression demotion, unified hook-check), enforce via PreInvocation/before_agent_start, PreToolUse/tool_call, and Stop/session_stop hooks across Antigravity, Claude Code, and omp, plus deepmodebot gate spec, loop.py 0-100 slice gaps, self_grill prosecutor challenge, and mandatory skill instructions",
           "files": [
             "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/spec_rubric.py",
             "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/test_spec_rubric.py",
@@ -816,19 +992,19 @@
           ],
           "predicted": [
             "spec-rubric-unit-tests",
-            "agy-hook-spec-enforcement",
-            "claude-hook-spec-enforcement",
-            "omp-hook-spec-enforcement",
-            "loop-and-self-grill-spec-integration",
-            "cli-gate-spec-and-check-py"
+            "agy-hook-spec-and-ui-guards",
+            "claude-hook-spec-and-ui-guards",
+            "omp-hook-spec-and-ui-guards",
+            "loop-and-self-grill-spec-and-ui-tests",
+            "cli-gate-spec-and-slop-gate"
           ],
           "fixed": [
             "spec-rubric-unit-tests",
-            "agy-hook-spec-enforcement",
-            "claude-hook-spec-enforcement",
-            "omp-hook-spec-enforcement",
-            "loop-and-self-grill-spec-integration",
-            "cli-gate-spec-and-check-py"
+            "agy-hook-spec-and-ui-guards",
+            "claude-hook-spec-and-ui-guards",
+            "omp-hook-spec-and-ui-guards",
+            "loop-and-self-grill-spec-and-ui-tests",
+            "cli-gate-spec-and-slop-gate"
           ],
           "missed": [],
           "passed": 6,
@@ -837,38 +1013,8 @@
           "benchmark": "deepmodebot-local-ci-and-hook-suites",
           "policy": "google/gemini-4-neon",
           "split": "evolve",
-          "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits across Antigravity, Claude Code, and omp",
-          "proposal_sha256": "fe488cbf72736b180994f649b4c5c1cb89a762b5aab6cd72b39665ea71c7da2b"
-        },
-        {
-          "round": 2,
-          "sample": "s1",
-          "accepted": true,
-          "backfilled": false,
-          "what": "Fix all 3 PR #138 review findings in spec_rubric.py: preserve leading dots in dotfile fingerprint paths, include git staged index tree in compute_tree_fingerprint, and reject trivial interpreter no-op proof commands (python -c pass/print, node -e, bash -c true)",
-          "files": [
-            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/spec_rubric.py",
-            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/test_spec_rubric.py"
-          ],
-          "predicted": [
-            "dotfile-fingerprint-staleness",
-            "staged-index-fingerprint-staleness",
-            "trivial-interpreter-proof-rejected"
-          ],
-          "fixed": [
-            "dotfile-fingerprint-staleness",
-            "staged-index-fingerprint-staleness",
-            "trivial-interpreter-proof-rejected"
-          ],
-          "missed": [],
-          "passed": 3,
-          "total": 3,
-          "domain": "agent-harness-spec-rubric-enforcement",
-          "benchmark": "deepmodebot-local-ci-and-hook-suites",
-          "policy": "google/gemini-4-neon",
-          "split": "evolve",
-          "cause_key": "P11",
-          "proposal_sha256": "db4be2bfd6c1ed7933cb4f5c39291b3f9be57fa172448511f57c6ce6a713cc9f"
+          "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits (including dotfile and staged-index mutations) across Antigravity, Claude Code, and omp",
+          "proposal_sha256": "3c80e889c6804a290cf28a2075f780cd81b64c8358571fd2495535d557c3852b"
         }
       ]
     }
