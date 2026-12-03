@@ -1006,7 +1006,7 @@ def build_questions(
                 "ui-design-contract",
                 "critical",
                 "frontend-ui",
-                f"Frontend files changed ({', '.join(u_paths[:4])}):{find_note} Does DESIGN.md lock mode, POV, OKLCH roles, font pairing, layout map, and banned-slop list, and did dmb-gate ui / ui_audit.py pass with 0 P0/P1 findings?",
+                f"Frontend files changed ({', '.join(u_paths[:4])}):{find_note} Does TASTE.md (or DESIGN.md) lock user-approved Web (1440x900) + Mobile (390x844) tokens, POV, font pairing, layout map, and banned-slop list, do changes pass the 150 UX_RULES.md checks, and did dmb-gate ui / ui_audit.py pass with 0 P0/P1 findings?",
                 "ui-touched",
             )
             receipt_note = f" Current visual receipt status: {ui_receipt_status}." if ui_receipt_status != "none" else ""

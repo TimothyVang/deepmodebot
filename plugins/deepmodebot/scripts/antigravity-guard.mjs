@@ -111,14 +111,18 @@ function designContractDenyReason(root, absTarget, displayTarget, args) {
   if (exists && writtenLineCount(args || {}) < 30) return null;
   const rel = path.relative(root, absTarget).replace(/\\/g, "/");
   if (rel.startsWith("..") || UI_EXEMPT_DIR_RE.test(rel)) return null;
-  for (const cand of ["DESIGN.md", path.join(".deepmodebot", "design.md"), path.join("docs", "DESIGN.md")]) {
+  for (const cand of [
+    "TASTE.md", path.join(".deepmodebot", "taste.md"), path.join("docs", "TASTE.md"),
+    "DESIGN.md", path.join(".deepmodebot", "design.md"), path.join("docs", "DESIGN.md"),
+  ]) {
     if (fs.existsSync(path.join(root, cand))) return null;
   }
   const action = exists ? "rewriting" : "creating";
   return (
-    `deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before ${action} ` +
+    `deepmodebot frontend-ui taste/art-direction guard: finalize Web (1440x900) + Mobile (390x844) UI/UX ` +
+    `preferences and write TASTE.md (+ UX_RULES.md via taste_init.py) or DESIGN.md before ${action} ` +
     `frontend entry page ${displayTarget}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, ` +
-    `archetype, OKLCH roles, loaded font pairing, 12-col layout bands, single motion verb, and banned-slop list first.`
+    `locked Web+Mobile tokens/nav, loaded font pairing, layout bands, single motion verb, and banned-slop list first.`
   );
 }
 

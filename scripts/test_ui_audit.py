@@ -275,6 +275,55 @@ body { font-family: "Inter", system-ui, sans-serif; color: #111111; background: 
         self.assertIn("desktop-symmetrical-card-grid-soup", found)
         self.assertIn("desktop-template-pill-eyebrow", found)
 
+    def test_taste_init_locks_web_and_mobile_preferences_and_150_ux_rules(self):
+        import json
+        import subprocess
+        import tempfile
+
+        script = ROOT / "plugins/deepmodebot/skills/frontend-ui/scripts/taste_init.py"
+        listed = subprocess.run(
+            [sys.executable, "-B", str(script), "--list-presets", "--json"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        presets = json.loads(listed.stdout)
+        self.assertIn("hardware", presets["web_presets"])
+        self.assertIn("topo", presets["web_presets"])
+        self.assertIn("bottom-tabs", presets["mobile_patterns"])
+        self.assertIn("sheet-drawer", presets["mobile_patterns"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fail_check = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--root", str(root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(fail_check.returncode, 1)
+
+            init_run = subprocess.run(
+                [
+                    sys.executable, "-B", str(script), "--root", str(root),
+                    "--project", "Orbit Console", "--mode", "operate",
+                    "--web-preset", "hardware", "--mobile-pattern", "bottom-tabs",
+                    "--pov", "Machined telemetry console with hairline hierarchy.",
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(init_run.returncode, 0, init_run.stderr)
+            taste = (root / "TASTE.md").read_text(encoding="utf-8")
+            ux = (root / "UX_RULES.md").read_text(encoding="utf-8")
+            self.assertIn("Orbit Console", taste)
+            self.assertIn("1440×900", taste)
+            self.assertIn("390×844", taste)
+            self.assertIn("OPAL HARDWARE", taste)
+            self.assertIn("Bottom Tab Bar", taste)
+            self.assertIn("150. **Verify every UI change visually", ux)
+
+            ok_check = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--root", str(root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(ok_check.returncode, 0, ok_check.stdout + ok_check.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

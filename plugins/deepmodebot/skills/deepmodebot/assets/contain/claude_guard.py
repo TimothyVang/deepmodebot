@@ -97,14 +97,18 @@ def design_contract_guard_reason(root, abs_target, display_target, tool_name="",
         return None
     if rel.startswith("..") or UI_EXEMPT_DIR_RE.search(rel):
         return None
-    for candidate in ("DESIGN.md", os.path.join(".deepmodebot", "design.md"), os.path.join("docs", "DESIGN.md")):
+    for candidate in (
+        "TASTE.md", os.path.join(".deepmodebot", "taste.md"), os.path.join("docs", "TASTE.md"),
+        "DESIGN.md", os.path.join(".deepmodebot", "design.md"), os.path.join("docs", "DESIGN.md"),
+    ):
         if os.path.isfile(os.path.join(root, candidate)):
             return None
     action = "rewriting" if exists else "creating"
     return (
-        f"deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before {action} "
+        f"deepmodebot frontend-ui taste/art-direction guard: finalize Web (1440x900) + Mobile (390x844) UI/UX "
+        f"preferences and write TASTE.md (+ UX_RULES.md via taste_init.py) or DESIGN.md before {action} "
         f"frontend entry page {display_target}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, "
-        f"archetype, OKLCH roles, loaded font pairing, 12-col layout bands, single motion verb, and banned-slop list first."
+        f"locked Web+Mobile tokens/nav, loaded font pairing, layout bands, single motion verb, and banned-slop list first."
     )
 
 def _min_flag_floor(tok):

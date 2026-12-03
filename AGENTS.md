@@ -22,4 +22,10 @@
 - Governance policy: `.deepmodebot/policy.xml` (containment, CI gate, UI gate, hard stops).
 - Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5); recall compact XML via `project_memory.py recall --format xml --budget-tokens 800`.
 - Self-Improvement Memory (arXiv:2611.18856): before editing harness files (agent instructions, skills, hooks, gates, policy), run `<deepmodebot skill>/assets/sim/sim.py read`, cite or open a problem with `sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks harness edits without a new attempt.
+
+## Frontend taste & UX rules
+
+- Taste constitution (lock before new/rewritten UI): present Web (1440x900) and Mobile (390x844) UI/UX options, finalize the user's pick, then generate `TASTE.md` + `UX_RULES.md` via `python -B <frontend-ui skill>/scripts/taste_init.py`.
+- UX rules: enforce the 150 binary pass/fail rules in `<frontend-ui skill>/references/playbook/10-ux-rules.md` (install as `UX_RULES.md` via `taste_init.py`).
+- Pre-ship UI gate: keep 95% monochrome + 1 accent, border depth <= 1, zero AI-slop clichés; pass `dmb-gate ui <target> --fail-on-p1` and `<frontend-ui skill>/scripts/visual_gate.py` (1440x900, 390x844, prefers-reduced-motion, `contact-sheet.png`, fresh `.scratch/ui-gate/ui-gate-receipt.json`).
 <!-- deepmodebot:end -->

@@ -1,10 +1,10 @@
-## 0. Art direction, archetypes, DESIGN.md & visual craft
+## 0. Art direction, archetypes, TASTE.md / DESIGN.md & visual craft
 
-First-draft AI interfaces look weak for one structural reason: banning clichés without choosing a positive visual system collapses output into sterile grey boxes or purple-gradient SaaS templates. Commit a concrete **`DESIGN.md` art-direction contract** before writing UI components.
+First-draft AI interfaces look weak for one structural reason: banning clichés without choosing a positive visual system collapses output into sterile grey boxes or purple-gradient SaaS templates. Finalize the user's preferred **Web (`1440×900`)** and **Mobile (`390×844`)** UI/UX design first, then lock **`TASTE.md`** + **`UX_RULES.md`** (via `scripts/taste_init.py` and `00a-taste-constitution.md`)—or commit `DESIGN.md`—before writing UI components.
 
-### 0. Mandatory `DESIGN.md` contract (write before first page/style)
+### 0. Mandatory `TASTE.md` (or `DESIGN.md`) contract (lock before first page/style)
 
-Before creating any new frontend page or stylesheet (non-trivial M/L UI work), write `DESIGN.md` in the project root with these 7 concrete decisions:
+Before creating or rewriting a frontend entry page (non-trivial M/L UI work), finalize Web + Mobile preferences and lock `TASTE.md` (plus `UX_RULES.md` from `10-ux-rules.md`) in the project root with these 7 concrete decisions:
 1. **Mode & Bar:** `Operate` (daily app/dashboard/agent UI) or `Persuade / Flagship` (landing, portfolio, brand/product launch — **Awwwards 8.0+ bar**).
 2. **Point of View (1 sentence):** one concept rooted in the subject's world that cannot be transplanted onto another brand.
 3. **Archetype & Palette Roles:** 4–6 named OKLCH roles (`--bg-canvas`, `--bg-surface`, `--bg-raised`, `--fg-primary`, `--fg-muted`, `--border-hairline`, `--accent`) plus luminance polarity (light/dark/alternating bands).
@@ -60,4 +60,4 @@ Never repeat the same section layout twice on a page. Choose from 10 distinct co
 
 1. **Static gate first:** run `dmb-gate ui <target> --fail-on-p1` (or `python -B scripts/ui_audit.py <target> --json`) — must exit `0` with zero P0/P1 AI-slop, a11y, or animation-perf violations.
 2. **Deterministic browser & runtime gate:** run `python -B scripts/visual_gate.py <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` — verifies `1440×900`, `390×844`, and `prefers-reduced-motion`, checks loaded webfonts, `h1/body` ratio, live hover response, WCAG AA contrast, zero overflow, keyboard Tab focus, non-passive listeners, LoAF/CLS/LCP, and emits `contact-sheet.png` + content-hashed `.scratch/ui-gate/ui-gate-receipt.json`.
-3. **Blind clean-context Awwwards Jury critique:** hand *only* `DESIGN.md`, `contact-sheet.png`, and `ui-gate-receipt.json` (never implementation rationale) to a fresh critic subagent scoring `02-review-rubric.md`. Fix all findings below `8.0/10` and re-run `visual_gate.py` to prove Round 2 delta.
+3. **Blind clean-context Awwwards Jury critique:** hand *only* `TASTE.md` (or `DESIGN.md`), `contact-sheet.png`, and `ui-gate-receipt.json` (never implementation rationale) to a fresh critic subagent scoring `02-review-rubric.md` and `10-ux-rules.md`. Fix all findings below `8.0/10` and re-run `visual_gate.py` to prove Round 2 delta.

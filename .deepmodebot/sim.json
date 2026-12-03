@@ -905,6 +905,52 @@
           "split": "evolve",
           "cause_key": "P11",
           "proposal_sha256": "3b330cd5d55cafd09d44704ce94f4c2bcdd9cba04fe111d01012569db8d0f350"
+        },
+        {
+          "round": 3,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Ship generalized 150-rule UX_RULES.md and per-project Web+Mobile TASTE.md constitution + taste_init.py workflow in frontend-ui, and enforce TASTE.md and UX_RULES.md in generated AGENTS.md/.omp/RULES.md, PreToolUse guards, and self_grill.py",
+          "files": [
+            "AGENTS.md",
+            ".omp/RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00a-taste-constitution.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/10-ux-rules.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/TASTE.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/taste_init.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py"
+          ],
+          "predicted": [
+            "agents-md-enforces-taste-and-ux-rules",
+            "taste-init-locks-web-and-mobile-prefs",
+            "guards-accept-taste-md-and-design-md",
+            "self-grill-checks-taste-and-ux-rules",
+            "skill-and-byte-budget-checks"
+          ],
+          "fixed": [
+            "agents-md-enforces-taste-and-ux-rules",
+            "taste-init-locks-web-and-mobile-prefs",
+            "guards-accept-taste-md-and-design-md",
+            "self-grill-checks-taste-and-ux-rules",
+            "skill-and-byte-budget-checks"
+          ],
+          "missed": [],
+          "passed": 5,
+          "total": 5,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "bdcbe1c39c917d994be495836b17ce46606fd191c07a8ef1dcaa951c8b54099a"
         }
       ]
     }

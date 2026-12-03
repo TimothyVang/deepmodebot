@@ -52,9 +52,70 @@ FINISH_LINE = """## Finish line
 """
 
 
+FRONTEND_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
+FRONTEND_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", ".scratch", ".worktrees", "dist", "build", ".next", "target",
+    "plugins", "tests", "__tests__", "test", "fixtures", "evals", "vendor", ".venv", "venv",
+})
+
+
 def code_list(commands):
     return ", ".join(f"`{cmd}`" for cmd in commands)
 
+
+def detect_frontend_context(root):
+    if not root or not os.path.isdir(root):
+        return {"taste": None, "design": None, "ux_rules": None, "has_frontend": False}
+    taste = next((r for r in ("TASTE.md", ".deepmodebot/taste.md", "docs/TASTE.md")
+                  if os.path.isfile(os.path.join(root, *r.split("/")))), None)
+    design = next((r for r in ("DESIGN.md", ".deepmodebot/design.md", "docs/DESIGN.md")
+                   if os.path.isfile(os.path.join(root, *r.split("/")))), None)
+    ux_rules = next((r for r in ("UX_RULES.md", "docs/UX_RULES.md")
+                     if os.path.isfile(os.path.join(root, *r.split("/")))), None)
+    found_file = False
+    if not (taste or design or ux_rules):
+        visited = 0
+        for _, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in FRONTEND_SKIP_DIRS and not d.startswith("."))
+            for fname in filenames:
+                if os.path.splitext(fname)[1].lower() in FRONTEND_EXTS:
+                    found_file = True
+                    break
+            visited += 1
+            if found_file or visited >= 400:
+                break
+    return {
+        "taste": taste,
+        "design": design,
+        "ux_rules": ux_rules,
+        "has_frontend": bool(taste or design or ux_rules or found_file),
+    }
+
+
+def frontend_agents_lines(fe):
+    if not fe["has_frontend"]:
+        return []
+    lines = ["", "## Frontend taste & UX rules", ""]
+    if fe["taste"]:
+        lines.append(f"- Taste constitution: obey `{fe['taste']}` (locked Web 1440x900 + Mobile 390x844 visual system, "
+                     "tokens, typography, motion, and Tufte/FT data-viz laws).")
+    elif fe["design"]:
+        lines.append(f"- Art-direction contract: obey `{fe['design']}` (or upgrade to a locked Web+Mobile `TASTE.md` "
+                     "via `<frontend-ui skill>/scripts/taste_init.py` once Web + Mobile UI/UX preferences are finalized).")
+    else:
+        lines.append("- Taste constitution (lock before new/rewritten UI): present Web (1440x900) and Mobile (390x844) "
+                     "UI/UX options, finalize the user's pick, then generate `TASTE.md` + `UX_RULES.md` via "
+                     "`python -B <frontend-ui skill>/scripts/taste_init.py`.")
+    if fe["ux_rules"]:
+        lines.append(f"- UX rules: enforce all 150 binary pass/fail rules in `{fe['ux_rules']}` (IA, button placement, "
+                     "anti-jargon copy, forms, tables, data viz, AI ops, mobile/a11y).")
+    else:
+        lines.append("- UX rules: enforce the 150 binary pass/fail rules in `<frontend-ui skill>/references/playbook/10-ux-rules.md` "
+                     "(install as `UX_RULES.md` via `taste_init.py`).")
+    lines.append("- Pre-ship UI gate: keep 95% monochrome + 1 accent, border depth <= 1, zero AI-slop clichés; pass "
+                 "`dmb-gate ui <target> --fail-on-p1` and `<frontend-ui skill>/scripts/visual_gate.py` "
+                 "(1440x900, 390x844, prefers-reduced-motion, `contact-sheet.png`, fresh `.scratch/ui-gate/ui-gate-receipt.json`).")
+    return lines
 
 def repo_block(report, root=None):
     layers = report["layers"]
@@ -90,6 +151,7 @@ def repo_block(report, root=None):
                      "`sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the "
                      "evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks "
                      "harness edits without a new attempt.")
+    lines.extend(frontend_agents_lines(detect_frontend_context(root)))
     lines.append("")
     return "\n".join(lines)
 def wrap(body):
@@ -113,6 +175,13 @@ def omp_rules_block(report, root=None):
     lines.append("- Run scoped checks on your slice; leave whole-repo checks to the build owner in parallel work.")
     if root and os.path.isfile(os.path.join(root, ".deepmodebot", "sim.json")):
         lines.append("- Before harness edits, read `sim.py read` output and stage `sim.py propose` or use the coordinator's staged attempt. Record the outcome with `sim.py record` when you own the attempt.")
+    fe = detect_frontend_context(root)
+    if fe["has_frontend"]:
+        docs = [p for p in (fe["taste"] or fe["design"], fe["ux_rules"]) if p]
+        if docs:
+            lines.append(f"- Frontend taste & UX: obey {code_list(docs)} (Web 1440x900 + Mobile 390x844 + 150 UX rules); pass `dmb-gate ui --fail-on-p1` and `visual_gate.py`.")
+        else:
+            lines.append("- Frontend taste & UX: lock user-approved Web (1440x900) + Mobile (390x844) preferences in `TASTE.md` + `UX_RULES.md` via `taste_init.py`; pass `dmb-gate ui --fail-on-p1` and `visual_gate.py`.")
     return wrap("\n".join(lines))
 
 

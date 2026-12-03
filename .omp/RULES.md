@@ -8,4 +8,5 @@
 - Live proof: `.omp/skills/verify-deepmodebot`, `.agents/skills/verify-deepmodebot`.
 - Run scoped checks on your slice; leave whole-repo checks to the build owner in parallel work.
 - Before harness edits, read `sim.py read` output and stage `sim.py propose` or use the coordinator's staged attempt. Record the outcome with `sim.py record` when you own the attempt.
+- Frontend taste & UX: lock user-approved Web (1440x900) + Mobile (390x844) preferences in `TASTE.md` + `UX_RULES.md` via `taste_init.py`; pass `dmb-gate ui --fail-on-p1` and `visual_gate.py`.
 <!-- deepmodebot:end -->
