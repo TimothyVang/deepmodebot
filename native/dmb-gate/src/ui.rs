@@ -720,6 +720,96 @@ fn find_nonpassive_scroll_lines(cleaned: &str, raw_low: &str) -> Vec<usize> {
     out
 }
 
+fn has_generic_inter_only_fonts(low_full: &str, raw_low: &str) -> bool {
+    if raw_low.contains("design-ok: system-font")
+        || raw_low.contains("@font-face")
+        || raw_low.contains("fonts.googleapis.com")
+    {
+        return false;
+    }
+    let decls = extract_css_decl_values(low_full, &["font-family"]);
+    if decls.is_empty() {
+        return false;
+    }
+    const GENERIC: &[&str] = &[
+        "inter", "roboto", "arial", "helvetica", "helvetica neue", "sans-serif",
+        "system-ui", "-apple-system", "blinkmacsystemfont", "segoe ui", "ui-sans-serif",
+    ];
+    let mut saw_named = false;
+    for val in decls {
+        if val.contains("var(--") {
+            return false;
+        }
+        for part in val.split(',') {
+            let p = part.trim().trim_matches(|c| c == '"' || c == '\'');
+            if p.is_empty() || matches!(p, "inherit" | "initial" | "unset") {
+                continue;
+            }
+            if !GENERIC.contains(&p) {
+                return false;
+            }
+            saw_named = true;
+        }
+    }
+    saw_named
+}
+
+fn has_raw_hex_soup(low_full: &str) -> bool {
+    if low_full.contains("oklch(") {
+        return false;
+    }
+    let bytes = low_full.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = low_full[from..].find("--") {
+        let pos = from + rel;
+        from = pos + 2;
+        let prev_ok = pos == 0 || matches!(bytes[pos - 1], b' ' | b'\t' | b'\n' | b'\r' | b';' | b'{');
+        if prev_ok {
+            let tail = &low_full[from..];
+            let nlen = tail.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_').count();
+            if nlen > 0 && tail.as_bytes()[0].is_ascii_alphabetic() && tail[nlen..].trim_start().starts_with(':') {
+                return false;
+            }
+        }
+    }
+    let mut hexes = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && i + 7 <= bytes.len() {
+            let cand = &bytes[i + 1..i + 7];
+            let next_hex = bytes.get(i + 7).map_or(false, |b| b.is_ascii_hexdigit());
+            if !next_hex && cand.iter().all(|b| b.is_ascii_hexdigit()) {
+                hexes.insert(&low_full[i..i + 7]);
+                i += 7;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    hexes.len() >= 6
+}
+
+fn count_uniform_fade_up_spam(low_full: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(rel) = low_full[from..].find("initial") {
+        let pos = from + rel;
+        from = pos + "initial".len();
+        let after = low_full[from..].trim_start();
+        let Some(after_eq) = after.strip_prefix('=') else { continue };
+        let after_brace = after_eq.trim_start();
+        let Some(inner) = after_brace.strip_prefix("{{") else { continue };
+        let Some(close) = inner.find("}}") else { continue };
+        let body = &inner[..close];
+        if (body.contains("opacity") && (body.contains(": 0") || body.contains(":0")))
+            && (body.contains("y:") || body.contains("y :"))
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
     let mut out = Vec::new();
     let ext = Path::new(rel)
@@ -1000,6 +1090,33 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
             message: "Excessive static `will-change` declarations (>5); promote layers only during active scrub.",
         });
     }
+    if is_style && has_generic_inter_only_fonts(&low_full, &raw_low) {
+        out.push(UiFinding {
+            severity: "P1",
+            rule: "ui-generic-inter-only",
+            file: rel.to_string(),
+            line: 1,
+            message: "Stylesheet relies exclusively on generic/Inter/system fonts; pair a distinct display/body typeface.",
+        });
+    }
+    if is_style && has_raw_hex_soup(&low_full) {
+        out.push(UiFinding {
+            severity: "P2",
+            rule: "ui-raw-hex-soup",
+            file: rel.to_string(),
+            line: 1,
+            message: "6+ raw hex colors without CSS custom properties or OKLCH tokens; define semantic role tokens.",
+        });
+    }
+    if is_markup && count_uniform_fade_up_spam(&low_full) >= 4 {
+        out.push(UiFinding {
+            severity: "P2",
+            rule: "ui-uniform-fade-up-spam",
+            file: rel.to_string(),
+            line: 1,
+            message: "4+ repeated `initial={{ opacity: 0, y: ... }}` fade-ups; use one intentional motion verb.",
+        });
+    }
 
     if matches!(ext.as_str(), "css" | "scss") && cleaned.len() > 200 {
         if (low_full.contains("@keyframes") || low_full.contains("transition:"))
@@ -1226,5 +1343,20 @@ export function Header() {
 :focus-visible { outline: 2px solid var(--accent); }
 @media (prefers-reduced-motion: reduce) { .frosted { animation: none; } }"#;
         assert!(scan_ui("clean.css", clean_css).is_empty());
+    }
+
+    #[test]
+    fn detects_structural_ai_template_rules() {
+        let css = r#"body { font-family: "Inter", system-ui, sans-serif; color: #111111; background: #f8fafc; }
+.a { color: #1e293b; background: #e2e8f0; border-color: #cbd5e1; }
+.b { color: #6366f1; }
+:focus-visible { outline: 2px solid #6366f1; }"#;
+        let rules: Vec<&str> = scan_ui("template.css", css).into_iter().map(|f| f.rule).collect();
+        assert!(rules.contains(&"ui-generic-inter-only"), "missing ui-generic-inter-only in {rules:?}");
+        assert!(rules.contains(&"ui-raw-hex-soup"), "missing ui-raw-hex-soup in {rules:?}");
+
+        let tsx = "<motion.div initial={{ opacity: 0, y: 20 }}>a</motion.div>\n".repeat(4);
+        let tsx_rules: Vec<&str> = scan_ui("Cards.tsx", &tsx).into_iter().map(|f| f.rule).collect();
+        assert!(tsx_rules.contains(&"ui-uniform-fade-up-spam"), "missing ui-uniform-fade-up-spam in {tsx_rules:?}");
     }
 }

@@ -74,11 +74,22 @@ UI_EXEMPT_DIR_RE = re.compile(
 )
 
 
-def design_contract_guard_reason(root, abs_target, display_target):
-    if os.path.exists(abs_target):
-        return None
+def _written_line_count(tool_name, tool_input):
+    if tool_name == "Write":
+        text = str(tool_input.get("content") or "")
+    elif tool_name == "Edit":
+        text = str(tool_input.get("new_string") or "")
+    else:
+        text = ""
+    return len(text.splitlines()) if text else 0
+
+
+def design_contract_guard_reason(root, abs_target, display_target, tool_name="", tool_input=None):
     base = os.path.basename(abs_target)
     if not UI_ENTRY_PAGE_RE.match(base):
+        return None
+    exists = os.path.exists(abs_target)
+    if exists and _written_line_count(tool_name, tool_input or {}) < 30:
         return None
     try:
         rel = os.path.relpath(abs_target, root).replace("\\", "/")
@@ -89,12 +100,12 @@ def design_contract_guard_reason(root, abs_target, display_target):
     for candidate in ("DESIGN.md", os.path.join(".deepmodebot", "design.md"), os.path.join("docs", "DESIGN.md")):
         if os.path.isfile(os.path.join(root, candidate)):
             return None
+    action = "rewriting" if exists else "creating"
     return (
-        f"deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before creating "
-        f"new frontend entry page {display_target}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, "
+        f"deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before {action} "
+        f"frontend entry page {display_target}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, "
         f"archetype, OKLCH roles, loaded font pairing, 12-col layout bands, single motion verb, and banned-slop list first."
     )
-
 
 def _min_flag_floor(tok):
     norm = (tok or "").lower().replace("_", "-")
@@ -885,7 +896,7 @@ def main():
     if not active:
         return 0
     if any(inside(path, r) for r in allowed_roots(roots)):
-        design_reason = design_contract_guard_reason(root, path, target)
+        design_reason = design_contract_guard_reason(root, path, target, tool_name, tool_input)
         if design_reason:
             deny(design_reason)
         return 0

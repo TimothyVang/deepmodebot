@@ -680,10 +680,19 @@ class AntigravityHoldoutGuard(HoldoutFixture):
         decision, reason = self.agy_run("write_file", {"Path": str(page_path)})
         self.assertEqual(decision, "deny")
         self.assertIn("DESIGN.md", reason)
+        # Scaffolded/existing entry page: small bugfix (<30 lines) allowed, full rewrite (>=30 lines) blocked without DESIGN.md
+        page_path.parent.mkdir(parents=True, exist_ok=True)
+        page_path.write_text("export default function Page() { return <main>init</main>; }\n", encoding="utf-8")
+        self.addCleanup(lambda: page_path.unlink(missing_ok=True))
+        self.assertEqual(self.agy_run("edit_file", {"Path": str(page_path), "Replacement": "<div>ok</div>\n"})[0], "allow")
+        big_rewrite = "\n".join(f"<div>line {i}</div>" for i in range(35))
+        d2, r2 = self.agy_run("write_file", {"Path": str(page_path), "Content": big_rewrite})
+        self.assertEqual(d2, "deny")
+        self.assertIn("DESIGN.md", r2)
         design_md = self.proj / "DESIGN.md"
         design_md.write_text("# DESIGN\nMode: Persuade\n", encoding="utf-8")
         self.addCleanup(design_md.unlink)
-        self.assertEqual(self.agy_run("write_file", {"Path": str(page_path)})[0], "allow")
+        self.assertEqual(self.agy_run("write_file", {"Path": str(page_path), "Content": big_rewrite})[0], "allow")
 
 
 if __name__ == "__main__":

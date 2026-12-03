@@ -225,6 +225,56 @@ export function Header() {
         self.assertTrue(good_res["ok"], good_res)
         self.assertEqual(good_res["findings"], [])
 
+    def test_structural_ai_template_static_rules_and_hover_contact_metrics(self):
+        inter_hex_css = """
+body { font-family: "Inter", system-ui, sans-serif; color: #111111; background: #f8fafc; }
+.a { color: #1e293b; background: #e2e8f0; border-color: #cbd5e1; }
+.b { color: #6366f1; }
+:focus-visible { outline: 2px solid #6366f1; }
+"""
+        rules = {f["rule"] for f in ui_audit.audit_source(inter_hex_css, "template.css", ".css")}
+        self.assertIn("no-generic-inter-only", rules)
+        self.assertIn("no-raw-hex-soup", rules)
+
+        fade_tsx = "\n".join(
+            f'<motion.div initial={{{{ opacity: 0, y: 20 }}}} animate={{{{ opacity: 1, y: 0 }}}}>Item {i}</motion.div>'
+            for i in range(4)
+        )
+        fade_rules = {f["rule"] for f in ui_audit.audit_source(fade_tsx, "Cards.tsx", ".tsx")}
+        self.assertIn("no-uniform-fade-up-spam", fade_rules)
+
+        vg_path = ROOT / "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py"
+        vg_spec = importlib.util.spec_from_file_location("visual_gate_mod2", vg_path)
+        vg = importlib.util.module_from_spec(vg_spec)
+        sys.modules[vg_spec.name] = vg
+        vg_spec.loader.exec_module(vg)
+        res = vg.evaluate_metrics(
+            {
+                "viewport": "1440x900", "overflowX": 0, "h1SizePx": 80, "bodySizePx": 16,
+                "h1ToBodyRatio": 5.0, "fonts": ["Syne"], "loadedWebfonts": ["Syne"],
+                "maxNestedBorderDepth": 1, "transitionAllCount": 0, "lowContrastSamples": [],
+                "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+                "brokenImages": [], "unlabeledControls": [], "cls": 0.0,
+                "nonPassiveScrollListeners": [], "loafMaxBlockingMs": 10,
+                "cardGridSoup": [{"count": 3, "cardW": 320, "cardH": 220}],
+                "templatePillEyebrow": True,
+            },
+            {
+                "viewport": "390x844", "overflowX": 0, "tinyMobileTargets": [], "smallMobileTargets": [],
+                "smallText": [], "brokenImages": [], "unlabeledControls": [], "lowContrastSamples": [],
+                "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+                "transitionAllCount": 0, "maxNestedBorderDepth": 1,
+            },
+            {"hiddenTextCount": 0},
+            mode="persuade",
+            hover_probe={"probed": 3, "responsive": 0, "targets": [{"text": "Start", "changed": False}]},
+        )
+        self.assertFalse(res["ok"])
+        found = {f["rule"] for f in res["findings"]}
+        self.assertIn("desktop-dead-hover-targets", found)
+        self.assertIn("desktop-symmetrical-card-grid-soup", found)
+        self.assertIn("desktop-template-pill-eyebrow", found)
+
 
 if __name__ == "__main__":
     unittest.main()

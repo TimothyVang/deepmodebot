@@ -15,7 +15,9 @@ Zero external CDN dependencies; never writes bytecode caches.
 from __future__ import annotations
 
 import argparse
+import base64
 import functools
+import hashlib
 import http.server
 import json
 import socketserver
@@ -119,7 +121,7 @@ DOM_AUDIT_SCRIPT = r"""() => {
   };
   const lum = ([r, g, b]) => {
     const f = c => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
-    return 0.2126 * f(r) + 0.7152 * f(g) + 0.7152 * 0 + 0.0722 * f(b);
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
   };
   const contrast = (c1, c2) => {
     const l1 = lum(c1), l2 = lum(c2);
@@ -239,6 +241,42 @@ DOM_AUDIT_SCRIPT = r"""() => {
     }
   }
 
+  const cardGridSoup = [];
+  for (const box of document.querySelectorAll("div, section, ul")) {
+    const kids = [...box.children].filter(k => {
+      const kr = k.getBoundingClientRect();
+      return kr.width >= 160 && kr.height >= 120;
+    });
+    if (kids.length >= 3 && kids.length <= 6 && cardGridSoup.length < 4) {
+      const rects = kids.map(k => k.getBoundingClientRect());
+      const w0 = rects[0].width, h0 = rects[0].height;
+      const sameSize = rects.every(rc => Math.abs(rc.width - w0) <= w0 * 0.08 && Math.abs(rc.height - h0) <= h0 * 0.12);
+      const sameRow = rects.every(rc => Math.abs(rc.top - rects[0].top) <= 12);
+      const allCardLike = kids.every(k => {
+        const kcs = getComputedStyle(k);
+        const hasBox = parseFloat(kcs.borderTopWidth) > 0 || toRgba(kcs.backgroundColor)[3] > 0.04;
+        return hasBox && k.querySelector("svg") && k.querySelector("h2, h3, h4") && k.querySelector("p");
+      });
+      if (sameSize && sameRow && allCardLike) {
+        cardGridSoup.push({ count: kids.length, cardW: Math.round(w0), cardH: Math.round(h0) });
+      }
+    }
+  }
+
+  let templatePillEyebrow = false;
+  if (h1) {
+    const prev = h1.previousElementSibling;
+    if (prev && prev.children.length <= 2) {
+      const pcs = getComputedStyle(prev);
+      const pr = prev.getBoundingClientRect();
+      const h1cs = getComputedStyle(h1);
+      const rad = parseFloat(pcs.borderTopLeftRadius) || 0;
+      if (rad >= 14 && pr.height <= 44 && (prev.textContent || "").trim().length <= 44 && h1cs.textAlign === "center") {
+        templatePillEyebrow = true;
+      }
+    }
+  }
+
   const brokenImages = [...document.images].filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src).slice(0, 8);
   const overflowX = Math.max(0, docEl.scrollWidth - vw);
   const perf = window.__dmbPerf || {};
@@ -264,6 +302,8 @@ DOM_AUDIT_SCRIPT = r"""() => {
     cursorNoneElements,
     brokenImages,
     aiSlopCopyHits,
+    cardGridSoup,
+    templatePillEyebrow,
     lcpMs: perf.lcpMs ?? null,
     cls: perf.cls ?? 0,
     longTaskCount: perf.longTaskCount ?? 0,
@@ -340,6 +380,13 @@ def _audit_viewport_findings(vp_name: str, data: dict[str, Any], add: Any) -> No
     elif (data.get("maxNestedBorderDepth") or 0) == 2:
         add("P2", f"{vp_name}-border-depth",
             "Nested bordered container depth is 2; prefer spacing or hairlines.")
+    if data.get("cardGridSoup"):
+        add("P2", f"{vp_name}-symmetrical-card-grid-soup",
+            "Symmetrical 3+ bordered icon+heading+paragraph SaaS card grid detected; use asymmetric or distinct layout families.",
+            data["cardGridSoup"])
+    if data.get("templatePillEyebrow"):
+        add("P2", f"{vp_name}-template-pill-eyebrow",
+            "Centered rounded pill eyebrow above H1 (generic SaaS template chrome).")
 
 
 def evaluate_metrics(
@@ -351,8 +398,8 @@ def evaluate_metrics(
     console_errors: list[str] | None = None,
     page_errors: list[str] | None = None,
     invisible_focus_stops: int = 0,
+    hover_probe: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Deterministically evaluate browser metrics into P0/P1/P2 findings and ok verdict."""
     findings: list[dict[str, Any]] = []
     c_errs = list(console_errors or [])
     p_errs = list(page_errors or [])
@@ -418,6 +465,10 @@ def evaluate_metrics(
     if invisible_focus_stops > 0:
         add("P1", "invisible-keyboard-focus",
             f"{invisible_focus_stops} keyboard Tab stop(s) landed on hidden/0-size elements.")
+    if hover_probe and (hover_probe.get("probed") or 0) >= 2 and (hover_probe.get("responsive") or 0) == 0:
+        add("P1", "desktop-dead-hover-targets",
+            f"0/{hover_probe['probed']} primary interactive controls showed any visual hover change.",
+            hover_probe.get("targets"))
 
     counts = {"P0": 0, "P1": 0, "P2": 0}
     for f in findings:
@@ -460,6 +511,95 @@ def _launch_browser(p: Any):
     raise RuntimeError("Could not launch Chromium/Chrome/Edge: " + "; ".join(attempts))
 
 
+HASH_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
+SKIP_HASH_DIRS = frozenset({".git", ".scratch", ".worktrees", "node_modules", "__pycache__", "dist", "build", ".next"})
+
+
+def _compute_local_file_hashes(target: Path) -> tuple[dict[str, str], str]:
+    files: list[Path] = []
+    base = target.parent if target.is_file() else target
+    if target.is_file():
+        files.append(target)
+    else:
+        for p in sorted(target.rglob("*")):
+            if p.is_file() and p.suffix.lower() in HASH_EXTS and not any(part in SKIP_HASH_DIRS for part in p.parts):
+                files.append(p)
+    file_hashes: dict[str, str] = {}
+    agg = hashlib.sha256()
+    for p in files[:200]:
+        rel = p.relative_to(base).as_posix()
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        file_hashes[rel] = digest
+        agg.update(f"{rel}:{digest}\n".encode("utf-8"))
+    return file_hashes, agg.hexdigest()
+
+
+def _probe_hover_interactivity(d_page: Any) -> dict[str, Any]:
+    style_js = """el => {
+      const cs = getComputedStyle(el);
+      return [cs.transform, cs.backgroundColor, cs.color, cs.borderColor, cs.opacity,
+              cs.boxShadow, cs.textDecorationColor, cs.letterSpacing, cs.scale, cs.outlineColor].join("|");
+    }"""
+    loc = d_page.locator("main button, main a[href], header a[href], button")
+    total = min(loc.count(), 12)
+    probed = 0
+    responsive = 0
+    targets: list[dict[str, Any]] = []
+    for i in range(total):
+        if probed >= 6:
+            break
+        item = loc.nth(i)
+        box = item.bounding_box()
+        if not box or box["width"] < 24 or box["height"] < 20 or box["y"] < 0 or box["y"] > 860:
+            continue
+        before = item.evaluate(style_js)
+        item.hover(timeout=2000)
+        d_page.wait_for_timeout(120)
+        after = item.evaluate(style_js)
+        changed = before != after
+        probed += 1
+        if changed:
+            responsive += 1
+        targets.append({"text": (item.inner_text() or "")[:28].strip(), "changed": changed})
+    d_page.mouse.move(2, 2)
+    return {"probed": probed, "responsive": responsive, "targets": targets}
+
+
+def _build_contact_sheet(browser: Any, screenshots: dict[str, str], out_dir: Path | None) -> str | None:
+    if out_dir is None:
+        return None
+    panels = [
+        ("Desktop 1440x900 (Top)", screenshots.get("desktop_top")),
+        ("Desktop 1440x900 (Mid)", screenshots.get("desktop_mid")),
+        ("Mobile 390x844", screenshots.get("mobile_top")),
+    ]
+    encoded: list[tuple[str, str]] = []
+    for label, pstr in panels:
+        if pstr and Path(pstr).is_file():
+            b64 = base64.b64encode(Path(pstr).read_bytes()).decode("ascii")
+            encoded.append((label, f"data:image/png;base64,{b64}"))
+    if len(encoded) < 2:
+        return None
+    cards = "".join(
+        f'<figure><figcaption>{lbl}</figcaption><img src="{src}" /></figure>'
+        for lbl, src in encoded
+    )
+    html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:0;padding:24px;background:#111318;color:#eef2f7;font:600 14px/1.4 system-ui,sans-serif}"
+        ".grid{display:grid;grid-template-columns:1.6fr 1.6fr 0.65fr;gap:18px;align-items:start}"
+        "figure{margin:0;background:#1a1e26;padding:12px;border-radius:10px;border:1px solid #2b3240}"
+        "figcaption{margin-bottom:8px;letter-spacing:.02em}img{width:100%;height:auto;display:block;border-radius:6px}"
+        "</style></head><body><div class='grid'>" + cards + "</div></body></html>"
+    )
+    ctx = browser.new_context(viewport={"width": 1680, "height": 760}, device_scale_factor=1)
+    page = ctx.new_page()
+    page.set_content(html, wait_until="load")
+    out_path = out_dir / "contact-sheet.png"
+    page.screenshot(path=str(out_path), full_page=True)
+    ctx.close()
+    return str(out_path)
+
 def _capture_desktop(
     browser: Any,
     url: str,
@@ -468,7 +608,7 @@ def _capture_desktop(
     console_errors: list[str],
     page_errors: list[str],
     screenshots: dict[str, str],
-) -> tuple[dict[str, Any], int]:
+) -> tuple[dict[str, Any], int, dict[str, Any]]:
     d_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
     d_ctx.add_init_script(RUNTIME_INIT_SCRIPT)
     d_page = d_ctx.new_page()
@@ -493,6 +633,7 @@ def _capture_desktop(
         }""")
         if not ok_vis:
             invisible_focus += 1
+    hover_probe = _probe_hover_interactivity(d_page)
 
     d_page.mouse.wheel(0, 900)
     d_page.wait_for_timeout(500)
@@ -503,8 +644,7 @@ def _capture_desktop(
 
     desktop = d_page.evaluate(DOM_AUDIT_SCRIPT)
     d_ctx.close()
-    return desktop, invisible_focus
-
+    return desktop, invisible_focus, hover_probe
 
 def _capture_mobile_and_reduced(
     browser: Any,
@@ -551,10 +691,13 @@ def run_visual_gate(target: str, *, mode: str = "persuade", out_dir: Path | None
 
     httpd = None
     url = target
+    file_hashes: dict[str, str] = {}
+    source_sha256 = ""
     if not target.startswith(("http://", "https://")):
         p_target = Path(target).resolve()
         if not p_target.exists():
             raise FileNotFoundError(f"Target does not exist: {p_target}")
+        file_hashes, source_sha256 = _compute_local_file_hashes(p_target)
         httpd, url = _start_local_server(p_target)
 
     if out_dir is not None:
@@ -568,12 +711,15 @@ def run_visual_gate(target: str, *, mode: str = "persuade", out_dir: Path | None
         with sync_playwright() as p:
             browser = _launch_browser(p)
             try:
-                desktop, invisible_focus = _capture_desktop(
+                desktop, invisible_focus, hover_probe = _capture_desktop(
                     browser, url, out_dir, wait_ms, console_errors, page_errors, screenshots
                 )
                 mobile, reduced = _capture_mobile_and_reduced(
                     browser, url, out_dir, wait_ms, console_errors, page_errors, screenshots
                 )
+                sheet = _build_contact_sheet(browser, screenshots, out_dir)
+                if sheet:
+                    screenshots["contact_sheet"] = sheet
             finally:
                 browser.close()
     finally:
@@ -589,6 +735,7 @@ def run_visual_gate(target: str, *, mode: str = "persuade", out_dir: Path | None
         console_errors=console_errors,
         page_errors=page_errors,
         invisible_focus_stops=invisible_focus,
+        hover_probe=hover_probe,
     )
     receipt = {
         "schema": "deepmodebot.ui-gate-receipt.v1",
@@ -598,6 +745,9 @@ def run_visual_gate(target: str, *, mode: str = "persuade", out_dir: Path | None
         "ok": verdict["ok"],
         "counts": verdict["counts"],
         "findings": verdict["findings"],
+        "source_sha256": source_sha256,
+        "file_hashes": file_hashes,
+        "hover_probe": hover_probe,
         "desktop": desktop,
         "mobile": mobile,
         "reduced_motion": reduced,

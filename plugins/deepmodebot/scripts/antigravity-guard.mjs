@@ -87,17 +87,37 @@ const REWARD_HACK_CMD_RE = new RegExp(
 const UI_ENTRY_PAGE_RE = /^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$/i;
 const UI_EXEMPT_DIR_RE = /(?:^|\/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins\/deepmodebot)(?:\/|$)/i;
 
-function designContractDenyReason(root, absTarget, displayTarget) {
-  if (fs.existsSync(absTarget)) return null;
+function writtenLineCount(args) {
+  const direct = args.Content ?? args.CodeContent ?? args.Replacement ?? args.ReplacementContent ?? args.content ?? "";
+  let lines = typeof direct === "string" && direct ? direct.split(/\r?\n/).length : 0;
+  if (Array.isArray(args.Edits)) {
+    for (const e of args.Edits) {
+      if (typeof e?.Replacement === "string" && e.Replacement) lines += e.Replacement.split(/\r?\n/).length;
+    }
+  }
+  if (Array.isArray(args.ReplacementChunks)) {
+    for (const c of args.ReplacementChunks) {
+      if (typeof c?.ReplacementContent === "string" && c.ReplacementContent) {
+        lines += c.ReplacementContent.split(/\r?\n/).length;
+      }
+    }
+  }
+  return lines;
+}
+
+function designContractDenyReason(root, absTarget, displayTarget, args) {
   if (!UI_ENTRY_PAGE_RE.test(path.basename(absTarget))) return null;
+  const exists = fs.existsSync(absTarget);
+  if (exists && writtenLineCount(args || {}) < 30) return null;
   const rel = path.relative(root, absTarget).replace(/\\/g, "/");
   if (rel.startsWith("..") || UI_EXEMPT_DIR_RE.test(rel)) return null;
   for (const cand of ["DESIGN.md", path.join(".deepmodebot", "design.md"), path.join("docs", "DESIGN.md")]) {
     if (fs.existsSync(path.join(root, cand))) return null;
   }
+  const action = exists ? "rewriting" : "creating";
   return (
-    `deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before creating ` +
-    `new frontend entry page ${displayTarget}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, ` +
+    `deepmodebot frontend-ui art-direction guard: write DESIGN.md (or .deepmodebot/design.md) before ${action} ` +
+    `frontend entry page ${displayTarget}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, ` +
     `archetype, OKLCH roles, loaded font pairing, 12-col layout bands, single motion verb, and banned-slop list first.`
   );
 }
@@ -1285,7 +1305,7 @@ function main() {
   const resolvedTarget = real(absTarget);
   const allowed = allowedRoots(roots, event);
   if (allowed.some(r => inside(resolvedTarget, r))) {
-    const designReason = designContractDenyReason(roots[0], resolvedTarget, target);
+    const designReason = designContractDenyReason(roots[0], resolvedTarget, target, args);
     if (designReason) {
       writeJsonAndExit({ decision: "deny", reason: designReason });
       return;

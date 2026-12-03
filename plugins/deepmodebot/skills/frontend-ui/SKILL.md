@@ -31,14 +31,14 @@ Explore the project first (`package.json`, existing components, tokens), then lo
 - **Copy & quality floor:** Specific domain copy (zero AI buzzwords like `"elevate"`, `"revolutionize"`, `"seamless"`), sentence case, result-naming CTAs, actionable errors. Responsive `1440` & `390 px` (`0` overflow), `:focus-visible`, WCAG AA, non-circular checkboxes, labeled icon buttons (zero `<div onClick>` without role/tabIndex), `tabular-nums` on metrics, `44 px` touch targets, `prefers-reduced-motion` leaves `0` hidden text.
 - **Fail-closed 2-round gate (never ship round 1):**
   1. Run `dmb-gate ui <target> --fail-on-p1` (or `python -B <this skill>/scripts/ui_audit.py <target> --json`) -> must exit `0`.
-  2. Run `python -B <this skill>/scripts/visual_gate.py <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` -> verifies `1440×900`, `390×844`, `prefers-reduced-motion`, loaded fonts, scale ratio, contrast, overflow, Tab focus, LoAF/CLS/non-passive listeners, and emits screenshots + `ui-gate-receipt.json` (exit `0`).
-  3. Pass *only* `DESIGN.md`, screenshots, and `ui-gate-receipt.json` to a blind clean-context critic scoring `02-review-rubric.md` (Awwwards 40/30/20/10 bar `>= 8.0/10` on Persuade). Fix all top findings and re-run `visual_gate.py`.
+  2. Run `python -B <this skill>/scripts/visual_gate.py <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` -> verifies `1440×900`, `390×844`, `prefers-reduced-motion`, loaded fonts, scale ratio, live hover probes, contrast, overflow, Tab focus, LoAF/CLS/non-passive listeners, and emits `contact-sheet.png` + content-hashed `ui-gate-receipt.json` (exit `0`).
+  3. Pass *only* `DESIGN.md`, `contact-sheet.png`, and `ui-gate-receipt.json` to a blind clean-context critic scoring `02-review-rubric.md` (Awwwards 40/30/20/10 bar `>= 8.0/10` on Persuade). Fix all top findings and re-run `visual_gate.py`.
 
 ## Route by task
 
 | Task | Read |
 | --- | --- |
-| Art direction, `DESIGN.md`, archetypes, starter CSS kits | `references/playbook/00-art-direction.md`, `assets/themes/layouts.css`, `references/playbook/06-typography-layout.md`, `references/playbook/06a-color.md` |
+| Art direction, `DESIGN.md`, archetypes, starter CSS kits | `references/playbook/00-art-direction.md`, `assets/themes/awwwards-monograph.css`, `assets/themes/awwwards-brutalist.css`, `assets/themes/layouts.css`, `references/playbook/06-typography-layout.md`, `references/playbook/06a-color.md` |
 | Awwwards choreography, Lenis/GSAP single-RAF, WebGL gating | `references/playbook/05b-awwwards-choreography.md`, `references/patterns/awwwards-teardowns.md` |
 | Icons, imagery, SVG restraint & data visualization | `references/playbook/06b-media-icons-charts.md` |
 | Product UI shots, hero framing, optical craft & fault fixes | `references/playbook/06c-product-shots-craft.md` |

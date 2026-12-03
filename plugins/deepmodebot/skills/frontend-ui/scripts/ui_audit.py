@@ -167,6 +167,44 @@ def _has_nonpassive_scroll_listener(scan_text: str, raw_text: str) -> list[int]:
             lines_out.append(line_no)
     return lines_out
 
+GENERIC_FONT_TOKENS = frozenset({
+    "inter", "roboto", "arial", "helvetica", "helvetica neue", "sans-serif",
+    "system-ui", "-apple-system", "blinkmacsystemfont", "segoe ui", "ui-sans-serif",
+})
+FONT_FAMILY_DECL_RE = re.compile(r"\bfont-family\s*:\s*([^;{}]+)", re.I)
+HEX6_COLOR_RE = re.compile(r"#[0-9a-f]{6}\b", re.I)
+CSS_VAR_DECL_RE = re.compile(r"(?:^|[;\s{])--[a-z][a-z0-9_-]*\s*:", re.I)
+FADE_UP_SPAM_RE = re.compile(r"\binitial\s*=\s*\{\{\s*[^}]*\bopacity\s*:\s*0\b[^}]*\by\s*:", re.I)
+
+
+def _has_generic_inter_only_fonts(scan_text: str, raw_low: str) -> bool:
+    if "design-ok: system-font" in raw_low or "@font-face" in raw_low or "fonts.googleapis.com" in raw_low:
+        return False
+    decls = FONT_FAMILY_DECL_RE.findall(scan_text)
+    if not decls:
+        return False
+    saw_named = False
+    for val in decls:
+        low_val = val.lower()
+        if "var(--" in low_val:
+            return False
+        parts = [p.strip().strip("\"'") for p in low_val.split(",") if p.strip()]
+        if not parts:
+            continue
+        for p in parts:
+            if p in ("inherit", "initial", "unset"):
+                continue
+            if p not in GENERIC_FONT_TOKENS:
+                return False
+            saw_named = True
+    return saw_named
+
+
+def _has_raw_hex_soup(scan_text: str) -> bool:
+    if "oklch(" in scan_text.lower() or CSS_VAR_DECL_RE.search(scan_text):
+        return False
+    return len({h.lower() for h in HEX6_COLOR_RE.findall(scan_text)}) >= 6
+
 
 def _find_jsx_tag_close(s: str) -> int:
     quote: str | None = None
@@ -566,6 +604,15 @@ def audit_source(text: str, rel: str, suffix: str) -> list[dict]:
         if will_change_count > 5:
             findings.append({"severity": "P2", "rule": "no-will-change-overuse", "file": rel, "line": 1,
                              "message": f"Excessive static `will-change` declarations ({will_change_count}); promote layers only during active scrub."})
+        if _has_generic_inter_only_fonts(scan_text, raw_low):
+            findings.append({"severity": "P1", "rule": "no-generic-inter-only", "file": rel, "line": 1,
+                             "message": "Stylesheet relies exclusively on generic/Inter/system fonts; pair a distinct display/body typeface."})
+        if _has_raw_hex_soup(scan_text):
+            findings.append({"severity": "P2", "rule": "no-raw-hex-soup", "file": rel, "line": 1,
+                             "message": "6+ raw hex colors without CSS custom properties or OKLCH tokens; define semantic role tokens."})
+    if is_markup and len(FADE_UP_SPAM_RE.findall(scan_text)) >= 4:
+        findings.append({"severity": "P2", "rule": "no-uniform-fade-up-spam", "file": rel, "line": 1,
+                         "message": "4+ repeated `initial={{ opacity: 0, y: ... }}` fade-ups; use one intentional motion verb instead of bolt-on reveals."})
     return findings
 
 

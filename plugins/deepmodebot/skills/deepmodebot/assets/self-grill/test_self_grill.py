@@ -524,6 +524,16 @@ class BlindBundleTests(unittest.TestCase):
         self.assertEqual(qids.get("ui-design-contract"), "critical")
         self.assertEqual(qids.get("ui-live-browser-proof"), "critical")
         self.assertEqual(qids.get("ui-awwwards-critique"), "critical")
+        self.assertIn("missing", info["ui_receipt_status"])
+        # Write a stale receipt and confirm self_grill detects the SHA-256 mismatch
+        rdir = self.repo / ".scratch" / "ui-gate"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "ui-gate-receipt.json").write_text(
+            json.dumps({"ok": True, "file_hashes": {"Landing.tsx": "0" * 64}}),
+            encoding="utf-8",
+        )
+        info_stale = self_grill.inspect_diff(self.repo, explicit_files=["Landing.tsx"])
+        self.assertTrue(info_stale["ui_receipt_status"].startswith("stale"), info_stale["ui_receipt_status"])
 
 
 if __name__ == "__main__":

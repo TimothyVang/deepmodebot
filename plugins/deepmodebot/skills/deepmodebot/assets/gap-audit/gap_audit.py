@@ -113,6 +113,9 @@ UI_RULE_EQUIV = {
     "ui-clickable-div": "no-clickable-div",
     "ui-will-change-overuse": "no-will-change-overuse",
     "ui-scrolltrigger-killall": "no-scrolltrigger-killall",
+    "ui-generic-inter-only": "no-generic-inter-only",
+    "ui-raw-hex-soup": "no-raw-hex-soup",
+    "ui-uniform-fade-up-spam": "no-uniform-fade-up-spam",
 }
 
 
@@ -389,6 +392,7 @@ def _check_cross_lang_gate_parity(root: Path) -> list[dict]:
             "no-ai-slop-copy", "no-gradient-text-slop", "no-purple-slop-glow", "no-cursor-none",
             "no-heavy-blur", "no-keyframe-css-var", "no-nonpassive-scroll", "no-clickable-div",
             "no-will-change-overuse", "no-scrolltrigger-killall",
+            "no-generic-inter-only", "no-raw-hex-soup", "no-uniform-fade-up-spam",
         }
         for missing in sorted((py_rules & blocking_ui) - rs_mapped):
             findings.append({

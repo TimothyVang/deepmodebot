@@ -626,6 +626,32 @@ def _scan_ui_findings(root: Path, ui_paths: list[str]) -> list[dict]:
         return findings
     except Exception:
         return []
+
+def _check_ui_receipt_status(root: Path, ui_paths: list[str]) -> str:
+    if not ui_paths:
+        return "none"
+    receipt = root / ".scratch" / "ui-gate" / "ui-gate-receipt.json"
+    if not receipt.is_file():
+        return "missing (.scratch/ui-gate/ui-gate-receipt.json not found)"
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "invalid (unreadable JSON)"
+    if not data.get("ok"):
+        return f"failed ({data.get('counts')})"
+    file_hashes = data.get("file_hashes") or {}
+    if isinstance(file_hashes, dict) and file_hashes:
+        stale = []
+        for rel in ui_paths:
+            p = root / rel
+            if not p.is_file():
+                continue
+            expected = file_hashes.get(rel) or file_hashes.get(Path(rel).name)
+            if expected and hashlib.sha256(p.read_bytes()).hexdigest() != expected:
+                stale.append(rel)
+        if stale:
+            return f"stale (modified since capture: {', '.join(stale[:3])})"
+    return "fresh (ok=true)"
 def _auto_merge_base(root: Path) -> str | None:
     branch_res = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
@@ -764,6 +790,7 @@ def inspect_diff(
     proof_escapes = _scan_proof_escapes(safe_root, files)
     reward_hacks = _scan_reward_hacks(safe_root, files, effective_base, staged)
     ui_findings = _scan_ui_findings(safe_root, ui_paths)
+    ui_receipt_status = _check_ui_receipt_status(safe_root, ui_paths)
     questions = build_questions(
         phase="checks",
         files=files,
@@ -784,6 +811,7 @@ def inspect_diff(
         reward_hacks=reward_hacks,
         ui_paths=ui_paths,
         ui_findings=ui_findings,
+        ui_receipt_status=ui_receipt_status,
     )
     recommend_cross_family = measured_size == "L" or bool(sensitive_paths) or bool(proof_paths)
     tree_digest = compute_tree_digest(safe_root)
@@ -822,6 +850,7 @@ def inspect_diff(
         "ui_paths": ui_paths,
         "ui_finding_count": len(ui_findings),
         "ui_findings": ui_findings[:25],
+        "ui_receipt_status": ui_receipt_status,
         "recommend_cross_family_skeptic": recommend_cross_family,
         "questions": questions,
     }
@@ -850,6 +879,7 @@ def build_questions(
     reward_hacks: list[dict] | None = None,
     ui_paths: list[str] | None = None,
     ui_findings: list[dict] | None = None,
+    ui_receipt_status: str = "none",
 ) -> list[dict]:
     items: list[dict] = []
     comment_count = added_comment_total if added_comment_total is not None else len(added_comments or [])
@@ -979,11 +1009,12 @@ def build_questions(
                 f"Frontend files changed ({', '.join(u_paths[:4])}):{find_note} Does DESIGN.md lock mode, POV, OKLCH roles, font pairing, layout map, and banned-slop list, and did dmb-gate ui / ui_audit.py pass with 0 P0/P1 findings?",
                 "ui-touched",
             )
+            receipt_note = f" Current visual receipt status: {ui_receipt_status}." if ui_receipt_status != "none" else ""
             add(
                 "ui-live-browser-proof",
                 "critical",
                 "frontend-ui",
-                "Did visual_gate.py (or live browser audit) pass at 1440x900 and 390x844 plus prefers-reduced-motion with zero console errors, zero overflow, loaded intended webfonts, WCAG AA contrast, and .scratch/ui-gate/ui-gate-receipt.json?",
+                f"Did visual_gate.py pass at 1440x900 and 390x844 plus prefers-reduced-motion with zero console errors, zero overflow, loaded intended webfonts, live hover response, WCAG AA contrast, and a fresh contact-sheet + .scratch/ui-gate/ui-gate-receipt.json?{receipt_note}",
                 "ui-touched",
             )
             add(
@@ -1203,6 +1234,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         reward_hacks=diff_info["reward_hacks"],
         ui_paths=diff_info["ui_paths"],
         ui_findings=diff_info["ui_findings"],
+        ui_receipt_status=diff_info["ui_receipt_status"],
     )
     for q in questions:
         if q["id"] in existing_answers:

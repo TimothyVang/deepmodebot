@@ -859,6 +859,52 @@
           "split": "evolve",
           "cause_key": "P11",
           "proposal_sha256": "0d9b55ea5462cbc29bb49c2307c88a167525d65d3ae856fbfea205ae6b0e1c48"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Close all 5 loopholes: trigger DESIGN.md guard on large writes to existing/scaffolded entry pages; add .astro and fresh ui-gate-receipt check to slop_gate.py and self_grill.py; add structural AI-template rules (no-generic-inter-only, no-raw-hex-soup, no-uniform-fade-up-spam) in 1:1 Python/Rust/gap parity; add live hover probes, card-grid soup detection, source_sha256 receipt hashing, and auto-stitched contact-sheet.png in visual_gate.py; ship awwwards-monograph.css and awwwards-brutalist.css flagship starter kits",
+          "files": [
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/gap_audit.py",
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/gap.rs",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/awwwards-monograph.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/awwwards-brutalist.css"
+          ],
+          "predicted": [
+            "design-guard-covers-scaffolded-pages",
+            "slop-gate-auto-runs-ui-audit-and-receipts",
+            "structural-ai-template-rules-py-rust",
+            "visual-gate-hover-hash-contact-sheet",
+            "awwwards-flagship-css-starter-kits"
+          ],
+          "fixed": [
+            "design-guard-covers-scaffolded-pages",
+            "slop-gate-auto-runs-ui-audit-and-receipts",
+            "structural-ai-template-rules-py-rust",
+            "visual-gate-hover-hash-contact-sheet",
+            "awwwards-flagship-css-starter-kits"
+          ],
+          "missed": [],
+          "passed": 10,
+          "total": 10,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "3b330cd5d55cafd09d44704ce94f4c2bcdd9cba04fe111d01012569db8d0f350"
         }
       ]
     }
