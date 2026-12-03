@@ -1398,6 +1398,30 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_spec_rubric_section(root: Path, slug: str | None = None) -> tuple[str, dict | None]:
+    sr_path = Path(__file__).resolve().parent.parent / "spec-rubric" / "spec_rubric.py"
+    if not sr_path.is_file():
+        return "", None
+    try:
+        spec = importlib.util.spec_from_file_location("dmb_self_grill_spec_rubric", sr_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        resolved = mod.resolve_slug(root, slug, None)
+        if not resolved:
+            return "", None
+        state = mod._evaluate_board(root, resolved, allow_blocked=True)
+        md = mod.render_markdown(state)
+        header = (
+            "\n## Spec-to-100 Scoreboard Under Prosecution\n"
+            "Challenge EVERY claimed 100/100 spec below: verify its proof command is non-tautological, "
+            "covers edge cases, and matches the current diff with zero regressions.\n\n"
+            + md
+        )
+        return header, state
+    except (OSError, ValueError, RuntimeError):
+        return "", None
+
+
 def build_prosecutor_bundle(
     root: Path,
     slug: str = "prosecutor",
@@ -1405,6 +1429,7 @@ def build_prosecutor_bundle(
     confession_text: str = "",
     base: str | None = None,
     explicit_files: list[str] | None = None,
+    spec_rubric_slug: str | None = None,
 ) -> dict:
     safe_root = reject_unsafe_root(root)
     if not SLUG_RE.fullmatch(slug):
@@ -1429,6 +1454,9 @@ def build_prosecutor_bundle(
             sections.append(f"\nMechanical universal-claim triggers to verify strictly: {claim_warnings}")
     if confession_text.strip():
         sections.append("\n## Part B1 — Builder Confession (Known Shortcuts & Risks)\n" + confession_text.strip())
+    spec_section, spec_state = _load_spec_rubric_section(safe_root, spec_rubric_slug)
+    if spec_section:
+        sections.append(spec_section)
 
     sensitive_set = set(diff_info.get("sensitive_paths") or [])
     flagged_set = {
@@ -1500,6 +1528,10 @@ def build_prosecutor_bundle(
         "file_count": diff_info["file_count"],
         "tree_digest": diff_info["tree_digest"],
         "claim_warnings": claim_warnings,
+        "spec_rubric": (
+            {"slug": spec_state["slug"], "verdict": spec_state["verdict"], "verified_fresh": spec_state["verified_fresh"], "total": spec_state["total"]}
+            if spec_state else None
+        ),
         "prosecutor_prompt": prosecutor_prompt,
     }
 
@@ -2070,6 +2102,7 @@ def cmd_bundle(args: argparse.Namespace) -> int:
             confession_text=args.confession or "",
             base=args.base,
             explicit_files=args.files,
+            spec_rubric_slug=args.spec_rubric,
         )
     if args.json:
         print(json.dumps(res, indent=2))
@@ -2132,6 +2165,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bun.add_argument("--claims-stdin", action="store_true")
     p_bun.add_argument("--claims-file", default=None)
     p_bun.add_argument("--confession", default="")
+    p_bun.add_argument("--spec-rubric", default=None)
     p_bun.add_argument("--json", action="store_true")
     p_bun.set_defaults(func=cmd_bundle)
 

@@ -19,6 +19,13 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/antigravity-guard.mjs",
+        "timeout": 15
+      }
     ]
   }
 }

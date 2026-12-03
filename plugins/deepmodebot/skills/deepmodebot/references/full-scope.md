@@ -1,6 +1,8 @@
 # Full-scope completion
 
-Applies to M/L and multi-item routes (Size **S** tracks its single item inline without a Scope Manifest or continuation loop). Slicing sequences verification; it never shrinks scope.
+Applies to all write/build/fix routes: every task (including Size **S** as a 1-spec board) runs the **Spec-to-100 Rubric Gate** (`assets/spec-rubric/spec_rubric.py`), and M/L multi-item routes also track a Scope Manifest (`loop.py manifest`). Slicing sequences verification; it never shrinks scope.
+
+0. **Spec-to-100 Rubric Gate.** Before editing repo files, lock every spec item with `spec_rubric.py init` (`id`, `title`, non-trivial `proof_cmd` or `artifact`/`critic`). WIP updates are hard-capped at `80` (`0/25/50/75/80`) and must state `--gap` (what is left to reach 100) and `--next`. Only `spec_rubric.py verify` reaches `100` with external proof; run `reverify-all` after final edits so no spec is stale or regressed. Antigravity, Claude Code, and `omp` hooks block edits before `init`, block shipping under `100`, and block stopping while any non-blocked spec is `< 100`.
 
 1. **Total Scope vs. Active Sprint.** Keep 100% of deliverables and inventory in ONE Scope Manifest (`docs/specs/<slug>-manifest.json` or `.scratch/goals/<slug>-manifest.json`, validated by `assets/loop/loop.py manifest`, mirrored in `todo`). Only the user removes scope; promises join it; an unqualified yes accepts offered options except hard stops. Rough ideas include essentials (persistence, validation, error/empty states, wired entrypoints). Complex/unclear domains clear **sme-review** (`sme_gate`) before Sprint 2+.
 2. **Machine-checked inventory.** For "all/every/full set", classify every candidate in `"inventory"` as `included`, `duplicate` (`representative`), `non_target` (`reason`), or `blocked` (`evidence` + `unblock`). Any `pending` item fails `loop.py manifest`; batch without shrinking.

@@ -31,6 +31,16 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; for f in \"${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/deepmodebot/assets/contain/claude-guard.sh\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/deepmodebot/assets/contain/claude-guard.sh\"; do [ -f \"$f\" ] && exec \"${BASH:-bash}\" \"$f\" stop \"$d\"; done; exit 0"
+          }
+        ]
+      }
     ]
   }
 }

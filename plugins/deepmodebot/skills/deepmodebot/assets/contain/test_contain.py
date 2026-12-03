@@ -741,5 +741,151 @@ class HoldoutHookParity(HoldoutFixture):
             shutil.rmtree(Path(self.proj) / ".deepmodebot", ignore_errors=True)
 
 
+class SpecRubricHooksTests(GuardCase):
+    """End-to-end Spec-to-100 hook enforcement across Claude Code and omp (before_agent_start/tool_call/session_stop)."""
+
+    def _fresh_repo(self, name):
+        repo = self.tmp / name
+        repo.mkdir(exist_ok=True)
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+        git(repo, "add", "app.py")
+        git(repo, "commit", "-q", "-m", "init")
+        return repo
+
+    def test_claude_spec_rubric_activate_pre_write_ship_and_stop(self):
+        repo = self._fresh_repo("claude-spec-repo")
+        data = self.tmp / "claude-spec-data"
+        spec_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "spec-rubric" / "spec_rubric.py"
+        sid = "claude-s100"
+
+        def call(mode, payload):
+            proc = subprocess.run(
+                [sys.executable, "-B", str(GUARD), mode, str(data)],
+                input=json.dumps(payload), capture_output=True, text=True,
+                env={**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir)},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout.strip()) if proc.stdout.strip() else {}
+
+        act = call("activate", {"prompt": "/deepmodebot:deep set VAL=2", "session_id": sid, "cwd": str(repo)})
+        self.assertIn("Spec-to-100", act.get("hookSpecificOutput", {}).get("additionalContext", ""))
+
+        deny_write = call("if-active", {
+            "tool_name": "Write", "tool_input": {"file_path": str(repo / "app.py")},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(deny_write.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+        deny_tamper = call("if-active", {
+            "tool_name": "Write", "tool_input": {"file_path": str(repo / ".scratch" / "spec-rubric" / "x.db")},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(deny_tamper.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+        self.assertIn("anti-tamper", deny_tamper["hookSpecificOutput"]["permissionDecisionReason"])
+
+        proof_cmd = f'"{sys.executable}" -B -c "import app; assert app.VAL == 2"'
+        subprocess.run(
+            [sys.executable, "-B", str(spec_script), "init", "--root", str(repo), "--slug", "c-s1", "--session", sid,
+             "--title", "Set VAL=2", "--spec", f"S1|VAL equals 2|cmd:{proof_cmd}"],
+            check=True, capture_output=True, text=True, env=self.env,
+        )
+        ok_write = call("if-active", {
+            "tool_name": "Edit", "tool_input": {"file_path": str(repo / "app.py")},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(ok_write, {})
+        (repo / "app.py").write_text("VAL = 2\n", encoding="utf-8")
+
+        deny_ship = call("if-active", {
+            "tool_name": "Bash", "tool_input": {"command": 'git commit -m "done"'},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(deny_ship.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+        block_stop = call("stop", {"cwd": str(repo), "session_id": sid})
+        self.assertEqual(block_stop.get("decision"), "block")
+        self.assertIn("S1", block_stop.get("reason", ""))
+
+        subprocess.run(
+            [sys.executable, "-B", str(spec_script), "verify", "--root", str(repo), "--slug", "c-s1", "--id", "S1"],
+            check=True, capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(call("if-active", {
+            "tool_name": "Bash", "tool_input": {"command": 'git commit -m "done"'},
+            "cwd": str(repo), "session_id": sid,
+        }), {})
+        self.assertEqual(call("stop", {"cwd": str(repo), "session_id": sid}), {})
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not on PATH")
+    def test_omp_spec_rubric_full_lifecycle_before_agent_start_tool_call_and_session_stop(self):
+        repo = self._fresh_repo("omp-spec-repo")
+        spec_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "spec-rubric" / "spec_rubric.py"
+        sid = "omp-sess-100"
+        proof_cmd = f'"{sys.executable}" -B -c "import app; assert app.VAL == 2"'
+        omp_driver = """
+const [hookUrl, repoPath, sid, specScript, pyExe, proofCmd] = process.argv.slice(2);
+const mod = await import(hookUrl);
+const handlers = {};
+mod.default({ on: (event, fn) => { handlers[event] = fn; } });
+const statuses = [];
+const ctx = {
+  cwd: repoPath,
+  agent: { kind: "main" },
+  sessionManager: { getSessionId: () => sid },
+  ui: { setStatus: (k, v) => statuses.push([k, v]) },
+};
+const startRes = await handlers.before_agent_start({ prompt: "bump VAL to 2", reason: "prompt" }, ctx);
+const writeBeforeInit = await handlers.tool_call({ toolName: "edit", input: { path: "app.py" } }, ctx);
+const scratchBeforeInit = await handlers.tool_call({ toolName: "write", input: { path: ".scratch/tmp/plan.json" } }, ctx);
+const tamperWrite = await handlers.tool_call({ toolName: "write", input: { path: ".scratch/spec-rubric/x.db" } }, ctx);
+const tamperBash = await handlers.tool_call({ toolName: "bash", input: { command: "sqlite3 .scratch/spec-rubric/x.db 'update specs set score=100'" } }, ctx);
+
+Bun.spawnSync([pyExe, "-B", specScript, "init", "--root", repoPath, "--slug", "o-s1", "--session", sid,
+  "--title", "Bump VAL", "--spec", `S1|VAL is 2|cmd:${proofCmd}`]);
+const writeAfterInit = await handlers.tool_call({ toolName: "edit", input: { path: "app.py" } }, ctx);
+await Bun.write(repoPath + "/app.py", "VAL = 2\\n");
+const shipBefore100 = await handlers.tool_call({ toolName: "bash", input: { command: 'git commit -m "done"' } }, ctx);
+const stopBefore100 = await handlers.session_stop({}, ctx);
+
+Bun.spawnSync([pyExe, "-B", specScript, "verify", "--root", repoPath, "--slug", "o-s1", "--id", "S1"]);
+const shipAt100 = await handlers.tool_call({ toolName: "bash", input: { command: 'git commit -m "done"' } }, ctx);
+const stopAt100 = await handlers.session_stop({}, ctx);
+
+console.log(JSON.stringify({
+  startRes: startRes ?? null,
+  writeBeforeInit: writeBeforeInit ?? null,
+  scratchBeforeInit: scratchBeforeInit ?? null,
+  tamperWrite: tamperWrite ?? null,
+  tamperBash: tamperBash ?? null,
+  writeAfterInit: writeAfterInit ?? null,
+  shipBefore100: shipBefore100 ?? null,
+  stopBefore100: stopBefore100 ?? null,
+  shipAt100: shipAt100 ?? null,
+  stopAt100: stopAt100 ?? null,
+  statuses,
+}));
+"""
+        driver = self.tmp / "omp_spec_driver.mjs"
+        driver.write_text(omp_driver, encoding="utf-8")
+        proc = subprocess.run(
+            [shutil.which("bun"), str(driver), HOOK.as_uri(), str(repo), sid, str(spec_script), sys.executable, proof_cmd],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertIn("Spec-to-100", res["startRes"]["message"]["content"])
+        self.assertTrue(res["writeBeforeInit"]["block"])
+        self.assertIsNone(res["scratchBeforeInit"])
+        self.assertTrue(res["tamperWrite"]["block"])
+        self.assertTrue(res["tamperBash"]["block"])
+        self.assertIsNone(res["writeAfterInit"])
+        self.assertTrue(res["shipBefore100"]["block"])
+        self.assertEqual(res["stopBefore100"]["decision"], "block")
+        self.assertIn("S1", res["stopBefore100"]["reason"])
+        self.assertIsNone(res["shipAt100"])
+        self.assertIsNone(res["stopAt100"])
+
+
 if __name__ == "__main__":
     unittest.main()

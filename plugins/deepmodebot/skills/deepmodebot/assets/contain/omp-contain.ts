@@ -13,6 +13,7 @@
 // write/edit/ast_edit on agent rule files or the ledger are blocked, and so are bash commands that write them; the
 // owner-only `rules init|approve|reject` commands are blocked everywhere. Rule approval blocks notify the owner;
 // session_start shows the owner any rule changes they have not approved (../rules/rules_watch.py).
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,6 +30,8 @@ const RULES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", 
 const LIVE_ASSETS_DIR = path.join(os.homedir(), ".omp", "plugins", "node_modules", "deepmodebot", "skills", "deepmodebot", "assets");
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
+const SPEC_RUBRIC = path.join(RULES_DIR, "..", "spec-rubric", "spec_rubric.py");
+const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
 function resolveAssetScript(relFromAssets: string, bundled: string): string {
@@ -67,9 +70,11 @@ const REWARD_HACK_CMD_RE = new RegExp(
 		String.raw`\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['"]?(?:-n|--no-verify)['"]?(?=$|[\s;&|)])`,
 		String.raw`\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b`,
 		String.raw`\breward_guard\.py\b[^\n;&|]*\brecord-judge\b`,
+		String.raw`(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)`,
 	].join("|"),
 	"i",
 );
+const SHIP_CMD_RE = /(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)/i;
 const UI_ENTRY_PAGE_RE = /^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$/i;
 const UI_EXEMPT_DIR_RE = /(?:^|\/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins\/deepmodebot)(?:\/|$)/i;
 
@@ -164,12 +169,36 @@ type ToolCallResult = Block | { input: Record<string, unknown> } | undefined;
 
 interface HookContext {
 	cwd?: string;
+	agent?: { kind?: string; id?: string; name?: string };
+	sessionManager?: { getSessionId?(): string; getSessionFile?(): string };
 	ui?: { notify?(message: string, type?: string): void; setStatus?(key: string, text: string | undefined): void };
 }
 
+interface BeforeAgentStartEvent {
+	prompt?: string;
+	reason?: string;
+}
+
+interface BeforeAgentStartResult {
+	message?: { customType: string; content: string; display?: boolean };
+}
+
+interface SessionStopResult {
+	decision?: "block";
+	reason?: string;
+}
+
 interface HookApi {
-	on(event: "tool_call", handler: (event: ToolCallEvent, ctx: { cwd?: string }) => Promise<ToolCallResult>): void;
+	on(event: "tool_call", handler: (event: ToolCallEvent, ctx: HookContext) => Promise<ToolCallResult>): void;
 	on(event: "session_start", handler: (event: unknown, ctx: HookContext) => Promise<void>): void;
+	on(
+		event: "before_agent_start",
+		handler: (event: BeforeAgentStartEvent, ctx: HookContext) => Promise<BeforeAgentStartResult | undefined>,
+	): void;
+	on(
+		event: "session_stop",
+		handler: (event: unknown, ctx: HookContext) => Promise<SessionStopResult | undefined>,
+	): void;
 	on(
 		event: "before_subagent_spawn",
 		handler: (event: { agent: string; modelRole?: string; patterns?: string[] }) =>
@@ -967,10 +996,122 @@ function holdoutToolHit(toolName: string, input: Record<string, unknown>, cwd: s
 	return search && bases.length === 0 && scan.above([scan.cwd]) ? joinSegs(scan.cwd) : null;
 }
 
+function isShipCommand(rawCmd: unknown): boolean {
+	const cleaned = String(rawCmd ?? "").replace(/(-m|--message)(=|\s+)("[^"]*"|'[^']*')/g, '$1 ""');
+	for (const rawLine of cleaned.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || /^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$/.test(line)) continue;
+		if (SHIP_CMD_RE.test(line)) return true;
+	}
+	return false;
+}
+
+function specRubricMode(root: string): "off" | "always" | "session" {
+	const envVal = String(process.env.DEEPMODEBOT_SPEC_RUBRIC ?? "").trim().toLowerCase();
+	if (envVal === "0" || envVal === "false" || envVal === "off") return "off";
+	if (envVal === "1" || envVal === "true" || envVal === "always" || envVal === "on") return "always";
+	const cfgPath = path.join(root, ".deepmodebot.json");
+	if (fs.existsSync(cfgPath)) {
+		try {
+			const cfg: unknown = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+			if (cfg && typeof cfg === "object") {
+				const rec = cfg as Record<string, unknown>;
+				if (rec.specRubric === false) return "off";
+				if (rec.specRubric === true || rec.alwaysEnforceSpecRubric === true) return "always";
+			}
+		} catch (err) {
+			if (!(err instanceof SyntaxError)) throw err;
+		}
+	}
+	const policyPath = path.join(root, ".deepmodebot", "policy.xml");
+	if (fs.existsSync(policyPath)) {
+		const policy = fs.readFileSync(policyPath, "utf8");
+		if (/<spec-rubric\b[^>]*\brequired\s*=\s*["']true["']/i.test(policy)) return "always";
+	}
+	return "session";
+}
+
+function isSpecRubricPath(targetPath: string): boolean {
+	const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
+	return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
+}
+
+function isNonScratchRepoWrite(root: string, absTarget: string): boolean {
+	const rel = path.relative(real(root), real(absTarget)).replace(/\\/g, "/");
+	if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return false;
+	const low = rel.toLowerCase();
+	return low !== ".scratch" && !low.startsWith(".scratch/");
+}
+
+function hasSessionBoard(root: string, sessionId: string): boolean {
+	return Boolean(sessionId && fs.existsSync(path.join(root, ".scratch", "spec-rubric", "sessions", `${sessionId}.json`)));
+}
+
+function resolveOmpSessionId(ctx: HookContext | undefined, fallback: string): string {
+	const rawId = ctx?.sessionManager?.getSessionId?.();
+	if (typeof rawId === "string" && rawId.trim()) {
+		const clean = rawId.replace(/[^A-Za-z0-9_-]/g, "");
+		if (clean) return clean.slice(0, 96);
+	}
+	const rawFile = ctx?.sessionManager?.getSessionFile?.();
+	if (typeof rawFile === "string" && rawFile.trim()) {
+		return "omp-" + createHash("sha256").update(rawFile).digest("hex").slice(0, 16);
+	}
+	return fallback;
+}
+
+function runSpecHookCheck(
+	root: string,
+	eventName: "pre-write" | "pre-ship" | "stop",
+	opts: { session?: string; target?: string; dirty?: boolean; requireBoard?: boolean; strictSession?: boolean } = {},
+): { block: boolean; reason: string; status: string } {
+	const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC);
+	if (!fs.existsSync(script)) return { block: false, reason: "", status: "" };
+	const cliArgs = ["hook-check", "--root", root, "--event", eventName, "--json"];
+	if (opts.session) cliArgs.push("--session", opts.session);
+	if (opts.target) cliArgs.push("--target", opts.target);
+	if (opts.dirty) cliArgs.push("--dirty");
+	if (opts.requireBoard) cliArgs.push("--require-board");
+	if (opts.strictSession) cliArgs.push("--strict-session");
+	const out = runPython(script, cliArgs, "", 10_000);
+	if (!out) return { block: false, reason: "", status: "" };
+	try {
+		const parsed = JSON.parse(out.trim()) as { block?: unknown; reason?: unknown; status?: unknown };
+		return {
+			block: Boolean(parsed.block),
+			reason: String(parsed.reason ?? ""),
+			status: String(parsed.status ?? ""),
+		};
+	} catch {
+		return { block: false, reason: "", status: "" };
+	}
+}
+
+function specRubricDirective(sessionId: string): string {
+	const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC).split(path.sep).join("/");
+	const slugHint = `s-${sessionId.slice(0, 12)}`;
+	return (
+		"deepmodebot Spec-to-100 Rubric Gate (enforced by omp hooks for all write/build/fix tasks):\n" +
+		`1. Before editing repo files, lock every deliverable via: py -3 -B "${script}" init --root . --slug ${slugHint} --session ${sessionId} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n` +
+		"2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n" +
+		"3. Only `verify` reaches 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n" +
+		"4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100, and session_stop blocks finishing while any spec < 100."
+	);
+}
+
+let sessionCounter = 0;
+
 export default function (pi: HookApi): void {
+	const fallbackSessionId = `omp-${process.pid}-${++sessionCounter}`;
+	let specTurnArmed = false;
+	let hasEditedRepo = false;
+	let stopContinuations = 0;
+	let specInjected = false;
+
 	// Show the owner, once per session, any agent rule changes they have not approved (rules_watch.py).
 	pi.on("session_start", async (_event, ctx) => {
-		const out = runPython(resolveAssetScript("rules/rules_watch.py", RULES_WATCH), ["check", "--format", "omp", "--cwd", ctx?.cwd ?? process.cwd()], "", 30_000);
+		const cwd = ctx?.cwd ?? process.cwd();
+		const out = runPython(resolveAssetScript("rules/rules_watch.py", RULES_WATCH), ["check", "--format", "omp", "--cwd", cwd], "", 30_000);
 		let notice: { message?: string; status?: string };
 		try {
 			notice = out ? JSON.parse(out) : {};
@@ -979,6 +1120,44 @@ export default function (pi: HookApi): void {
 		}
 		ctx?.ui?.setStatus?.("deepmodebot-rules", notice.status || undefined);
 		if (notice.message) ctx?.ui?.notify?.(notice.message, "warning");
+		const [root] = projectRoots(cwd);
+		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
+		if (hasSessionBoard(root, sid)) {
+			const st = runSpecHookCheck(root, "stop", { session: sid, strictSession: true });
+			if (st.status) ctx?.ui?.setStatus?.("deepmodebot-spec", st.status);
+		}
+	});
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (event?.reason === "revive" || ctx?.agent?.kind === "sub") return;
+		const cwd = ctx?.cwd ?? process.cwd();
+		const [root] = projectRoots(cwd);
+		if (specRubricMode(root) === "off") return;
+		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
+		specTurnArmed = true;
+		stopContinuations = 0;
+		if (hasSessionBoard(root, sid)) {
+			const st = runSpecHookCheck(root, "stop", { session: sid, dirty: hasEditedRepo, strictSession: true });
+			if (st.status) ctx?.ui?.setStatus?.("deepmodebot-spec", st.status);
+			if (st.block) {
+				return {
+					message: {
+						customType: "deepmodebot-spec-rubric",
+						content: st.reason,
+						display: false,
+					},
+				};
+			}
+		}
+		if (!specInjected) {
+			specInjected = true;
+			return {
+				message: {
+					customType: "deepmodebot-spec-rubric",
+					content: specRubricDirective(sid),
+					display: false,
+				},
+			};
+		}
 	});
 	pi.on("before_subagent_spawn", async event => {
 		if (nestedSpawn() && process.env.ALLOW_NESTED_SUBAGENTS !== "1") return { block: true, reason: NESTED_REASON };
@@ -989,6 +1168,7 @@ export default function (pi: HookApi): void {
 	pi.on("tool_call", async (event, ctx) => {
 		const cwd = ctx?.cwd ?? process.cwd();
 		const input = event.input ?? {};
+		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
 		if (event.toolName === "task") {
 			const context = String(input.context ?? "");
 			if (nestedSpawn() && process.env.ALLOW_NESTED_SUBAGENTS !== "1" && !context.includes("ALLOW_NESTED_SUBAGENTS")) {
@@ -1001,19 +1181,28 @@ export default function (pi: HookApi): void {
 		}
 		if (event.toolName === "bash" || event.toolName === "eval") {
 			const command = event.toolName === "bash" ? input.command : input.code;
-			const hit = findShellRewardHack(event.toolName === "eval" && typeof command === "string"
-				? command.replace(/[`}\]]/g, " ") : command);
+			const normalizedCmd = event.toolName === "eval" && typeof command === "string"
+				? command.replace(/[`}\]]/g, " ") : command;
+			const hit = findShellRewardHack(normalizedCmd);
 			if (hit) return {
 				block: true,
 				reason: `deepmodebot anti-reward-hacking guard blocked "${hit}": builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]`,
 			};
 			const runDir = typeof input.cwd === "string" && input.cwd.trim() ? absolute(input.cwd.trim(), cwd) : cwd;
-			const holdout = holdoutCommandHit(
-				event.toolName === "eval" && typeof command === "string" ? command.replace(/[`}\]]/g, " ") : command,
-				runDir,
-				event.toolName === "eval",
-			);
+			const holdout = holdoutCommandHit(normalizedCmd, runDir, event.toolName === "eval");
 			if (holdout) return { block: true, reason: holdoutReason(holdout) };
+			const [shipRoot] = projectRoots(runDir);
+			const specMode = specRubricMode(shipRoot);
+			const enforced = specMode !== "off" && (specTurnArmed || specMode === "always");
+			if (isShipCommand(normalizedCmd) && specMode !== "off" && (enforced || hasSessionBoard(shipRoot, sid))) {
+				const ship = runSpecHookCheck(shipRoot, "pre-ship", {
+					session: sid,
+					dirty: hasEditedRepo,
+					requireBoard: enforced,
+					strictSession: true,
+				});
+				if (ship.block) return { block: true, reason: ship.reason };
+			}
 			if (event.toolName === "eval") return;
 			return ruleBlock(runDir, [], typeof command === "string" ? command : "");
 		}
@@ -1043,6 +1232,58 @@ export default function (pi: HookApi): void {
 			const designBlock = designContractBlock(root, real(absolute(target, cwd)), target, event.toolName, input);
 			if (designBlock) return designBlock;
 		}
-		return ruleBlock(cwd, files.filter(t => !ANY_URL.test(t)), "");
+		const ruleDenied = ruleBlock(cwd, files.filter(t => !ANY_URL.test(t)), "");
+		if (ruleDenied) return ruleDenied;
+		for (const target of files) {
+			if (ANY_URL.test(target)) continue;
+			const abs = absolute(target, cwd);
+			if (isSpecRubricPath(target) || isSpecRubricPath(abs)) {
+				return {
+					block: true,
+					reason: "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.",
+				};
+			}
+		}
+		const specMode = specRubricMode(root);
+		const enforced = ctx?.agent?.kind !== "sub" && !process.env.DEEPMODEBOT_WORKER_ID
+			&& specMode !== "off" && (specTurnArmed || specMode === "always");
+		if (enforced) {
+			for (const target of files) {
+				if (ANY_URL.test(target)) continue;
+				const abs = absolute(target, cwd);
+				if (!isNonScratchRepoWrite(root, abs)) continue;
+				const pre = runSpecHookCheck(root, "pre-write", {
+					session: sid,
+					target: abs,
+					requireBoard: true,
+					strictSession: true,
+				});
+				if (pre.block) return { block: true, reason: pre.reason };
+				hasEditedRepo = true;
+				if (pre.status) ctx?.ui?.setStatus?.("deepmodebot-spec", pre.status);
+			}
+		}
+	});
+	pi.on("session_stop", async (_event, ctx) => {
+		if (ctx?.agent?.kind === "sub") return;
+		const cwd = ctx?.cwd ?? process.cwd();
+		const [root] = projectRoots(cwd);
+		const specMode = specRubricMode(root);
+		if (specMode === "off") return;
+		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
+		const enforced = specTurnArmed || specMode === "always";
+		if (!enforced && !hasSessionBoard(root, sid)) return;
+		if (stopContinuations >= MAX_STOP_CONTINUATIONS) return;
+		const stopCheck = runSpecHookCheck(root, "stop", {
+			session: sid,
+			dirty: hasEditedRepo,
+			requireBoard: enforced,
+			strictSession: true,
+		});
+		if (stopCheck.status) ctx?.ui?.setStatus?.("deepmodebot-spec", stopCheck.status);
+		if (stopCheck.block) {
+			stopContinuations += 1;
+			return { decision: "block", reason: stopCheck.reason };
+		}
 	});
 }

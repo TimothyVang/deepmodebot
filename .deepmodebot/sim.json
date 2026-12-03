@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 12,
+  "next_id": 13,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -951,6 +951,70 @@
           "split": "evolve",
           "cause_key": "P11",
           "proposal_sha256": "bdcbe1c39c917d994be495836b17ce46606fd191c07a8ef1dcaa951c8b54099a"
+        }
+      ]
+    },
+    {
+      "id": "P12",
+      "name": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits (including dotfile and staged-index mutations) across Antigravity, Claude Code, and omp",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add fail-closed spec_rubric.py (0-80 anchored WIP cap, proof-gated 100, non-trivial interpreter check, dotfile+staged-index tree fingerprint, reverify-all regression demotion, unified hook-check), enforce via PreInvocation/before_agent_start, PreToolUse/tool_call, and Stop/session_stop hooks across Antigravity, Claude Code, and omp, plus deepmodebot gate spec, loop.py 0-100 slice gaps, self_grill prosecutor challenge, and mandatory skill instructions",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/spec_rubric.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/test_spec_rubric.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md",
+            "plugins/deepmodebot/hooks.json",
+            "plugins/deepmodebot/hooks/hooks.json",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude-guard.sh",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/test_self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/.antigravity-plugin/skills/deep/SKILL.md",
+            "plugins/deepmodebot/commands/deep.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "bin/deepmodebot.mjs",
+            ".deepmodebot/ci.yml",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "spec-rubric-unit-tests",
+            "agy-hook-spec-and-ui-guards",
+            "claude-hook-spec-and-ui-guards",
+            "omp-hook-spec-and-ui-guards",
+            "loop-and-self-grill-spec-and-ui-tests",
+            "cli-gate-spec-and-slop-gate"
+          ],
+          "fixed": [
+            "spec-rubric-unit-tests",
+            "agy-hook-spec-and-ui-guards",
+            "claude-hook-spec-and-ui-guards",
+            "omp-hook-spec-and-ui-guards",
+            "loop-and-self-grill-spec-and-ui-tests",
+            "cli-gate-spec-and-slop-gate"
+          ],
+          "missed": [],
+          "passed": 6,
+          "total": 6,
+          "domain": "agent-harness-spec-rubric-enforcement",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits (including dotfile and staged-index mutations) across Antigravity, Claude Code, and omp",
+          "proposal_sha256": "3c80e889c6804a290cf28a2075f780cd81b64c8358571fd2495535d557c3852b"
         }
       ]
     }

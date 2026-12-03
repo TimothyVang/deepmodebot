@@ -1902,5 +1902,37 @@ class ThreeStageImproveAndGuardrailPromptTests(unittest.TestCase):
         self.assertTrue((self.repo / "stage2_clean.py").is_file())
         self.assertFalse((self.repo / "bad_stage2.py").exists())
 
+    def test_manifest_scores_slices_0_to_100_with_gap_and_injects_active_spec_rubric(self):
+        spec_script = Path(__file__).resolve().parent.parent / "spec-rubric" / "spec_rubric.py"
+        manifest_path = self.repo / "docs" / "specs" / "demo-manifest.json"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps({
+            "product": "ScoreDemo",
+            "slices": [
+                {"id": "S1", "title": "Passes", "check": f'"{sys.executable}" -B -c "assert 1 == 1"'},
+                {"id": "S2", "title": "Fails", "check": f'"{sys.executable}" -B -c "assert 1 == 2"'},
+            ],
+        }), encoding="utf-8")
+        res = self.loop("manifest", "docs/specs/demo-manifest.json", "--json")
+        self.assertNotEqual(res.returncode, 0)
+        summary = json.loads(res.stdout)
+        self.assertEqual(summary["avg_spec_score"], 75.0)
+        by_id = {s["id"]: s for s in summary["slices"]}
+        self.assertEqual(by_id["S1"]["score"], 100)
+        self.assertEqual(by_id["S1"]["gap_to_100"], "")
+        self.assertEqual(by_id["S2"]["score"], 50)
+        self.assertIn("exit 1", by_id["S2"]["gap_to_100"])
+
+        subprocess.run(
+            [sys.executable, "-B", str(spec_script), "init", "--root", str(self.repo), "--slug", "loop-sr",
+             "--title", "Loop Spec", "--spec", f'S1|Check|cmd:"{sys.executable}" -B -c "assert 1 == 1"'],
+            check=True, capture_output=True, text=True,
+        )
+        self.goal(max_iterations=1, spec_rubric="loop-sr")
+        dry = self.loop("run", "goals/g.md", "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("Active Spec-to-100 Scoreboard", dry.stdout)
+        self.assertIn("S1", dry.stdout)
+
 if __name__ == "__main__":
     unittest.main()

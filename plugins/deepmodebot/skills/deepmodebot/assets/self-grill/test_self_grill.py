@@ -509,6 +509,21 @@ class BlindBundleTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("prosecutor_prompt", json.loads(raw))
 
+    def test_prosecutor_bundle_auto_loads_active_spec_rubric_board(self):
+        spec_script = Path(__file__).resolve().parent.parent / "spec-rubric" / "spec_rubric.py"
+        subprocess.run(
+            [sys.executable, "-B", str(spec_script), "init", "--root", str(self.repo), "--slug", "sg-board",
+             "--title", "Prosecute specs", "--spec", f'S1|Spec one|cmd:"{sys.executable}" -B -c "assert 2 + 2 == 4"'],
+            check=True, capture_output=True, text=True,
+        )
+        code, raw = self.run_cli("bundle", "--root", str(self.repo), "--slug", "sg-pros", "--json")
+        self.assertEqual(code, 0, raw)
+        res = json.loads(raw)
+        self.assertEqual(res["spec_rubric"]["slug"], "sg-board")
+        bundle_text = Path(res["bundle_path"]).read_text(encoding="utf-8")
+        self.assertIn("Spec-to-100 Scoreboard Under Prosecution", bundle_text)
+        self.assertIn("S1", bundle_text)
+
     def test_frontend_diff_emits_ui_findings_and_critical_ui_receipt_questions(self):
         ui_file = self.repo / "Landing.tsx"
         ui_file.write_text(
@@ -534,7 +549,6 @@ class BlindBundleTests(unittest.TestCase):
         )
         info_stale = self_grill.inspect_diff(self.repo, explicit_files=["Landing.tsx"])
         self.assertTrue(info_stale["ui_receipt_status"].startswith("stale"), info_stale["ui_receipt_status"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ Paths are relative to this skill (`skill://deepmodebot/...` in omp; elsewhere re
 
 Applies to M/L and multi-item routes (Size **S** tracks its single item inline). Slicing sequences verification; it never shrinks scope. Full manifest, inventory, sprint/SME checkpoint, and zero-loss resume rules: `references/full-scope.md`.
 - Keep 100% of deliverables/inventory in ONE Scope Manifest (`loop.py manifest`, mirrored in `todo`); any `pending` inventory item fails `loop.py manifest`. Only the user removes scope.
+- **Spec-to-100 Rubric Gate (`references/techniques/spec-rubric.md`, `assets/spec-rubric/spec_rubric.py`):** on every write/build/fix task (including Size **S** as 1 spec), run `spec_rubric.py init` BEFORE editing repo files, track WIP at `0/25/50/75/80` max with `--gap` + `--next`, reach `100` ONLY via `verify` with external proof, and run `reverify-all` after final edits. Antigravity, Claude Code, and `omp` hooks enforce spec-first writes, anti-tamper, no-ship under `100`, and stop blocking.
 - When asked what to build/fix/improve, auditing gaps, or mapping a project, reveal **100% of verified high-leverage tasks** across all subsystems (`prompt_tools.py suggest --root "<root>" --limit 0` + domain/SOTA capability levers, grouped `Wave 1 P0` / `Wave 2 P1` / `Wave 3 P2`); never cherry-pick 1–3 items.
 - Single-run builds drive `1/N` to `N/N`; Sprint mode (`active_sprint: 1` / `sme_gate: "required"`) pauses ONLY at the explicit sprint/SME checkpoint (`scope_complete: false`, never done). A pause is never completion.
 
@@ -63,7 +64,7 @@ One project root (`git rev-parse --show-toplevel`) per task; every write stays i
 Outside writes allowed only for new repo folder, tool-managed state (`local://`/`artifact://`, Antigravity `brain/`, caches), `.deepmodebot.json` `"extraWriteRoots"`, and deepmodebot's own outside writes. Guards back file tools (rule still binds shell). Clean session disposables via `assets/cleanup/self_cleanup.py --apply`.
 ## Non-negotiables
 
-For **S**, only one-line restate, single-item scope check, real-artifact proof, and (if landing) S lane apply.
+For **S**, one-line restate, single-item `spec_rubric.py` board (0→100 with proof), real-artifact proof, and (if landing) S lane apply.
 - **Restate first** (goal, problem, smallest change) without waiting; track 100% scope (`references/full-scope.md`).
 - **Hardcore mode by default (`references/principles/hardcore-mode.md`):** build the first-principles architectural ceiling (real algorithms, solvers, parallelism, full integration) rather than stubs/toy MVPs unless asked.
 - **Zero reward hacking (`references/principles/no-reward-hacking.md`):** across all code, APIs, UIs, data/ML, and 3D, never weaken assertions/coverage/strictness, branch on `PYTEST_CURRENT_TEST`/`JEST_WORKER_ID` in prod, mock the SUT, add `.skip`/`--no-cov`/`continue-on-error`, or substitute stubs/primitives; lock gates first and pair checks with sealed `reward_guard.py run-judge` (`deepmodebot gate reward`).
@@ -100,8 +101,8 @@ Look up route paths in `autoroute.py menu --json` or `references/catalog.md`. Op
 - **Docs & domain:** `.xlsx`/`.pptx`/`.docx`/`.pdf` → `skill://office-documents` (`doc_audit.py`); catch up → **recall** (video → **catchup-video**); glossary/ADR → **domain-model**; research → `skill://research` (**research**); SME → **sme-review** / **questionnaire**.
 - **UI, E2E & design evidence:** A2UI (`a2ui.org`) / cockpit → **gen-ui**; webhook/Tailscale bot UI → **webhook-ui**; E2E full-video rehearsal gate (`v1..v25`, `REHEARSAL.md`) → `assets/e2e/rehearsal_gate.py` + [`visual-e2e`](references/techniques/visual-e2e.md); Penpot/editable design → **open-design-evidence**.
 - **Perf & media:** backend/DB/API slowness, N+1, pools, hot loops → `perf-issue` (`assets/perf-audit/perf_audit.py` + **benchmark-checklist** + `skill://domain-rules`); video breakdown (`rea-video`/`VIDEO.md`) → **video-forensics**.
-- **Build, CI, slop & memory:** parallel gates (`deepmodebot gate slop|guardrails|reward|sim|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap`); `native/dmb-net`: `trending|pr-overlap|fetch-papers|webhook`. Bootstrap with `project_setup.py --install-hooks`; see `references/catalog.md` and `references/100-ai-guardrails.md`.
-- **Gate fallbacks:** `local_ci.py`, `slop_gate.py`, `guardrails.py`, `reward_guard.py`, `sim.py`, `gap_audit.py`, and `project_memory.py`.
+- **Build, CI, slop & memory:** parallel gates (`deepmodebot gate slop|guardrails|reward|spec|sim|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap`); `native/dmb-net`: `trending|pr-overlap|fetch-papers|webhook`. Bootstrap with `project_setup.py --install-hooks`; see `references/catalog.md` and `references/100-ai-guardrails.md`.
+- **Gate fallbacks:** `local_ci.py`, `slop_gate.py`, `guardrails.py`, `reward_guard.py`, `spec_rubric.py`, `sim.py`, `gap_audit.py`, and `project_memory.py`.
 - **Build & maintenance techniques:** model and budget → **model-setup** (`model_setup.py`); TDD → **tdd**; comments → **no-comments**; prose → **unslop** + **technical-writing**; garden → **correct**; fan-out → **swarm**/**arena**; port → `refactoring`.
 - **Skills, rules & meta:** edit `SKILL.md` → `authoring-a-skill` (**writing-for-agents** first); edit `AGENTS.md`/`CLAUDE.md`/brief → **writing-for-agents** (`assets/agents-md/agents_md.py`); prompt/loop → `self-authoring`; specialist (`tool-routing`, `git-guardrails`, `pre-commit`, `scrape`, `architecture-review`, `wizard`, `course`, `re-explain`, `reflect`, `retro`, `tracker`, `agent-collaboration`) → named technique.
 ## Playbooks & Principles
@@ -131,5 +132,5 @@ Read entry skill first; full index: `references/README.md`:
 
 - Short declarative sentences, one thought each; no long dashes or mid-sentence colons (colons before lists ok). Keep prose tight without truncating lists; project audits, `/suggest`, `/research`, and `/tournament` list **all** verified high-leverage tasks (`1..N`) by wave instead of stopping at 1-3 items.
 - Keep required playbook sections; lead with consumer/maintainer impact before detail.
-- Never fabricate links/citations/outputs; link only what you produced/read; never overclaim (counts/guarantees must match fresh observed runs); label claims (measured, inferred, guess); never hand off checks you can run.
+- Never fabricate links/citations/outputs; link only what you produced/read; never overclaim (counts/guarantees must match fresh observed runs); label claims (measured, inferred, guess); never hand off checks you can run. On write tasks, include the Spec-to-100 scoreboard (`id | score/100 | left to 100 | proof`).
 - **No machinery.** Omit skills, playbooks, routes, sizes, verify bookkeeping, pre-authorizations, models/subagents, internal codes unless required by a playbook section or "Why I chose this". Report result, proof, risks, blockers; mention machinery only when it affects trust.
