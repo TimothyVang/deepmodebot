@@ -55,17 +55,19 @@ The S lane skips step 5's implementation-review subagents and step 12 (PR-Agent)
    Done when the unslop pass flags nothing left in the title, body, or commit bodies.
 7. Title: Conventional Commits `type(scope): subject`, no trailing period. Type `feat|fix|docs|refactor|test|chore|perf`; scope is the area; subject short, imperative, names the real symbol carrying the change.
    Done when the title matches `type(scope): subject` with an allowed type and no trailing period.
-8. Body: a one-minute briefing for a reviewer who has the diff; short sentences, few identifiers; under ~40 lines (it becomes the squash body). `##` headings in this order, dropping empty ones:
+8. Body: a one-minute briefing for a reviewer who has the diff; short sentences, few identifiers; under ~40 lines (it becomes the squash body). Enforced by `assets/agentic-loop/agentic_loop.py pr-check` (`references/techniques/agentic-loop.md`) on `gh pr create`:
+   - `## Intent`: 1 to 2 sentences naming the goal, followed by `Door: two-way | one-way` (one-way = data/schema, auth/security, billing, public API, destructive changes) and `Cleanup: none | needed (#<issue>) | done` (never leave bare `TODO: remove later` comments without an issue link).
    - `## Why`: problem and approach, 1 to 3 sentences. No SHAs, rebase genealogy, "based on main".
    - `## What changed`: 1 to 3 bullets ordered by thematic intent (`auth/security` → `core domain` → `UI` → `config/tests`, never an alphabetical file dump); name both sides of a rename or retarget, and state `Meaningful code +X -Y · Total +A -B` (from `diff_coverage.py plan`) when tests, snapshots, or generated files inflate total line count.
    - `## Scope`: always; 1 to 3 items on what it covers and deliberately leaves out.
    - `## Tradeoffs`: only rejected alternatives a reviewer would ask about.
    - `## Blast Radius`: 1 to 2 sentences on who/what it touches and why safe or risky; if main is red, the cost of leaving it red.
-   - `## Verification`: 1 to 3 bullets, each a real run path and outcome tied to the exact submitted head SHA (command, order, exit status—never from compacted session memory or conflicting concurrent runs, `https://www.youtube.com/watch?v=gbeuC0ud1p4`, 09:10–15:25). Perf: one primary number with unit, `before → after`, link to the arena/swarm directory.
+   - `## Testing` (or `## Verification`): 1 to 3 bullets, each a real run path and outcome tied to the exact submitted head SHA (command, order, exit status—never from compacted session memory or conflicting concurrent runs, `https://www.youtube.com/watch?v=gbeuC0ud1p4`, 09:10–15:25), plus an explicit explanation of why any test expectation changed. Perf: one primary number with unit, `before → after`, link to the arena/swarm directory.
      Never mask a check's exit code behind `| head` or `| tail` without `pipefail`; capture raw exit status and print a short failure summary + log path at the end (`https://www.youtube.com/watch?v=rS36lYuvXQ8`, 01:37–02:59).
+   - `## System recap`: `Risk: low | medium | high`, `Touches: <primitive> (composes | extends | adds)` from `agentic_loop.py primitives classify --base origin/main`, and an optional valid Mermaid diagram (no `;` inside `sequenceDiagram` lines).
    - Then videos/screenshots that prove a claim. SHAs, lane recitals, file-by-file checklists, "CLEAN" verdicts go in a linked artifact.
 
-   Done when the body has `## Scope` and `## Verification`, its headings follow this order, and it is under 40 lines.
+   Done when `agentic_loop.py pr-check` exits 0, the body has `## Intent`, `Door:`, `Cleanup:`, `## Scope`, `## Testing`/`## Verification`, and `## System recap`, and it is concise.
 9. Use `gh` for every PR operation (create, edit, view, watch, merge). Do not require Graphite. Done when every PR operation you ran was a `gh` command.
 10. Prefer five narrow PRs to one large one. Stack = base-branch chain: root targets trunk; each child rebases onto its parent's exact tip and targets the parent (`gh pr create --base <parent-branch>`, retarget with `gh pr edit <pr> --base <parent-branch>`). When a parent merges, rebase its child onto trunk and retarget. Branch from trunk only for independent work; rebase on trunk before substantial stack work.
     Done when `gh pr view <n> --json baseRefName` shows trunk for the root and the parent's branch for each child.

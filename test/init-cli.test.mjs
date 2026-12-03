@@ -170,3 +170,35 @@ test("deepmodebot gate spec enforces 0-80 WIP cap and proof-gated 100 verdict", 
   assert.equal(okVerdict.status, 0, okVerdict.stdout + okVerdict.stderr);
   assert.equal(JSON.parse(okVerdict.stdout).verdict, "SPEC_RUBRIC_100_PASSED");
 });
+
+test("deepmodebot gate loop and friction validate primitives, PR contract, and friction ledger", () => {
+  const demo = join(tmp, "loop-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  mkdirSync(join(demo, "src"), { recursive: true });
+  writeFileSync(join(demo, "src", "app.js"), "export const x = 1;\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  const pInit = spawnSync(process.execPath, [cliBin, "gate", "loop", "primitives", "init", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(pInit.status, 0, pInit.stdout + pInit.stderr);
+  const pChk = spawnSync(process.execPath, [cliBin, "gate", "loop", "primitives", "check", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(pChk.status, 0, pChk.stdout + pChk.stderr);
+  assert.equal(JSON.parse(pChk.stdout).ok, true);
+
+  const fStrictFail = spawnSync(process.execPath, [cliBin, "gate", "friction", "check", "--root", demo, "--session", "cli-s", "--strict", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(fStrictFail.status, 1);
+  const fFile = spawnSync(
+    process.execPath,
+    [
+      cliBin, "gate", "friction", "file", "--root", demo, "--session", "cli-s",
+      "--title", "Slow seed", "--what", "Manual seed step", "--wanted", "One-command seed",
+      "--repro", "Run dev", "--cost", "5 min per PR", "--priority", "P1", "--json",
+    ],
+  );
+  assert.equal(fFile.status, 0, fFile.stdout + fFile.stderr);
+  const fStrictOk = spawnSync(process.execPath, [cliBin, "gate", "friction", "check", "--root", demo, "--session", "cli-s", "--strict", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(fStrictOk.status, 0, fStrictOk.stdout + fStrictOk.stderr);
+});

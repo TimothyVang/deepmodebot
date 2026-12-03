@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 13,
+  "next_id": 14,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -1015,6 +1015,76 @@
           "split": "evolve",
           "cause_key": "Deepmode sessions can skip itemized spec scoring, declare 100% completion from vibes without proof, ship or stop while specs remain under 100 or stale after later edits (including dotfile and staged-index mutations) across Antigravity, Claude Code, and omp",
           "proposal_sha256": "3c80e889c6804a290cf28a2075f780cd81b64c8358571fd2495535d557c3852b"
+        }
+      ]
+    },
+    {
+      "id": "P13",
+      "name": "Deepmode lacks machine-enforced Closing-the-Agentic-Loop guardrails (primitives catalog + ADR Revisit-if + short AGENTS.md map, structured PR Door/Cleanup/System-recap contract, deterministic ship-pr tick + one-way door risk gate + post-merge SHA check, test-expectation change scrutiny, and mandatory post-work friction logging) across Antigravity, Claude Code, and omp",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add fail-closed agentic_loop.py engine (primitives.yaml catalog + diff classifier, ADR Revisit-if + collision validator, PR Intent/Door/Cleanup/System-recap contract checker, deterministic ship-pr tick + post-merge deployCheck, SQLite WAL friction log + dedupe + sweep, 13-rung autopilot readiness audit, unified hook-check), enforce across Antigravity/Claude/omp hooks, add test-expectation scrutiny to self_grill.py, enforce AGENTS.md line budget + map pointers in agents_md.py, wire deepmodebot gate loop/friction, fix yt_transcript_relay.js for YouTube Dec 2026 DOM, and dogfood .deepmodebot/primitives.yaml + ship-pr.json",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop/agentic_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop/test_agentic_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/agentic-loop.md",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/test_agents_md.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/test_project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/test_self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/scrape/yt_transcript_relay.js",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/.antigravity-plugin/skills/deep/SKILL.md",
+            "plugins/deepmodebot/commands/deep.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/setup.md",
+            "bin/deepmodebot.mjs",
+            ".deepmodebot/primitives.yaml",
+            ".deepmodebot/ship-pr.json",
+            ".deepmodebot/policy.xml",
+            ".deepmodebot/ci.yml",
+            "AGENTS.md",
+            ".omp/RULES.md",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "agentic-loop-unit-tests",
+            "agy-claude-omp-hook-enforcement",
+            "agents-md-budget-and-setup-tests",
+            "self-grill-test-expectation-scrutiny",
+            "cli-gate-loop-and-slop-gate",
+            "dogfood-primitives-and-skill-checks"
+          ],
+          "fixed": [
+            "agentic-loop-unit-tests",
+            "agy-claude-omp-hook-enforcement",
+            "agents-md-budget-and-setup-tests",
+            "self-grill-test-expectation-scrutiny",
+            "cli-gate-loop-and-slop-gate",
+            "dogfood-primitives-and-skill-checks"
+          ],
+          "missed": [],
+          "passed": 6,
+          "total": 6,
+          "domain": "agent-harness-closed-loop-enforcement",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "Deepmode lacks machine-enforced Closing-the-Agentic-Loop guardrails (primitives catalog + ADR Revisit-if + short AGENTS.md map, structured PR Door/Cleanup/System-recap contract, deterministic ship-pr tick + one-way door risk gate + post-merge SHA check, test-expectation change scrutiny, and mandatory post-work friction logging) across Antigravity, Claude Code, and omp",
+          "proposal_sha256": "1e0c7f60cee90b335b642b63d1a55e502bb75ebbf585d5103c76641c6828064d"
         }
       ]
     }

@@ -236,12 +236,100 @@ class AntigravityGuardTests(unittest.TestCase):
             check=True, capture_output=True, text=True, env=self.base_env,
         )
         ok_ship, _ = self.run_hook(
-            self.pre_tool_payload("run_command", 'git commit -m "done"', arg_key="CommandLine", conv_id=conv, workspace=spec_repo)
+            self.pre_tool_payload("run_command", 'git commit -m "done"', arg_key="CommandLine", conv_id=conv, workspace=spec_repo),
+            env_extra={"DEEPMODEBOT_AGENTIC_LOOP": "0"},
         )
         self.assertEqual(ok_ship["decision"], "allow")
-        ok_stop, _ = self.run_hook(stop_payload)
+        ok_stop, _ = self.run_hook(stop_payload, env_extra={"DEEPMODEBOT_AGENTIC_LOOP": "0"})
         self.assertEqual(ok_stop, {})
 
+    def test_agentic_loop_enforces_pr_contract_primitives_one_way_merge_tamper_and_friction_stop(self):
+        loop_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "agentic-loop" / "agentic_loop.py"
+        py = shutil.which("python") or "python"
+        repo = self.tmp / "loop-agy-repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "init")
+        conv = "conv-loop-100"
+        no_spec = {"DEEPMODEBOT_SPEC_RUBRIC": "0"}
+
+        self.run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": conv,
+                "invocationNum": 1,
+                "workspacePaths": [str(repo)],
+                "lastUserInput": "/deep update app",
+            },
+            env_extra=no_spec,
+        )
+
+        # Anti-tamper blocks direct writes and shell mutations on .scratch/agentic-loop/
+        tamper_w, _ = self.run_hook(
+            self.pre_tool_payload("write_file", repo / ".scratch" / "agentic-loop" / "friction.db", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(tamper_w["decision"], "deny")
+        self.assertIn("anti-tamper", tamper_w["reason"])
+        tamper_sh, _ = self.run_hook(
+            self.pre_tool_payload("run_command", "rm -rf .scratch/agentic-loop", arg_key="CommandLine", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(tamper_sh["decision"], "deny")
+
+        # Edit repo file -> Stop blocks until friction is logged
+        ok_w, _ = self.run_hook(
+            self.pre_tool_payload("write_file", repo / "src" / "app.py", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(ok_w["decision"], "allow")
+        (repo / "src" / "app.py").write_text("X = 2\n", encoding="utf-8")
+
+        # gh pr create without structured contract is denied; with full contract allowed
+        bad_pr, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'gh pr create --title "feat: x"', arg_key="CommandLine", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(bad_pr["decision"], "deny")
+        self.assertIn("PR contract gate", bad_pr["reason"])
+
+        pr_body = repo / ".scratch" / "pr.md"
+        pr_body.parent.mkdir(parents=True, exist_ok=True)
+        pr_body.write_text(
+            "## Intent\nBump X.\nDoor: two-way\nCleanup: none\n## Why\nFix.\n## Testing\nVerified.\n## System recap\nRisk: low\nTouches: none (composes)\n",
+            encoding="utf-8",
+        )
+        ok_pr, _ = self.run_hook(
+            self.pre_tool_payload("run_command", f'gh pr create --title "feat: x" --body-file "{pr_body}"', arg_key="CommandLine", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(ok_pr["decision"], "allow", ok_pr)
+
+        # Touch sensitive auth path -> autonomous gh pr merge is denied
+        (repo / "src" / "auth_policy.py").write_text("ALLOW = False\n", encoding="utf-8")
+        bad_merge, _ = self.run_hook(
+            self.pre_tool_payload("run_command", "gh pr merge 12 --squash", arg_key="CommandLine", conv_id=conv, workspace=repo),
+            env_extra=no_spec,
+        )
+        self.assertEqual(bad_merge["decision"], "deny")
+        self.assertIn("risk=high", bad_merge["reason"])
+
+        # Stop blocks until friction file or friction none --checked is recorded
+        stop_payload = {"hookEventName": "Stop", "conversationId": conv, "workspacePaths": [str(repo)], "terminationReason": "NO_TOOL_CALL"}
+        blk_stop, _ = self.run_hook(stop_payload, env_extra=no_spec)
+        self.assertEqual(blk_stop.get("decision"), "continue")
+        self.assertIn("friction", blk_stop.get("reason", "").lower())
+
+        subprocess.run(
+            [py, "-B", str(loop_script), "friction", "none", "--root", str(repo), "--session", conv,
+             "--checked", "Checked context bloat, test speed, and local fixtures: no friction."],
+            check=True, capture_output=True, text=True, env=self.base_env,
+        )
+        ok_stop, _ = self.run_hook(stop_payload, env_extra=no_spec)
+        self.assertEqual(ok_stop, {})
     def test_invocation_overwrites_only_prompt_and_implicit_overhead_model(self):
         payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt")
         args = payload["toolCall"]["args"]

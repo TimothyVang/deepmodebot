@@ -7,9 +7,10 @@ Every file this playbook writes is optional for the other flows. Each flow works
 
 Files it may write:
 - `docs/deepmodebot/tracker.md`: tracker kind, repo, label strings, whether external PRs are triaged.
-- `GLOSSARY.md` at the repo root, and `docs/adr/` (per the **domain-model** technique, `references/techniques/domain-model.md`).
+- `GLOSSARY.md` at the repo root, and `docs/adr/` (per **domain-model**, `references/techniques/domain-model.md`, each with `Status`, `Date`, `## Decision`, `## Why`, `## Revisit if`).
+- `.deepmodebot/primitives.yaml` and `.deepmodebot/ship-pr.json` (per **agentic-loop**, `references/techniques/agentic-loop.md`, initialized via `agentic_loop.py primitives init`).
 - `CODING_STANDARDS.md` at the repo root: rules reviewers check that no tool enforces.
-- A short `## deepmodebot` section in `AGENTS.md` or `CLAUDE.md` that points to the files above.
+- A short `## deepmodebot` map in `AGENTS.md` or `CLAUDE.md` (enforced line budget via `agents_md.py check`) that points to the files above.
 
 ## Steps
 

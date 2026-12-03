@@ -550,5 +550,19 @@ class BlindBundleTests(unittest.TestCase):
         info_stale = self_grill.inspect_diff(self.repo, explicit_files=["Landing.tsx"])
         self.assertTrue(info_stale["ui_receipt_status"].startswith("stale"), info_stale["ui_receipt_status"])
 
+    def test_prosecutor_bundle_flags_test_expectation_scrutiny_and_agentic_loop_risk(self):
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "tests").mkdir(exist_ok=True)
+        (self.repo / "src" / "auth_service.py").write_text("def check(): return True\n", encoding="utf-8")
+        (self.repo / "tests" / "test_auth_service.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+        code, raw = self.run_cli("bundle", "--root", str(self.repo), "--slug", "loop-pros", "--json")
+        self.assertEqual(code, 0, raw)
+        res = json.loads(raw)
+        self.assertEqual(res["agentic_loop"]["risk"], "high")
+        self.assertTrue(res["agentic_loop"]["test_expectation_scrutiny"])
+        bundle_text = Path(res["bundle_path"]).read_text(encoding="utf-8")
+        self.assertIn("MANDATORY TEST-EXPECTATION SCRUTINY", bundle_text)
+        self.assertIn("Closing-the-Agentic-Loop Audit", bundle_text)
+
 if __name__ == "__main__":
     unittest.main()

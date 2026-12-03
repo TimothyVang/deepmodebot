@@ -12,23 +12,32 @@ globalThis.ytFetchTranscript = async (id, dir, tabName = "ytr") => {
   if (await fsp.access(out).then(() => true, () => false)) return "cached";
   const r = await browser.tab(tabName).run(async ({ page }, id) => {
     await page.goto(`https://www.youtube.com/watch?v=${id}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+    await page.waitForSelector("ytd-watch-metadata, #description", { timeout: 20000 }).catch(() => null);
+    const expand = await page.$("tp-yt-paper-button#expand").catch(() => null);
+    if (expand) await expand.evaluate((b) => b.click()).catch(() => {});
     const btn = await page.waitForSelector("ytd-video-description-transcript-section-renderer button", { timeout: 20000 }).catch(() => null);
     if (!btn) return { id, status: "no_transcript_button" };
     await btn.evaluate((b) => b.click());
-    // YouTube A/B-tests two transcript panels; accept either.
+    // YouTube renders classic segments or modern transcript-segment-view-model (target-id may be omitted when expanded).
     const ok = await page.waitForSelector(
-      "ytd-transcript-segment-renderer, [target-id=PAmodern_transcript_view] transcript-segment-view-model",
+      "ytd-transcript-segment-renderer, transcript-segment-view-model",
       { timeout: 25000 },
     ).catch(() => null);
     if (!ok) return { id, status: "no_segments" };
     await new Promise((r) => setTimeout(r, 1200));
     return await page.evaluate((id) => {
       const items = [];
-      const modern = document.querySelector("[target-id=PAmodern_transcript_view]");
+      const expandedModern = [...document.querySelectorAll("ytd-engagement-panel-section-list-renderer")]
+        .find((p) => p.getAttribute("visibility") === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" && p.querySelector("transcript-segment-view-model"));
+      const modern = expandedModern || document.querySelector("[target-id=PAmodern_transcript_view]");
       if (modern && modern.querySelector("transcript-segment-view-model")) {
         for (const el of modern.querySelectorAll("timeline-chapter-view-model, transcript-segment-view-model")) {
           if (el.tagName.toLowerCase() === "timeline-chapter-view-model") items.push({ chapter: el.innerText.trim().split("\n")[0] });
-          else items.push({ t: el.querySelector(".ytwTranscriptSegmentViewModelTimestamp")?.textContent.trim(), x: el.querySelector(".ytAttributedStringHost")?.textContent.trim() });
+          else {
+            const t = el.querySelector(".ytwTranscriptSegmentViewModelTimestamp")?.textContent?.trim() || "";
+            const x = el.querySelector(".ytAttributedStringHost")?.textContent?.trim() || (el.innerText || "").replace(t, "").trim();
+            items.push({ t, x });
+          }
         }
         return { id, status: "ok", ui: "modern", items };
       }

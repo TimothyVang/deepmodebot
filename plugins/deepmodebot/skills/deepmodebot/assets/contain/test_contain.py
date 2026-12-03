@@ -763,7 +763,7 @@ class SpecRubricHooksTests(GuardCase):
             proc = subprocess.run(
                 [sys.executable, "-B", str(GUARD), mode, str(data)],
                 input=json.dumps(payload), capture_output=True, text=True,
-                env={**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir)},
+                env={**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir), "DEEPMODEBOT_AGENTIC_LOOP": "0"},
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             return json.loads(proc.stdout.strip()) if proc.stdout.strip() else {}
@@ -870,7 +870,7 @@ console.log(JSON.stringify({
         driver.write_text(omp_driver, encoding="utf-8")
         proc = subprocess.run(
             [shutil.which("bun"), str(driver), HOOK.as_uri(), str(repo), sid, str(spec_script), sys.executable, proof_cmd],
-            capture_output=True, text=True, env=self.env,
+            capture_output=True, text=True, env={**self.env, "DEEPMODEBOT_AGENTIC_LOOP": "0"},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -885,6 +885,103 @@ console.log(JSON.stringify({
         self.assertIn("S1", res["stopBefore100"]["reason"])
         self.assertIsNone(res["shipAt100"])
         self.assertIsNone(res["stopAt100"])
+
+class AgenticLoopHooksTests(GuardCase):
+    """End-to-end Closing-the-Agentic-Loop enforcement across Claude Code and omp."""
+
+    def _fresh_repo(self, name):
+        repo = self.tmp / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+        return repo
+
+    def test_claude_agentic_loop_pr_contract_tamper_merge_and_friction_stop(self):
+        repo = self._fresh_repo("claude-loop-repo")
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        data_dir = self.tmp / "claude-loop-data"
+        loop_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "agentic-loop" / "agentic_loop.py"
+        sid = "claude-loop-sess"
+        env = {**self.env, "CLAUDE_CONFIG_DIR": str(self.claude_dir), "DEEPMODEBOT_SPEC_RUBRIC": "0"}
+
+        def call(mode_arg, payload, extra=None):
+            run_env = {**env, **(extra or {})}
+            proc = subprocess.run([sys.executable, "-B", str(GUARD), mode_arg, str(data_dir)],
+                                  input=json.dumps(payload), capture_output=True, text=True, env=run_env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout.strip()) if proc.stdout.strip() else {}
+
+        call("activate", {"prompt": "/deepmodebot:deep update app", "session_id": sid, "cwd": str(repo)})
+        tamper = call("if-active", {"tool_name": "Write", "tool_input": {"file_path": str(repo / ".scratch" / "agentic-loop" / "friction.db")}, "cwd": str(repo), "session_id": sid})
+        self.assertEqual(tamper.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+        self.assertEqual(call("if-active", {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src" / "app.py")}, "cwd": str(repo), "session_id": sid}), {})
+        (repo / "src" / "app.py").write_text("VAL = 2\n", encoding="utf-8")
+
+        bad_pr = call("if-active", {"tool_name": "Bash", "tool_input": {"command": 'gh pr create --title "x"'}, "cwd": str(repo), "session_id": sid})
+        self.assertEqual(bad_pr.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+        blk_stop = call("stop", {"cwd": str(repo), "session_id": sid})
+        self.assertEqual(blk_stop.get("decision"), "block")
+        self.assertIn("friction", blk_stop.get("reason", "").lower())
+
+        subprocess.run(
+            [sys.executable, "-B", str(loop_script), "friction", "none", "--root", str(repo), "--session", sid,
+             "--checked", "Checked context bloat, test runtime, and fixture seeding: none found."],
+            check=True, capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(call("stop", {"cwd": str(repo), "session_id": sid}), {})
+
+    @unittest.skipUnless(shutil.which("bun"), "bun is not on PATH")
+    def test_omp_agentic_loop_pr_contract_tamper_and_friction_stop(self):
+        repo = self._fresh_repo("omp-loop-repo")
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        loop_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "agentic-loop" / "agentic_loop.py"
+        sid = "omp-loop-sess"
+        driver = self.tmp / "omp_loop_driver.mjs"
+        driver.write_text(
+            """
+const [hookUrl, repoPath, sid, loopScript, pyExe] = process.argv.slice(2);
+const mod = await import(hookUrl);
+const handlers = {};
+mod.default({ on: (event, fn) => { handlers[event] = fn; } });
+const ctx = { cwd: repoPath, agent: { kind: "main" }, sessionManager: { getSessionId: () => sid }, ui: { setStatus: () => {} } };
+await handlers.before_agent_start({ prompt: "update app", reason: "prompt" }, ctx);
+const tamperW = await handlers.tool_call({ toolName: "write", input: { path: ".scratch/agentic-loop/friction.db" } }, ctx);
+const tamperSh = await handlers.tool_call({ toolName: "bash", input: { command: "python x.py --skip-friction" } }, ctx);
+const okEdit = await handlers.tool_call({ toolName: "edit", input: { path: "src/app.py" } }, ctx);
+await Bun.write(repoPath + "/src/app.py", "VAL = 2\\n");
+const badPr = await handlers.tool_call({ toolName: "bash", input: { command: 'gh pr create --title "feat: x"' } }, ctx);
+const stopBlocked = await handlers.session_stop({}, ctx);
+Bun.spawnSync([pyExe, "-B", loopScript, "friction", "none", "--root", repoPath, "--session", sid, "--checked", "Checked context bloat, test runtime, and fixture seeding: zero friction."]);
+const stopAllowed = await handlers.session_stop({}, ctx);
+console.log(JSON.stringify({
+  tamperW: tamperW ?? null, tamperSh: tamperSh ?? null, okEdit: okEdit ?? null,
+  badPr: badPr ?? null, stopBlocked: stopBlocked ?? null, stopAllowed: stopAllowed ?? null,
+}));
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [shutil.which("bun"), str(driver), HOOK.as_uri(), str(repo), sid, str(loop_script), sys.executable],
+            capture_output=True, text=True, env={**self.env, "DEEPMODEBOT_SPEC_RUBRIC": "0"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(res["tamperW"]["block"])
+        self.assertTrue(res["tamperSh"]["block"])
+        self.assertIsNone(res["okEdit"])
+        self.assertTrue(res["badPr"]["block"])
+        self.assertEqual(res["stopBlocked"]["decision"], "block")
+        self.assertIn("friction", res["stopBlocked"]["reason"].lower())
+        self.assertIsNone(res["stopAllowed"])
 
 
 if __name__ == "__main__":
