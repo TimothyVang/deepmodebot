@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-SCAN_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte"})
+SCAN_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
 SKIP_DIRS = frozenset({".git", ".scratch", ".worktrees", "node_modules", "__pycache__", "dist", "build", ".next"})
 
 _LAYOUT_PROP = r"(?:width|height|top|left|right|bottom|margin(?:-(?:top|right|bottom|left))?|padding(?:-(?:top|right|bottom|left))?)"
@@ -76,6 +76,134 @@ VIEWPORT_ZOOM_LOCK_RE = re.compile(
 )
 PREVENT_DEFAULT_CALL_RE = re.compile(r"preventdefault\s*\(", re.I)
 RETURN_FALSE_RE = re.compile(r"(?<![A-Za-z0-9_])return\s+false(?![A-Za-z0-9_])", re.I)
+AI_SLOP_COPY_RE = re.compile(
+    r"\b(?:elevate\s+your|revolutionize\s+your|seamless\s+experience|unlock\s+the\s+power|"
+    r"supercharge\s+your|cutting[- ]edge\s+solution|next[- ]generation\s+platform|"
+    r"crafting\s+digital\s+experiences|lorem\s+ipsum|acme\s+corp)\b",
+    re.I,
+)
+GRADIENT_TEXT_SLOP_RE = re.compile(
+    r"(?=.*\bbg-clip-text\b)(?=.*\btext-transparent\b)"
+    r"(?=.*\b(?:from|via|to)-(?:purple|indigo|violet|fuchsia|pink)-\d{2,3}\b)",
+    re.I,
+)
+PURPLE_SLOP_GLOW_RE = re.compile(
+    r"(?=.*\bbg-(?:purple|indigo|violet|fuchsia)-\d{2,3}\b)(?=.*\bblur-(?:2xl|3xl|\[))",
+    re.I,
+)
+CURSOR_NONE_CSS_RE = re.compile(r"(?:^|[;\s{])cursor\s*:\s*none\b", re.I)
+TW_CURSOR_NONE_RE = re.compile(r"""(?<=[\s"'`])cursor-none(?=[\s"'`])""")
+HEAVY_BLUR_CSS_RE = re.compile(
+    r"(?<![a-z-])filter\s*:[^;{}]*\bblur\(\s*(?:1[2-9]|[2-9]\d|\d{3,})(?:\.\d+)?px\s*\)",
+    re.I,
+)
+WILL_CHANGE_DECL_RE = re.compile(r"\bwill-change\s*:", re.I)
+SCROLLTRIGGER_KILLALL_RE = re.compile(r"\bScrollTrigger\.killAll\s*\(")
+NONPASSIVE_SCROLL_CALL_RE = re.compile(
+    r"\baddEventListener\s*\(\s*['\"](?:scroll|wheel|touchmove)['\"]",
+    re.I,
+)
+PASSIVE_TRUE_RE = re.compile(r"\bpassive\s*:\s*true\b", re.I)
+CLICKABLE_NONINTERACTIVE_RE = re.compile(r"<(?:div|span)\b", re.I)
+ONCLICK_ATTR_RE = re.compile(r"\bonclick\s*=", re.I)
+ROLE_ATTR_RE = re.compile(r"\brole\s*=", re.I)
+TABINDEX_ATTR_RE = re.compile(r"\btabindex\s*=", re.I)
+
+
+def _has_keyframe_css_var_mutation(scan_text: str) -> bool:
+    low = scan_text.lower()
+    if "@keyframes" not in low or "@property" in low:
+        return False
+    idx = 0
+    while True:
+        pos = low.find("@keyframes", idx)
+        if pos < 0:
+            return False
+        brace = scan_text.find("{", pos)
+        if brace < 0:
+            return False
+        depth = 0
+        end = -1
+        for i in range(brace, len(scan_text)):
+            ch = scan_text[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end < 0:
+            return False
+        block = scan_text[brace + 1 : end]
+        if re.search(r"(?:^|[;\s{])--[a-z0-9_-]+\s*:", block, re.I):
+            return True
+        idx = end + 1
+
+
+def _has_clickable_noninteractive_tag(line: str) -> bool:
+    pos = 0
+    while True:
+        m = CLICKABLE_NONINTERACTIVE_RE.search(line, pos)
+        if not m:
+            return False
+        rel_gt = _find_jsx_tag_close(line[m.start() :])
+        if rel_gt < 0:
+            return False
+        tag = line[m.start() : m.start() + rel_gt + 1]
+        pos = m.start() + rel_gt + 1
+        if ONCLICK_ATTR_RE.search(tag) and not (ROLE_ATTR_RE.search(tag) and TABINDEX_ATTR_RE.search(tag)):
+            return True
+
+
+def _has_nonpassive_scroll_listener(scan_text: str, raw_text: str) -> list[int]:
+    if "design-ok: nonpassive-scroll" in raw_text.lower():
+        return []
+    lines_out: list[int] = []
+    for m in NONPASSIVE_SCROLL_CALL_RE.finditer(scan_text):
+        window = scan_text[m.start() : m.start() + 260]
+        if not PASSIVE_TRUE_RE.search(window):
+            line_no = scan_text.count("\n", 0, m.start()) + 1
+            lines_out.append(line_no)
+    return lines_out
+
+GENERIC_FONT_TOKENS = frozenset({
+    "inter", "roboto", "arial", "helvetica", "helvetica neue", "sans-serif",
+    "system-ui", "-apple-system", "blinkmacsystemfont", "segoe ui", "ui-sans-serif",
+})
+FONT_FAMILY_DECL_RE = re.compile(r"\bfont-family\s*:\s*([^;{}]+)", re.I)
+HEX6_COLOR_RE = re.compile(r"#[0-9a-f]{6}\b", re.I)
+CSS_VAR_DECL_RE = re.compile(r"(?:^|[;\s{])--[a-z][a-z0-9_-]*\s*:", re.I)
+FADE_UP_SPAM_RE = re.compile(r"\binitial\s*=\s*\{\{\s*[^}]*\bopacity\s*:\s*0\b[^}]*\by\s*:", re.I)
+
+
+def _has_generic_inter_only_fonts(scan_text: str, raw_low: str) -> bool:
+    if "design-ok: system-font" in raw_low or "@font-face" in raw_low or "fonts.googleapis.com" in raw_low:
+        return False
+    decls = FONT_FAMILY_DECL_RE.findall(scan_text)
+    if not decls:
+        return False
+    saw_named = False
+    for val in decls:
+        low_val = val.lower()
+        if "var(--" in low_val:
+            return False
+        parts = [p.strip().strip("\"'") for p in low_val.split(",") if p.strip()]
+        if not parts:
+            continue
+        for p in parts:
+            if p in ("inherit", "initial", "unset"):
+                continue
+            if p not in GENERIC_FONT_TOKENS:
+                return False
+            saw_named = True
+    return saw_named
+
+
+def _has_raw_hex_soup(scan_text: str) -> bool:
+    if "oklch(" in scan_text.lower() or CSS_VAR_DECL_RE.search(scan_text):
+        return False
+    return len({h.lower() for h in HEX6_COLOR_RE.findall(scan_text)}) >= 6
 
 
 def _find_jsx_tag_close(s: str) -> int:
@@ -359,11 +487,15 @@ def audit_source(text: str, rel: str, suffix: str) -> list[dict]:
     findings: list[dict] = []
     is_html = suffix in {".html", ".htm"}
     is_style = suffix in {".css", ".scss"} or (is_html and "<style" in text.lower())
-    is_markup = suffix in {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte"}
+    is_markup = suffix in {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".astro"}
+    raw_low = text.lower()
     scan_text = CSS_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    if suffix in {".scss", ".jsx", ".tsx"}:
+    if suffix in {".scss", ".jsx", ".tsx", ".astro"}:
         scan_text = "\n".join(LINE_COMMENT_RE.sub("", ln) for ln in scan_text.splitlines())
     allows_intrinsic_size = "interpolate-size" in scan_text.lower()
+    allow_gradient_text = "design-ok: gradient-text" in raw_low
+    allow_purple_glow = "design-ok: purple-glow" in raw_low
+    allow_cursor_none = "design-ok: cursor-none" in raw_low
 
     for idx, line in enumerate(scan_text.splitlines(), 1):
         if TRANSITION_ALL_RE.search(line):
@@ -420,6 +552,31 @@ def audit_source(text: str, rel: str, suffix: str) -> list[dict]:
         if is_style and HEAVY_RGBA_SHADOW_RE.search(line):
             findings.append({"severity": "P2", "rule": "oklch-ambient-shadow", "file": rel, "line": idx,
                              "message": "Heavy generic `rgba(0,0,0,0.1+)` shadow; use layered low-alpha OKLCH ambient shadows."})
+        if is_style and HEAVY_BLUR_CSS_RE.search(line):
+            findings.append({"severity": "P1", "rule": "no-heavy-blur", "file": rel, "line": idx,
+                             "message": "Avoid heavy element `filter: blur(>=12px)` (GPU perf bomb); use compositor transform/opacity or small subtle blur."})
+        if not allow_cursor_none and (CURSOR_NONE_CSS_RE.search(line) or (is_markup and TW_CURSOR_NONE_RE.search(line))):
+            findings.append({"severity": "P1", "rule": "no-cursor-none", "file": rel, "line": idx,
+                             "message": "Never hide the native OS cursor (`cursor: none`); supplement with a non-blocking follower instead."})
+        if is_markup:
+            if AI_SLOP_COPY_RE.search(line):
+                findings.append({"severity": "P1", "rule": "no-ai-slop-copy", "file": rel, "line": idx,
+                                 "message": "Generic AI-slop copy phrase detected; replace with concrete, domain-specific copy."})
+            if not allow_gradient_text and GRADIENT_TEXT_SLOP_RE.search(line):
+                findings.append({"severity": "P1", "rule": "no-gradient-text-slop", "file": rel, "line": idx,
+                                 "message": "Avoid purple/indigo `bg-clip-text text-transparent` hero slop; use high-contrast solid display type."})
+            if not allow_purple_glow and PURPLE_SLOP_GLOW_RE.search(line):
+                findings.append({"severity": "P2", "rule": "no-purple-slop-glow", "file": rel, "line": idx,
+                                 "message": "Avoid decorative purple/indigo blur glow blobs; use intentional OKLCH surface depth or art-directed media."})
+            if _has_clickable_noninteractive_tag(line):
+                findings.append({"severity": "P1", "rule": "no-clickable-div", "file": rel, "line": idx,
+                                 "message": "Clickable `<div>`/`<span>` without both `role` and `tabIndex`; use native `<button>` or `<a>`."})
+        if SCROLLTRIGGER_KILLALL_RE.search(line):
+            findings.append({"severity": "P1", "rule": "no-scrolltrigger-killall", "file": rel, "line": idx,
+                             "message": "Never call `ScrollTrigger.killAll()` globally; scope triggers to `gsap.context()` and call `ctx.revert()`."})
+    for nl in _has_nonpassive_scroll_listener(scan_text, text):
+        findings.append({"severity": "P1", "rule": "no-nonpassive-scroll", "file": rel, "line": nl,
+                         "message": "Attach scroll/wheel/touchmove listeners with `{ passive: true }` to avoid main-thread scroll blocking."})
     if is_html:
         low = text.lower()
         if "<html" in low and "lang=" not in low:
@@ -440,6 +597,22 @@ def audit_source(text: str, rel: str, suffix: str) -> list[dict]:
         if solid_borders >= 12:
             findings.append({"severity": "P2", "rule": "border-budget", "file": rel, "line": 1,
                              "message": f"High solid-border count ({solid_borders}); prefer spacing, ground shifts, or hairlines."})
+        if _has_keyframe_css_var_mutation(scan_text):
+            findings.append({"severity": "P1", "rule": "no-keyframe-css-var", "file": rel, "line": 1,
+                             "message": "Animating CSS custom properties inside `@keyframes` without `@property` triggers subtree style recalcs."})
+        will_change_count = len(WILL_CHANGE_DECL_RE.findall(scan_text))
+        if will_change_count > 5:
+            findings.append({"severity": "P2", "rule": "no-will-change-overuse", "file": rel, "line": 1,
+                             "message": f"Excessive static `will-change` declarations ({will_change_count}); promote layers only during active scrub."})
+        if _has_generic_inter_only_fonts(scan_text, raw_low):
+            findings.append({"severity": "P1", "rule": "no-generic-inter-only", "file": rel, "line": 1,
+                             "message": "Stylesheet relies exclusively on generic/Inter/system fonts; pair a distinct display/body typeface."})
+        if _has_raw_hex_soup(scan_text):
+            findings.append({"severity": "P2", "rule": "no-raw-hex-soup", "file": rel, "line": 1,
+                             "message": "6+ raw hex colors without CSS custom properties or OKLCH tokens; define semantic role tokens."})
+    if is_markup and len(FADE_UP_SPAM_RE.findall(scan_text)) >= 4:
+        findings.append({"severity": "P2", "rule": "no-uniform-fade-up-spam", "file": rel, "line": 1,
+                         "message": "4+ repeated `initial={{ opacity: 0, y: ... }}` fade-ups; use one intentional motion verb instead of bolt-on reveals."})
     return findings
 
 

@@ -509,6 +509,32 @@ class BlindBundleTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("prosecutor_prompt", json.loads(raw))
 
+    def test_frontend_diff_emits_ui_findings_and_critical_ui_receipt_questions(self):
+        ui_file = self.repo / "Landing.tsx"
+        ui_file.write_text(
+            'export function Landing() {\n'
+            '  return <h1 className="bg-clip-text text-transparent from-indigo-500 to-purple-500">Elevate your workflow</h1>;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        info = self_grill.inspect_diff(self.repo, explicit_files=["Landing.tsx"])
+        self.assertIn("Landing.tsx", info["ui_paths"])
+        self.assertGreaterEqual(info["ui_finding_count"], 2)
+        qids = {q["id"]: q["severity"] for q in info["questions"]}
+        self.assertEqual(qids.get("ui-design-contract"), "critical")
+        self.assertEqual(qids.get("ui-live-browser-proof"), "critical")
+        self.assertEqual(qids.get("ui-awwwards-critique"), "critical")
+        self.assertIn("missing", info["ui_receipt_status"])
+        # Write a stale receipt and confirm self_grill detects the SHA-256 mismatch
+        rdir = self.repo / ".scratch" / "ui-gate"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "ui-gate-receipt.json").write_text(
+            json.dumps({"ok": True, "file_hashes": {"Landing.tsx": "0" * 64}}),
+            encoding="utf-8",
+        )
+        info_stale = self_grill.inspect_diff(self.repo, explicit_files=["Landing.tsx"])
+        self.assertTrue(info_stale["ui_receipt_status"].startswith("stale"), info_stale["ui_receipt_status"])
+
 
 if __name__ == "__main__":
     unittest.main()

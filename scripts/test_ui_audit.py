@@ -109,6 +109,221 @@ export function SelectRow({ x, y }: { x: number; y: number }) {
             self.assertTrue(report["ok"], report)
             self.assertEqual(report["findings"], [])
 
+    def test_flags_all_10_awwwards_ai_slop_and_animation_perf_rules(self):
+        slop_tsx = """export function Hero() {
+  window.addEventListener("scroll", onScroll);
+  ScrollTrigger.killAll();
+  return (
+    <section className="cursor-none">
+      <div className="bg-purple-500 blur-3xl" />
+      <h1 className="bg-clip-text text-transparent bg-gradient-to-r from-indigo-500 to-purple-500">
+        Elevate your workflow with a seamless experience
+      </h1>
+      <div onClick={openModal}>Launch</div>
+    </section>
+  );
+}"""
+        rules = {f["rule"] for f in ui_audit.audit_source(slop_tsx, "Hero.tsx", ".tsx")}
+        for expected in (
+            "no-ai-slop-copy",
+            "no-gradient-text-slop",
+            "no-purple-slop-glow",
+            "no-cursor-none",
+            "no-clickable-div",
+            "no-nonpassive-scroll",
+            "no-scrolltrigger-killall",
+        ):
+            self.assertIn(expected, rules, f"missing {expected} in {rules}")
+
+        slop_css = """
+body { cursor: none; }
+.orb { filter: blur(24px); }
+.a { will-change: transform; }
+.b { will-change: transform; }
+.c { will-change: transform; }
+.d { will-change: transform; }
+.e { will-change: transform; }
+.f { will-change: transform; }
+@keyframes shift { from { --glow: 0; } to { --glow: 1; } }
+:focus-visible { outline: 2px solid var(--accent); }
+@media (prefers-reduced-motion: reduce) { .orb { animation: none; } }
+"""
+        css_rules = {f["rule"] for f in ui_audit.audit_source(slop_css, "slop.css", ".css")}
+        for expected in ("no-cursor-none", "no-heavy-blur", "no-keyframe-css-var", "no-will-change-overuse"):
+            self.assertIn(expected, css_rules, f"missing {expected} in {css_rules}")
+
+    def test_valid_frosted_backdrop_passive_scroll_property_keyframes_and_waivers_pass(self):
+        clean_tsx = """/* design-ok: gradient-text */
+export function Header() {
+  window.addEventListener("scroll", onScroll, { passive: true });
+  return (
+    <header>
+      <h1 className="bg-clip-text text-transparent from-indigo-500 to-purple-500">Studio Archive</h1>
+      <div role="button" tabIndex={0} onClick={openNav}>Menu</div>
+    </header>
+  );
+}"""
+        self.assertEqual(ui_audit.audit_source(clean_tsx, "Header.tsx", ".tsx"), [])
+
+        clean_css = """@property --p { syntax: "<number>"; inherits: false; initial-value: 0; }
+.frosted { backdrop-filter: blur(16px) saturate(1.5); filter: blur(4px); }
+@keyframes prog { from { --p: 0; } to { --p: 1; } }
+:focus-visible { outline: 2px solid var(--accent); }
+@media (prefers-reduced-motion: reduce) { .frosted { animation: none; } }"""
+        self.assertEqual(ui_audit.audit_source(clean_css, "clean.css", ".css"), [])
+
+    def test_visual_gate_evaluate_metrics_rejects_slop_and_accepts_awwwards_metrics(self):
+        vg_path = ROOT / "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py"
+        vg_spec = importlib.util.spec_from_file_location("visual_gate_mod", vg_path)
+        vg = importlib.util.module_from_spec(vg_spec)
+        sys.modules[vg_spec.name] = vg
+        vg_spec.loader.exec_module(vg)
+
+        slop_desktop = {
+            "viewport": "1440x900", "overflowX": 24, "h1SizePx": 28, "bodySizePx": 16,
+            "h1ToBodyRatio": 1.75, "fonts": ["Inter"], "loadedWebfonts": [],
+            "maxNestedBorderDepth": 3, "transitionAllCount": 2,
+            "lowContrastSamples": [{"tag": "p", "ratio": 2.1, "floor": 4.5}],
+            "pureBlackSurfaces": [{"tag": "section", "w": 1200, "h": 600}],
+            "cursorNoneElements": ["body"], "aiSlopCopyHits": ["Elevate your workflow"],
+            "brokenImages": [], "unlabeledControls": [], "cls": 0.14,
+            "nonPassiveScrollListeners": [{"type": "scroll", "target": "window", "passive": "unset"}],
+            "loafMaxBlockingMs": 220,
+        }
+        slop_mobile = {
+            "viewport": "390x844", "overflowX": 18, "tinyMobileTargets": [{"tag": "button", "w": 16, "h": 16}],
+            "brokenImages": [], "unlabeledControls": [], "lowContrastSamples": [],
+            "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+            "transitionAllCount": 0, "maxNestedBorderDepth": 1,
+        }
+        slop_res = vg.evaluate_metrics(slop_desktop, slop_mobile, {"hiddenTextCount": 3}, mode="persuade")
+        self.assertFalse(slop_res["ok"])
+        slop_rules = {f["rule"] for f in slop_res["findings"]}
+        for req in (
+            "desktop-horizontal-overflow", "mobile-horizontal-overflow", "timid-type-hierarchy",
+            "generic-unloaded-typography", "desktop-cursor-none", "desktop-ai-slop-copy",
+            "runtime-nonpassive-scroll", "reduced-motion-hidden-text", "mobile-tiny-tap-targets",
+        ):
+            self.assertIn(req, slop_rules)
+
+        good_desktop = {
+            "viewport": "1440x900", "overflowX": 0, "h1SizePx": 88, "bodySizePx": 16,
+            "h1ToBodyRatio": 5.5, "fonts": ["Syne", "Plus Jakarta Sans"],
+            "loadedWebfonts": ["Syne", "Plus Jakarta Sans"], "maxNestedBorderDepth": 1,
+            "transitionAllCount": 0, "lowContrastSamples": [], "pureBlackSurfaces": [],
+            "cursorNoneElements": [], "aiSlopCopyHits": [], "brokenImages": [],
+            "unlabeledControls": [], "cls": 0.01, "nonPassiveScrollListeners": [],
+            "loafMaxBlockingMs": 12,
+        }
+        good_mobile = {
+            "viewport": "390x844", "overflowX": 0, "tinyMobileTargets": [], "smallMobileTargets": [],
+            "smallText": [], "brokenImages": [], "unlabeledControls": [], "lowContrastSamples": [],
+            "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+            "transitionAllCount": 0, "maxNestedBorderDepth": 1,
+        }
+        good_res = vg.evaluate_metrics(good_desktop, good_mobile, {"hiddenTextCount": 0}, mode="persuade")
+        self.assertTrue(good_res["ok"], good_res)
+        self.assertEqual(good_res["findings"], [])
+
+    def test_structural_ai_template_static_rules_and_hover_contact_metrics(self):
+        inter_hex_css = """
+body { font-family: "Inter", system-ui, sans-serif; color: #111111; background: #f8fafc; }
+.a { color: #1e293b; background: #e2e8f0; border-color: #cbd5e1; }
+.b { color: #6366f1; }
+:focus-visible { outline: 2px solid #6366f1; }
+"""
+        rules = {f["rule"] for f in ui_audit.audit_source(inter_hex_css, "template.css", ".css")}
+        self.assertIn("no-generic-inter-only", rules)
+        self.assertIn("no-raw-hex-soup", rules)
+
+        fade_tsx = "\n".join(
+            f'<motion.div initial={{{{ opacity: 0, y: 20 }}}} animate={{{{ opacity: 1, y: 0 }}}}>Item {i}</motion.div>'
+            for i in range(4)
+        )
+        fade_rules = {f["rule"] for f in ui_audit.audit_source(fade_tsx, "Cards.tsx", ".tsx")}
+        self.assertIn("no-uniform-fade-up-spam", fade_rules)
+
+        vg_path = ROOT / "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py"
+        vg_spec = importlib.util.spec_from_file_location("visual_gate_mod2", vg_path)
+        vg = importlib.util.module_from_spec(vg_spec)
+        sys.modules[vg_spec.name] = vg
+        vg_spec.loader.exec_module(vg)
+        res = vg.evaluate_metrics(
+            {
+                "viewport": "1440x900", "overflowX": 0, "h1SizePx": 80, "bodySizePx": 16,
+                "h1ToBodyRatio": 5.0, "fonts": ["Syne"], "loadedWebfonts": ["Syne"],
+                "maxNestedBorderDepth": 1, "transitionAllCount": 0, "lowContrastSamples": [],
+                "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+                "brokenImages": [], "unlabeledControls": [], "cls": 0.0,
+                "nonPassiveScrollListeners": [], "loafMaxBlockingMs": 10,
+                "cardGridSoup": [{"count": 3, "cardW": 320, "cardH": 220}],
+                "templatePillEyebrow": True,
+            },
+            {
+                "viewport": "390x844", "overflowX": 0, "tinyMobileTargets": [], "smallMobileTargets": [],
+                "smallText": [], "brokenImages": [], "unlabeledControls": [], "lowContrastSamples": [],
+                "pureBlackSurfaces": [], "cursorNoneElements": [], "aiSlopCopyHits": [],
+                "transitionAllCount": 0, "maxNestedBorderDepth": 1,
+            },
+            {"hiddenTextCount": 0},
+            mode="persuade",
+            hover_probe={"probed": 3, "responsive": 0, "targets": [{"text": "Start", "changed": False}]},
+        )
+        self.assertFalse(res["ok"])
+        found = {f["rule"] for f in res["findings"]}
+        self.assertIn("desktop-dead-hover-targets", found)
+        self.assertIn("desktop-symmetrical-card-grid-soup", found)
+        self.assertIn("desktop-template-pill-eyebrow", found)
+
+    def test_taste_init_locks_web_and_mobile_preferences_and_150_ux_rules(self):
+        import json
+        import subprocess
+        import tempfile
+
+        script = ROOT / "plugins/deepmodebot/skills/frontend-ui/scripts/taste_init.py"
+        listed = subprocess.run(
+            [sys.executable, "-B", str(script), "--list-presets", "--json"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        presets = json.loads(listed.stdout)
+        self.assertIn("hardware", presets["web_presets"])
+        self.assertIn("topo", presets["web_presets"])
+        self.assertIn("bottom-tabs", presets["mobile_patterns"])
+        self.assertIn("sheet-drawer", presets["mobile_patterns"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fail_check = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--root", str(root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(fail_check.returncode, 1)
+
+            init_run = subprocess.run(
+                [
+                    sys.executable, "-B", str(script), "--root", str(root),
+                    "--project", "Orbit Console", "--mode", "operate",
+                    "--web-preset", "hardware", "--mobile-pattern", "bottom-tabs",
+                    "--pov", "Machined telemetry console with hairline hierarchy.",
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(init_run.returncode, 0, init_run.stderr)
+            taste = (root / "TASTE.md").read_text(encoding="utf-8")
+            ux = (root / "UX_RULES.md").read_text(encoding="utf-8")
+            self.assertIn("Orbit Console", taste)
+            self.assertIn("1440×900", taste)
+            self.assertIn("390×844", taste)
+            self.assertIn("OPAL HARDWARE", taste)
+            self.assertIn("Bottom Tab Bar", taste)
+            self.assertIn("150. **Verify every UI change visually", ux)
+
+            ok_check = subprocess.run(
+                [sys.executable, "-B", str(script), "check", "--root", str(root)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(ok_check.returncode, 0, ok_check.stdout + ok_check.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -673,6 +673,33 @@ class AntigravityHoldoutGuard(HoldoutFixture):
         results = self.agy_all([("run_command", {"CommandLine": cmd}) for _, cmd in rows])
         self.check_rows(rows, results)
 
+    def test_frontend_design_contract_and_ui_bypass_flags_are_enforced(self):
+        self.assertEqual(self.agy_run("run_command", {"CommandLine": "dmb-gate ui . --warn-only"})[0], "deny")
+        self.assertEqual(self.agy_run("run_command", {"CommandLine": "python gate.py --skip-ui"})[0], "deny")
+        page_path = self.proj / "src" / "app" / "page.tsx"
+        decision, reason = self.agy_run("write_file", {"Path": str(page_path)})
+        self.assertEqual(decision, "deny")
+        self.assertIn("DESIGN.md", reason)
+        # Scaffolded/existing entry page: small bugfix (<30 lines) allowed, full rewrite (>=30 lines) blocked without DESIGN.md
+        page_path.parent.mkdir(parents=True, exist_ok=True)
+        page_path.write_text("export default function Page() { return <main>init</main>; }\n", encoding="utf-8")
+        self.addCleanup(lambda: page_path.unlink(missing_ok=True))
+        self.assertEqual(self.agy_run("edit_file", {"Path": str(page_path), "Replacement": "<div>ok</div>\n"})[0], "allow")
+        big_rewrite = "\n".join(f"<div>line {i}</div>" for i in range(35))
+        d2, r2 = self.agy_run("write_file", {"Path": str(page_path), "Content": big_rewrite})
+        self.assertEqual(d2, "deny")
+        self.assertIn("DESIGN.md", r2)
+        self.assertIn("TASTE.md", r2)
+        self.assertIn("UX_RULES.md", r2)
+        taste_md = self.proj / "TASTE.md"
+        taste_md.write_text("# TASTE.md\nLocked Web 1440x900 + Mobile 390x844\n", encoding="utf-8")
+        self.assertEqual(self.agy_run("write_file", {"Path": str(page_path), "Content": big_rewrite})[0], "allow")
+        taste_md.unlink()
+        design_md = self.proj / "DESIGN.md"
+        design_md.write_text("# DESIGN\nMode: Persuade\n", encoding="utf-8")
+        self.addCleanup(design_md.unlink)
+        self.assertEqual(self.agy_run("write_file", {"Path": str(page_path), "Content": big_rewrite})[0], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

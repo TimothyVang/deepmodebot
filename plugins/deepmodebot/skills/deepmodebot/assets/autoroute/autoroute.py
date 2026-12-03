@@ -118,7 +118,7 @@ SPECIALIZED_SIGNALS = (
 )
 
 REFERENCE_SKILL_SIGNALS = (
-    ("skill://frontend-ui", re.compile(r"\b(?:react|next\.?js|css|tailwind|shadcn|ui|ux|a2ui|vibe[- ]coded|ai\s+studio|sidebar|modal|animation|animations|remotion|hyperframes|figma|pixel|a11y|accessibility|dashboard|layout|chat\s+ui)\b", re.I)),
+    ("skill://frontend-ui", re.compile(r"\b(?:react|next\.?js|astro|vite|svelte|vue|css|scss|tailwind|shadcn|ui|ux|a2ui|vibe[- ]coded|ai\s+studio|sidebar|modal|animation|animations|gsap|lenis|webgl|three\.?js|remotion|hyperframes|figma|pixel|a11y|accessibility|dashboard|layout|chat\s+ui|website|web\s+site|web\s+app|landing\s+page|homepage|home\s+page|portfolio|hero\s+section|marketing\s+site|brand\s+site|frontend|front[- ]end|awwwards|redesign|typography)\b", re.I)),
     ("skill://secrets-and-auth", re.compile(r"(?<![A-Za-z0-9_])\.env\b|\b(?:auth|oauth|jwt|login|password|secret|secrets|credential|credentials|mfa|sso|api\s+key|rbac|session\s+token)\b", re.I)),
     ("skill://software-architecture", re.compile(r"\b(?:postgres|sqlite|mysql|database|schema|migration|monorepo|queue|redis|kafka|microservice|api\s+design|data\s+model|domain\s+model|orm|prisma|drizzle|sqlalchemy|pgx|asyncpg|npgsql|foreign\s+key|n\+1|pagination|cursor|connection\s+pool|outbox|timeout|backpressure)\b", re.I)),
     ("skill://cloud-devsecops", re.compile(r"\b(?:docker|kubernetes|k8s|terraform|iac|aws|gcp|azure|iam|s3|bucket|ci/cd|github\s+actions|container|helm)\b", re.I)),

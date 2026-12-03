@@ -115,6 +115,19 @@ class ProjectSetupTests(unittest.TestCase):
         self.assertEqual(unwired.returncode, 1, unwired.stdout + unwired.stderr)
         self.assertIn("no test command is configured", unwired.stdout)
 
+    def test_frontend_repo_wires_ui_gate_into_ci_and_pre_commit_hook(self):
+        (self.repo / "index.html").write_text("<!doctype html><html lang='en'><head><meta name='viewport' content='width=device-width'></head><body><h1>Hi</h1></body></html>\n", encoding="utf-8")
+        res = ps.bootstrap_project(self.repo, install_hooks=True)
+        self.assertTrue(res["ok"])
+        ci_text = (self.repo / ".deepmodebot/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("ui-gate:", ci_text)
+        self.assertIn("skills", ci_text)
+        self.assertIn("ui_audit.py", ci_text)
+        self.assertIn("needs: [tests, anti-slop, ui-gate]", ci_text)
+        hook_text = (self.repo / ".git/hooks/pre-commit").read_text(encoding="utf-8")
+        self.assertIn("ui_check()", hook_text)
+        self.assertIn("skills/frontend-ui/scripts/ui_audit.py", hook_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,20 +1,24 @@
-## 3. AI tells → concrete replacements
+## 3. AI tells & mechanically blocked slop -> concrete replacements
 
-Bans without positive targets yield sterile grey wireframes. Pair every avoided cliché with its concrete replacement (explicit brief requirements always win). Pick your baseline archetype first in `references/playbook/00-art-direction.md`.
+Bans without positive targets yield sterile grey wireframes. Pair every blocked AI-slop fingerprint with its positive craft replacement from `00-art-direction.md` and `05b-awwwards-choreography.md`. Items marked **[GATE]** are mechanically blocked by `ui_audit.py`, `dmb-gate ui`, and `visual_gate.py`.
 
-| AI tell (avoid by default) | Replace with |
+| AI-slop tell (avoid / blocked) | Replace with |
 | --- | --- |
-| Default shadcn grays, radius, and lone `Inter`/system font | Retheme radius, OKLCH brand-tinted neutrals, and a curated typeface pairing from `00-art-direction.md` |
-| Nested bordered cards inside bordered sections (border soup) | Spacing (`24–40 px`), alignment, ground shifts (`2–3%` L), or `1 px` row/column hairlines (`<= 1` bordered depth) |
-| Purple/indigo glow washes, glass cards, cursor-following glows, idle AI orbs | Quiet tinted surfaces with subtle directional top-edge light; reserve glow/motion strictly for actively generating state |
-| Unrequested chip, badge, eyebrow, and status-pill clutter | Remove non-essential chrome via the removal test below; show plain trace lines for tool calls |
-| Template micro-chrome (`ALL-CAPS` eyebrows, `A · B · C` meta strings, `→` on every CTA, `01/02/03` non-sequences, accented italic word in every headline) | Plain sentence-case headings, weight/tone hierarchy, result-naming CTAs |
-| Rainbow button clusters or multiple solid primaries per view | One solid primary action per view; outline/soft secondary; text-link tertiary; red primary only inside destructive confirm |
-| Color mistakes (grey/opacity-dimmed text on colored fills, white on yellow/green, saturated solid badges, unequal-loudness status colors) | Same-hue text on colored fills, light-tint badges with dark same-hue text, equal-L/C status colors checked in greyscale |
-| Fake proof ("Acme", "Sarah Chan", `99.99%`, "Trusted by 10,000+", "Powered by AI") | Real product truth, realistic domain records, or honest empty/placeholder copy |
-| Anthropomorphic agent copy ("I thought about…", unlabeled sparkles, "AI can make mistakes" banners) | Plain state verbs (`Running` → `Ran` / `Failed to run`) and actionable work descriptions |
-| Heavy `rgba(0,0,0,.15)` shadow on every card; fade-and-slide-up on every section | Layered OKLCH ambient shadows (`0.01–0.04` alpha) on raised layers only; max one standout moment per page |
-| Video tells (centered title on gradient, floating tilted 3D UI in dark void, typing prompt opener, breathing landed titles, default crossfades) | Real 2× product UI doing one real task, dead-still landed text, object-carried transitions (`references/playbook/05a-motion-graphics.md`) |
+| **[GATE]** Buzzword filler copy (`"Elevate your"`, `"Revolutionize"`, `"Seamless experience"`, `"Unlock the power"`, `"Supercharge"`, `"Crafting digital experiences"`, `"Acme"`, dummy Latin text) | Specific domain truth, concrete user outcomes, realistic records, and honest empty/placeholder copy |
+| **[GATE]** `bg-clip-text text-transparent` purple/indigo/pink hero gradient text | Crisp high-contrast solid ink (`--fg-primary`) with dramatic display scale (`3×–9×`) and tight tracking (`-0.03em` to `-0.05em`) |
+| **[GATE]** Purple/indigo/violet `blur-3xl` radial glow blobs & neon dark voids (`#000000` / `bg-black`) | Tinted OKLCH surfaces (`L 0.12–0.16` dark or `L 0.96–0.985` light) with subtle top-rim light (`inset 0 1px 0 oklch(1 0 0 / 0.07)`) or art-directed photography |
+| **[GATE]** Hiding native cursor (`cursor: none` / `cursor-none`) | Preserve the native cursor (19/19 live Awwwards SOTDs keep it); add an optional non-blocking contextual follower only when earned |
+| **[GATE]** Clickable `<div onClick>` / `<span onClick>` without keyboard semantics | Native `<button type="button">` or `<a href>` with `:focus-visible` ring and accessible label |
+| **[GATE]** Heavy animated element blur (`filter: blur(>=12px)`), `@keyframes` mutating `--custom-prop`, `> 5` static `will-change`, `transition: all`, or layout transitions (`width`/`height`/`top`/`left`) | Compositor-only `transform`, `opacity`, and `clip-path`; promote `will-change` only during active scrub (`data-scrubbing`) |
+| **[GATE]** Non-passive `scroll`/`wheel`/`touchmove` listeners or `ScrollTrigger.killAll()` global nuke | `{ passive: true }` listeners, single-RAF `Lenis` + `gsap.ticker`, and component-scoped `gsap.context()` + `ctx.revert()` |
+| **[GATE]** Lone `Inter` / `Roboto` / system-font fallback with timid `h1/body` ratio (`< 2.5×` on landings) | Loaded `.woff2` variable display + body + mono pairing verified in `document.fonts` (`h1/body >= 3.0×` Persuade) |
+| Default shadcn grays (`bg-zinc-*`, `text-slate-*`), centered hero pill + 3 symmetrical bordered icon-in-circle feature cards | Named OKLCH semantic role tokens (`--bg-surface`, `--fg-muted`) and distinct section families (poster, asymmetric split, editorial index, sticky narrative) |
+| Nested bordered cards inside bordered sections (border soup) | Spacing (`24–64 px`), 12-col grid alignment, ground contrast shifts (`2–4%` L), or `1 px` hairlines (`<= 1` bordered depth) |
+| Template micro-chrome (`ALL-CAPS` tracked eyebrow above every heading, `A · B · C` meta dots, `→` on every CTA, `01/02/03` fake sequences, em-dash spam) | Sentence-case editorial hierarchy, weight/tone contrast, result-naming CTAs, and deliberate punctuation |
+| Bolt-on `opacity: 0; translateY(20px)` fade-up on every section; SSR hero hidden before hydration | Single concept-derived motion verb, LCP-safe `HYDRATED_LATE` reveal guard, and continuous state transitions (`05b-awwwards-choreography.md`) |
+| Fake proof (`"Trusted by 10,000+"`, `"99.99% uptime"`, `"Sarah Chan"`, unwired `animate-pulse LIVE` dots) | Real metrics, honest scope, and live-wired `role="status"` indicators |
+| Rainbow button clusters or multiple solid primaries per view | One solid primary CTA per view; outline/soft secondary; text-link tertiary; red primary only in destructive confirm |
+| Desktop layout squished onto mobile (`390px`) with broken sticky/horizontal overflow | Purpose-built `390px` 4-col mobile composition, `100dvh`, `overflow-x: clip`, inline thumbnails replacing hover previews, `>= 44px` tap targets |
 
 ### Removal test (run on every suspect element)
 

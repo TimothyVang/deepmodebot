@@ -192,6 +192,32 @@ class AgentsMdCase(unittest.TestCase):
         self.assertIn("deepmode-memory.db", agents)
         self.assertIn("@AGENTS.md", self.read("CLAUDE.md"))
         self.assertIn("`sim.py propose`", self.read(OMP_RULES))
+        self.assertNotIn("## Frontend taste & UX rules", agents)
+
+    def test_enforces_taste_and_ux_rules_for_frontend_repos_and_locked_contracts(self):
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "index.html").write_text("<main>hi</main>\n", encoding="utf-8")
+        run = self.run_tool("build", ".")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        agents = self.read("AGENTS.md")
+        rules = self.read(OMP_RULES)
+        self.assertIn("## Frontend taste & UX rules", agents)
+        self.assertIn("Web (1440x900) and Mobile (390x844)", agents)
+        self.assertIn("taste_init.py", agents)
+        self.assertIn("10-ux-rules.md", agents)
+        self.assertIn("Frontend taste & UX:", rules)
+        self.assertLess(len(rules.splitlines()), 25)
+        # Now lock TASTE.md + UX_RULES.md and verify AGENTS.md + .omp/RULES.md cite them directly
+        (self.repo / "TASTE.md").write_text("# TASTE.md\nWeb 1440x900 + Mobile 390x844\n", encoding="utf-8")
+        (self.repo / "UX_RULES.md").write_text("# UX_RULES.md\n150 rules\n", encoding="utf-8")
+        self.assertEqual(self.run_tool("check", ".").returncode, 1)
+        self.assertEqual(self.run_tool("build", ".").returncode, 0)
+        agents2 = self.read("AGENTS.md")
+        rules2 = self.read(OMP_RULES)
+        self.assertIn("obey `TASTE.md`", agents2)
+        self.assertIn("rules in `UX_RULES.md`", agents2)
+        self.assertIn("`TASTE.md`, `UX_RULES.md`", rules2)
+        self.assertEqual(self.run_tool("check", ".").returncode, 0)
 
 
 if __name__ == "__main__":

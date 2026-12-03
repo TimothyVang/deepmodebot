@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub const UI_EXTS: &[&str] = &["html", "htm", "css", "scss", "jsx", "tsx", "vue", "svelte"];
+pub const UI_EXTS: &[&str] = &["html", "htm", "css", "scss", "jsx", "tsx", "vue", "svelte", "astro"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiFinding {
@@ -502,6 +502,314 @@ fn has_paste_block_input(low: &str) -> bool {
     false
 }
 
+fn has_ai_slop_copy(low: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "elevate your",
+        "revolutionize your",
+        "seamless experience",
+        "unlock the power",
+        "supercharge your",
+        "cutting-edge solution",
+        "cutting edge solution",
+        "next-generation platform",
+        "next generation platform",
+        "crafting digital experiences",
+        "lorem ipsum",
+        "acme corp",
+    ];
+    for p in PHRASES {
+        if let Some(pos) = low.find(p) {
+            let left_ok = pos == 0 || !low.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            let end = pos + p.len();
+            let right_ok = end >= low.len() || !low.as_bytes()[end].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_purple_palette_stop(low: &str) -> bool {
+    for pref in ["from-", "via-", "to-"] {
+        for hue in ["purple-", "indigo-", "violet-", "fuchsia-", "pink-"] {
+            let needle = format!("{}{}", pref, hue);
+            if let Some(pos) = low.find(&needle) {
+                let tail = &low[pos + needle.len()..];
+                if tail.len() >= 2 && tail.bytes().take(2).all(|b| b.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_gradient_text_slop(low: &str) -> bool {
+    low.contains("bg-clip-text") && low.contains("text-transparent") && has_purple_palette_stop(low)
+}
+
+fn has_purple_slop_glow(low: &str) -> bool {
+    let has_hue = ["bg-purple-", "bg-indigo-", "bg-violet-", "bg-fuchsia-"]
+        .iter()
+        .any(|needle| {
+            low.find(needle).map_or(false, |pos| {
+                let tail = &low[pos + needle.len()..];
+                tail.len() >= 2 && tail.bytes().take(2).all(|b| b.is_ascii_digit())
+            })
+        });
+    has_hue && (low.contains("blur-2xl") || low.contains("blur-3xl") || low.contains("blur-["))
+}
+
+fn has_cursor_none_css(low: &str) -> bool {
+    for decl in extract_css_decl_values(low, &["cursor"]) {
+        if decl.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|t| t == "none") {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_tw_cursor_none(raw: &str) -> bool {
+    let needle = "cursor-none";
+    let bytes = raw.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = raw[from..].find(needle) {
+        let pos = from + rel;
+        let end = pos + needle.len();
+        from = end;
+        let left_ok = pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b'"' | b'\'' | b'`');
+        let right_ok = end < bytes.len() && matches!(bytes[end], b' ' | b'\t' | b'"' | b'\'' | b'`');
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_heavy_blur_css(low: &str) -> bool {
+    for decl in extract_css_decl_values(low, &["filter"]) {
+        let mut from = 0;
+        while let Some(rel) = decl[from..].find("blur(") {
+            let start = from + rel + "blur(".len();
+            from = start;
+            let rest = decl[start..].trim_start();
+            if let Some(end) = rest.find(')') {
+                let inner = rest[..end].trim();
+                if let Some(px_str) = inner.strip_suffix("px") {
+                    if let Ok(val) = px_str.trim().parse::<f64>() {
+                        if val >= 12.0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_clickable_noninteractive_tag(low: &str) -> bool {
+    for pat in ["<div", "<span"] {
+        let mut from = 0;
+        while let Some(rel) = low[from..].find(pat) {
+            let start = from + rel;
+            let after = start + pat.len();
+            if matches!(low.as_bytes().get(after), Some(b) if b.is_ascii_alphanumeric() || *b == b'-') {
+                from = after;
+                continue;
+            }
+            let Some(rel_gt) = find_jsx_tag_close(&low[start..]) else {
+                break;
+            };
+            let tag = &low[start..=start + rel_gt];
+            from = start + rel_gt + 1;
+            if tag.contains("onclick=") && !(tag.contains("role=") && tag.contains("tabindex=")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_keyframe_css_var(low_full: &str) -> bool {
+    if !low_full.contains("@keyframes") || low_full.contains("@property") {
+        return false;
+    }
+    let mut idx = 0;
+    while let Some(rel) = low_full[idx..].find("@keyframes") {
+        let pos = idx + rel;
+        let Some(brace_rel) = low_full[pos..].find('{') else {
+            return false;
+        };
+        let brace = pos + brace_rel;
+        let mut depth = 0usize;
+        let mut end = None;
+        for (off, b) in low_full[brace..].bytes().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = Some(brace + off);
+                    break;
+                }
+            }
+        }
+        let Some(end_idx) = end else {
+            return false;
+        };
+        let block = &low_full[brace + 1..end_idx];
+        let mut bfrom = 0;
+        while let Some(drel) = block[bfrom..].find("--") {
+            let dpos = bfrom + drel;
+            bfrom = dpos + 2;
+            let prev_ok = dpos == 0 || matches!(block.as_bytes()[dpos - 1], b' ' | b'\t' | b'\n' | b'\r' | b';' | b'{');
+            if !prev_ok {
+                continue;
+            }
+            let tail = &block[dpos + 2..];
+            let name_len = tail.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_').count();
+            if name_len > 0 && tail[name_len..].trim_start().starts_with(':') {
+                return true;
+            }
+        }
+        idx = end_idx + 1;
+    }
+    false
+}
+
+fn find_nonpassive_scroll_lines(cleaned: &str, raw_low: &str) -> Vec<usize> {
+    if raw_low.contains("design-ok: nonpassive-scroll") {
+        return Vec::new();
+    }
+    let low = cleaned.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = low[from..].find("addeventlistener") {
+        let pos = from + rel;
+        from = pos + "addeventlistener".len();
+        if pos > 0 && (low.as_bytes()[pos - 1].is_ascii_alphanumeric() || low.as_bytes()[pos - 1] == b'_') {
+            continue;
+        }
+        let after = low[from..].trim_start();
+        let Some(inside) = after.strip_prefix('(') else {
+            continue;
+        };
+        let arg0 = inside.trim_start();
+        let is_scroll_ev = ["'scroll'", "\"scroll\"", "'wheel'", "\"wheel\"", "'touchmove'", "\"touchmove\""]
+            .iter()
+            .any(|ev| arg0.starts_with(ev));
+        if !is_scroll_ev {
+            continue;
+        }
+        let mut end = (pos + 260).min(low.len());
+        while end > pos && !low.is_char_boundary(end) {
+            end -= 1;
+        }
+        let win = &low[pos..end];
+        let has_passive_true = win.find("passive").map_or(false, |p| {
+            let rest = win[p + "passive".len()..].trim_start();
+            rest.strip_prefix(':').map_or(false, |r| r.trim_start().starts_with("true"))
+        });
+        if !has_passive_true {
+            let ln = low[..pos].bytes().filter(|b| *b == b'\n').count() + 1;
+            out.push(ln);
+        }
+    }
+    out
+}
+
+fn has_generic_inter_only_fonts(low_full: &str, raw_low: &str) -> bool {
+    if raw_low.contains("design-ok: system-font")
+        || raw_low.contains("@font-face")
+        || raw_low.contains("fonts.googleapis.com")
+    {
+        return false;
+    }
+    let decls = extract_css_decl_values(low_full, &["font-family"]);
+    if decls.is_empty() {
+        return false;
+    }
+    const GENERIC: &[&str] = &[
+        "inter", "roboto", "arial", "helvetica", "helvetica neue", "sans-serif",
+        "system-ui", "-apple-system", "blinkmacsystemfont", "segoe ui", "ui-sans-serif",
+    ];
+    let mut saw_named = false;
+    for val in decls {
+        if val.contains("var(--") {
+            return false;
+        }
+        for part in val.split(',') {
+            let p = part.trim().trim_matches(|c| c == '"' || c == '\'');
+            if p.is_empty() || matches!(p, "inherit" | "initial" | "unset") {
+                continue;
+            }
+            if !GENERIC.contains(&p) {
+                return false;
+            }
+            saw_named = true;
+        }
+    }
+    saw_named
+}
+
+fn has_raw_hex_soup(low_full: &str) -> bool {
+    if low_full.contains("oklch(") {
+        return false;
+    }
+    let bytes = low_full.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = low_full[from..].find("--") {
+        let pos = from + rel;
+        from = pos + 2;
+        let prev_ok = pos == 0 || matches!(bytes[pos - 1], b' ' | b'\t' | b'\n' | b'\r' | b';' | b'{');
+        if prev_ok {
+            let tail = &low_full[from..];
+            let nlen = tail.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_').count();
+            if nlen > 0 && tail.as_bytes()[0].is_ascii_alphabetic() && tail[nlen..].trim_start().starts_with(':') {
+                return false;
+            }
+        }
+    }
+    let mut hexes = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && i + 7 <= bytes.len() {
+            let cand = &bytes[i + 1..i + 7];
+            let next_hex = bytes.get(i + 7).map_or(false, |b| b.is_ascii_hexdigit());
+            if !next_hex && cand.iter().all(|b| b.is_ascii_hexdigit()) {
+                hexes.insert(&low_full[i..i + 7]);
+                i += 7;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    hexes.len() >= 6
+}
+
+fn count_uniform_fade_up_spam(low_full: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(rel) = low_full[from..].find("initial") {
+        let pos = from + rel;
+        from = pos + "initial".len();
+        let after = low_full[from..].trim_start();
+        let Some(after_eq) = after.strip_prefix('=') else { continue };
+        let after_brace = after_eq.trim_start();
+        let Some(inner) = after_brace.strip_prefix("{{") else { continue };
+        let Some(close) = inner.find("}}") else { continue };
+        let body = &inner[..close];
+        if (body.contains("opacity") && (body.contains(": 0") || body.contains(":0")))
+            && (body.contains("y:") || body.contains("y :"))
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
     let mut out = Vec::new();
     let ext = Path::new(rel)
@@ -510,10 +818,14 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let is_markup = !matches!(ext.as_str(), "css" | "scss");
-    let strip_line = matches!(ext.as_str(), "scss" | "jsx" | "tsx");
+    let strip_line = matches!(ext.as_str(), "scss" | "jsx" | "tsx" | "astro");
+    let raw_low = text.to_ascii_lowercase();
     let cleaned = strip_comments_preserve_lines(text, strip_line);
     let low_full = cleaned.to_ascii_lowercase();
     let allows_intrinsic = low_full.contains("interpolate-size");
+    let allow_gradient_text = raw_low.contains("design-ok: gradient-text");
+    let allow_purple_glow = raw_low.contains("design-ok: purple-glow");
+    let allow_cursor_none = raw_low.contains("design-ok: cursor-none");
     let is_style = !is_markup || (matches!(ext.as_str(), "html" | "htm") && low_full.contains("<style"));
 
     for (idx, raw) in cleaned.lines().enumerate() {
@@ -685,6 +997,125 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
                 message: "`<img>` tag missing `alt` attribute.",
             });
         }
+        if is_style && has_heavy_blur_css(&low) {
+            out.push(UiFinding {
+                severity: "P1",
+                rule: "ui-heavy-blur",
+                file: rel.to_string(),
+                line: ln,
+                message: "Avoid heavy element `filter: blur(>=12px)` (GPU perf bomb); use compositor transform/opacity.",
+            });
+        }
+        if !allow_cursor_none && (has_cursor_none_css(&low) || (is_markup && has_tw_cursor_none(raw))) {
+            out.push(UiFinding {
+                severity: "P1",
+                rule: "ui-cursor-none",
+                file: rel.to_string(),
+                line: ln,
+                message: "Never hide the native OS cursor (`cursor: none`); use a non-blocking follower instead.",
+            });
+        }
+        if is_markup {
+            if has_ai_slop_copy(&low) {
+                out.push(UiFinding {
+                    severity: "P1",
+                    rule: "ui-ai-slop-copy",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Generic AI-slop copy phrase detected; replace with concrete domain-specific copy.",
+                });
+            }
+            if !allow_gradient_text && has_gradient_text_slop(&low) {
+                out.push(UiFinding {
+                    severity: "P1",
+                    rule: "ui-gradient-text-slop",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Avoid purple/indigo `bg-clip-text text-transparent` hero slop; use high-contrast solid display type.",
+                });
+            }
+            if !allow_purple_glow && has_purple_slop_glow(&low) {
+                out.push(UiFinding {
+                    severity: "P2",
+                    rule: "ui-purple-slop-glow",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Avoid decorative purple/indigo blur glow blobs; use intentional OKLCH surface depth.",
+                });
+            }
+            if has_clickable_noninteractive_tag(&low) {
+                out.push(UiFinding {
+                    severity: "P1",
+                    rule: "ui-clickable-div",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Clickable `<div>`/`<span>` without both `role` and `tabIndex`; use native `<button>` or `<a>`.",
+                });
+            }
+        }
+        if raw.contains("ScrollTrigger.killAll(") {
+            out.push(UiFinding {
+                severity: "P1",
+                rule: "ui-scrolltrigger-killall",
+                file: rel.to_string(),
+                line: ln,
+                message: "Never call `ScrollTrigger.killAll()` globally; scope triggers to `gsap.context()` and `ctx.revert()`.",
+            });
+        }
+    }
+    for nl in find_nonpassive_scroll_lines(&cleaned, &raw_low) {
+        out.push(UiFinding {
+            severity: "P1",
+            rule: "ui-nonpassive-scroll",
+            file: rel.to_string(),
+            line: nl,
+            message: "Attach scroll/wheel/touchmove listeners with `{ passive: true }` to avoid main-thread scroll blocking.",
+        });
+    }
+    if is_style && has_keyframe_css_var(&low_full) {
+        out.push(UiFinding {
+            severity: "P1",
+            rule: "ui-keyframe-css-var",
+            file: rel.to_string(),
+            line: 1,
+            message: "Animating CSS custom properties inside `@keyframes` without `@property` triggers subtree style recalcs.",
+        });
+    }
+    if is_style && low_full.matches("will-change:").count() > 5 {
+        out.push(UiFinding {
+            severity: "P2",
+            rule: "ui-will-change-overuse",
+            file: rel.to_string(),
+            line: 1,
+            message: "Excessive static `will-change` declarations (>5); promote layers only during active scrub.",
+        });
+    }
+    if is_style && has_generic_inter_only_fonts(&low_full, &raw_low) {
+        out.push(UiFinding {
+            severity: "P1",
+            rule: "ui-generic-inter-only",
+            file: rel.to_string(),
+            line: 1,
+            message: "Stylesheet relies exclusively on generic/Inter/system fonts; pair a distinct display/body typeface.",
+        });
+    }
+    if is_style && has_raw_hex_soup(&low_full) {
+        out.push(UiFinding {
+            severity: "P2",
+            rule: "ui-raw-hex-soup",
+            file: rel.to_string(),
+            line: 1,
+            message: "6+ raw hex colors without CSS custom properties or OKLCH tokens; define semantic role tokens.",
+        });
+    }
+    if is_markup && count_uniform_fade_up_spam(&low_full) >= 4 {
+        out.push(UiFinding {
+            severity: "P2",
+            rule: "ui-uniform-fade-up-spam",
+            file: rel.to_string(),
+            line: 1,
+            message: "4+ repeated `initial={{ opacity: 0, y: ... }}` fade-ups; use one intentional motion verb.",
+        });
     }
 
     if matches!(ext.as_str(), "css" | "scss") && cleaned.len() > 200 {
@@ -838,5 +1269,94 @@ pub fn run(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_all_10_awwwards_ai_slop_and_animation_perf_rules() {
+        let tsx = r#"export function Hero() {
+  window.addEventListener("scroll", onScroll);
+  ScrollTrigger.killAll();
+  return (
+    <section className="cursor-none">
+      <div className="bg-purple-500 blur-3xl" />
+      <h1 className="bg-clip-text text-transparent from-indigo-500 to-purple-500">
+        Elevate your workflow with a seamless experience
+      </h1>
+      <div onClick={openModal}>Launch</div>
+    </section>
+  );
+}"#;
+        let rules: Vec<&str> = scan_ui("Hero.tsx", tsx).into_iter().map(|f| f.rule).collect();
+        for expected in [
+            "ui-ai-slop-copy",
+            "ui-gradient-text-slop",
+            "ui-purple-slop-glow",
+            "ui-cursor-none",
+            "ui-clickable-div",
+            "ui-nonpassive-scroll",
+            "ui-scrolltrigger-killall",
+        ] {
+            assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
+        }
+
+        let css = r#"body { cursor: none; }
+.orb { filter: blur(24px); }
+.a { will-change: transform; } .b { will-change: transform; }
+.c { will-change: transform; } .d { will-change: transform; }
+.e { will-change: transform; } .f { will-change: transform; }
+@keyframes shift { from { --glow: 0; } to { --glow: 1; } }
+:focus-visible { outline: 2px solid var(--accent); }
+@media (prefers-reduced-motion: reduce) { .orb { animation: none; } }"#;
+        let css_rules: Vec<&str> = scan_ui("slop.css", css).into_iter().map(|f| f.rule).collect();
+        for expected in [
+            "ui-cursor-none",
+            "ui-heavy-blur",
+            "ui-keyframe-css-var",
+            "ui-will-change-overuse",
+        ] {
+            assert!(css_rules.contains(&expected), "missing {expected} in {css_rules:?}");
+        }
+    }
+
+    #[test]
+    fn allows_valid_frosted_backdrop_passive_scroll_property_keyframes_and_waivers() {
+        let clean_tsx = r#"/* design-ok: gradient-text */
+export function Header() {
+  window.addEventListener("scroll", onScroll, { passive: true });
+  return (
+    <header>
+      <h1 className="bg-clip-text text-transparent from-indigo-500 to-purple-500">Studio Archive</h1>
+      <div role="button" tabIndex={0} onClick={openNav}>Menu</div>
+    </header>
+  );
+}"#;
+        assert!(scan_ui("Header.tsx", clean_tsx).is_empty());
+
+        let clean_css = r#"@property --p { syntax: "<number>"; inherits: false; initial-value: 0; }
+.frosted { backdrop-filter: blur(16px) saturate(1.5); filter: blur(4px); }
+@keyframes prog { from { --p: 0; } to { --p: 1; } }
+:focus-visible { outline: 2px solid var(--accent); }
+@media (prefers-reduced-motion: reduce) { .frosted { animation: none; } }"#;
+        assert!(scan_ui("clean.css", clean_css).is_empty());
+    }
+
+    #[test]
+    fn detects_structural_ai_template_rules() {
+        let css = r#"body { font-family: "Inter", system-ui, sans-serif; color: #111111; background: #f8fafc; }
+.a { color: #1e293b; background: #e2e8f0; border-color: #cbd5e1; }
+.b { color: #6366f1; }
+:focus-visible { outline: 2px solid #6366f1; }"#;
+        let rules: Vec<&str> = scan_ui("template.css", css).into_iter().map(|f| f.rule).collect();
+        assert!(rules.contains(&"ui-generic-inter-only"), "missing ui-generic-inter-only in {rules:?}");
+        assert!(rules.contains(&"ui-raw-hex-soup"), "missing ui-raw-hex-soup in {rules:?}");
+
+        let tsx = "<motion.div initial={{ opacity: 0, y: 20 }}>a</motion.div>\n".repeat(4);
+        let tsx_rules: Vec<&str> = scan_ui("Cards.tsx", &tsx).into_iter().map(|f| f.rule).collect();
+        assert!(tsx_rules.contains(&"ui-uniform-fade-up-spam"), "missing ui-uniform-fade-up-spam in {tsx_rules:?}");
     }
 }
