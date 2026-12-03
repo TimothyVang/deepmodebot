@@ -720,6 +720,26 @@ class HoldoutHookParity(HoldoutFixture):
             with self.subTest(cmd=cmd):
                 self.assertEqual((c, o, a), (want, want, want))
 
+    def test_omp_rule_ledger_error_fails_closed_in_ledger_repo_and_allows_non_ledger_repo(self):
+        broken = str(Path(self.proj) / ".scratch" / "missing_rule_ledger.py")
+        plain_verdicts = self.decide(
+            [("write", {"path": str(Path(self.proj) / "AGENTS.md")}, self.proj)],
+            **{**self.home_env, "DEEPMODEBOT_RULE_LEDGER_PATH": broken},
+        )
+        self.assertIsNone(plain_verdicts[0])
+        ledger_dir = Path(self.proj) / ".deepmodebot" / "rules"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        (ledger_dir / "ledger.json").write_text('{"version": 1, "approved": {}}', encoding="utf-8")
+        try:
+            guarded_verdicts = self.decide(
+                [("write", {"path": str(Path(self.proj) / "AGENTS.md")}, self.proj)],
+                **{**self.home_env, "DEEPMODEBOT_RULE_LEDGER_PATH": broken},
+            )
+            self.assertTrue(guarded_verdicts[0] and guarded_verdicts[0].get("block"))
+            self.assertIn("failed to execute cleanly", guarded_verdicts[0]["reason"])
+        finally:
+            shutil.rmtree(Path(self.proj) / ".deepmodebot", ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

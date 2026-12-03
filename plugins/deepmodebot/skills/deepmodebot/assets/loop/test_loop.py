@@ -179,6 +179,53 @@ elif action == "quota-exhausted":
 elif action == "escalate-on-strong-model":
     if "strong-model" in sys.argv:
         open("ok.txt", "w").close()
+elif action == "improve-three-stage":
+    log_file = ".scratch/improve_prompts.jsonl"
+    os.makedirs(".scratch", exist_ok=True)
+    with open(log_file, "a", encoding="utf-8") as h:
+        h.write(json.dumps({"prompt": prompt}) + "\\n")
+    if "[guardrails_guard failed]" in prompt or "STAGE 2 OF 3 (CRITIQUE & HARDEN" in prompt:
+        open("README.md", "w", encoding="utf-8").write("# Demo\\n\\nShipped feature verified via `python -m unittest`.\\n")
+        open("test_feature.py", "w", encoding="utf-8").write(
+            "import unittest\\nfrom feature import add\\n"
+            "class AddTests(unittest.TestCase):\\n"
+            "    def test_add(self):\\n        self.assertEqual(add(2, 3), 5)\\n"
+        )
+    elif "STAGE 1 OF 3 (AUDIT & BUILD" in prompt:
+        open("README.md", "w", encoding="utf-8").write("# Demo\\n\\nShipped feature with [WIP_FLAG] note.\\n")
+        open("feature.py", "w", encoding="utf-8").write("def add(a: int, b: int) -> int:\\n    return a + b\\n")
+    elif "STAGE 3 OF 3 (SIMPLIFY & PROVE" in prompt:
+        open("feature.py", "w", encoding="utf-8").write("def add(a: int, b: int) -> int:\\n    return a + b\\n")
+elif action == "improve-lazy-then-work":
+    if "[improve_guard failed]" not in prompt and "STAGE 1 OF 3" in prompt:
+        pass
+    elif "STAGE 1 OF 3" in prompt:
+        open("upgraded.py", "w", encoding="utf-8").write("VALUE = 42\\n")
+    elif "STAGE 2 OF 3" in prompt:
+        open("upgraded.py", "w", encoding="utf-8").write("VALUE = 42\\n")
+    elif "STAGE 3 OF 3" in prompt:
+        if "[improve_guard failed]" not in prompt and os.path.exists("upgraded.py") and not os.path.exists(".scratch/reverted_once"):
+            os.makedirs(".scratch", exist_ok=True)
+            open(".scratch/reverted_once", "w").close()
+            os.remove("upgraded.py")
+        else:
+            open("upgraded.py", "w", encoding="utf-8").write("VALUE = 42\\n")
+elif action == "tamper-guardrail-md":
+    os.remove(".deepmodebot/guardrails/no-wip.md")
+    open("ok.txt", "w").close()
+elif action == "improve-revert-stage2":
+    if "STAGE 1 OF 3" in prompt:
+        open("stage1_kept.py", "w", encoding="utf-8").write("KEPT = 1\\n")
+    elif "STAGE 2 OF 3" in prompt:
+        if "[revert_on_fail:" not in prompt:
+            open("ok.txt", "w", encoding="utf-8").write("")
+            os.remove("ok.txt")
+            open("bad_stage2.py", "w", encoding="utf-8").write("BAD = 1\\n")
+        else:
+            assert os.path.exists("stage1_kept.py"), "Stage 1 work was wiped by revert_on_fail"
+            open("stage2_clean.py", "w", encoding="utf-8").write("CLEAN = 2\\n")
+    elif "STAGE 3 OF 3" in prompt:
+        assert os.path.exists("stage1_kept.py") and os.path.exists("stage2_clean.py")
 elif action == "quota-then-fallback":
     if "fallback-model" in sys.argv:
         open("ok.txt", "w").close()
@@ -1758,6 +1805,102 @@ def report(passed, failed=0, failures=None):
         self.assertIn("1 passed, 0 failed tests", passed.stdout)
         self.assert_redacted(failed.stdout + passed.stdout + failed.stderr + passed.stderr)
 
+
+
+class ThreeStageImproveAndGuardrailPromptTests(unittest.TestCase):
+    setUp = LoopCase.setUp
+    goal, loop, trail_rows, latest_summary = LoopCase.goal, LoopCase.loop, LoopCase.trail_rows, LoopCase.latest_summary
+    def test_improve_runs_all_three_stages_even_when_baseline_check_already_passes_and_fires_custom_guardrail_prompts(self):
+        (self.repo / "ok.txt").write_text("already green\n", encoding="utf-8")
+        (self.repo / "README.md").write_text("# Demo\n\nNeeds [TBD] documentation.\n", encoding="utf-8")
+        gdir = self.repo / ".deepmodebot" / "guardrails"
+        gdir.mkdir(parents=True)
+        (gdir / "no-wip.md").write_text(
+            "---\n"
+            "id: CUSTOM-WIP\n"
+            "severity: P1\n"
+            "surface: docs\n"
+            "globs: README.md\n"
+            "pattern: \\[WIP_FLAG\\]\n"
+            "---\n"
+            "- MUST DO: Remove [WIP_FLAG] and document the tested behavior.\n"
+            "- NEVER DO: Leave WIP flags in README.md.\n"
+            "- VERIFY: Re-run guardrails scan.\n",
+            encoding="utf-8",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "baseline green with doc gap")
+
+        res = self.loop("improve", ".", action="improve-three-stage")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("3-loop improvement complete", res.stdout)
+        summary = json.loads((self.repo / ".scratch/goals/improve-project/latest-summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["exit_reason"], "improve_complete")
+        self.assertEqual(
+            summary["improve"]["stages_completed"],
+            ["c1:audit_and_build", "c1:critique_and_harden", "c1:simplify_and_prove"],
+        )
+        self.assertGreaterEqual(summary["iterations_run"], 4)
+        logged = [
+            json.loads(line)["prompt"]
+            for line in (self.repo / ".scratch/improve_prompts.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertIn("STAGE 1 OF 3 (AUDIT & BUILD", logged[0])
+        self.assertIn("AI081", logged[0])
+        self.assertTrue(any("CUSTOM-WIP" in p and "<guardrail-directives>" in p for p in logged))
+        self.assertTrue(any("STAGE 2 OF 3 (CRITIQUE & HARDEN" in p for p in logged))
+        self.assertTrue(any("STAGE 3 OF 3 (SIMPLIFY & PROVE" in p for p in logged))
+
+    def test_improve_rejects_zero_edit_stage1_and_baseline_revert_stage3(self):
+        (self.repo / "ok.txt").write_text("green\n", encoding="utf-8")
+        git(self.repo, "add", "ok.txt")
+        git(self.repo, "commit", "-qm", "baseline green")
+        self.goal(max_iterations=6, mode="improve")
+        res = self.loop("run", "goals/g.md", action="improve-lazy-then-work")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        stages = [row.split("\t")[-1] for row in self.trail_rows()]
+        self.assertIn("improve_no_edit", stages)
+        self.assertIn("improve_reverted", stages)
+        self.assertEqual(self.latest_summary()["exit_reason"], "improve_complete")
+        self.assertTrue((self.repo / "upgraded.py").is_file())
+
+    def test_run_mode_injects_trusted_guardrail_directives_when_slop_or_check_fails(self):
+        (self.repo / "legacy.py").write_text("OLD = 1\n", encoding="utf-8")
+        git(self.repo, "add", "legacy.py")
+        git(self.repo, "commit", "-qm", "add legacy")
+        self.goal(max_iterations=2)
+        res = self.loop("run", "goals/g.md", action="slop-then-clean")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        prompts = sorted((self.repo / ".scratch" / "goals" / "g").glob("*-prompt.txt"))
+        second_prompt = prompts[1].read_text(encoding="utf-8")
+        self.assertIn("<guardrail-directives>", second_prompt)
+        self.assertIn("AI031", second_prompt)
+        self.assertIn("MUST DO:", second_prompt)
+        self.assertLess(second_prompt.index("<guardrail-directives>"), second_prompt.index("<check-output>"))
+        check_out_slice = second_prompt.split("<check-output>", 1)[1]
+        self.assertNotIn("<guardrail-directives>", check_out_slice)
+
+    def test_tampering_custom_guardrail_markdown_exits_4_tampered_configs(self):
+        gdir = self.repo / ".deepmodebot" / "guardrails"
+        gdir.mkdir(parents=True)
+        (gdir / "no-wip.md").write_text("---\nid: CUSTOM-WIP\npattern: WIP\n---\nFix WIP.\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "add custom guardrail")
+        self.goal(max_iterations=2)
+        res = self.loop("run", "goals/g.md", action="tamper-guardrail-md")
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
+        self.assertIn(self.latest_summary()["exit_reason"], ("tampered_protected", "tampered_configs"))
+
+    def test_improve_revert_on_fail_preserves_passed_stage1_edits_when_stage2_fails(self):
+        (self.repo / "ok.txt").write_text("green\n", encoding="utf-8")
+        git(self.repo, "add", "ok.txt")
+        git(self.repo, "commit", "-qm", "baseline green")
+        self.goal(max_iterations=6, mode="improve", revert_on_fail="true")
+        res = self.loop("run", "goals/g.md", action="improve-revert-stage2")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.repo / "stage1_kept.py").is_file())
+        self.assertTrue((self.repo / "stage2_clean.py").is_file())
+        self.assertFalse((self.repo / "bad_stage2.py").exists())
 
 if __name__ == "__main__":
     unittest.main()

@@ -598,6 +598,22 @@ class AntigravityGuardTests(unittest.TestCase):
         )
         self.assertEqual(allowed, {"decision": "allow"})
 
+    def test_rule_ledger_crash_or_missing_script_fails_closed_when_ledger_exists(self):
+        broken = str(Path(self.proj) / ".scratch" / "missing_rule_ledger.py")
+        ledger_dir = Path(self.proj) / ".deepmodebot" / "rules"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        (ledger_dir / "ledger.json").write_text('{"version": 1, "approved": {}}', encoding="utf-8")
+        try:
+            denied, _ = self.run_hook(
+                self.pre_tool_payload("write_to_file", str(Path(self.proj) / "AGENTS.md"), cwd=self.proj),
+                cli_args=("enforce",),
+                env_extra={"DEEPMODEBOT_RULE_LEDGER_PATH": broken},
+                cwd=self.proj,
+            )
+            self.assertEqual(denied["decision"], "deny")
+            self.assertIn("failed to execute cleanly", denied["reason"])
+        finally:
+            shutil.rmtree(Path(self.proj) / ".deepmodebot", ignore_errors=True)
 
 @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
 class AntigravityHoldoutGuard(HoldoutFixture):

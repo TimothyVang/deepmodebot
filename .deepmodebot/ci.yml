@@ -66,6 +66,7 @@ jobs:
       - "plugins/deepmodebot/skills/deepmodebot/assets/perf-audit/**"
       - "plugins/deepmodebot/skills/deepmodebot/assets/security-audit/**"
       - "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/**"
       - "plugins/deepmodebot/scripts/antigravity-guard.mjs"
       - "plugins/deepmodebot/hooks/hooks.json"
     steps:
@@ -73,8 +74,8 @@ jobs:
         run: python -B -m unittest discover -s scripts -p "test_*.py"
       - name: Run core asset tests (memory, local-ci, reward-guard, setup, e2e, workspace-map, prompt-tools, agents-md, cleanup, gen-ui)
         run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/memory -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/setup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/e2e -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/workspace-map -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/prompt-tools -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/agents-md -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/cleanup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/gen-ui -p "test_*.py"
-      - name: Run autoroute, quota, performance, security and gap gate tests
-        run: python -B -c "from pathlib import Path; import subprocess, sys; root=Path('plugins/deepmodebot/skills/deepmodebot/assets'); names=('autoroute','quota-guard','perf-audit','security-audit','gap-audit'); sys.exit(next((rc for name in names if (rc := subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(root/name),'-p','test_*.py']))),0))"
+      - name: Run autoroute, quota, performance, security, gap and guardrails gate tests
+        run: python -B -c "from pathlib import Path; import subprocess, sys; root=Path('plugins/deepmodebot/skills/deepmodebot/assets'); names=('autoroute','quota-guard','perf-audit','security-audit','gap-audit','guardrails'); sys.exit(next((rc for name in names if (rc := subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(root/name),'-p','test_*.py']))),0))"
       - name: Run worker gate tests when shipped
         run: python -B -c "from pathlib import Path; import subprocess, sys; path=Path('plugins/deepmodebot/skills/deepmodebot/assets/worker-gate'); sys.exit(subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(path),'-p','test_*.py']) if path.is_dir() else 0)"
       - name: Run rule approval tests (ledger, gate, and the Claude Code, omp and Antigravity hooks)
@@ -115,8 +116,17 @@ jobs:
       - name: Audit starter CSS themes with ui_audit.py
         run: python -B plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py plugins/deepmodebot/skills/frontend-ui/assets/themes --json
 
+
+  loop-gate:
+    timeout-minutes: 3
+    inputs:
+      - "plugins/deepmodebot/skills/deepmodebot/assets/loop/**"
+      - "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/**"
+    steps:
+      - name: Run goal-loop planner, 3-stage improve, SIM and holdout tests
+        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/loop -p "test_plan.py" && python -B -m unittest plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py -k ThreeStageImproveAndGuardrailPromptTests -k SelfImprovementMemory -k PrivateHoldouts
   gate-summary:
-    needs: [anti-slop, rust-gate, go-net, skill-integrity, js-installer, python-core, ui-gate]
+    needs: [anti-slop, rust-gate, go-net, skill-integrity, js-installer, python-core, loop-gate, ui-gate]
     timeout-minutes: 1
     steps:
       - name: Confirm zero stray bytecode caches in tracked plugin tree

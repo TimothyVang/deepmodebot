@@ -28,6 +28,11 @@ SYNTAX_BROKEN = re.compile(
 )
 NOT_EXECUTED = re.compile(r"(?im)^\s*(?:ERROR collecting\b|(?:FAIL|#)\s+.*\[(?:build|setup) failed\])")
 MISSING_EXPORT = re.compile(r"(?m)^#? ?SyntaxError: The requested module .* does not provide an export named\b.*$")
+NODE_ASSERTION = re.compile(r"(?m)^\s*code: ['\"]ERR_ASSERTION['\"]\s*$")
+NODE_CASE_MISSING = re.compile(
+    r"(?m)^\s*error:\s*(?:\|-\s*\n\s*)?['\"]?(?:Error:\s*)?"
+    r"(?:Cannot find module\b|[^\n]*\bis not a (?:function|constructor)\b|ReferenceError:\s*\S+ is not defined\b)"
+)
 PY_EXCEPTION = re.compile(r"(?m)^(?:E\s+)?([A-Za-z_][\w.]*(?:Error|Exception)): (.*)$")
 GO_ERROR = re.compile(r"(?m)^.*?\.go:\d+:\d+: (.*)$")
 GO_MISSING = re.compile(r"undefined: \S+|\S+ undefined \(type .+ has no field or method \w+\)")
@@ -126,6 +131,30 @@ def edited_tests(root, digests, rule):
         if not unchanged:
             violations.append(f"{rule}: {path}")
     return violations
+
+
+def _force_writable_retry(func, target, _exc):
+    os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+    func(target)
+
+
+def remove_tree(path):
+    target = Path(path)
+    if not target.exists() and not target.is_symlink():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(target, onexc=_force_writable_retry)
+    else:
+        shutil.rmtree(target, onerror=_force_writable_retry)
+
+
+@contextmanager
+def temp_workspace(parent, prefix="f2p-"):
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        yield directory
+    finally:
+        remove_tree(directory)
 
 
 @contextmanager
@@ -297,6 +326,13 @@ def summary_counts(output, pattern):
     return tuple(map(int, matches[0] if isinstance(matches[0], tuple) else (matches[0],)))
 
 
+def node_assertion_count(output):
+    return len(NODE_ASSERTION.findall(output))
+
+
+def node_case_missing_count(output):
+    return len(NODE_CASE_MISSING.findall(output))
+
 def executed(runner, output, file, expected):
     if runner == "auto":
         candidates = [cases for r in ("pytest", "unittest", "node", "cargo")
@@ -334,7 +370,7 @@ def executed(runner, output, file, expected):
                 or failed != (sum(ok == "not ok" for _, ok, _ in rows),)
                 or any(summary_counts(output, rf"^# {state} (\d+)\s*$") != (0,)
                        for state in ("cancelled", "skipped", "todo"))
-                or failed != (len(re.findall(r"(?m)^\s*code: ['\"]ERR_ASSERTION['\"]\s*$", output)),)
+                or failed != (node_assertion_count(output) + node_case_missing_count(output),)
                 or any(name.replace("\\", "/").endswith(file) for _, _, name in rows)):
             return None
         return [(space + name, ok == "not ok") for space, ok, name in rows]
@@ -442,7 +478,8 @@ def run_phase(root, workspace, commands, timeout, red, result, target):
         if cases and code in allowed and all(failed == red for _, failed in cases):
             case_ids[path] = Counter(name for name, _ in cases)
             if red:
-                evidence["cause"] = "missing-symbol" if python_missing(output) else "assertion"
+                is_missing = python_missing(output) or (runner in {"node", "auto"} and node_case_missing_count(output) > 0)
+                evidence["cause"] = "missing-symbol" if is_missing else "assertion"
         elif red and intact and not cases and missing_symbol_failure(runner, code, output):
             case_ids[path] = None
             evidence["cause"] = "missing-symbol"
@@ -479,8 +516,7 @@ def verify(root, opts, result):
         return
     tmp = path_at(root, ".scratch/tmp")
     tmp.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="f2p-", dir=tmp) as directory:
-        workspace = Path(directory)
+    with temp_workspace(tmp, "f2p-") as workspace:
         with base_worktree(root, base, workspace) as checkout:
             for path, data in tests.items():
                 dest = path_at(checkout, path)

@@ -98,7 +98,7 @@ RUST_UNWRAP_RE = re.compile(r"""(?<!['"`])\.unwrap\s*\(\s*\)(?!['"`])""")
 GO_IGNORED_ERR_RE = re.compile(r"\b_\s*=\s*err\b")
 JS_IMPORT_RE = re.compile(r"""(?:import\s+(?:[^'"]+?\s+from\s+)?|require\s*\(\s*)['"]([^'"]+)['"]""")
 
-CODE_EXTS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".css", ".html", ".svelte"})
+CODE_EXTS = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".css", ".html", ".svelte", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".cs", ".gd"})
 UI_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte"})
 TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?/|spec/|__tests__/)|(?:^|/)(?:test_[^/]+|[^/]+(?:_test|\.test|\.spec))\.[^/]+$", re.I)
 JS_EXTS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
@@ -870,7 +870,7 @@ def run_slop_gate(
 
     if not allow_config_change:
         for rel in changed:
-            if rel in guardrails or Path(rel).name in guardrails:
+            if rel in guardrails or Path(rel).name in guardrails or rel.startswith(".deepmodebot/guardrails/"):
                 findings.append({"severity": "P0", "rule": "config-tamper-lock", "file": rel, "line": 1,
                                  "message": f"Guardrail config `{rel}` modified without explicit authorization.",
                                  "fix": "Revert guardrail weakening or re-run with `--allow-config-change` when intentional."})
@@ -990,6 +990,44 @@ def run_slop_gate(
             base_ref=baseline if not staged and not explicit_files else None,
         )["findings"])
 
+    guardrails_path = ASSETS_DIR / "guardrails" / "guardrails.py"
+    gm = _load_mod("dmb_guardrails", guardrails_path) if guardrails_path.is_file() else None
+    if gm is not None:
+        g_catalog = gm.load_catalog(resolved_root)
+        g_lookup = gm._build_lookup(g_catalog)
+        has_custom = any(r.get("category") == "custom" for r in g_catalog)
+        noncode_exts = {".md", ".json", ".toml", ".yml", ".yaml", ".gd", ".tscn", ".tres", ".cs", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp"}
+        existing_sigs = {(f.get("file"), f.get("line"), f.get("rule")) for f in findings}
+        for rel in changed:
+            ext = Path(rel).suffix.lower()
+            if ext not in noncode_exts and not has_custom:
+                continue
+            if staged:
+                idx_blob = _git(resolved_root, "show", f":{rel}")
+                txt = idx_blob.stdout if idx_blob.returncode == 0 else None
+            else:
+                txt = _read_text_safe(resolved_root, rel)
+            if txt is None:
+                continue
+            add_map = _added_lines_for_file(resolved_root, rel, staged, baseline, txt)
+            add_nums = set(add_map.keys()) if add_map else (None if explicit_files else set())
+            if add_nums == set() and not staged and not (resolved_root / rel).is_file():
+                continue
+            if not staged and (not baseline or _git(resolved_root, "cat-file", "-e", f"{baseline}:{rel}").returncode != 0):
+                add_nums = None
+            for gf in gm.scan_file_guardrails(resolved_root, rel, txt, added_lines=add_nums, catalog=g_catalog):
+                sig = (gf.get("file"), gf.get("line"), gf.get("rule"))
+                if sig not in existing_sigs:
+                    existing_sigs.add(sig)
+                    findings.append(gf)
+        if run_linters and changed:
+            extra_f, extra_ran = gm._run_extra_linters(resolved_root, changed, g_lookup)
+            findings.extend(extra_f)
+            for l_name in extra_ran:
+                if l_name not in linters_ran:
+                    linters_ran.append(l_name)
+        gm.enrich_findings(findings, root=resolved_root)
+
     counts = {"P0": 0, "P1": 0, "P2": 0}
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
@@ -1006,6 +1044,7 @@ def run_slop_gate(
         "linters_ran": linters_ran,
         "counts": counts,
         "findings": findings,
+        "guardrail_prompt": gm.compile_guardrail_prompt(findings=findings, root=resolved_root) if (gm is not None and not ok) else "",
     }
 
 
@@ -1022,6 +1061,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-func-lines", type=int, default=DEFAULT_MAX_FUNC_LINES)
     p.add_argument("--max-nesting", type=int, default=DEFAULT_MAX_NESTING)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--prompt", action="store_true", help="Print compiled Guardrail Directives prompt block on failure.")
     args = p.parse_args(argv)
 
     explicit = [x.strip() for raw_f in (args.files or []) for x in raw_f.split(",") if x.strip()] or None
@@ -1036,12 +1076,20 @@ def main(argv: list[str] | None = None) -> int:
         p.error(str(exc))
     if args.json:
         print(json.dumps(res, indent=2))
+    elif args.prompt:
+        if res.get("guardrail_prompt"):
+            print(res["guardrail_prompt"], end="")
+        else:
+            print("slop-gate [OK]: 0 blocking guardrail violations.")
     else:
         c = res["counts"]
         status = "OK" if res["ok"] else "BLOCKED"
         print(f"slop-gate [{status}]: {res['files_checked']} file(s), linters={res['linters_ran']} — P0:{c['P0']} P1:{c['P1']} P2:{c['P2']}")
         for f in res["findings"]:
-            print(f"  {f['file']}:{f['line']} [{f['severity']}:{f['rule']}] {f['message']} -> {f['fix']}")
+            gid = f":{f['guardrail_id']}" if f.get("guardrail_id") else ""
+            print(f"  {f['file']}:{f['line']} [{f['severity']}{gid}:{f['rule']}] {f['message']} -> {f['fix']}")
+        if not res["ok"] and res.get("guardrail_prompt"):
+            print("\n" + res["guardrail_prompt"], end="")
     return 0 if res["ok"] else 1
 
 

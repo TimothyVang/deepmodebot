@@ -29,6 +29,8 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 PREFIX_PROGRAMS = frozenset({"time", "sudo", "env"})
 NOOP_PROGRAMS = frozenset({"echo", "printf", "true", ":", "cat", "type"})
 MASKS = (("true",), (":",))
+PY_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$", re.I)
+PY_BENIGN_FLAGS = frozenset({"-B", "-u", "-s", "-S", "-E", "-I", "-O", "-OO"})
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 VOLATILE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
@@ -113,9 +115,39 @@ def split_segments(command: str) -> list[tuple[str, str]]:
     return segments
 
 
+def _protect_win_backslashes(text: str) -> str:
+    return re.sub(r'\\(?![\\"\' \x09\r\n])', "/", text)
+
+
+def _canon_tokens(tokens: tuple[str, ...]) -> tuple[str, ...]:
+    if not tokens:
+        return ()
+    head_raw = tokens[0].replace("\\", "/").rsplit("/", 1)[-1]
+    head_low = head_raw[:-4].lower() if head_raw.lower().endswith(".exe") else head_raw.lower()
+    rest = list(tokens[1:])
+    if head_low == "py":
+        if rest and re.fullmatch(r"-3(?:\.\d+)?", rest[0]):
+            rest = rest[1:]
+        head = "python"
+    elif PY_EXE_RE.fullmatch(head_low):
+        head = "python"
+    else:
+        head = head_low if head_raw.lower().endswith(".exe") else head_raw
+    if head == "python":
+        while rest and rest[0] in PY_BENIGN_FLAGS:
+            rest = rest[1:]
+    norm_rest: list[str] = []
+    for tok in rest:
+        clean = tok.replace("\\", "/")
+        while clean.startswith("./") and len(clean) > 2:
+            clean = clean[2:]
+        norm_rest.append(clean)
+    return (head, *norm_rest)
+
+
 def segment_tokens(text: str) -> tuple[str, ...]:
     try:
-        tokens = shlex.split(text)
+        tokens = shlex.split(_protect_win_backslashes(text))
     except ValueError:
         return ()
     while tokens:
@@ -138,8 +170,12 @@ def parse_command(command: str) -> tuple[tuple[tuple[str, ...], ...], bool]:
 
 
 def _runs(segment: tuple[str, ...], want: tuple[str, ...]) -> bool:
-    return segment[0].rsplit("/", 1)[-1] not in NOOP_PROGRAMS and segment[: len(want)] == want
-
+    head = segment[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    if head in NOOP_PROGRAMS:
+        return False
+    canon_seg = _canon_tokens(segment)
+    canon_want = _canon_tokens(want)
+    return bool(canon_want) and canon_seg[: len(canon_want)] == canon_want
 
 def match_command(claim: str, command: str) -> Match | None:
     wanted, _ = parse_command(claim)

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 10,
+  "next_id": 11,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -707,6 +707,74 @@
           "split": "evolve",
           "cause_key": "deepmodebot CLI lacked self-hosted studio/serve/providers/harnesses subcommands and perf_audit.py lacked --root/--advisory CLI flags tested by init-cli.test.mjs",
           "proposal_sha256": "384ce2362a695af2e70dd9a16ba59d1e97e5348f588f3022f573716149537bd4"
+        }
+      ]
+    },
+    {
+      "id": "P10",
+      "name": "loop.py exits at 0 iterations when baseline checks already pass instead of running a 3-stage project improvement cycle; gates lack non-code prompt linters and a 100-rule guardrail catalog; live omp hooks lock out or fail open across plugin upgrades; f2p/arena/trace_audit/Rust slop/suggest have Windows, CJS, staged-index, and false-positive gaps",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add 3-stage improve_loop.py + 100-rule guardrails.py/catalog.json/100-ai-guardrails.md + trusted <guardrail-directives> prompts; fix live omp hook upgrade resilience (git-guard.ts + git-guard-link.ts) and fail-closed rule_ledger (omp-contain.ts + antigravity-guard.mjs); support Node CJS/missing-method F2P, Windows temp_workspace cleanup, and arena cache exclusions; read staged git-index blobs and lock .deepmodebot/guardrails/* in Rust slop.rs; normalize Windows paths + Python flags in trace_audit.py + gate_logic.py; eliminate suggest and self_grill false positives",
+          "files": [
+            ".deepmodebot/ci.yml",
+            ".omp/skills/verify-deepmodebot/features/README.md",
+            "bin/deepmodebot.mjs",
+            "integrations/managed-deep-agents/middleware/gate_logic.py",
+            "integrations/managed-deep-agents/sandbox/setup.sh",
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/arena/arena_discriminate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard-link.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/catalog.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/guardrails.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/improve_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/prompt-tools/prompt_tools.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/trace_audit.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/100-ai-guardrails.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md"
+          ],
+          "predicted": [
+            "improve-3-stage-loop",
+            "guardrail-100-prompts",
+            "live-hook-resilience-and-fail-closed",
+            "f2p-node-cjs-and-win-rmtree",
+            "rust-slop-staged-index",
+            "trace-audit-win-paths",
+            "suggest-zero-false-positives"
+          ],
+          "fixed": [
+            "improve-3-stage-loop",
+            "guardrail-100-prompts",
+            "live-hook-resilience-and-fail-closed",
+            "f2p-node-cjs-and-win-rmtree",
+            "rust-slop-staged-index",
+            "trace-audit-win-paths",
+            "suggest-zero-false-positives"
+          ],
+          "missed": [],
+          "passed": 9,
+          "total": 9,
+          "domain": "agent-harness-loop-guardrails-hooks-and-gates",
+          "benchmark": "deepmodebot-local-ci-and-gate-suites",
+          "policy": "maven-gemini/gemini-4-carbon",
+          "split": "evolve",
+          "cause_key": "loop.py exits at 0 iterations when baseline checks already pass instead of running a 3-stage project improvement cycle; gates lack non-code prompt linters and a 100-rule guardrail catalog; live omp hooks lock out or fail open across plugin upgrades; f2p/arena/trace_audit/Rust slop/suggest have Windows, CJS, staged-index, and false-positive gaps",
+          "proposal_sha256": "c296244034c34dce7b433967998e750965296c59e41d98f079095075c5960b75"
         }
       ]
     }

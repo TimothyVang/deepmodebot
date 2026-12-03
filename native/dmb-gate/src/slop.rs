@@ -124,15 +124,17 @@ fn change_scope(
 }
 
 fn added_lines_for_file(root: &Path, rel: &str, staged: bool, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
-    let full = root.join(rel);
-    let Ok(meta) = fs::symlink_metadata(&full) else {
-        return Vec::new();
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1_048_576 {
-        return Vec::new();
-    }
-    if !staged && (baseline.is_none() || !matches!(git(root, &["ls-files", "--error-unmatch", "--", rel]), Some((true, _)))) {
-        return text.lines().enumerate().map(|(i, l)| (i + 1, l.to_owned())).collect();
+    if !staged {
+        let full = root.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            return Vec::new();
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1_048_576 {
+            return Vec::new();
+        }
+        if baseline.is_none() || !matches!(git(root, &["ls-files", "--error-unmatch", "--", rel]), Some((true, _))) {
+            return text.lines().enumerate().map(|(i, l)| (i + 1, l.to_owned())).collect();
+        }
     }
     let args: Vec<&str> = if staged {
         vec!["diff", "--cached", "-U0", "--", rel]
@@ -1486,6 +1488,14 @@ fn read_source(path: &Path, max_bytes: u64) -> Option<String> {
     })
 }
 
+fn read_target_source(root: &Path, rel: &str, staged: bool, max_bytes: u64) -> Option<String> {
+    if staged {
+        let (ok, text) = git(root, &["show", &format!(":{rel}")])?;
+        return (ok && (text.len() as u64) <= max_bytes).then_some(text);
+    }
+    read_source(&root.join(rel), max_bytes)
+}
+
 fn append_reward(out: &mut Vec<Finding>, findings: Vec<crate::reward::RewardFinding>) {
     out.extend(findings.into_iter().map(|f| Finding {
         severity: f.severity, rule: f.rule, file: f.file, line: f.line, message: f.message, fix: f.fix,
@@ -1646,7 +1656,7 @@ pub fn run(args: &[String]) -> ExitCode {
     // Parallel diff & line scanning across all changed files
     let per_file_findings = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
-        if !allow_config && GUARDRAIL_CONFIGS.contains(&rel.as_str()) {
+        if !allow_config && (GUARDRAIL_CONFIGS.contains(&rel.as_str()) || rel.starts_with(".deepmodebot/guardrails/")) {
             local.push(Finding {
                 severity: "P1",
                 rule: "config-tamper",
@@ -1662,8 +1672,7 @@ pub fn run(args: &[String]) -> ExitCode {
         if staged && test_target && staged_test_target_is_empty(&root, rel, ext) {
             local.push(empty_test_finding(rel));
         }
-        let file = root.join(rel);
-        let Some(text) = read_source(&file, 1_048_576) else { return (local, 0, false) };
+        let Some(text) = read_target_source(&root, rel, staged, 1_048_576) else { return (local, 0, false) };
         if !staged && test_target && ext == "py" && !python_declares_tests(&text) {
             local.push(empty_test_finding(rel));
         }
@@ -1688,7 +1697,8 @@ pub fn run(args: &[String]) -> ExitCode {
         if !is_test_file(rel) && ((ext == "py" && text.contains("NotImplementedError"))
             || (ext == "rs" && (text.contains("todo!") || text.contains("unimplemented!"))))
         {
-            let base = baseline.and_then(|base| git(&root, &["show", &format!("{base}:{rel}")]))
+            let stub_base = baseline.or(staged.then_some("HEAD"));
+            let base = stub_base.and_then(|b| git(&root, &["show", &format!("{b}:{rel}")]))
                 .filter(|(ok, _)| *ok).map(|(_, text)| text).unwrap_or_default();
             scan_stub_slop(rel, ext, &base, &text, &mut local);
         }
@@ -1927,6 +1937,38 @@ mod tests {
         let (files, _) = change_scope(root, false, &[], None).unwrap();
         assert_eq!(files, ["local.go"]);
         assert!(change_scope(root, false, &[], Some("bad-ref")).is_err());
+    }
+
+    #[test]
+    fn staged_scan_reads_index_blob_and_locks_custom_guardrails() {
+        let root = crate::tests::TestRepo::new("staged-index");
+        let root = &root.0;
+        git_ok(root, &["init", "-q", "-b", "main"]);
+        git_ok(root, &["config", "user.email", "test@example.com"]);
+        git_ok(root, &["config", "user.name", "Gate Test"]);
+        let app = root.join("app.py");
+        fs::write(&app, "def ok():\n    return 1\n").unwrap();
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-qm", "init"]);
+
+        // Stage a NotImplementedError stub, then overwrite the unstaged working-tree copy with clean code.
+        fs::write(&app, "def ok():\n    raise NotImplementedError\n").unwrap();
+        git_ok(root, &["add", "app.py"]);
+        fs::write(&app, "def ok():\n    return 2\n").unwrap();
+        let args = [
+            "--root".into(), root.to_string_lossy().into_owned(),
+            "--staged".into(), "--no-linters".into(), "--allow-untested".into(), "--json".into(),
+        ];
+        assert_eq!(run(&args), ExitCode::from(1));
+
+        // Reset index and verify .deepmodebot/guardrails/*.md triggers config-tamper when staged.
+        git_ok(root, &["reset", "-q", "HEAD"]);
+        fs::write(&app, "def ok():\n    return 1\n").unwrap();
+        let gdir = root.join(".deepmodebot").join("guardrails");
+        fs::create_dir_all(&gdir).unwrap();
+        fs::write(gdir.join("custom.md"), "---\nid: CUSTOM-1\n---\nMUST DO: x\n").unwrap();
+        git_ok(root, &["add", ".deepmodebot/guardrails/custom.md"]);
+        assert_eq!(run(&args), ExitCode::from(1));
     }
 
     fn declares_tests(rel: &str, text: &str) -> bool {

@@ -223,6 +223,19 @@ class TraceAuditTests(unittest.TestCase):
         found = trace_findings(self.write([antigravity_step(0, ["pytest"]), antigravity_result(1, 0)]), "antigravity")
         self.assertEqual((found["events"], found["unmatched_claims"]), (1, 0))
 
+    def test_windows_backslashes_and_python_flags_match_honest_worker_claims(self):
+        events = [
+            event(r"C:\Python313\python.exe -B -m unittest discover -s .\tests", 0, "ok", 0),
+            event(r"py -3 -B plugins\gate.py --root C:\repo\sub", 0, "ok2", 1),
+        ]
+        claims = [
+            {"cmd": "python -m unittest discover -s tests", "exit_code": 0},
+            {"cmd": "python3 plugins/gate.py --root C:/repo/sub", "exit_code": 0},
+        ]
+        self.assertEqual(check_claims(events, claims), [])
+        noop = [event(r"echo python -m unittest discover -s tests", 0, "ok", 0)]
+        self.assertEqual(check_claims(noop, [claims[0]]), ["receipt-check-not-run: python -m unittest discover -s tests"])
+
 
 if __name__ == "__main__":
     unittest.main()

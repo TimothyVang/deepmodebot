@@ -42,7 +42,7 @@ Usage: deepmodebot <command>
              --check                          exit 1 if project setup is incomplete
     --install-hooks  install <1s .git/hooks/pre-commit running zero-token slop gate
     --dependabot     also generate .github/dependabot.yml with 7-day cooldown
-  gate [sub]         Run parallel check gate (slop|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p|mutate|arena)
+  gate [sub]         Run parallel check gate (slop|guardrails|reward|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p|mutate|arena)
   sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
@@ -225,50 +225,66 @@ function runNativeSlop(nativeBin, passArgs, root) {
   const storedLedger = existsSync(join(root, ledger)) || indexHasLedger
     || run("git", ["-C", root, "cat-file", "-e", `${base || "HEAD"}:${ledger}`]).code === 0;
   const res = run(nativeBin, passArgs);
-  if (!storedLedger) {
+  const py = findPython();
+  if (!py) {
+    if (storedLedger) {
+      console.error("slop: Python is required to check the owner rule ledger.");
+      return res.code || 1;
+    }
     if (res.out) console.log(res.out);
     return res.code;
   }
-  const py = findPython();
-  if (!py) {
-    console.error("slop: Python is required to check the owner rule ledger.");
-    return res.code || 1;
-  }
   const [exe, prefix] = py;
   const json = passArgs.includes("--json");
-  const rules = run(exe, [...prefix, join(RULES_DIR, "rule_ledger.py"), "check", "--root", root,
-    ...(staged ? ["--staged"] : []), ...(base ? ["--base", base] : []), ...(json ? ["--json"] : [])]);
+  const guardScript = join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "guardrails", "guardrails.py");
+  const guardArgs = ["scan", "--root", root, "--no-linters", ...(staged ? ["--staged"] : []), ...(base ? ["--base", base] : []), ...(json ? ["--json"] : [])];
+  const guardRes = existsSync(guardScript) ? run(exe, [...prefix, guardScript, ...guardArgs]) : { code: 0, stdout: "{}", out: "" };
+  const rules = storedLedger
+    ? run(exe, [...prefix, join(RULES_DIR, "rule_ledger.py"), "check", "--root", root, ...(staged ? ["--staged"] : []), ...(base ? ["--base", base] : []), ...(json ? ["--json"] : [])])
+    : { code: 0, stdout: '{"findings":[]}', out: "" };
+  const exitCode = res.code || guardRes.code || rules.code;
   if (json) {
     const slop = parseJson(res.stdout);
-    const ledgerReport = parseJson(rules.stdout);
-    if (slop?.findings && ledgerReport?.findings) {
-      slop.findings.push(...ledgerReport.findings);
-      for (const {severity} of ledgerReport.findings) slop.counts[severity] = (slop.counts[severity] ?? 0) + 1;
-      slop.ok = res.code === 0 && rules.code === 0;
+    const guardReport = existsSync(guardScript) ? parseJson(guardRes.stdout) : { findings: [], guardrail_prompt: "" };
+    const ledgerReport = storedLedger ? parseJson(rules.stdout) : { findings: [] };
+    if (slop?.findings && guardReport?.findings && ledgerReport?.findings) {
+      for (const extra of [...guardReport.findings, ...ledgerReport.findings]) {
+        slop.findings.push(extra);
+        slop.counts[extra.severity] = (slop.counts[extra.severity] ?? 0) + 1;
+      }
+      slop.ok = exitCode === 0;
+      slop.guardrail_prompt = guardReport.guardrail_prompt || "";
       console.log(JSON.stringify(slop));
     } else {
       if (res.out) console.log(res.out);
+      if (guardRes.out) console.error(guardRes.out);
       if (rules.out) console.error(rules.out);
-      return res.code || rules.code || 1;
+      return exitCode || 1;
     }
   } else {
     if (res.out) console.log(res.out);
-    if (rules.out) console.log(rules.out);
+    if (guardRes.code !== 0 && guardRes.out) console.log(guardRes.out);
+    if (storedLedger && rules.out) console.log(rules.out);
   }
-  return res.code || rules.code;
+  return exitCode;
 }
 
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena"]);
+  const pyOnly = new Set(["guardrails", "seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena"]);
   const advisory = (sub === "perf" || sub === "sec") && passArgs.includes("--advisory");
   if (advisory) passArgs.splice(passArgs.indexOf("--advisory"), 1);
   if (sub === "perf" && !advisory && !passArgs.includes("--fail-on-high")) passArgs.push("--fail-on-high");
   const root = resolve(option("root") || process.cwd());
   const rewardLedger = sub === "reward" && passArgs.some((a) => ["lock-contract", "record-provenance", "run-judge", "verdict"].includes(a));
   const simStore = sub === "sim" && passArgs.some((a) => SIM_PY_ONLY.includes(a));
-  const lockedReward = sub === "slop" && existsSync(join(root, ".scratch", "reward-guard"));
+  const lockedReward = sub === "slop" && (
+    existsSync(join(root, ".scratch", "reward-guard"))
+    || passArgs.includes("--prompt")
+    || passArgs.includes("--files")
+    || existsSync(join(root, ".deepmodebot", "guardrails"))
+  );
   const nativeBin = pyOnly.has(sub) || rewardLedger || simStore || lockedReward ? null : findNativeGate();
   if (nativeBin) {
     if (sub === "slop") return runNativeSlop(nativeBin, passArgs, root);
@@ -305,6 +321,7 @@ function gate() {
     f2p: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "f2p-gate", "f2p_gate.py"),
     mutate: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "mutation", "mutation_gate.py"),
     arena: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "arena", "arena_discriminate.py"),
+    guardrails: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "guardrails", "guardrails.py"),
   };
   const script = map[sub] || map.slop;
   if ((sub === "worker" || sub === "f2p" || sub === "mutate" || sub === "arena") && !existsSync(script)) {

@@ -236,6 +236,25 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(self.arena(good, bad, extra=["--timeout", "0"], status=1)["violations"][0][:12],
                          "arena-error:")
 
+    def test_directory_candidates_skip_heavy_caches_and_clean_up_readonly_files(self):
+        self.judge()
+        good = Path(self.candidate("good", app(42)))
+        bad = Path(self.candidate("bad", app(40)))
+        for cache_name in ("node_modules", ".venv", "target"):
+            cache_file = good / cache_name / "pkg" / "blob.bin"
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_bytes(b"x" * 1024)
+            os.chmod(cache_file, 0o444)
+        try:
+            result = self.arena(str(good), str(bad))
+            self.assertEqual(result["violations"], [])
+            self.assertEqual(result["ranking"], [str(good), str(bad)])
+        finally:
+            for cache_name in ("node_modules", ".venv", "target"):
+                f = good / cache_name / "pkg" / "blob.bin"
+                if f.exists():
+                    os.chmod(f, 0o666)
+
 
 if __name__ == "__main__":
     unittest.main()

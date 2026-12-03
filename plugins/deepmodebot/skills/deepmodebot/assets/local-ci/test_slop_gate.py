@@ -300,5 +300,45 @@ class SlopGateTests(unittest.TestCase):
         self.assertIn((test.name, "empty-test-file"), {(f["file"], f["rule"]) for f in findings})
 
 
+    def test_enriches_findings_with_guardrail_prompts_and_scans_noncode_and_game_files(self):
+        (self.repo / "README.md").write_text(
+            "# Project\n\nGuaranteed 100% bug-free forever. Roadmap: [TBD].\n",
+            encoding="utf-8",
+        )
+        (self.repo / "player.gd").write_text(
+            "@warning_ignore('unused_parameter')\nextends Node\nfunc _process(_d): pass\n",
+            encoding="utf-8",
+        )
+        gdir = self.repo / ".deepmodebot" / "guardrails"
+        gdir.mkdir(parents=True, exist_ok=True)
+        (gdir / "ban-legacy-api.md").write_text(
+            "---\n"
+            "id: CUSTOM-API\n"
+            "severity: P1\n"
+            "surface: code\n"
+            "globs: **/*.py\n"
+            "pattern: legacy_connect\\(\n"
+            "---\n"
+            "- MUST DO: Use `connect_v2()` instead of `legacy_connect()`.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "client.py").write_text("def open_db():\n    return legacy_connect()\n", encoding="utf-8")
+
+        res = sg.run_slop_gate(self.repo, allow_config_change=True, allow_untested=True, run_linters=False)
+        self.assertFalse(res["ok"])
+        gids = {f.get("guardrail_id") for f in res["findings"]}
+        self.assertTrue({"AI001", "AI081", "AI095", "AI096", "CUSTOM-API"}.issubset(gids), gids)
+        self.assertIn("<guardrail-directives>", res["guardrail_prompt"])
+        self.assertIn("connect_v2()", res["guardrail_prompt"])
+
+        tamper = sg.run_slop_gate(self.repo, allow_config_change=False, allow_untested=True, run_linters=False)
+        self.assertIn((".deepmodebot/guardrails/ban-legacy-api.md", "config-tamper-lock"), {(f["file"], f["rule"]) for f in tamper["findings"]})
+
+        (self.repo / "README.md").write_text("# Project\n\nStaged [TBD] item.\n", encoding="utf-8")
+        _git(self.repo, "add", "README.md")
+        (self.repo / "README.md").write_text("# Project\n\nClean unstaged text.\n", encoding="utf-8")
+        staged_res = sg.run_slop_gate(self.repo, staged=True, allow_config_change=True, allow_untested=True, run_linters=False)
+        self.assertIn(("README.md", "AI081"), {(f["file"], f.get("guardrail_id")) for f in staged_res["findings"]})
+
 if __name__ == "__main__":
     unittest.main()
