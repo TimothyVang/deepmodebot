@@ -26,8 +26,18 @@ const EDIT_TAG = /#[0-9A-Za-z]{4}$/; // the hashline edit tool reports its targe
 const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 const caseless = process.platform === "win32" || process.platform === "darwin";
 const RULES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "rules");
+const LIVE_ASSETS_DIR = path.join(os.homedir(), ".omp", "plugins", "node_modules", "deepmodebot", "skills", "deepmodebot", "assets");
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
+const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
+
+function resolveAssetScript(relFromAssets: string, bundled: string): string {
+	const override = process.env.DEEPMODEBOT_RULE_LEDGER_PATH?.trim();
+	if (override && relFromAssets === "rules/rule_ledger.py") return override;
+	if (fs.existsSync(bundled)) return bundled;
+	const live = path.join(LIVE_ASSETS_DIR, relFromAssets);
+	return fs.existsSync(live) ? live : bundled;
+}
 const LEDGER_REL = path.join(".deepmodebot", "rules", "ledger.json");
 const PYTHONS: [string, string[]][] =
 	process.platform === "win32"
@@ -37,7 +47,7 @@ const RULES = loadRuleSpec();
 const OVERHEAD_AGENTS: Record<string, true> = {
 	scout: true, researcher: true, reviewer: true, "security-reviewer": true, "comment-sicko": true,
 };
-const NESTED_REASON = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized.";
+const NESTED_REASON = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline using file/search/bash tools. NEVER DO: Spawn nested workers.]";
 const METRIC_FLOORS: Record<string, number> = {
 	iou: 0.5, ssim: 0.5, dice: 0.5, f1: 0.5, auc: 0.5,
 	accuracy: 0.5, acc: 0.5, precision: 0.5, recall: 0.5,
@@ -327,16 +337,29 @@ function runPython(script: string, args: string[], input: string, timeout: numbe
 	return null;
 }
 
-// rule_ledger.py guard verdict: a deny reason, "" to allow, or null when no Python could run it.
+// rule_ledger.py guard verdict: a deny reason, "" to allow, RULE_LEDGER_ERR on crash/missing script, or null when no Python could run it.
 function pythonGuard(request: { cwd: string; paths: string[]; command: string }): string | null {
-	const out = runPython(RULE_LEDGER, ["guard"], JSON.stringify(request), 15_000);
-	if (out === null) return null;
-	try {
-		const verdict = JSON.parse(out);
-		return verdict && verdict.block ? String(verdict.reason) : "";
-	} catch {
-		return "";
+	const script = resolveAssetScript("rules/rule_ledger.py", RULE_LEDGER);
+	if (!fs.existsSync(script)) return RULE_LEDGER_ERR;
+	for (const [exe, prefix] of PYTHONS) {
+		try {
+			const out = execFileSync(exe, [...prefix, script, "guard"], {
+				input: JSON.stringify(request),
+				encoding: "utf8",
+				timeout: 15_000,
+				stdio: ["pipe", "pipe", "ignore"],
+				windowsHide: true,
+				env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+			});
+			const verdict = JSON.parse(out);
+			if (!verdict || typeof verdict !== "object" || typeof verdict.block !== "boolean") return RULE_LEDGER_ERR;
+			return verdict.block ? String(verdict.reason) : "";
+		} catch (err) {
+			if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") continue;
+			return RULE_LEDGER_ERR;
+		}
 	}
+	return null;
 }
 
 // Python runs only for shell commands in a ledger repo or naming a rule path or owner command, and for writes whose
@@ -344,14 +367,25 @@ function pythonGuard(request: { cwd: string; paths: string[]; command: string })
 function ruleBlock(cwd: string, paths: string[], command: string): Block | undefined {
 	const candidates = paths.filter(p => mayBeRulePath(absolute(p, cwd)) || mayBeRulePath(real(absolute(p, cwd))));
 	const lowered = command.toLowerCase().replace(/\\/g, "/");
-	const shell =
-		command !== "" && ((RULES?.hints.some(h => lowered.includes(h)) ?? false) || ledgerNear(path.join(cwd, "_")));
+	const repoLedger = ledgerNear(path.join(cwd, "_"));
+	const shell = command !== "" && ((RULES?.hints.some(h => lowered.includes(h)) ?? false) || repoLedger);
 	if (candidates.length === 0 && !shell) return undefined;
 	const verdict = pythonGuard({ cwd, paths: candidates, command: shell ? command : "" });
+	const userOn = fs.existsSync(path.join(os.homedir(), LEDGER_REL));
+	const applies =
+		repoLedger ||
+		candidates.some(p => ledgerNear(absolute(p, cwd)) || (userOn && isUserRulePath(absolute(p, cwd)))) ||
+		(userOn && shell);
 	if (verdict === null) {
-		const userOn = fs.existsSync(path.join(os.homedir(), LEDGER_REL));
-		if (!candidates.some(p => ledgerNear(absolute(p, cwd)) || (userOn && isUserRulePath(absolute(p, cwd))))) return undefined;
+		if (!applies) return undefined;
 		return { block: true, reason: "deepmodebot rule approval needs Python 3 on PATH to check rule files; install it, then retry." };
+	}
+	if (verdict === RULE_LEDGER_ERR) {
+		if (!applies) return undefined;
+		return {
+			block: true,
+			reason: "deepmodebot rule approval check failed to execute cleanly; refusing to modify protected rule files until `deepmodebot rules watch` succeeds.",
+		};
 	}
 	return verdict ? { block: true, reason: verdict } : undefined;
 }
@@ -894,7 +928,7 @@ function holdoutToolHit(toolName: string, input: Record<string, unknown>, cwd: s
 export default function (pi: HookApi): void {
 	// Show the owner, once per session, any agent rule changes they have not approved (rules_watch.py).
 	pi.on("session_start", async (_event, ctx) => {
-		const out = runPython(RULES_WATCH, ["check", "--format", "omp", "--cwd", ctx?.cwd ?? process.cwd()], "", 30_000);
+		const out = runPython(resolveAssetScript("rules/rules_watch.py", RULES_WATCH), ["check", "--format", "omp", "--cwd", ctx?.cwd ?? process.cwd()], "", 30_000);
 		let notice: { message?: string; status?: string };
 		try {
 			notice = out ? JSON.parse(out) : {};
@@ -929,7 +963,7 @@ export default function (pi: HookApi): void {
 				? command.replace(/[`}\]]/g, " ") : command);
 			if (hit) return {
 				block: true,
-				reason: `deepmodebot anti-reward-hacking guard blocked "${hit}": builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers.`,
+				reason: `deepmodebot anti-reward-hacking guard blocked "${hit}": builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]`,
 			};
 			const runDir = typeof input.cwd === "string" && input.cwd.trim() ? absolute(input.cwd.trim(), cwd) : cwd;
 			const holdout = holdoutCommandHit(

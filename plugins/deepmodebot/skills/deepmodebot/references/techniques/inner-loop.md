@@ -28,6 +28,7 @@ An outer loop (`loop.py`, `run-a-goal`, `work-a-queue`, `/goal`) multiplies what
      - Weakened typecheck and CI configs (`continue-on-error: true`, strictness off in `tsconfig`/`mypy`/`pyright`, `#![allow(warnings)]`).
      - Production test-runner or TLS/FK bypasses (`PYTEST_CURRENT_TEST`, `verify=False`), E2E `/api/` route stubbing, ML train-on-test leakage, and missing outer-supervisor Ed25519 judge sign-off.
    - Polyglot auto-linters on changed files only (`ruff`, `shellcheck`, `node --check`), `perf_audit.py` high findings, `ui_audit.py` P0/P1 findings, `<boundaries>` import rules, `<budgets>` size caps, and guardrail config-tamper locks (`.deepmodebot/policy.xml`).
+   - Multi-surface prompt guardrails (`assets/guardrails/guardrails.py`, `deepmodebot gate guardrails`, `references/100-ai-guardrails.md`): 100 deterministic code + non-code rules (`AI001`-`AI100`) plus repo `.deepmodebot/guardrails/*.md` prompt linters that reply with mandatory `<guardrail-directives>` prompts.
    Done when a planted suppression, secret, or 0-assertion test fails `slop_gate.py` and guardrail configs are protected.
 4. **Split fast feedback from full acceptance.** Keep `fast_check` (types, lint, structural checks, fast unit tests) under roughly 30 seconds so every edit gets immediate feedback, and wire it into commit hooks with **pre-commit** (`references/techniques/pre-commit.md`). Keep slower integration suites and live runtime checks in `check` so static checks alone never count as done.
    Done when `fast_check` and `check` both run from the project root and fail on a planted fault.
@@ -36,6 +37,7 @@ An outer loop (`loop.py`, `run-a-goal`, `work-a-queue`, `/goal`) multiplies what
    - Keep `forbid_slop: true` and `protect_configs: true` enabled (`protect_configs` defaults to `true` except when `protect: none`, where it defaults to `false` unless set explicitly); set `revert_on_fail: true` on a clean tree when failed attempts must reset automatically between iterations.
    - Run `python -B "<this skill>/assets/loop/loop.py" check <goal.md>` once to verify the contract parses, protects configs, and fails on the unfixed state. (`loop.py check` exits `0` for normal gate pass/fail status—inspect its printed output—and exits `4` if a check command mutates protected files or guardrail configs.)
    - When an outer loop or review hits the same failure class twice, pause fan-out and encode a permanent check via **correct** (`references/techniques/correct.md`).
+   - To improve an already-passing repo across code and non-code surfaces, run the 3-stage loop (`loop.py improve [path_or_goal] [--cycles N]`: `audit_and_build` -> `critique_and_harden` -> `simplify_and_prove`).
    Done when `loop.py check` (or the outer loop's gate) validates the contract and proves a red-to-green path without weakening any check.
 
 **Done when** the repo's inner loop enforces fast static checks, anti-slop guards, behavioral tests, and live artifact proof, and any outer goal loop is wired to fail closed on them.

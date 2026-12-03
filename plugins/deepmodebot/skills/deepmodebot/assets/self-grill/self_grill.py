@@ -87,6 +87,8 @@ WORKAROUND_SMELL_PATTERNS = (
     ("raw-use-effect", re.compile(r"\buseEffect\s*\("), False),
     ("unsafe-type-escape", re.compile(r"\bas\s+any\b|\bas\s+unknown\s+as\b"), True),
 )
+JS_TS_SMELL_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"})
+STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`')
 TOY_SHORTCUT_PATTERNS = (
     (
         "not-implemented-stub",
@@ -495,19 +497,20 @@ def _python_regex_or_template_lines(root: Path, rel: str) -> set[int]:
 
 
 def _scan_workaround_smells(root: Path, files: list[str], base: str | None, staged: bool, head_sha: str | None) -> list[dict]:
-    code_set = {p for p in files if Path(p).suffix.lower() in CODE_EXTS and not TEST_PATH_RE.search(p)}
-    skip_cache: dict[str, set[int]] = {}
+    code_set = {
+        p for p in files
+        if Path(p).suffix.lower() in JS_TS_SMELL_EXTS
+        and not TEST_PATH_RE.search(p)
+        and not p.replace("\\", "/").startswith("docs/assets/")
+    }
     found: list[dict] = []
     for rel, line_no, text in _iter_added_lines(root, code_set, base, staged, head_sha):
         stripped = text.lstrip()
         if stripped.startswith(("#", "//", "--", "/*", "*")) or "re.compile(" in text:
             continue
-        if rel not in skip_cache:
-            skip_cache[rel] = _python_regex_or_template_lines(root, rel)
-        if line_no in skip_cache[rel]:
-            continue
+        scrubbed = STRING_LITERAL_RE.sub('""', text)
         for kind, pat, is_critical in WORKAROUND_SMELL_PATTERNS:
-            if pat.search(text):
+            if pat.search(scrubbed):
                 found.append(
                     {
                         "path": rel,

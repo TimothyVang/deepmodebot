@@ -3,10 +3,23 @@
 // and in eval cells, which can also run shell commands.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const patternFile = join(dirname(fileURLToPath(import.meta.url)), "git-guard-patterns.txt");
+const livePatternFile = join(
+	homedir(),
+	".omp",
+	"plugins",
+	"node_modules",
+	"deepmodebot",
+	"skills",
+	"deepmodebot",
+	"assets",
+	"git-guardrails",
+	"git-guard-patterns.txt",
+);
 
 // A rule blocks a command; a rule with a branch blocks it only while that branch is checked out.
 interface Rule {
@@ -14,13 +27,25 @@ interface Rule {
 	branch?: RegExp;
 }
 
-function loadRules(): Rule[] | undefined {
-	let text: string;
-	try {
-		text = readFileSync(patternFile, "utf8");
-	} catch {
-		return undefined;
+let cachedRules: Rule[] | undefined;
+
+function readPatternText(): string | undefined {
+	const override = process.env.DEEPMODEBOT_GIT_GUARD_PATTERNS?.trim();
+	const candidates = override ? [override] : [patternFile, livePatternFile];
+	for (const candidate of candidates) {
+		try {
+			return readFileSync(candidate, "utf8");
+		} catch (err) {
+			if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") continue;
+			return undefined;
+		}
 	}
+	return undefined;
+}
+
+function loadRules(): Rule[] | undefined {
+	const text = readPatternText();
+	if (text === undefined) return cachedRules;
 	const rules: Rule[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trimStart();
@@ -29,8 +54,11 @@ function loadRules(): Rule[] | undefined {
 		if (branchRule) rules.push({ branch: new RegExp(`^(${branchRule[1]})$`), command: new RegExp(branchRule[2], "m") });
 		else rules.push({ command: new RegExp(line, "m") });
 	}
+	cachedRules = rules;
 	return rules;
 }
+
+cachedRules = loadRules();
 
 function checkedOutBranch(cwd: string): string | undefined {
 	try {

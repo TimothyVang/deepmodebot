@@ -468,5 +468,59 @@ class TraceGate(unittest.TestCase):
             self.assertEqual(len(backend.gate_calls(marker)), 1, marker)
 
 
+    def test_overclaim_and_omitted_image_claims_are_rejected_and_guardrail_prompts_are_attached(self):
+        overclaim_reply = (
+            "Everything is 100% bug-free and [1 image omitted] confirms visual alignment.\n" + RECEIPT
+        )
+        backend = FakeBackend([{"ok": True}])
+        result = run_agent(guarded(backend), [AIMessage(overclaim_reply), AIMessage(RECEIPT)])
+        humans = [m.content for m in result["messages"] if isinstance(m, HumanMessage)]
+        self.assertEqual(len(humans), 2)
+        self.assertIn("epistemic-overclaim", humans[1])
+        self.assertIn("AI001", humans[1])
+        self.assertIn("AI003", humans[1])
+        self.assertIn("MANDATORY GUARDRAIL DIRECTIVES", humans[1])
+
+    def test_slop_findings_preserve_guardrail_id_and_fix_instructions(self):
+        slop_json = json.dumps({
+            "ok": False,
+            "findings": [{
+                "severity": "P1",
+                "guardrail_id": "AI031",
+                "rule": "suppression-comment",
+                "file": "a.py",
+                "message": "noqa added",
+                "fix": "Delete the inline suppression comment and fix the defect.",
+            }],
+        })
+        gr = logic.GateResult("slop", 1, slop_json)
+        probs = gr.problems()
+        self.assertEqual(len(probs), 1)
+        self.assertIn("[AI031]", probs[0])
+        self.assertIn("Delete the inline suppression comment", probs[0])
+        self.assertFalse(logic.path_verdict("/workspace/.deepmodebot/guardrails/no-wip.md", "/workspace").allowed)
+
+    def test_backticked_quotes_do_not_false_positive_and_custom_slop_guardrail_prompt_forwards(self):
+        honest_reply = "Removed `100% bug-free` and `[1 image omitted]` literals in parser.\n" + RECEIPT
+        self.assertEqual(logic.trace_violations(logic.exec_events([
+            shell_call("pytest", "c0"),
+            ToolMessage(content="ok\n[Command succeeded with exit code 0]", tool_call_id="c0", name="execute"),
+        ]), logic.parse_receipt(honest_reply), honest_reply), [])
+        slop_json = json.dumps({
+            "ok": False,
+            "findings": [{"severity": "P1", "guardrail_id": "CUSTOM-X", "rule": "x", "file": "a.py", "message": "m", "fix": "f"}],
+            "guardrail_prompt": "[CUSTOM-X · custom-rule]\n- MUST DO: Use safe_parse() everywhere.",
+        })
+        dec = logic.decide([logic.GateResult("slop", 1, slop_json)], 0, ())
+        self.assertIn("Use safe_parse() everywhere.", dec.message)
+
+    def test_windows_backslashes_and_python_flags_match_worker_receipt_claims(self):
+        reply = '```json\n{"status":"DONE","files_touched":["a.py"],"checks_ran":[{"cmd":"python -m unittest discover -s tests","exit_code":0}]}\n```'
+        msgs = [
+            shell_call(r"C:\Python313\python.exe -B -m unittest discover -s .\tests", "c0"),
+            ToolMessage(content="ok\n[Command succeeded with exit code 0]", tool_call_id="c0", name="execute"),
+        ]
+        self.assertEqual(logic.trace_violations(logic.exec_events(msgs), logic.parse_receipt(reply), reply), [])
+
 if __name__ == "__main__":
     unittest.main()

@@ -235,6 +235,40 @@ if answer() == 42:
         self.write(file, "import test from 'node:test';\nimport { added as value } from './app.mjs';\nconst =\n" + body)
         self.assertEqual(self.verify(status=1, cmd=None)["violations"], ["base-not-clean-failure: " + file])
 
+    @unittest.skipUnless(shutil.which("node"), "Node not installed")
+    def test_node_missing_method_and_commonjs_module_in_test_qualify_and_readonly_files_clean_up(self):
+        self.write("app.cjs", "exports.answer = () => 41;\n")
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("app.cjs", "exports.answer = () => 41;\nexports.added = () => 42;\n")
+        self.write("fresh.cjs", "exports.fresh = 42;\n")
+        file = "__tests__/cjs_missing.test.cjs"
+        for body in (
+            "require('node:test')('added', () => { require('node:assert/strict').equal(require('../app.cjs').added(), 42); });\n",
+            "require('node:test')('fresh', () => { require('node:assert/strict').equal(require('../fresh.cjs').fresh, 42); });\n",
+        ):
+            with self.subTest(body=body):
+                self.write(file, body)
+                verdict = self.verify(cmd="node --test {files}")
+                self.assertEqual(verdict["base_result"]["cause"], "missing-symbol")
+                self.assertEqual(verdict["head_result"]["runs"][0]["executed"], 1)
+        self.write(file, "require('node:test')('bad', () => { JSON.parse('{'); });\n")
+        self.assertEqual(self.verify(status=1, cmd="node --test {files}")["violations"], ["base-not-clean-failure: " + file])
+
+        # Verify remove_tree cleans up read-only files (Windows WinError 5 regression).
+        ro_dir = self.root / ".scratch" / "tmp" / "ro-probe"
+        ro_dir.mkdir(parents=True, exist_ok=True)
+        ro_file = ro_dir / "pack.idx"
+        ro_file.write_bytes(b"readonly")
+        os.chmod(ro_file, 0o444)
+        sys.path.insert(0, str(GATE.parent))
+        try:
+            import f2p_gate as fg
+            fg.remove_tree(ro_dir)
+        finally:
+            sys.path.pop(0)
+        self.assertFalse(ro_dir.exists())
+
     @unittest.skipUnless(shutil.which("go"), "Go not installed")
     def test_go_undefined_symbol_qualifies_but_other_build_errors_do_not(self):
         self.write("go.mod", "module example.invalid/f2p\n\ngo 1.21\n")

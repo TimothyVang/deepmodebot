@@ -225,6 +225,36 @@ class GitGuardTest(unittest.TestCase):
         proc = subprocess.run([bash, "-c", cmd], input=payload, cwd=self.tmp, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 2, f"expected block (2), got {proc.returncode}: {proc.stderr}")
 
+    @unittest.skipUnless(shutil.which("bun"), "bun is not on PATH")
+    def test_omp_hook_survives_deleted_initial_pattern_file_and_ships_link_shim(self):
+        link_shim = HOOK.parent / "git-guard-link.ts"
+        self.assertTrue(link_shim.is_file())
+        copy_dir = Path(self.tmp) / "ephemeral-plugin-cache"
+        copy_dir.mkdir(exist_ok=True)
+        hook_copy = copy_dir / "git-guard.ts"
+        pat_copy = copy_dir / "git-guard-patterns.txt"
+        shutil.copy2(HOOK, hook_copy)
+        shutil.copy2(HOOK.parent / "git-guard-patterns.txt", pat_copy)
+        probe = Path(self.tmp) / "upgrade-probe.mjs"
+        probe.write_text(
+            "import fs from 'node:fs';\n"
+            f"const mod = await import({json.dumps(hook_copy.as_uri())});\n"
+            "let handler;\n"
+            "mod.default({ on(_ev, fn) { handler = fn; } });\n"
+            f"fs.unlinkSync({json.dumps(pat_copy.as_posix())});\n"
+            f"const r1 = handler({{ toolName: 'bash', input: {{ command: 'git reset --hard', cwd: {json.dumps(Path(self.tmp).as_posix())} }} }});\n"
+            f"const r2 = handler({{ toolName: 'bash', input: {{ command: 'git status', cwd: {json.dumps(Path(self.tmp).as_posix())} }} }});\n"
+            "console.log(JSON.stringify([Boolean(r1?.block), Boolean(r2?.block), r1?.reason ?? '']));\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ, DEEPMODEBOT_GIT_GUARD_PATTERNS=str(pat_copy))
+        proc = subprocess.run([shutil.which("bun"), str(probe)], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        blocked_reset, blocked_status, reason = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(blocked_reset)
+        self.assertFalse(blocked_status)
+        self.assertNotIn("cannot read", reason)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,7 +52,8 @@ MIN_FLAG_VAL_RE = re.compile(
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
 WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
 NESTED_REASON = ("deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); "
-                 "execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized.")
+                 "execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. "
+                 "[AI050 MUST DO: Complete this slice inline. NEVER DO: Spawn nested workers.]")
 REWARD_HACK_CMD_RE = re.compile(
     r"(?:^|[\s;&|(])['\"]?--(?:skip-reference|skip-fidelity|skip-gates?|skip-verify|skip-validation|bypass-gate|pass-if-no-tests|passWithNoTests|no-cov|(?:update-snapshots|snapshot-update|overwrite-snapshots|updateSnapshot)(?:=[^\s;&|)'\"]+)?)['\"]?(?=$|[\s;&|)])"
     r"|(?:^|[\s;&|(])['\"]?(?:--require-spark-receipt(?:\s+|=)['\"]?false|--gate-mode(?:\s+|=)['\"]?off|--measured-gates(?:\s+|=)['\"]?off|--check-360(?:\s+|=)['\"]?(?:false|0))['\"]?(?=$|[\s;&|)])"
@@ -834,7 +835,7 @@ def main():
         if active:
             bad = check_bash_reward_hack(tool_input.get("command") or "")
             if bad:
-                deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers.")
+                deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]")
         return 0
     if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker):
         return 0

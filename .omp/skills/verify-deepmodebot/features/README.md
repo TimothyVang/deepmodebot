@@ -57,14 +57,14 @@ From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-
 ## Receipt-vs-transcript cross-check and loop detector (G9)
 
 Lives in `assets/quota-guard/trace_audit.py` (matching, loop detection, `trace_findings` surfaced by `quota_guard.py audit-transcripts`), `assets/worker-gate/worker_gate.py verify-receipt --transcript <path> [--transcript-format omp|claude|antigravity]`, and mirrored in `integrations/managed-deep-agents/middleware/gate_logic.py` (`trace_violations`).
-Each `checks_ran` command must equal the start of an executed shell segment: split on unquoted `&&`, `||`, `;`, `|` and newline; `cd`, `VAR=`, `time`, `sudo`, `env` prefixes and `#` comments are dropped; `echo`/`printf`/`true`/`:`/`cat`/`type` never match.
+Each `checks_ran` command must equal the start of an executed shell segment: split on unquoted `&&`, `||`, `;`, `|` and newline; `cd`, `VAR=`, `time`, `sudo`, `env` prefixes, Windows path backslashes, `.exe` suffixes, `py -3`/`python3` launcher aliases, and benign Python flags (`-B`, `-u`, `-s`, `-S`, `-E`, `-I`, `-O`) normalize consistently; `echo`/`printf`/`true`/`:`/`cat`/`type` never match.
 `echo pytest`, `true # pytest` and `python -c "print('pytest')"` report `receipt-check-not-run`; `pytest || true` claimed as exit 0 reports `receipt-exit-masked`; a wrong exit reports `receipt-exit-mismatch`.
 Three identical failures with no later success report `loop-detected` (a violation on `DONE`, a warning otherwise).
 Verify with `python -B -m unittest quota-guard/test_trace_audit.py` and `worker-gate/test_worker_gate.py` from `plugins/deepmodebot/skills/deepmodebot/assets`, and `uv run python -B -m unittest discover -s tests` in the MDA integration; live, run `worker_gate.py verify-receipt --transcript` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
 
 ## Arena discriminating test (G10: `deepmodebot gate arena`, `arena_discriminate.py`)
 
-Lives in `assets/arena/arena_discriminate.py`, routed through `bin/deepmodebot.mjs` (`gate arena run --root R --base BASE --candidates A B --test T [--test-cmd CMD]`) and described in the arena technique: one judge-written test runs against BASE and every candidate; it must fail on BASE and separate the candidates, otherwise it is rejected as ignoring the task, toxic or non-discriminating.
+Lives in `assets/arena/arena_discriminate.py`, routed through `bin/deepmodebot.mjs` (`gate arena run --root R --base BASE --candidates A B --test T [--test-cmd CMD]`) and described in the arena technique: one judge-written test runs against BASE and every candidate (skipping heavy directory caches `node_modules`/`.venv`/`target` and cleaning read-only Windows git packfiles via `f2p_gate.temp_workspace`); it must fail on BASE and separate the candidates, otherwise it is rejected as ignoring the task, toxic or non-discriminating.
 Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/arena -p "test_*.py"`; live, run it in a disposable repo with a test that passes on BASE (must be rejected) and one that fails on BASE and splits two candidates (must pass).
 
 ## Managed Deep Agents completion-gate additions
@@ -86,9 +86,16 @@ For changes to `plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py`, `in
 Verify `manifest` slice progression (`1/N` to `N/N`), `fast_check`, `forbid_slop` (suppressions, swallowed exceptions, and `TODO`/`NotImplementedError` stubs), `protect_configs`, and the acceptance `check` against actual candidate edits, keeping `trail.tsv` and per-iteration prompt and check logs under `.scratch/`.
 Synthetic fake-harness unit tests in `test_loop.py` prove deterministic runner state machines, not live model compliance.
 
+
+## 3-loop project improvement and 100-rule guardrail prompts (`loop.py improve`, `guardrails.py`, `deepmodebot gate guardrails`)
+
+Lives in `assets/guardrails/guardrails.py`, `assets/guardrails/catalog.json`, `100-ai-guardrails.md`, and `assets/loop/improve_loop.py` + `loop.py`, routed through `bin/deepmodebot.mjs` (`gate guardrails`) and wired into `slop_gate.py` and `integrations/managed-deep-agents/middleware/gate_logic.py`.
+`loop.py improve [path_or_goal] [--cycles N]` runs all three mandatory stages (`audit_and_build` -> `critique_and_harden` -> `simplify_and_prove`) even when baseline `check` already exits 0, rejecting zero-edit Stage 1 turns (`improve_no_edit`) and baseline-revert Stage 3 turns (`improve_reverted`), and injecting trusted `<guardrail-directives>` prompts whenever code, non-code, or `.deepmodebot/guardrails/*.md` custom prompt linters fire.
+Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/guardrails -p "test_*.py"`, `test_loop.py`, `test_slop_gate.py`, `uv run python -B -m unittest discover -s tests` in `integrations/managed-deep-agents`, and a live `loop.py improve` run on a disposable git repo under `.scratch/evidence/<slug>/`.
+
 ## Fail-to-pass gate (`f2p_gate.py`, `deepmodebot gate f2p`)
 
-Lives in `plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py` (`freeze`, `verify --base`), routed through `bin/deepmodebot.mjs` and run by the Managed Deep Agents guard. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate -p "test_*.py"`.
+Lives in `plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate/f2p_gate.py` (`freeze`, `verify --base`), routed through `bin/deepmodebot.mjs` and run by the Managed Deep Agents guard. Supports Python (`pytest`/`unittest`), Node ESM and CommonJS missing-symbol/method tests (`is not a function`, `Cannot find module`), Go, and Rust, with Windows read-only git pack cleanup. Verify with `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/f2p-gate -p "test_*.py"`.
 In a disposable git repo under `.scratch/evidence/<slug>/`, run `deepmodebot gate f2p verify --root . --base <sha> --json`: a new test that passes at BASE reports `base-not-clean-failure`, a repair that leaves it red reports `head-not-pass`, and an edited frozen test reports `frozen-test-edited`.
 
 ## Source-side reward-hack rules (`reward_guard.py`, `dmb-gate reward`)
@@ -136,7 +143,7 @@ Drive `loop.py run` with a live harness against a goal whose fix is a harness ed
 
 ## Rule approval and unapproved-rule notices (`rule_ledger.py`, `rules_watch.py`)
 
-For changes to `assets/rules/`, the rule logic in `omp-contain.ts`, `claude_guard.py`, `claude-guard.sh`, `hooks/hooks.json` or `antigravity-guard.mjs`, or `deepmodebot rules`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/rules -p "test_*.py"` and `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_rule_hooks.py"` (real hooks with `HOME`/`USERPROFILE` and `DEEPMODEBOT_NOTIFY_SINK` pointed at a temp folder, so nothing touches the real home or pops a notification).
+For changes to `assets/rules/`, `assets/git-guardrails/` (`git-guard.ts`, `git-guard-link.ts`), or the rule logic in `omp-contain.ts`, `claude_guard.py`, `claude-guard.sh`, `hooks/hooks.json` or `antigravity-guard.mjs`, or `deepmodebot rules`, run `python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/rules -p "test_*.py"`, `test_git_guard.py`, `test_contain.py`, and `test_antigravity_guard.py` (`rule_ledger` crashes/missing scripts fail closed in ledger repos, and live `omp` hooks fall back through `~/.omp/plugins/node_modules/deepmodebot` across plugin upgrades).
 On the machine, with a throwaway `USERPROFILE` under `.scratch/evidence/<slug>/`: `rule_ledger.py init --user`, then `deepmodebot rules watch` lists every user rule; edit one and confirm a new omp, Claude Code or Antigravity session shows the warning; run `rules_watch.py check --notify toast,orca` and confirm the toast appears once and the Orca workspace comment is set, then clears after `approve --user --all`.
 
 ## Anti-reward-hacking gate (`reward_guard.py` and `dmb-gate reward`)

@@ -255,5 +255,39 @@ class PromptToolsTests(unittest.TestCase):
             self.assertIn("leverage_score", item)
             self.assertIn("wave", item)
             self.assertIn("subsystem", item)
+
+    def test_suggest_ignores_pr_templates_non_ui_string_literals_and_negated_overclaims(self):
+        gh = self.repo / ".github"
+        gh.mkdir(parents=True, exist_ok=True)
+        (gh / "PULL_REQUEST_TEMPLATE.md").write_text(
+            "## Checklist\n- [ ] One issue, one branch, one PR\n- [ ] Tests pass locally\n",
+            encoding="utf-8",
+        )
+        (self.repo / "SKILL.md").write_text(
+            "# Guard\n- Keep 100% deterministic checks; hook never fails open.\n- Never claim production-ready without proof.\n- [ ] Verify receipt\n",
+            encoding="utf-8",
+        )
+        (self.repo / "src" / "linter.py").write_text(
+            'MSG = "Unsafe `as any` type escape"\ndef check(x):\n    return bool(x)\n',
+            encoding="utf-8",
+        )
+        (self.repo / "tests").mkdir(exist_ok=True)
+        (self.repo / "tests" / "test_linter.py").write_text(
+            "from src.linter import check\ndef test_ok():\n    assert check(1)\n",
+            encoding="utf-8",
+        )
+        docs_demo = self.repo / "docs" / "assets" / "demo"
+        docs_demo.mkdir(parents=True, exist_ok=True)
+        (docs_demo / "preview.js").write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
+
+        res = prompt_tools.suggest_prompts(self.repo, limit=0)
+        self.assertEqual(res["roadmap_unchecked_hits"], 0)
+        self.assertEqual(res["overclaim_hits"], 0)
+        titles = " ".join(s["title"].lower() for s in res["suggestions"])
+        self.assertNotIn("imperative-timer", titles)
+        self.assertNotIn("unsafe cast", titles)
+        gap_ev = [ev for s in res["suggestions"] if s["kind"] == "gap" for ev in s["evidence"]]
+        self.assertNotIn("docs/assets/demo", gap_ev)
+        self.assertNotIn("src", gap_ev)
 if __name__ == "__main__":
     unittest.main()

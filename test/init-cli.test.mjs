@@ -99,3 +99,37 @@ test("deepmodebot gate sec blocks subprocess-shell-fstring unless advisory", () 
   assert.equal(advisory.status, 0, advisory.stdout + advisory.stderr);
   assert.match(advisory.stdout, /subprocess-shell-fstring/);
 });
+
+test("deepmodebot gate guardrails lists 100 rules and emits guardrail directives on non-code violations", () => {
+  const listRun = spawnSync(process.execPath, [cliBin, "gate", "guardrails", "list", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(listRun.status, 0, listRun.stdout + listRun.stderr);
+  const catalog = JSON.parse(listRun.stdout);
+  assert.equal(catalog.total, 100);
+
+  const demo = join(tmp, "guardrails-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  writeFileSync(join(demo, "README.md"), "# Demo\nClean.\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  writeFileSync(join(demo, "README.md"), "# Demo\n100% bug-free and [TBD].\n");
+  const scanBad = spawnSync(process.execPath, [cliBin, "gate", "guardrails", "scan", "--root", demo, "--prompt"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(scanBad.status, 1, scanBad.stdout + scanBad.stderr);
+  assert.match(scanBad.stdout, /<guardrail-directives>/);
+  assert.match(scanBad.stdout, /AI001/);
+  assert.match(scanBad.stdout, /AI081/);
+
+  const slopPrompt = spawnSync(process.execPath, [cliBin, "gate", "slop", "--root", demo, "--prompt"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(slopPrompt.status, 1, slopPrompt.stdout + slopPrompt.stderr);
+  assert.match(slopPrompt.stdout, /<guardrail-directives>/);
+  assert.match(slopPrompt.stdout, /AI001/);
+
+  const nativeMerge = spawnSync(process.execPath, [cliBin, "gate", "slop", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(nativeMerge.status, 1, nativeMerge.stdout + nativeMerge.stderr);
+  const merged = JSON.parse(nativeMerge.stdout);
+  assert.equal(merged.ok, false);
+  assert.equal(merged.findings.some((f) => f.guardrail_id === "AI081"), true);
+});

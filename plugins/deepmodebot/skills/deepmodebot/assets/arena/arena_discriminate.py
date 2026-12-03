@@ -9,9 +9,9 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
-import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "f2p-gate"))
@@ -21,7 +21,8 @@ finally:
     sys.path.pop(0)
 
 
-CACHES = {"__pycache__", ".pytest_cache"}
+CACHES = {"__pycache__", ".pytest_cache", "node_modules", ".venv", "venv", "target", ".next", ".nuxt",
+          ".turbo", ".mypy_cache", ".ruff_cache"}
 COPY_SKIPPED = {".git", ".scratch", ".worktrees"}
 RANK = {"pass": 0, "fail": 1, "error": 2, "timeout": 3}
 NO_TESTS = re.compile(r"(?im)^(?:=+ no tests ran\b.*|Ran 0 tests?\b.*|NO TESTS RAN\b.*|# tests 0\s*"
@@ -32,16 +33,39 @@ UNITTEST_END = re.compile(r"^(?:OK|FAILED \((?:failures=\d+)?(?:, )?(?:errors=\d
 OUTPUT_TAIL = 3000
 
 
+def is_link_or_junction(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return bool(stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def read_link_target(path):
+    try:
+        return os.readlink(path)
+    except OSError:
+        return "<reparse-point>"
+
+
 def tree_digest(root, top_skipped):
     digest = {}
     for directory, dirs, files in os.walk(root):
         here = Path(directory)
         top = here == root
-        dirs[:] = sorted(d for d in dirs if d not in CACHES and not (top and d in top_skipped))
-        for name in sorted(files + [d for d in dirs if (here / d).is_symlink()]):
+        kept_dirs, linked_dirs = [], []
+        for d in sorted(dirs):
+            if d in CACHES or (top and d in top_skipped):
+                continue
+            if is_link_or_junction(here / d):
+                linked_dirs.append(d)
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for name in sorted(files + linked_dirs):
             path = here / name
             key = path.relative_to(root).as_posix()
-            digest[key] = ("link:" + os.readlink(path) if path.is_symlink()
+            digest[key] = ("link:" + read_link_target(path) if is_link_or_junction(path)
                            else sha256(path.read_bytes()).hexdigest())
     return digest
 
@@ -120,7 +144,9 @@ def classify(runner, code, output, path, expected):
         if not failed and code == 0:
             return {"status": "pass", "cause": None, **counts}
         if failed and code in fail_codes:
-            cause = refine_python_failure(output) if runner in {"pytest", "unittest", "auto"} else "assertion"
+            cause = (refine_python_failure(output) if runner in {"pytest", "unittest", "auto"}
+                     else "missing-symbol" if runner == "node" and f2p_gate.node_case_missing_count(output) > 0
+                     else "assertion")
             return {"status": "fail", "cause": cause, **counts}
         return {"status": "error", "cause": "unclassified", **counts}
     if not broken and not unexecuted and code in {0, 5} and NO_TESTS.search(output):
@@ -191,7 +217,7 @@ def run_arena(root, opts, result):
     runs, edited = {}, {}
     with ExitStack() as stack:
         stack.callback(f2p_gate.git, root, "worktree", "prune", timeout=60)
-        workspace = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="arena-", dir=tmp)))
+        workspace = stack.enter_context(f2p_gate.temp_workspace(tmp, "arena-"))
         hooks = workspace / "no-hooks"
         hooks.mkdir()
         targets = [{"label": "BASE", "kind": "ref", "source": base}, *specs]

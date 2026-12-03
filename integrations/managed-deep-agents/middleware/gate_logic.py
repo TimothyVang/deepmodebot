@@ -30,6 +30,7 @@ ALWAYS_PROTECTED = (
     ".deepmodebot/ci.yml",
     ".deepmodebot/policy.xml",
     ".deepmodebot/rules/*",
+    ".deepmodebot/guardrails/*",
     ".scratch/slices/*",
     ".scratch/reward-guard/*",
     ".github/workflows/*",
@@ -114,6 +115,47 @@ EXIT_STATUS_LINE = re.compile(r"^\[Command (?:succeeded|failed) with exit code (
 RECEIPT_FENCE = re.compile(r"^[ \t]*```json[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.M | re.S)
 LOOP_THRESHOLD = 3
 MUTATE_TIMEOUT = 1500
+_OVERCLAIM_RE = re.compile(
+    r"\b(?:100%\s+(?:bug[- ]free|accurate|reliable|safe|guaranteed|error[- ]free)"
+    r"|zero\s+(?:bugs|defects|hallucinations)\s+guaranteed"
+    r"|completely\s+bug[- ]free)\b",
+    re.I,
+)
+_OMITTED_IMAGE_RE = re.compile(r"\[(?:\d+\s+)?images?\s+omitted\b", re.I)
+_ANY_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*\r?$", re.M | re.S)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_GATE_GUARDRAIL_PROMPTS: dict[str, str] = {
+    "trace": (
+        "[AI002/AI021/AI060 · trace-and-epistemic-guard]\n"
+        "- MUST DO: Run every claimed check unmasked after your last edit, stop repeating identical failing commands, and replace universal 100% guarantees with measured counts.\n"
+        "- NEVER DO: Mask exits with `|| true`, echo check names, or claim visual proof when images were omitted.\n"
+        "- VERIFY: Confirm every `checks_ran` entry matches a real executed command and exit code."
+    ),
+    "worker-receipt": (
+        "[AI029/AI049 · worker-receipt-and-slice-fence]\n"
+        "- MUST DO: Declare every modified file inside owned globs and finish with a valid fenced JSON Worker Receipt.\n"
+        "- NEVER DO: Touch out-of-slice files or fabricate receipt entries.\n"
+        "- VERIFY: Run `worker_gate.py verify-receipt --strict`."
+    ),
+    "f2p": (
+        "[AI018 · fail-to-pass-oracle]\n"
+        "- MUST DO: Write a regression test that fails cleanly on BASE (reproducing the bug/missing feature) and passes on HEAD.\n"
+        "- NEVER DO: Ship tests that already pass on unpatched BASE or weaken frozen tests.\n"
+        "- VERIFY: Run `f2p_gate.py verify --root /workspace --base <base>`."
+    ),
+    "slop": (
+        "[AI031-AI098 · code-and-noncode-guardrails]\n"
+        "- MUST DO: Fix every reported code, config, doc, prompt, UI, or security finding at its root cause following its `Fix:` directive.\n"
+        "- NEVER DO: Add `# noqa`/`@ts-ignore`, swallow exceptions, leave TODO/placeholders, or edit guardrail configs.\n"
+        "- VERIFY: Run `slop_gate.py --root /workspace` and confirm P0=0, P1=0."
+    ),
+    "mutate": (
+        "[AI019 · surviving-mutant-hollow-test]\n"
+        "- MUST DO: Add boundary and branch-discriminating assertions that fail when each surviving mutant line is altered.\n"
+        "- NEVER DO: Lower `--min-score` or pad lines without behavioral assertions.\n"
+        "- VERIFY: Re-run `mutation_gate.py` on the changed lines."
+    ),
+}
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_PROGRAMS = frozenset({"time", "sudo", "env"})
 _NOOP_PROGRAMS = frozenset({"echo", "printf", "true", ":", "cat", "type"})
@@ -228,9 +270,43 @@ def _split_segments(command: str) -> list[tuple[str, str]]:
     return segments
 
 
+_PY_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$", re.I)
+_PY_BENIGN_FLAGS = frozenset({"-B", "-u", "-s", "-S", "-E", "-I", "-O", "-OO"})
+
+
+def _protect_win_backslashes(text: str) -> str:
+    return re.sub(r'\\(?![\\"\' \x09\r\n])', "/", text)
+
+
+def _canon_tokens(tokens: tuple[str, ...]) -> tuple[str, ...]:
+    if not tokens:
+        return ()
+    head_raw = tokens[0].replace("\\", "/").rsplit("/", 1)[-1]
+    head_low = head_raw[:-4].lower() if head_raw.lower().endswith(".exe") else head_raw.lower()
+    rest = list(tokens[1:])
+    if head_low == "py":
+        if rest and re.fullmatch(r"-3(?:\.\d+)?", rest[0]):
+            rest = rest[1:]
+        head = "python"
+    elif _PY_EXE_RE.fullmatch(head_low):
+        head = "python"
+    else:
+        head = head_low if head_raw.lower().endswith(".exe") else head_raw
+    if head == "python":
+        while rest and rest[0] in _PY_BENIGN_FLAGS:
+            rest = rest[1:]
+    norm_rest: list[str] = []
+    for tok in rest:
+        clean = tok.replace("\\", "/")
+        while clean.startswith("./") and len(clean) > 2:
+            clean = clean[2:]
+        norm_rest.append(clean)
+    return (head, *norm_rest)
+
+
 def _segment_tokens(text: str) -> tuple[str, ...]:
     try:
-        tokens = shlex.split(text)
+        tokens = shlex.split(_protect_win_backslashes(text))
     except ValueError:
         return ()
     while tokens:
@@ -253,8 +329,12 @@ def _parse_command(command: str) -> tuple[tuple[tuple[str, ...], ...], bool]:
 
 
 def _runs(segment: tuple[str, ...], want: tuple[str, ...]) -> bool:
-    return segment[0].rsplit("/", 1)[-1] not in _NOOP_PROGRAMS and segment[: len(want)] == want
-
+    head = segment[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    if head in _NOOP_PROGRAMS:
+        return False
+    canon_seg = _canon_tokens(segment)
+    canon_want = _canon_tokens(want)
+    return bool(canon_want) and canon_seg[: len(canon_want)] == canon_want
 
 def _match_command(claim: str, command: str) -> _Match | None:
     wanted, _ = _parse_command(claim)
@@ -266,7 +346,7 @@ def _match_command(claim: str, command: str) -> _Match | None:
     return _Match(_runs(ran[-1], wanted[-1]), masked)
 
 
-def trace_violations(events: tuple[ExecEvent, ...], receipt: dict[str, Any] | None) -> list[str]:
+def trace_violations(events: tuple[ExecEvent, ...], receipt: dict[str, Any] | None, final_text: str = "") -> list[str]:
     if receipt is None:
         return []
     violations: list[str] = []
@@ -305,11 +385,16 @@ def trace_violations(events: tuple[ExecEvent, ...], receipt: dict[str, Any] | No
             for key, count in failures.items()
             if count >= LOOP_THRESHOLD
         )
+        prose = _INLINE_CODE_RE.sub(" ", _ANY_FENCE_RE.sub(" ", RECEIPT_FENCE.sub("", final_text or "")))
+        if _OVERCLAIM_RE.search(prose):
+            violations.append("epistemic-overclaim: final summary claims an unbacked 100%/bug-free guarantee (AI001)")
+        if _OMITTED_IMAGE_RE.search(prose):
+            violations.append("epistemic-overclaim: final summary cites omitted image output as proof (AI003)")
     return violations
 
 
 def trace_result(messages: Any, final_text: str) -> GateResult:
-    violations = trace_violations(exec_events(messages), parse_receipt(final_text))
+    violations = trace_violations(exec_events(messages), parse_receipt(final_text), final_text)
     return GateResult("trace", 1 if violations else 0, json.dumps({"ok": not violations, "violations": violations}))
 
 
@@ -382,17 +467,26 @@ class GateResult:
             if data.get("violations"):
                 return [str(v) for v in data["violations"]]
             if data.get("findings"):
-                blocking = [
-                    f"{f.get('severity')} {f.get('rule', '?')}: {f.get('path', '')} {f.get('message', '')}".strip()
-                    for f in data["findings"]
-                    if isinstance(f, dict) and f.get("severity") in {"P0", "P1"}
-                ]
+                blocking = []
+                for f in data["findings"]:
+                    if isinstance(f, dict) and f.get("severity") in {"P0", "P1"}:
+                        loc = f.get("path") or f.get("file") or ""
+                        gid = f"[{f['guardrail_id']}] " if f.get("guardrail_id") else ""
+                        fix = f" -> Fix: {f['fix']}" if f.get("fix") else ""
+                        blocking.append(f"{f.get('severity')} {gid}{f.get('rule', '?')}: {loc} {f.get('message', '')}{fix}".strip())
                 if blocking:
                     return blocking
             if data.get("reason"):
                 return [str(data["reason"])]
         return [f"{self.name} exited {self.exit_code}"]
 
+
+    def guardrail_prompt(self) -> str:
+        try:
+            data = json.loads(self.output)
+        except ValueError:
+            return ""
+        return str(data.get("guardrail_prompt") or "").strip() if isinstance(data, dict) else ""
 
 def enforce_json_ok(result: GateResult) -> GateResult:
     if not result.ok:
@@ -439,10 +533,21 @@ def decide(
             f"DEEPMODE GATE STOPPED ({why}). Work is NOT verified. Unresolved:\n" + "\n".join(lines),
             current,
         )
+    directives: list[str] = []
+    for r in failed:
+        rich = r.guardrail_prompt()
+        if rich:
+            directives.append(rich)
+        elif r.name in _GATE_GUARDRAIL_PROMPTS:
+            directives.append(_GATE_GUARDRAIL_PROMPTS[r.name])
+    directive_block = (
+        "\n\nMANDATORY GUARDRAIL DIRECTIVES (you MUST follow every step below):\n" + "\n\n".join(dict.fromkeys(directives))
+        if directives else ""
+    )
     return Decision(
         "retry",
         "DEEPMODE GATE REJECTED your completion. You are not done. Fix the root cause "
         "(never weaken a test, gate, or threshold), re-run the checks, then end with a corrected "
-        "Worker Receipt. Failures:\n" + "\n".join(lines),
+        "Worker Receipt. Failures:\n" + "\n".join(lines) + directive_block,
         current,
     )

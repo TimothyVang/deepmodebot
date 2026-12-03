@@ -97,7 +97,7 @@ IMPORT_REF_RE = re.compile(
     r"(?:^\s*(?:from|import)\s+([A-Za-z0-9_.]+)"
     r"|\brequire\(\s*['\"]([^'\"]+)['\"]\s*\)"
     r"|\bfrom\s+['\"]([^'\"]+)['\"]"
-    r"|['\"]([A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|mjs|go|rs|cs))['\"])",
+    r"|['\"]([A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|go|rs|cs))['\"])",
     re.M,
 )
 
@@ -105,14 +105,22 @@ OVERCLAIM_PATTERNS = (
     (
         "universal-guarantee",
         re.compile(
-            r"(?<![A-Za-z0-9_])100%(?![A-Za-z0-9_])"
-            r"|\b(?:always\s+works|never\s+fails|zero\s+(?:bugs|errors|failures)|guaranteed\s+to|completely\s+bug[- ]free)\b",
+            r"\b100%\s+(?:accurate|accuracy|reliable|reliability|uptime|bug[- ]free|error[- ]free|pass(?:ing)?|secure|safe|guaranteed|working)\b"
+            r"|\b(?:accuracy|uptime|reliability|success\s+rate)\s*(?:of|is|=|:)\s*100%(?![A-Za-z0-9_])"
+            r"|\b(?:always\s+works|never\s+fails(?!\s+(?:open|closed|silently|fast)\b)|zero\s+(?:bugs|errors|failures)|guaranteed\s+to|completely\s+bug[- ]free)\b",
             re.I,
         ),
     ),
     ("unbounded-coverage", re.compile(r"\b(?:supports?\s+all|handles?\s+every|works?\s+everywhere|fully\s+automated|production[- ]ready)\b", re.I)),
     ("unbacked-pass-claim", re.compile(r"\b(?:all\s+tests\s+pass|every\s+check\s+passes|fully\s+verified)\b", re.I)),
 )
+NEGATED_OVERCLAIM_RE = re.compile(
+    r"\b(?:never\s+(?:claim|say|assert|promise|report|ship)|do\s+not\s+claim|ban(?:s|ned|ning)?|forbid(?:s|den)?|avoid|flag(?:s|ged)?|reject(?:s|ed)?|overclaim|anti[- ]overclaim)\b",
+    re.I,
+)
+STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`')
+JS_TS_SMELL_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"})
+UI_ONLY_SMELL_EXTS = frozenset({".tsx", ".jsx", ".vue", ".svelte"})
 
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\((<[^>]+>|[^)\s]+)\)")
 URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -452,7 +460,8 @@ def _subsystem_of(rel: str) -> str:
 
 
 def _is_aux_surface(rel: str) -> bool:
-    return rel.replace("\\", "/").startswith(AUX_SURFACE_PREFIXES)
+    norm = rel.replace("\\", "/").strip("/")
+    return bool(norm) and (norm + "/").startswith(AUX_SURFACE_PREFIXES)
 
 
 def _filter_bulk_untracked_dumps(tracked: list[str], untracked: list[str]) -> list[str]:
@@ -572,6 +581,15 @@ def _resolve_doc_link_in_repo(
     return False
 
 
+def _can_have_roadmap(rel: str, name: str) -> bool:
+    upper = name.upper()
+    if name.endswith(".template.md") or "TEMPLATE" in upper or "/ISSUE_TEMPLATE/" in f"/{rel.upper()}":
+        return False
+    if upper in {"SKILL.MD", "WORKER.MD", "AGENTS.MD", "CLAUDE.MD", "CONTRIBUTING.MD", "CHANGELOG.MD"}:
+        return False
+    return not _is_aux_surface(rel) and "/references/" not in f"/{rel}" and "/commands/" not in f"/{rel}"
+
+
 def _scan_single_markdown(
     root: Path,
     rel: str,
@@ -590,12 +608,7 @@ def _scan_single_markdown(
     except OSError:
         return
     is_template_doc = p.name.endswith(".template.md")
-    can_have_roadmap = (
-        not is_template_doc
-        and not _is_aux_surface(rel)
-        and "/references/" not in f"/{rel}"
-        and p.name.upper() != "CHANGELOG.MD"
-    )
+    can_have_roadmap = _can_have_roadmap(rel, p.name)
     md_parent_rel = posixpath.dirname(rel)
     fence_len = 0
     for idx, line in enumerate(lines, 1):
@@ -611,7 +624,7 @@ def _scan_single_markdown(
             if m_task and "<" not in m_task.group(1):
                 roadmap_items.append({"path": rel, "line": idx, "task": m_task.group(1).strip()})
         prose_only = re.sub(r"`[^`]+`", " ", line)
-        if not re.search(r"\bkeep\s+100%\s+of\s+scope\b|\b100%\s+vs\b", prose_only, re.I):
+        if not re.search(r"\bkeep\s+100%\s+of\s+scope\b|\b100%\s+vs\b", prose_only, re.I) and not NEGATED_OVERCLAIM_RE.search(prose_only):
             for kind, pat in OVERCLAIM_PATTERNS:
                 m = pat.search(prose_only)
                 if m:
@@ -672,6 +685,19 @@ def _extract_imported_stems(joined_text: str) -> set[str]:
             if len(part) >= 3:
                 stems.add(part.lower())
     return stems
+
+
+def _match_smell_kind(rel: str, ext: str, line: str, smell_patterns) -> str | None:
+    if ext not in JS_TS_SMELL_EXTS or _is_aux_surface(rel) or "re.compile(" in line:
+        return None
+    scrubbed = STRING_LITERAL_RE.sub('""', line)
+    is_ui_file = ext in UI_ONLY_SMELL_EXTS or any(seg in f"/{rel}" for seg in ("/ui/", "/components/", "/pages/", "/app/", "/frontend/"))
+    for kind, pat, _ in smell_patterns:
+        if kind in {"imperative-timer", "raw-useeffect"} and not is_ui_file:
+            continue
+        if pat.search(scrubbed):
+            return kind
+    return None
 
 
 def _scan_code_debt_and_tests(
@@ -745,11 +771,10 @@ def _scan_code_debt_and_tests(
                 m = DEBT_MARKER_RE.search(body)
                 if m and len(debt) < 80:
                     debt.append({"path": rel, "line": idx, "marker": m.group(1), "excerpt": line.strip()[:120]})
-            elif "re.compile(" not in line and len(repo_smells) < 80:
-                for kind, pat, _ in smell_patterns:
-                    if pat.search(line):
-                        repo_smells.append({"path": rel, "line": idx, "kind": kind})
-                        break
+            elif len(repo_smells) < 80:
+                smell_kind = _match_smell_kind(rel, ext, line, smell_patterns)
+                if smell_kind is not None:
+                    repo_smells.append({"path": rel, "line": idx, "kind": smell_kind})
 
     subsystem_fan_in: dict[str, int] = {}
     for stem_k, subs in stem_to_subsystems.items():
@@ -761,7 +786,10 @@ def _scan_code_debt_and_tests(
     core_modules.sort(key=lambda item: (_is_aux_surface(item[0]), -(item[1] * (1.0 + 0.08 * subsystem_fan_in.get(_subsystem_of(item[0]), 0))), item[0]))
     untested_dirs = [
         d for d, stems in sorted(code_dirs.items())
-        if d not in tested_dirs and not ({s for s in stems if s not in {"__init__", "index", "main", "types"}} & test_contents_stems)
+        if not _is_aux_surface(d)
+        and d not in tested_dirs
+        and posixpath.dirname(d) not in tested_dirs
+        and not ({s for s in stems if s not in {"__init__", "index", "main", "types"}} & test_contents_stems)
     ]
     return {
         "debt": debt,
