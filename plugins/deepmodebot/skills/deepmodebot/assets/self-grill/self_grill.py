@@ -1422,6 +1422,46 @@ def _load_spec_rubric_section(root: Path, slug: str | None = None) -> tuple[str,
         return "", None
 
 
+def _load_agentic_loop_section(root: Path, diff_info: dict) -> tuple[str, dict | None]:
+    al_path = Path(__file__).resolve().parent.parent / "agentic-loop" / "agentic_loop.py"
+    if not al_path.is_file():
+        return "", None
+    try:
+        spec = importlib.util.spec_from_file_location("dmb_self_grill_agentic_loop", al_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cls = mod.classify_primitives(root, explicit_files=diff_info.get("files") or [])
+        fchk = mod.friction_check(root)
+        edited_tests = [p for p in (diff_info.get("files") or []) if TEST_PATH_RE.search(p)]
+        edited_code = [
+            p for p in (diff_info.get("files") or [])
+            if Path(p).suffix.lower() in CODE_EXTS and p not in edited_tests
+        ]
+        test_expectation_scrutiny = bool(edited_tests and edited_code)
+        lines = [
+            "\n## Closing-the-Agentic-Loop Audit (Primitives, ADRs, Risk & Test-Expectation Scrutiny)",
+            f"- Primitive rollup: `{cls['rollup']}` | Risk: `{cls['risk']}` | Recommended Door: `{cls['recommended_door']}`",
+            f"- Touched primitives: `{[t['id'] for t in cls['touched']]}` | Linked ADRs to verify: `{cls['adrs_to_read']}`",
+            f"- High-risk paths: `{cls['high_risk_paths']}` | Friction recorded: `{fchk['recorded']}`",
+        ]
+        if test_expectation_scrutiny:
+            lines.append(
+                f"- MANDATORY TEST-EXPECTATION SCRUTINY: This diff edits BOTH production code (`{edited_code[:5]}`) "
+                f"and test files (`{edited_tests[:5]}`). Verify EVERY modified assertion matches the user's intent "
+                "and did NOT weaken, delete, or rationalize away failing behavior."
+            )
+        summary = {
+            "rollup": cls["rollup"],
+            "risk": cls["risk"],
+            "recommended_door": cls["recommended_door"],
+            "touched_primitives": [t["id"] for t in cls["touched"]],
+            "adrs_to_read": cls["adrs_to_read"],
+            "friction_recorded": fchk["recorded"],
+            "test_expectation_scrutiny": test_expectation_scrutiny,
+        }
+        return "\n".join(lines), summary
+    except (OSError, ValueError, RuntimeError):
+        return "", None
 def build_prosecutor_bundle(
     root: Path,
     slug: str = "prosecutor",
@@ -1457,7 +1497,9 @@ def build_prosecutor_bundle(
     spec_section, spec_state = _load_spec_rubric_section(safe_root, spec_rubric_slug)
     if spec_section:
         sections.append(spec_section)
-
+    loop_section, loop_state = _load_agentic_loop_section(safe_root, diff_info)
+    if loop_section:
+        sections.append(loop_section)
     sensitive_set = set(diff_info.get("sensitive_paths") or [])
     flagged_set = {
         x["path"]
@@ -1532,9 +1574,9 @@ def build_prosecutor_bundle(
             {"slug": spec_state["slug"], "verdict": spec_state["verdict"], "verified_fresh": spec_state["verified_fresh"], "total": spec_state["total"]}
             if spec_state else None
         ),
+        "agentic_loop": loop_state,
         "prosecutor_prompt": prosecutor_prompt,
     }
-
 
 BLIND_ROLES = ("verifier", "judge")
 THINKING_WORDS = r"thinking|think|thoughts?|reasoning|scratch_?pad|reflection|chain_of_thought|cot|inner_monologue|monologue"

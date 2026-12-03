@@ -23,6 +23,11 @@
 - Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5); recall compact XML via `project_memory.py recall --format xml --budget-tokens 800`.
 - Self-Improvement Memory (arXiv:2611.18856): before editing harness files (agent instructions, skills, hooks, gates, policy), run `<deepmodebot skill>/assets/sim/sim.py read`, cite or open a problem with `sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks harness edits without a new attempt.
 
+## Closed-loop architecture map
+
+- Primitives catalog (read before adding/changing code; reuse existing building blocks and read linked ADRs): `.deepmodebot/primitives.yaml`.
+- Deterministic ship policy (`ship-tick` + PR `Intent`/`Door`/`Cleanup`/`System recap` + post-work `friction`): `.deepmodebot/ship-pr.json`.
+
 ## Frontend taste & UX rules
 
 - Taste constitution (lock before new/rewritten UI): present Web (1440x900) and Mobile (390x844) UI/UX options, finalize the user's pick, then generate `TASTE.md` + `UX_RULES.md` via `python -B <frontend-ui skill>/scripts/taste_init.py`.

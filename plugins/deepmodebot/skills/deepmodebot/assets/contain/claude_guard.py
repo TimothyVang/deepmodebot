@@ -52,9 +52,12 @@ MIN_FLAG_VAL_RE = re.compile(
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
 WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
 SPEC_RUBRIC = os.path.join(os.path.dirname(RULE_LEDGER), "..", "spec-rubric", "spec_rubric.py")
+AGENTIC_LOOP = os.path.join(os.path.dirname(RULE_LEDGER), "..", "agentic-loop", "agentic_loop.py")
 MAX_STOP_CONTINUATIONS = 3
 READ_ONLY_CMD_RE = re.compile(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b", re.I)
 SHIP_CMD_RE = re.compile(r"(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)", re.I)
+PR_CREATE_CMD_RE = re.compile(r"(?:^|[\s;&|(])gh\s+pr\s+create\b", re.I)
+PR_MERGE_CMD_RE = re.compile(r"(?:^|[\s;&|(])gh\s+pr\s+merge\b", re.I)
 NESTED_REASON = ("deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); "
                  "execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. "
                  "[AI050 MUST DO: Complete this slice inline. NEVER DO: Spawn nested workers.]")
@@ -66,7 +69,8 @@ REWARD_HACK_CMD_RE = re.compile(
     r"|\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['\"]?(?:-n|--no-verify)['\"]?(?=$|[\s;&|)])"
     r"|\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b"
     r"|\breward_guard\.py\b[^\n;&|]*\brecord-judge\b"
-    r"|(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)",
+    r"|(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)"
+    r"|(?:\.scratch[/\\]agentic-loop[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*agentic-loop\b|--skip-(?:agentic-loop|friction|pr-contract)\b)",
     re.I,
 )
 UI_ENTRY_PAGE_RE = re.compile(
@@ -898,11 +902,71 @@ def _is_ship_command(cmd_text):
     return False
 
 
+def _agentic_loop_mode(root):
+    env_val = str(os.environ.get("DEEPMODEBOT_AGENTIC_LOOP") or "").strip().lower()
+    if env_val in ("0", "false", "off"):
+        return "off"
+    if env_val in ("1", "true", "always", "on"):
+        return "always"
+    cfg_path = os.path.join(root, ".deepmodebot.json")
+    if os.path.isfile(cfg_path):
+        try:
+            cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                if cfg.get("agenticLoop") is False:
+                    return "off"
+                if cfg.get("agenticLoop") is True:
+                    return "always"
+        except (OSError, ValueError):
+            pass
+    for rel in (
+        os.path.join(".deepmodebot", "primitives.yaml"),
+        os.path.join(".deepmodebot", "ship-pr.json"),
+        "primitives.yaml",
+    ):
+        if os.path.isfile(os.path.join(root, rel)):
+            return "always"
+    policy_path = os.path.join(root, ".deepmodebot", "policy.xml")
+    if os.path.isfile(policy_path):
+        try:
+            policy = Path(policy_path).read_text(encoding="utf-8")
+            if re.search(r'<agentic-loop\b[^>]*\brequired\s*=\s*["\']true["\']', policy, re.I):
+                return "always"
+        except OSError:
+            pass
+    return "session"
+
+
+def _is_agentic_loop_path(target):
+    norm = str(target or "").replace("\\", "/").lower()
+    return "/.scratch/agentic-loop/" in norm or norm.startswith(".scratch/agentic-loop/") or norm.endswith("/.scratch/agentic-loop")
+
+
+def _run_agentic_loop_hook_check(root, event_name, cmd="", session="", dirty=False, require_friction=False):
+    if not os.path.isfile(AGENTIC_LOOP):
+        return {"block": False, "reason": ""}
+    cli = [sys.executable, "-B", AGENTIC_LOOP, "hook-check", "--root", str(root), "--event", event_name, "--json"]
+    if cmd:
+        cli += ["--cmd", cmd]
+    if session:
+        cli += ["--session", session]
+    if dirty:
+        cli.append("--dirty")
+    if require_friction:
+        cli.append("--require-friction")
+    try:
+        proc = subprocess.run(cli, capture_output=True, text=True, timeout=12,
+                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"block": False, "reason": ""}
+
+
 def _is_spec_rubric_path(target):
     norm = str(target or "").replace("\\", "/").lower()
     return "/.scratch/spec-rubric/" in norm or norm.startswith(".scratch/spec-rubric/") or norm.endswith("/.scratch/spec-rubric")
-
-
 def _is_non_scratch_repo_write(root, target_abs):
     try:
         rel = os.path.relpath(real(target_abs), real(root)).replace("\\", "/")
@@ -942,14 +1006,15 @@ def _run_spec_hook_check(root, event_name, session="", target="", dirty=False, r
 
 def _spec_directive(sid):
     script = SPEC_RUBRIC.replace("\\", "/")
+    loop_script = AGENTIC_LOOP.replace("\\", "/")
     sess_flag = f" --session {sid}" if sid else ""
     slug_hint = f"s-{sid[:12]}" if sid else "task"
     return (
-        "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n"
+        "deepmodebot Spec-to-100 Rubric + Closing-the-Agentic-Loop Gates (mandatory for all write/build/fix tasks):\n"
         f'1. Before editing repo files, lock deliverables via: python -B "{script}" init --root . --slug {slug_hint}{sess_flag} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n'
-        "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n"
-        "3. Only `verify` reaches 100 with external proof; run `reverify-all` after final edits.\n"
-        "4. PreToolUse blocks edits before `init`, blocks shipping under 100, and Stop blocks finishing while any spec < 100."
+        "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`. Only `verify` reaches 100 with proof; run `reverify-all` after final edits.\n"
+        "3. Reuse primitives in `.deepmodebot/primitives.yaml` and read linked ADRs before changing them; PRs must include `## Intent`, `Door: two-way|one-way`, `Cleanup: none|needed (#N)|done`, `## Why`, `## Testing`, and `## System recap`.\n"
+        f'4. Before stopping after repo edits, log durable friction via: python -B "{loop_script}" friction file ...{sess_flag} OR attest zero friction via friction none{sess_flag} --checked "<what you checked>".'
     )
 
 
@@ -957,31 +1022,41 @@ def _handle_stop(event, mark):
     cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     root = os.path.normpath(project_roots(cwd)[0])
     spec_mode = _spec_rubric_mode(root)
-    if spec_mode == "off":
-        return 0
+    loop_mode = _agentic_loop_mode(root)
     sid = _session_id(event)
     state = _read_mark_state(mark)
-    enforced = bool((state and state.get("spec_enforced")) or spec_mode == "always")
-    if not enforced and not _has_session_board(root, sid):
-        return 0
     continuations = int(state.get("stop_continuations", 0)) if state else 0
     if continuations >= MAX_STOP_CONTINUATIONS:
         return 0
-    res = _run_spec_hook_check(
-        root, "stop", session=sid,
-        dirty=bool(state and state.get("edited_repo")),
-        require_board=enforced,
-    )
-    if res.get("block"):
-        if mark and state is not None:
-            state["stop_continuations"] = continuations + 1
-            try:
-                _write_mark_state(mark, state)
-            except OSError:
-                pass
-        print(json.dumps({"decision": "block", "reason": res.get("reason", "Spec-to-100 board incomplete")}))
+    spec_enforced = spec_mode != "off" and (bool(state and state.get("spec_enforced")) or spec_mode == "always")
+    if spec_mode != "off" and (spec_enforced or _has_session_board(root, sid)):
+        res = _run_spec_hook_check(
+            root, "stop", session=sid,
+            dirty=bool(state and state.get("edited_repo")),
+            require_board=spec_enforced,
+        )
+        if res.get("block"):
+            if mark and state is not None:
+                state["stop_continuations"] = continuations + 1
+                try:
+                    _write_mark_state(mark, state)
+                except OSError:
+                    pass
+            print(json.dumps({"decision": "block", "reason": res.get("reason", "Spec-to-100 board incomplete")}))
+            return 0
+    loop_enforced = loop_mode != "off" and (bool(state and (state.get("active") or state.get("spec_enforced"))) or loop_mode == "always")
+    if loop_enforced and bool(state and state.get("edited_repo")):
+        lres = _run_agentic_loop_hook_check(root, "stop", session=sid, dirty=True, require_friction=True)
+        if lres.get("block"):
+            if mark and state is not None:
+                state["stop_continuations"] = continuations + 1
+                try:
+                    _write_mark_state(mark, state)
+                except OSError:
+                    pass
+            print(json.dumps({"decision": "block", "reason": lres.get("reason", "Friction log required")}))
+            return 0
     return 0
-
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "enforce"
@@ -1052,8 +1127,10 @@ def main():
     roots = project_roots(cwd)
     root = os.path.normpath(roots[0])
     spec_mode = _spec_rubric_mode(root)
+    loop_mode = _agentic_loop_mode(root)
     active = mode != "if-active" or bool(mark_state and mark_state.get("active"))
     spec_enforced = spec_mode != "off" and (bool(mark_state and mark_state.get("spec_enforced")) or spec_mode == "always")
+    loop_enforced = loop_mode != "off" and (active or spec_enforced or loop_mode == "always")
     worker = os.environ.get("DEEPMODEBOT_WORKER_ID")
     sid = _session_id(event)
     if active or worker:
@@ -1063,7 +1140,7 @@ def main():
             return 0
     if tool_name == "Bash":
         cmd_str = tool_input.get("command") or ""
-        if active or spec_enforced:
+        if active or spec_enforced or loop_enforced:
             bad = check_bash_reward_hack(cmd_str)
             if bad:
                 deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]")
@@ -1077,8 +1154,19 @@ def main():
                 if ship.get("block"):
                     deny(ship.get("reason", "Spec-to-100 board incomplete"))
                     return 0
+            if loop_enforced:
+                loop_evt = "pre-pr" if PR_CREATE_CMD_RE.search(cmd_str) else ("pre-merge" if PR_MERGE_CMD_RE.search(cmd_str) else ("pre-ship" if _is_ship_command(cmd_str) else ""))
+                if loop_evt:
+                    lv = _run_agentic_loop_hook_check(
+                        root, loop_evt, cmd=cmd_str, session=sid,
+                        dirty=bool(mark_state and mark_state.get("edited_repo")),
+                        require_friction=(loop_evt == "pre-merge"),
+                    )
+                    if lv.get("block"):
+                        deny(lv.get("reason", "Agentic loop gate blocked command"))
+                        return 0
         return 0
-    if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker or spec_enforced):
+    if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker or spec_enforced or loop_enforced):
         return 0
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not isinstance(target, str) or not target:
@@ -1104,19 +1192,23 @@ def main():
     if _is_spec_rubric_path(target) or _is_spec_rubric_path(target_abs):
         deny("deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.")
         return 0
+    if _is_agentic_loop_path(target) or _is_agentic_loop_path(target_abs):
+        deny("deepmodebot agentic-loop anti-tamper blocked direct edits to .scratch/agentic-loop/: use agentic_loop.py friction file|none|resolve instead.")
+        return 0
     if not worker and spec_enforced and _is_non_scratch_repo_write(root, target_abs):
         pre = _run_spec_hook_check(root, "pre-write", session=sid, target=target_abs, require_board=True)
         if pre.get("block"):
             deny(pre.get("reason", "Spec-to-100 board required before editing"))
             return 0
-        if mark and mark_state is not None and not mark_state.get("edited_repo"):
-            mark_state["edited_repo"] = True
+    if not worker and (spec_enforced or loop_enforced) and _is_non_scratch_repo_write(root, target_abs):
+        if mark and (mark_state is None or not mark_state.get("edited_repo")):
+            updated = dict(mark_state or {"active": active, "spec_enforced": spec_enforced, "stop_continuations": 0})
+            updated["edited_repo"] = True
             try:
-                _write_mark_state(mark, mark_state)
+                _write_mark_state(mark, updated)
             except OSError:
                 pass
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

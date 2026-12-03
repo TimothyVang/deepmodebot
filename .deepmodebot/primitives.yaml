@@ -1,0 +1,110 @@
+# Deepmodebot primitives catalog — read before adding or changing building blocks.
+primitives:
+  - id: contain-hooks
+    name: Cross-Harness Guard Hooks
+    group: enforcement
+    summary: PreInvocation, PreToolUse, and Stop hooks enforcing containment, rules, spec-rubric, UI, and agentic-loop gates
+    code:
+      - plugins/deepmodebot/scripts/antigravity-guard.mjs
+      - plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py
+      - plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/contain.md
+    adrs: []
+
+  - id: spec-rubric
+    name: Spec-to-100 Rubric Gate
+    group: enforcement
+    summary: Proof-gated 0-100 spec ledger blocking premature completion, tampering, and stale regressions
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md
+    adrs: []
+
+  - id: agentic-loop
+    name: Closing-the-Agentic-Loop Engine
+    group: enforcement
+    summary: Primitives catalog, ADR Revisit-if check, PR Door/Cleanup/Recap contract, deterministic ship-pr tick, and friction log
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/techniques/agentic-loop.md
+      - docs/research/closing-the-agentic-loop-diagrams.md
+    adrs: []
+
+  - id: local-ci-slop
+    name: Local CI and Slop Gate
+    group: verification
+    summary: Zero-token diff-scoped anti-slop, secret, linter, boundary, and local CI DAG runner
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/local-ci
+    docs:
+      - .deepmodebot/ci.yml
+    adrs: []
+
+  - id: self-grill
+    name: Adaptive Hotspot Prosecutor
+    group: verification
+    summary: Diff-aware self-grill, blind verifier bundles, and test-expectation scrutiny engine
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/self-grill
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/techniques/self-grill.md
+    adrs: []
+
+  - id: sim-memory
+    name: Self-Improvement Memory
+    group: governance
+    summary: Append-only harness edit ledger enforcing read-propose-record discipline
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/sim
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/techniques/sim.md
+    adrs: []
+
+  - id: rules-ledger
+    name: Owner Rule Approval Ledger
+    group: governance
+    summary: Cryptographic approval gate for agent instruction files across repo and user scopes
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/rules
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md
+    adrs: []
+
+  - id: cli-installer
+    name: Deepmodebot CLI and Multi-Client Installer
+    group: surface
+    summary: Cross-client setup, doctor, update, and parallel gate dispatcher for agy, claude, omp, and codex
+    code:
+      - bin/deepmodebot.mjs
+      - lib
+    docs:
+      - README.md
+    adrs: []
+
+  - id: autonomous-loop
+    name: Headless Goal and 5-Hour Autonomous Closed Loop
+    group: orchestration
+    summary: Manifest goal loop and 5-hour autonomous daemon with auto-route, verification, auto-push, and next-value discovery
+    code:
+      - plugins/deepmodebot/skills/deepmodebot/assets/loop
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md
+      - docs/research/closing-the-agentic-loop-diagrams.md
+    adrs: []
+
+invariants:
+  - id: fail-closed-hooks
+    summary: All three harness guards (Antigravity, Claude Code, omp) enforce matching fail-closed rules
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/contain.md
+  - id: zero-python-deps
+    summary: Core enforcement scripts under skills/deepmodebot/assets run on Python 3 stdlib with -B
+    docs:
+      - .deepmodebot/policy.xml
+  - id: sim-append-only
+    summary: Harness edits require a staged SIM proposal before evaluation and append-only outcome recording
+    docs:
+      - plugins/deepmodebot/skills/deepmodebot/references/techniques/sim.md

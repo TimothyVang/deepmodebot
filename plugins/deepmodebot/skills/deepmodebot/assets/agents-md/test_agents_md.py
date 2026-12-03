@@ -219,6 +219,22 @@ class AgentsMdCase(unittest.TestCase):
         self.assertIn("`TASTE.md`, `UX_RULES.md`", rules2)
         self.assertEqual(self.run_tool("check", ".").returncode, 0)
 
+    def test_check_enforces_max_lines_budget_and_emits_closed_loop_map(self):
+        dm = self.repo / ".deepmodebot"
+        dm.mkdir(exist_ok=True)
+        (dm / "primitives.yaml").write_text("primitives: []\n", encoding="utf-8")
+        (dm / "ship-pr.json").write_text("{}\n", encoding="utf-8")
+        (self.repo / "docs" / "adr").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.run_tool("build", ".").returncode, 0)
+        agents = self.read("AGENTS.md")
+        self.assertIn("## Closed-loop architecture map", agents)
+        self.assertIn(".deepmodebot/primitives.yaml", agents)
+        self.assertIn("docs/adr/", agents)
+        self.assertIn(".deepmodebot/ship-pr.json", agents)
+        over = self.run_tool("check", ".", "--max-lines", "10")
+        self.assertEqual(over.returncode, 1)
+        self.assertIn("exceeds max-lines budget (10)", over.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

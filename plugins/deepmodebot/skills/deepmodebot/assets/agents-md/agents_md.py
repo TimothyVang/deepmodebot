@@ -151,6 +151,20 @@ def repo_block(report, root=None):
                      "`sim.py propose` (edit, rationale, predicted fixes) before evaluating, then `sim.py record` the "
                      "evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; the slop gate blocks "
                      "harness edits without a new attempt.")
+    if root:
+        prim = next((p for p in (".deepmodebot/primitives.yaml", "primitives.yaml", "docs/primitives.yaml")
+                     if os.path.isfile(os.path.join(root, *p.split("/")))), None)
+        adr_dir = next((d for d in ("docs/decisions", "docs/adr") if os.path.isdir(os.path.join(root, *d.split("/")))), None)
+        ship_cfg = next((p for p in (".deepmodebot/ship-pr.json", ".github/ship-pr.json", "ship-pr.json")
+                         if os.path.isfile(os.path.join(root, *p.split("/")))), None)
+        if prim or adr_dir or ship_cfg:
+            lines += ["", "## Closed-loop architecture map", ""]
+            if prim:
+                lines.append(f"- Primitives catalog (read before adding/changing code; reuse existing building blocks and read linked ADRs): `{prim}`.")
+            if adr_dir:
+                lines.append(f"- Decisions (`Status`, `Date`, `Decision`, `Why`, `Revisit if`): `{adr_dir}/`.")
+            if ship_cfg:
+                lines.append(f"- Deterministic ship policy (`ship-tick` + PR `Intent`/`Door`/`Cleanup`/`System recap` + post-work `friction`): `{ship_cfg}`.")
     lines.extend(frontend_agents_lines(detect_frontend_context(root)))
     lines.append("")
     return "\n".join(lines)
@@ -271,16 +285,38 @@ def run_build(opts):
     return 0
 
 
+def _agents_line_budget(root, explicit_max=None):
+    if explicit_max is not None and explicit_max > 0:
+        return explicit_max
+    policy_path = os.path.join(root, ".deepmodebot", "policy.xml")
+    if os.path.isfile(policy_path):
+        try:
+            txt = read(policy_path)
+            m = re.search(r'<file\b[^>]*path=["\']AGENTS\.md["\'][^>]*max-lines=["\'](\d+)["\']', txt, re.I)
+            if m:
+                return int(m.group(1))
+        except (OSError, ValueError):
+            pass
+    return 200
+
+
 def run_check(opts):
     root = project_root(opts.path)
     plan = planned(root, False)
     stale = [name for name, (_, current, wanted) in plan.items() if wanted != current]
     for name in stale:
         print(f"{name}: missing or stale deepmodebot block; run `agents_md.py build`")
-    if not stale:
+    budget = _agents_line_budget(root, getattr(opts, "max_lines", None))
+    agents_text = plan["AGENTS.md"][1]
+    over_budget = False
+    if agents_text:
+        line_count = len(agents_text.splitlines())
+        if line_count > budget:
+            over_budget = True
+            print(f"AGENTS.md: {line_count} lines exceeds max-lines budget ({budget}); keep AGENTS.md a short pointer map")
+    if not stale and not over_budget:
         print(f"{', '.join(plan)}: up to date")
-    return 1 if stale else 0
-
+    return 1 if (stale or over_budget) else 0
 
 def run_user(opts):
     path = os.path.join(os.path.expanduser("~"), ".claude", "CLAUDE.md")
@@ -307,8 +343,9 @@ def main():
     build.add_argument("path", nargs="?", default=".")
     build.add_argument("--overwrite", action="store_true", help="replace whole files, backing up the old ones")
     build.add_argument("--dry-run", action="store_true", help="print the files and write nothing")
-    check = sub.add_parser("check", help="exit 1 when a managed instruction block is missing or stale")
+    check = sub.add_parser("check", help="exit 1 when a managed instruction block is missing, stale, or over line budget")
     check.add_argument("path", nargs="?", default=".")
+    check.add_argument("--max-lines", type=int, default=None, help="override AGENTS.md line budget (default: policy.xml or 200)")
     user = sub.add_parser("user", help="preview, or --write, the finish-line block in ~/.claude/CLAUDE.md")
     user.add_argument("--write", action="store_true")
     opts = parser.parse_args()

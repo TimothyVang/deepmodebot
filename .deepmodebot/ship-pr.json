@@ -1,0 +1,11 @@
+{
+  "reviewers": {
+    "low": [],
+    "medium": ["chatgpt-codex-connector"],
+    "high": ["chatgpt-codex-connector"]
+  },
+  "humanApprovalFor": ["high"],
+  "autoMergeFor": ["low"],
+  "mergeMethod": "squash",
+  "deployCheck": null
+}

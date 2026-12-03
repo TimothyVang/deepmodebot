@@ -31,6 +31,7 @@ const LIVE_ASSETS_DIR = path.join(os.homedir(), ".omp", "plugins", "node_modules
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const SPEC_RUBRIC = path.join(RULES_DIR, "..", "spec-rubric", "spec_rubric.py");
+const AGENTIC_LOOP = path.join(RULES_DIR, "..", "agentic-loop", "agentic_loop.py");
 const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
@@ -71,12 +72,14 @@ const REWARD_HACK_CMD_RE = new RegExp(
 		String.raw`\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b`,
 		String.raw`\breward_guard\.py\b[^\n;&|]*\brecord-judge\b`,
 		String.raw`(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)`,
+		String.raw`(?:\.scratch[/\\]agentic-loop[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*agentic-loop\b|--skip-(?:agentic-loop|friction|pr-contract)\b)`,
 	].join("|"),
 	"i",
 );
 const SHIP_CMD_RE = /(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)/i;
+const PR_CREATE_CMD_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/i;
+const PR_MERGE_CMD_RE = /(?:^|[\s;&|(])gh\s+pr\s+merge\b/i;
 const UI_ENTRY_PAGE_RE = /^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$/i;
-const UI_EXEMPT_DIR_RE = /(?:^|\/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins\/deepmodebot)(?:\/|$)/i;
 
 function writtenLineCount(toolName: string, input: Record<string, unknown>): number {
 	if (toolName === "write") return String(input.content ?? "").split(/\r?\n/).length;
@@ -1031,11 +1034,74 @@ function specRubricMode(root: string): "off" | "always" | "session" {
 	return "session";
 }
 
+function agenticLoopMode(root: string): "off" | "always" | "session" {
+	const envVal = String(process.env.DEEPMODEBOT_AGENTIC_LOOP ?? "").trim().toLowerCase();
+	if (envVal === "0" || envVal === "false" || envVal === "off") return "off";
+	if (envVal === "1" || envVal === "true" || envVal === "always" || envVal === "on") return "always";
+	const cfgPath = path.join(root, ".deepmodebot.json");
+	if (fs.existsSync(cfgPath)) {
+		try {
+			const cfg: unknown = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+			if (cfg && typeof cfg === "object") {
+				const rec = cfg as Record<string, unknown>;
+				if (rec.agenticLoop === false) return "off";
+				if (rec.agenticLoop === true) return "always";
+			}
+		} catch (err) {
+			if (!(err instanceof SyntaxError)) throw err;
+		}
+	}
+	for (const rel of [
+		path.join(".deepmodebot", "primitives.yaml"),
+		path.join(".deepmodebot", "ship-pr.json"),
+		"primitives.yaml",
+	]) {
+		if (fs.existsSync(path.join(root, rel))) return "always";
+	}
+	const policyPath = path.join(root, ".deepmodebot", "policy.xml");
+	if (fs.existsSync(policyPath)) {
+		const policy = fs.readFileSync(policyPath, "utf8");
+		if (/<agentic-loop\b[^>]*\brequired\s*=\s*["']true["']/i.test(policy)) return "always";
+	}
+	return "session";
+}
+
+function isAgenticLoopPath(targetPath: string): boolean {
+	const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
+	return norm.includes("/.scratch/agentic-loop/") || norm.startsWith(".scratch/agentic-loop/") || norm.endsWith("/.scratch/agentic-loop");
+}
+
+function runAgenticLoopHookCheck(
+	root: string,
+	eventName: "pre-pr" | "pre-merge" | "pre-ship" | "stop",
+	opts: { cmd?: string; session?: string; dirty?: boolean; requireFriction?: boolean } = {},
+): { block: boolean; reason: string; status: string } {
+	const script = resolveAssetScript("agentic-loop/agentic_loop.py", AGENTIC_LOOP);
+	if (!fs.existsSync(script)) return { block: false, reason: "", status: "" };
+	const cliArgs = ["hook-check", "--root", root, "--event", eventName, "--json"];
+	if (opts.cmd) cliArgs.push("--cmd", opts.cmd);
+	if (opts.session) cliArgs.push("--session", opts.session);
+	if (opts.dirty) cliArgs.push("--dirty");
+	if (opts.requireFriction) cliArgs.push("--require-friction");
+	const out = runPython(script, cliArgs, "", 12_000);
+	if (!out) return { block: false, reason: "", status: "" };
+	try {
+		const parsed = JSON.parse(out.trim()) as { block?: unknown; reason?: unknown; status?: unknown };
+		return {
+			block: Boolean(parsed.block),
+			reason: String(parsed.reason ?? ""),
+			status: String(parsed.status ?? ""),
+		};
+	} catch (err) {
+		if (!(err instanceof SyntaxError)) throw err;
+		return { block: false, reason: "", status: "" };
+	}
+}
+
 function isSpecRubricPath(targetPath: string): boolean {
 	const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
 	return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
 }
-
 function isNonScratchRepoWrite(root: string, absTarget: string): boolean {
 	const rel = path.relative(real(root), real(absTarget)).replace(/\\/g, "/");
 	if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return false;
@@ -1089,25 +1155,25 @@ function runSpecHookCheck(
 
 function specRubricDirective(sessionId: string): string {
 	const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC).split(path.sep).join("/");
+	const loopScript = resolveAssetScript("agentic-loop/agentic_loop.py", AGENTIC_LOOP).split(path.sep).join("/");
 	const slugHint = `s-${sessionId.slice(0, 12)}`;
 	return (
-		"deepmodebot Spec-to-100 Rubric Gate (enforced by omp hooks for all write/build/fix tasks):\n" +
+		"deepmodebot Spec-to-100 Rubric + Closing-the-Agentic-Loop Gates (enforced by omp hooks for all write/build/fix tasks):\n" +
 		`1. Before editing repo files, lock every deliverable via: py -3 -B "${script}" init --root . --slug ${slugHint} --session ${sessionId} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n` +
-		"2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n" +
-		"3. Only `verify` reaches 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n" +
-		"4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100, and session_stop blocks finishing while any spec < 100."
+		"2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`. Only `verify` reaches 100 with proof; run `reverify-all` after final edits.\n" +
+		"3. Reuse primitives in `.deepmodebot/primitives.yaml` and read linked ADRs before changing them; PRs must include `## Intent`, `Door: two-way|one-way`, `Cleanup: none|needed (#N)|done`, `## Why`, `## Testing`, and `## System recap`.\n" +
+		`4. Before stopping after repo edits, log durable workflow friction via: py -3 -B "${loopScript}" friction file ... --session ${sessionId} OR attest zero friction via friction none --session ${sessionId} --checked "<what you checked>".`
 	);
 }
-
 let sessionCounter = 0;
 
 export default function (pi: HookApi): void {
 	const fallbackSessionId = `omp-${process.pid}-${++sessionCounter}`;
 	let specTurnArmed = false;
+	let loopTurnArmed = false;
 	let hasEditedRepo = false;
 	let stopContinuations = 0;
 	let specInjected = false;
-
 	// Show the owner, once per session, any agent rule changes they have not approved (rules_watch.py).
 	pi.on("session_start", async (_event, ctx) => {
 		const cwd = ctx?.cwd ?? process.cwd();
@@ -1131,11 +1197,14 @@ export default function (pi: HookApi): void {
 		if (event?.reason === "revive" || ctx?.agent?.kind === "sub") return;
 		const cwd = ctx?.cwd ?? process.cwd();
 		const [root] = projectRoots(cwd);
-		if (specRubricMode(root) === "off") return;
+		const sMode = specRubricMode(root);
+		const lMode = agenticLoopMode(root);
+		if (sMode === "off" && lMode === "off") return;
 		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
-		specTurnArmed = true;
+		if (sMode !== "off") specTurnArmed = true;
+		if (lMode !== "off") loopTurnArmed = true;
 		stopContinuations = 0;
-		if (hasSessionBoard(root, sid)) {
+		if (sMode !== "off" && hasSessionBoard(root, sid)) {
 			const st = runSpecHookCheck(root, "stop", { session: sid, dirty: hasEditedRepo, strictSession: true });
 			if (st.status) ctx?.ui?.setStatus?.("deepmodebot-spec", st.status);
 			if (st.block) {
@@ -1203,6 +1272,26 @@ export default function (pi: HookApi): void {
 				});
 				if (ship.block) return { block: true, reason: ship.reason };
 			}
+			const loopMode = agenticLoopMode(shipRoot);
+			const loopEnforced = loopMode !== "off" && (loopTurnArmed || loopMode === "always");
+			if (loopEnforced && typeof normalizedCmd === "string") {
+				const loopEvent = PR_CREATE_CMD_RE.test(normalizedCmd)
+					? "pre-pr"
+					: PR_MERGE_CMD_RE.test(normalizedCmd)
+						? "pre-merge"
+						: isShipCommand(normalizedCmd)
+							? "pre-ship"
+							: "";
+				if (loopEvent) {
+					const lv = runAgenticLoopHookCheck(shipRoot, loopEvent, {
+						cmd: normalizedCmd,
+						session: sid,
+						dirty: hasEditedRepo,
+						requireFriction: loopEvent === "pre-merge",
+					});
+					if (lv.block) return { block: true, reason: lv.reason };
+				}
+			}
 			if (event.toolName === "eval") return;
 			return ruleBlock(runDir, [], typeof command === "string" ? command : "");
 		}
@@ -1243,24 +1332,34 @@ export default function (pi: HookApi): void {
 					reason: "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.",
 				};
 			}
+			if (isAgenticLoopPath(target) || isAgenticLoopPath(abs)) {
+				return {
+					block: true,
+					reason: "deepmodebot agentic-loop anti-tamper blocked direct edits to .scratch/agentic-loop/: use agentic_loop.py friction file|none|resolve instead.",
+				};
+			}
 		}
 		const specMode = specRubricMode(root);
-		const enforced = ctx?.agent?.kind !== "sub" && !process.env.DEEPMODEBOT_WORKER_ID
-			&& specMode !== "off" && (specTurnArmed || specMode === "always");
-		if (enforced) {
+		const loopMode = agenticLoopMode(root);
+		const isMainAgent = ctx?.agent?.kind !== "sub" && !process.env.DEEPMODEBOT_WORKER_ID;
+		const enforced = isMainAgent && specMode !== "off" && (specTurnArmed || specMode === "always");
+		const loopEnforced = isMainAgent && loopMode !== "off" && (loopTurnArmed || loopMode === "always");
+		if (enforced || loopEnforced) {
 			for (const target of files) {
 				if (ANY_URL.test(target)) continue;
 				const abs = absolute(target, cwd);
 				if (!isNonScratchRepoWrite(root, abs)) continue;
-				const pre = runSpecHookCheck(root, "pre-write", {
-					session: sid,
-					target: abs,
-					requireBoard: true,
-					strictSession: true,
-				});
-				if (pre.block) return { block: true, reason: pre.reason };
+				if (enforced) {
+					const pre = runSpecHookCheck(root, "pre-write", {
+						session: sid,
+						target: abs,
+						requireBoard: true,
+						strictSession: true,
+					});
+					if (pre.block) return { block: true, reason: pre.reason };
+					if (pre.status) ctx?.ui?.setStatus?.("deepmodebot-spec", pre.status);
+				}
 				hasEditedRepo = true;
-				if (pre.status) ctx?.ui?.setStatus?.("deepmodebot-spec", pre.status);
 			}
 		}
 	});
@@ -1269,21 +1368,35 @@ export default function (pi: HookApi): void {
 		const cwd = ctx?.cwd ?? process.cwd();
 		const [root] = projectRoots(cwd);
 		const specMode = specRubricMode(root);
-		if (specMode === "off") return;
+		const loopMode = agenticLoopMode(root);
 		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
-		const enforced = specTurnArmed || specMode === "always";
-		if (!enforced && !hasSessionBoard(root, sid)) return;
 		if (stopContinuations >= MAX_STOP_CONTINUATIONS) return;
-		const stopCheck = runSpecHookCheck(root, "stop", {
-			session: sid,
-			dirty: hasEditedRepo,
-			requireBoard: enforced,
-			strictSession: true,
-		});
-		if (stopCheck.status) ctx?.ui?.setStatus?.("deepmodebot-spec", stopCheck.status);
-		if (stopCheck.block) {
-			stopContinuations += 1;
-			return { decision: "block", reason: stopCheck.reason };
+		const specEnforced = specMode !== "off" && (specTurnArmed || specMode === "always");
+		if (specMode !== "off" && (specEnforced || hasSessionBoard(root, sid))) {
+			const stopCheck = runSpecHookCheck(root, "stop", {
+				session: sid,
+				dirty: hasEditedRepo,
+				requireBoard: specEnforced,
+				strictSession: true,
+			});
+			if (stopCheck.status) ctx?.ui?.setStatus?.("deepmodebot-spec", stopCheck.status);
+			if (stopCheck.block) {
+				stopContinuations += 1;
+				return { decision: "block", reason: stopCheck.reason };
+			}
+		}
+		const loopEnforced = loopMode !== "off" && (loopTurnArmed || loopMode === "always");
+		if (loopEnforced && hasEditedRepo) {
+			const lcheck = runAgenticLoopHookCheck(root, "stop", {
+				session: sid,
+				dirty: true,
+				requireFriction: true,
+			});
+			if (lcheck.status) ctx?.ui?.setStatus?.("deepmodebot-loop", lcheck.status);
+			if (lcheck.block) {
+				stopContinuations += 1;
+				return { decision: "block", reason: lcheck.reason };
+			}
 		}
 	});
 }

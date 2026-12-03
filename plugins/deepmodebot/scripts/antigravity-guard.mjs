@@ -36,6 +36,7 @@ const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const WORKER_GATE = path.resolve(RULES_DIR, "../worker-gate/worker_gate.py");
 const SPEC_RUBRIC = path.resolve(RULES_DIR, "../spec-rubric/spec_rubric.py");
+const AGENTIC_LOOP = path.resolve(RULES_DIR, "../agentic-loop/agentic_loop.py");
 const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
@@ -84,10 +85,13 @@ const REWARD_HACK_CMD_RE = new RegExp(
     String.raw`\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b`,
     String.raw`\breward_guard\.py\b[^\n;&|]*\brecord-judge\b`,
     String.raw`(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)`,
+    String.raw`(?:\.scratch[/\\]agentic-loop[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*agentic-loop\b|--skip-(?:agentic-loop|friction|pr-contract)\b)`,
   ].join("|"),
   "i",
 );
 const SHIP_CMD_RE = /(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)/i;
+const PR_CREATE_CMD_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/i;
+const PR_MERGE_CMD_RE = /(?:^|[\s;&|(])gh\s+pr\s+merge\b/i;
 const UI_ENTRY_PAGE_RE = /^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$/i;
 const UI_EXEMPT_DIR_RE = /(?:^|\/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins\/deepmodebot)(?:\/|$)/i;
 
@@ -342,6 +346,61 @@ function specRubricMode(root) {
   return "session";
 }
 
+function agenticLoopMode(root) {
+  const envVal = String(process.env.DEEPMODEBOT_AGENTIC_LOOP ?? "").trim().toLowerCase();
+  if (envVal === "0" || envVal === "false" || envVal === "off") return "off";
+  if (envVal === "1" || envVal === "true" || envVal === "always" || envVal === "on") return "always";
+  const cfgPath = path.join(root, ".deepmodebot.json");
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (cfg && typeof cfg === "object") {
+        if (cfg.agenticLoop === false) return "off";
+        if (cfg.agenticLoop === true) return "always";
+      }
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+    }
+  }
+  for (const rel of [
+    path.join(".deepmodebot", "primitives.yaml"),
+    path.join(".deepmodebot", "ship-pr.json"),
+    "primitives.yaml",
+  ]) {
+    if (fs.existsSync(path.join(root, rel))) return "always";
+  }
+  const policyPath = path.join(root, ".deepmodebot", "policy.xml");
+  if (fs.existsSync(policyPath)) {
+    const policy = fs.readFileSync(policyPath, "utf8");
+    if (/<agentic-loop\b[^>]*\brequired\s*=\s*["']true["']/i.test(policy)) return "always";
+  }
+  return "session";
+}
+
+function isAgenticLoopPath(targetPath) {
+  const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
+  return norm.includes("/.scratch/agentic-loop/") || norm.startsWith(".scratch/agentic-loop/") || norm.endsWith("/.scratch/agentic-loop");
+}
+
+function runAgenticLoopHookCheck(root, eventName, opts = {}) {
+  const script = resolveAssetScript("agentic-loop/agentic_loop.py", AGENTIC_LOOP);
+  if (!fs.existsSync(script)) return { block: false, reason: "" };
+  const cliArgs = ["hook-check", "--root", root, "--event", eventName, "--json"];
+  if (opts.cmd) cliArgs.push("--cmd", opts.cmd);
+  if (opts.session) cliArgs.push("--session", opts.session);
+  if (opts.dirty) cliArgs.push("--dirty");
+  if (opts.requireFriction) cliArgs.push("--require-friction");
+  const out = runPython(script, cliArgs, "", 12_000);
+  if (!out) return { block: false, reason: "" };
+  try {
+    const parsed = JSON.parse(out.trim());
+    return { block: Boolean(parsed.block), reason: String(parsed.reason ?? "") };
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    return { block: false, reason: "" };
+  }
+}
+
 function isSpecRubricPath(targetPath) {
   const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
   return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
@@ -380,14 +439,15 @@ function runSpecHookCheck(root, eventName, opts = {}) {
 
 function specRubricDirective(sessionId) {
   const script = resolveAssetScript("spec-rubric/spec_rubric.py", SPEC_RUBRIC).split(path.sep).join("/");
+  const loopScript = resolveAssetScript("agentic-loop/agentic_loop.py", AGENTIC_LOOP).split(path.sep).join("/");
   const sessFlag = sessionId ? ` --session ${sessionId}` : "";
   const slugHint = sessionId ? `s-${sessionId.slice(0, 12)}` : "task";
   return (
-    "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n" +
-    `1. Before editing repo files, lock every deliverable via: py -3 -B "${script}" init --root . --slug ${slugHint}${sessFlag} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n` +
-    "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n" +
-    "3. Only `verify` can promote a spec to 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n" +
-    "4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100, and Stop blocks finishing while any spec < 100."
+    "deepmodebot Spec-to-100 Rubric + Closing-the-Agentic-Loop Gates (mandatory for all write/build/fix tasks):\n" +
+    `1. Before editing repo files, lock deliverables via: py -3 -B "${script}" init --root . --slug ${slugHint}${sessFlag} --title "<goal>" --spec "S1|<spec>|cmd:<proof>"\n` +
+    "2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`. Only `verify` reaches 100 with proof; run `reverify-all` after final edits.\n" +
+    "3. Reuse primitives in `.deepmodebot/primitives.yaml` and read linked ADRs before changing them; PRs must include `## Intent`, `Door: two-way|one-way`, `Cleanup: none|needed (#N)|done`, `## Why`, `## Testing`, and `## System recap`.\n" +
+    `4. Before stopping after repo edits, log durable workflow friction via: py -3 -B "${loopScript}" friction file ...${sessFlag} OR attest zero friction via friction none${sessFlag} --checked "<what you checked>".`
   );
 }
 
@@ -1317,38 +1377,52 @@ function main() {
     const stopRoots = projectRoots(stopCwd);
     const stopRoot = stopRoots[0];
     const specMode = specRubricMode(stopRoot);
-    if (specMode === "off") {
-      writeJsonAndExit({});
-      return;
-    }
+    const loopMode = agenticLoopMode(stopRoot);
     const state = markPath ? readMarkState(markPath) : null;
-    const enforced = Boolean((state && state.specEnforced) || specMode === "always");
-    const boardExists = hasSessionBoard(stopRoot, convId);
-    if (!enforced && !boardExists) {
-      writeJsonAndExit({});
-      return;
-    }
     const continuations = state ? state.stopContinuations : 0;
     if (continuations >= MAX_STOP_CONTINUATIONS) {
       writeJsonAndExit({});
       return;
     }
-    const verdict = runSpecHookCheck(stopRoot, "stop", {
-      session: convId,
-      dirty: Boolean(state && state.editedRepo),
-      requireBoard: enforced,
-      strictSession: true,
-    });
-    if (verdict.block) {
-      if (markPath && state) {
-        try {
-          writeMarkState(markPath, { ...state, stopContinuations: continuations + 1 });
-        } catch {
-          // Non-fatal.
+    const specEnforcedStop = specMode !== "off" && (Boolean(state && state.specEnforced) || specMode === "always");
+    const boardExists = hasSessionBoard(stopRoot, convId);
+    if (specMode !== "off" && (specEnforcedStop || boardExists)) {
+      const verdict = runSpecHookCheck(stopRoot, "stop", {
+        session: convId,
+        dirty: Boolean(state && state.editedRepo),
+        requireBoard: specEnforcedStop,
+        strictSession: true,
+      });
+      if (verdict.block) {
+        if (markPath && state) {
+          try {
+            writeMarkState(markPath, { ...state, stopContinuations: continuations + 1 });
+          } catch {
+            // Non-fatal.
+          }
         }
+        writeJsonAndExit({ decision: "continue", reason: verdict.reason });
+        return;
       }
-      writeJsonAndExit({ decision: "continue", reason: verdict.reason });
-      return;
+    }
+    const loopEnforcedStop = loopMode !== "off" && (Boolean(state && (state.active || state.specEnforced)) || loopMode === "always");
+    if (loopEnforcedStop && Boolean(state && state.editedRepo)) {
+      const loopVerdict = runAgenticLoopHookCheck(stopRoot, "stop", {
+        session: convId,
+        dirty: true,
+        requireFriction: true,
+      });
+      if (loopVerdict.block) {
+        if (markPath && state) {
+          try {
+            writeMarkState(markPath, { ...state, stopContinuations: continuations + 1 });
+          } catch {
+            // Non-fatal.
+          }
+        }
+        writeJsonAndExit({ decision: "continue", reason: loopVerdict.reason });
+        return;
+      }
     }
     writeJsonAndExit({});
     return;
@@ -1457,7 +1531,9 @@ function main() {
   const active = mode === "enforce" || Boolean(markState && markState.active) || Boolean(parentState && parentState.active);
   const sessionRoots = projectRoots(sessionCwd);
   const specMode = specRubricMode(sessionRoots[0]);
+  const loopMode = agenticLoopMode(sessionRoots[0]);
   const specEnforced = specMode !== "off" && (Boolean(markState && markState.specEnforced) || specMode === "always");
+  const loopEnforced = loopMode !== "off" && (active || specEnforced || loopMode === "always");
 
   if (active || process.env.DEEPMODEBOT_WORKER_ID) {
     const holdoutHit = SHELL_TOOLS.has(toolName)
@@ -1468,11 +1544,10 @@ function main() {
       return;
     }
   }
-  if (!active && !specEnforced) {
+  if (!active && !specEnforced && !loopEnforced) {
     writeJsonAndExit({ decision: "allow" });
     return;
   }
-
   if (toolName === "invoke_subagent") {
     writeJsonAndExit(spawnVerdict(args));
     return;
@@ -1499,6 +1574,29 @@ function main() {
       if (shipVerdict.block) {
         writeJsonAndExit({ decision: "deny", reason: shipVerdict.reason });
         return;
+      }
+    }
+    const shipLoopMode = agenticLoopMode(shipRoot);
+    const shipLoopEnforced = shipLoopMode !== "off" && (active || specEnforced || shipLoopMode === "always");
+    if (shipLoopEnforced) {
+      const loopEvent = PR_CREATE_CMD_RE.test(cmdStr)
+        ? "pre-pr"
+        : PR_MERGE_CMD_RE.test(cmdStr)
+          ? "pre-merge"
+          : isShipCommand(cmdStr)
+            ? "pre-ship"
+            : "";
+      if (loopEvent) {
+        const lv = runAgenticLoopHookCheck(shipRoot, loopEvent, {
+          cmd: cmdStr,
+          session: convId,
+          dirty: Boolean(markState && markState.editedRepo),
+          requireFriction: loopEvent === "pre-merge",
+        });
+        if (lv.block) {
+          writeJsonAndExit({ decision: "deny", reason: lv.reason });
+          return;
+        }
       }
     }
     writeJsonAndExit({ decision: "allow" });
@@ -1560,6 +1658,13 @@ function main() {
     });
     return;
   }
+  if (isAgenticLoopPath(absTarget) || isAgenticLoopPath(target)) {
+    writeJsonAndExit({
+      decision: "deny",
+      reason: "deepmodebot agentic-loop anti-tamper blocked direct edits to .scratch/agentic-loop/: use agentic_loop.py friction file|none|resolve instead.",
+    });
+    return;
+  }
 
   if (!process.env.DEEPMODEBOT_WORKER_ID && specEnforced && isNonScratchRepoWrite(roots[0], absTarget)) {
     const preWrite = runSpecHookCheck(roots[0], "pre-write", {
@@ -1572,9 +1677,12 @@ function main() {
       writeJsonAndExit({ decision: "deny", reason: preWrite.reason });
       return;
     }
-    if (markPath && markState && !markState.editedRepo) {
+  }
+  if (!process.env.DEEPMODEBOT_WORKER_ID && (specEnforced || loopEnforced) && isNonScratchRepoWrite(roots[0], absTarget)) {
+    if (markPath && (!markState || !markState.editedRepo)) {
       try {
-        writeMarkState(markPath, { ...markState, editedRepo: true });
+        const base = markState ?? { active: false, mapInjected: false, specInjected: false, specEnforced, editedRepo: false, stopContinuations: 0 };
+        writeMarkState(markPath, { ...base, editedRepo: true });
       } catch {
         // Non-fatal.
       }

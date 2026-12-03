@@ -6,6 +6,7 @@
     <slop-gate runner="plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py" native="native/dmb-gate/target/release/dmb-gate" tokens="0"/>
     <instructions source="AGENTS.md" claude="CLAUDE.md" sync="plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py"/>
     <sim required="true" file=".deepmodebot/sim.json" paper="https://arxiv.org/abs/2611.18856" runner="plugins/deepmodebot/skills/deepmodebot/assets/sim/sim.py" paths="plugins/*/skills/*,plugins/*/.antigravity-plugin/*,plugins/*/agents/*,plugins/*/commands/*,plugins/*/hooks/*,plugins/*/hooks.json,plugins/*/scripts/*,native/dmb-gate/src/*,native/dmb-net/*.go,bin/*"/>
+    <agentic-loop required="true" primitives=".deepmodebot/primitives.yaml" decisions="docs/adr" ship-config=".deepmodebot/ship-pr.json" runner="plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop/agentic_loop.py"/>
     <ui-gate audit="plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py" viewports="1440x900,390x844" rounds="2"/>
   </enforcement>
   <budgets>
