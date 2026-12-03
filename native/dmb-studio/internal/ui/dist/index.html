@@ -1,0 +1,951 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Deepmode Studio — Self-Hosted LangSmith &amp; Subscription Runtime</title>
+  <style>
+    :root {
+      --bg: #0b0e14; --panel: #121722; --panel2: #181f2e; --border: #263044;
+      --text: #e6edf3; --muted: #8b9bb4; --accent: #58a6ff; --green: #3fb950;
+      --red: #f85149; --amber: #d29922; --purple: #bc8cff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+    aside { width: 225px; background: var(--panel); box-shadow: inset -1px 0 0 var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 6px; }
+    .brand { font-weight: 700; font-size: 15px; padding: 6px 10px 12px; box-shadow: inset 0 -1px 0 var(--border); display: flex; align-items: center; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+    nav button { background: transparent; color: var(--muted); border: 0; text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; width: 100%; display: flex; justify-content: space-between; align-items: center; }
+    nav button:hover { background: var(--panel2); color: var(--text); }
+    nav button.active { background: #1c2940; color: var(--accent); font-weight: 600; }
+    .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); font-family: var(--mono); }
+    main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    header { padding: 12px 20px; box-shadow: inset 0 -1px 0 var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .kpis { display: flex; gap: 16px; font-size: 12px; color: var(--muted); }
+    .kpis strong { color: var(--text); font-family: var(--mono); }
+    .content { flex: 1; overflow: auto; padding: 18px 20px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .card { background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .card h3 { margin: 0 0 10px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 10px; box-shadow: inset 0 -1px 0 var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+    tr:hover td { background: rgba(88,166,255,0.05); cursor: pointer; }
+    .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; font-family: var(--mono); font-weight: 600; }
+    .ok { background: rgba(63,185,80,.15); color: var(--green); }
+    .err { background: rgba(248,81,73,.15); color: var(--red); }
+    .run { background: rgba(210,153,34,.15); color: var(--amber); }
+    .info { background: rgba(88,166,255,.15); color: var(--accent); }
+    input, select, textarea { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 8px 10px; font-family: inherit; font-size: 13px; }
+    textarea { width: 100%; font-family: var(--mono); resize: vertical; }
+    .btn { background: var(--accent); color: #08111e; border: 0; border-radius: 7px; padding: 8px 14px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+    .btn.sec { background: var(--panel2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    pre { background: #080b10; box-shadow: inset 0 0 0 1px var(--border); border-radius: 8px; padding: 10px; overflow: auto; font-family: var(--mono); font-size: 12px; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+    .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; }
+    .msg.user { background: #1a2438; box-shadow: inset 0 0 0 1px #2b3d5c; }
+    .msg.assistant { background: #111926; box-shadow: inset 0 0 0 1px var(--border); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mono { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand"><span class="dot"></span>Deepmode Studio</div>
+    <nav>
+      <button class="active" data-tab="traces">Traces &amp; Runs <span class="pill" id="cnt-runs">0</span></button>
+      <button data-tab="threads">Threads &amp; Chat <span class="pill" id="cnt-threads">0</span></button>
+      <button data-tab="arena">Multi-Agent Arena <span class="pill" id="cnt-arena">0</span></button>
+      <button data-tab="providers">Providers &amp; OAuth <span class="pill" id="cnt-provs">0</span></button>
+      <button data-tab="gates">Guards &amp; Quotas <span class="pill" id="cnt-gates">0</span></button>
+      <button data-tab="evals">Datasets &amp; Evals <span class="pill" id="cnt-ds">0</span></button>
+      <button data-tab="memory">Memory, SIM &amp; Rules</button>
+      <button data-tab="sandboxes">Sandboxes &amp; MCP</button>
+    </nav>
+    <div style="margin-top:auto;padding:8px;font-size:11px;color:var(--muted);border-top:1px solid var(--border)">
+      <div>Zero LangSmith Key</div>
+      <div id="env-omp" class="mono" style="margin-top:4px">omp DB: checking…</div>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div class="kpis">
+        <span>Runs: <strong id="k-runs">0</strong></span>
+        <span>Threads: <strong id="k-threads">0</strong></span>
+        <span>Gates: <strong id="k-gates">0/0</strong></span>
+        <span>Providers: <strong id="k-provs">0/0</strong></span>
+        <span>Tokens: <strong id="k-tokens">0</strong></span>
+      </div>
+      <div class="row">
+        <button class="btn sec" onclick="refreshAll()">Refresh</button>
+      </div>
+    </header>
+    <div class="content">
+      <!-- TRACES -->
+      <section id="tab-traces" class="tab active">
+        <div class="card">
+          <h3><span>LangSmith-Compatible Trace Explorer (SQLite FTS5)</span>
+            <div class="row">
+              <input id="trace-q" placeholder="Full-text search traces…" oninput="loadTraces()" style="width:240px" />
+              <select id="trace-harness" onchange="loadTraces()">
+                <option value="">All Harnesses</option>
+                <option value="agy">agy</option><option value="claude">claude</option>
+                <option value="codex">codex</option><option value="omp">omp</option>
+                <option value="direct">direct</option><option value="langsmith-sdk">langsmith-sdk</option>
+                <option value="provider-gateway">provider-gateway</option><option value="otel">otel</option>
+              </select>
+            </div>
+          </h3>
+          <table>
+            <thead><tr><th>Name</th><th>Type</th><th>Harness / Model</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Started</th></tr></thead>
+            <tbody id="traces-body"></tbody>
+          </table>
+        </div>
+        <div class="card" id="trace-detail" style="display:none">
+          <h3><span id="td-title">Span Gantt Waterfall</span>
+            <div class="row">
+              <button class="btn sec" onclick="promoteTraceToDataset()">+ Promote to Eval Dataset</button>
+              <button class="btn sec" onclick="document.getElementById('trace-detail').style.display='none'">Close</button>
+            </div>
+          </h3>
+          <div id="td-waterfall" style="margin-bottom:10px"></div>
+          <details><summary class="muted" style="cursor:pointer">Raw Span JSON</summary><pre id="td-json"></pre></details>
+        </div>
+      </section>
+
+      <!-- THREADS -->
+      <section id="tab-threads" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Durable Threads</span>
+              <div class="row">
+                <select id="new-harness">
+                  <option value="auto">auto</option><option value="agy">agy</option><option value="claude">claude</option>
+                  <option value="codex">codex</option><option value="omp">omp</option><option value="direct">direct (omp OAuth/Maven)</option>
+                </select>
+                <input id="new-model" list="all-models" placeholder="any provider/model (auto or pick)" style="width:230px" />
+                <datalist id="all-models"></datalist>
+                <button class="btn" onclick="createThread()">+ New Thread</button>
+              </div>
+            </h3>
+            <table>
+              <thead><tr><th>ID</th><th>Harness</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead>
+              <tbody id="threads-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3><span id="chat-title">Select a Thread</span>
+              <div class="row">
+                <button class="btn sec" onclick="loadThreadDiff()">Git Diff</button>
+                <button class="btn sec" onclick="forkCurrentThread()">Time-Travel Fork</button>
+              </div>
+            </h3>
+            <div id="chat-messages" style="max-height:320px;overflow:auto;margin-bottom:10px"></div>
+            <pre id="live-stream" style="display:none;max-height:160px;border-color:var(--accent);margin-bottom:8px"></pre>
+            <textarea id="chat-input" rows="3" placeholder="Send prompt to thread (streams live via SSE; uses your subscription CLI or Go tool loop over omp OAuth/Maven)…"></textarea>
+            <div class="row" style="margin-top:8px">
+              <button class="btn" id="btn-send" onclick="sendPrompt()">Stream Turn</button>
+              <button class="btn sec" id="btn-cancel" onclick="steerThread('cancel')" style="display:none">Stop Run</button>
+              <button class="btn sec" onclick="steerThread('steer')">Steer Mid-Run</button>
+              <label class="muted"><input type="checkbox" id="chk-force-gates" /> Force code gates</label>
+            </div>
+            <pre id="chat-diff" style="display:none;margin-top:10px"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- MULTI-AGENT ARENA -->
+      <section id="tab-arena" class="tab">
+        <div class="card">
+          <h3><span>Parallel Multi-Agent Arena (Isolated Worktrees + 1-Click Merge Winner)</span></h3>
+          <textarea id="arena-prompt" rows="2" placeholder="Describe a bug fix or feature to race across 2–3 harnesses/models in parallel…"></textarea>
+          <div class="row" style="margin-top:8px">
+            <select id="ar-h1"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="direct">direct</option><option value="omp">omp</option></select>
+            <input id="ar-m1" list="all-models" placeholder="model #1 (optional)" style="width:170px" />
+            <span class="muted">vs</span>
+            <select id="ar-h2"><option value="claude">claude</option><option value="agy">agy</option><option value="codex">codex</option><option value="direct">direct</option><option value="omp">omp</option></select>
+            <input id="ar-m2" list="all-models" placeholder="model #2 (optional)" style="width:170px" />
+            <span class="muted">vs</span>
+            <select id="ar-h3"><option value="">(none)</option><option value="direct">direct</option><option value="codex">codex</option><option value="agy">agy</option><option value="claude">claude</option></select>
+            <input id="ar-m3" list="all-models" placeholder="model #3 (e.g. maven/...)" style="width:170px" />
+            <button class="btn" onclick="launchArena()">Launch Parallel Race</button>
+          </div>
+        </div>
+        <div id="arena-matches"></div>
+      </section>
+
+      <!-- PROVIDERS -->
+      <section id="tab-providers" class="tab">
+        <div class="card">
+          <h3><span>All 109 omp Providers + Custom models.yml (OAuth, Maven, Spark, Qwen)</span>
+            <div class="row">
+              <input id="prov-q" placeholder="Filter providers…" oninput="loadProviders()" />
+              <label class="muted"><input type="checkbox" id="prov-conn" onchange="loadProviders()" /> Connected only</label>
+            </div>
+          </h3>
+          <div id="oauth-banner" class="card" style="display:none;background:#162235;border-color:var(--accent)"></div>
+          <table>
+            <thead><tr><th>Provider</th><th>Auth Mode</th><th>Status</th><th>Accounts (Redacted)</th><th>Endpoint / Default Model</th><th>Action</th></tr></thead>
+            <tbody id="providers-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- GATES & QUOTAS -->
+      <section id="tab-gates" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3>Installed Subscription Harnesses</h3>
+            <table><thead><tr><th>Harness</th><th>Status</th><th>Mode</th><th>Binary</th></tr></thead><tbody id="harnesses-body"></tbody></table>
+          </div>
+          <div class="card">
+            <h3>Quota &amp; Rate-Limit Failover Events</h3>
+            <table><thead><tr><th>Harness</th><th>Kind</th><th>Detail</th><th>Time</th></tr></thead><tbody id="quotas-body"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>DeepmodeGuard Verdicts (Trace / Worker / F2P / Slop / Mutate)</h3>
+          <table><thead><tr><th>Gate</th><th>Result</th><th>Thread</th><th>Attempt</th><th>Problems</th><th>Time</th></tr></thead><tbody id="gates-body"></tbody></table>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3>Live Quota Windows (~/.omp/agent/agent.db)</h3>
+            <div id="analytics-quotas" class="muted">Loading…</div>
+          </div>
+          <div class="card">
+            <h3>Model Speed Analytics (tok/s &amp; TTFT)</h3>
+            <table><thead><tr><th>Model</th><th>tok/s</th><th>Avg TTFT</th><th>Samples</th></tr></thead><tbody id="analytics-perf"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- EVALS -->
+      <section id="tab-evals" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Datasets</span>
+              <div class="row">
+                <input id="ds-name" placeholder="dataset name" style="width:150px" />
+                <button class="btn" onclick="createDataset()">Create</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody id="datasets-body"></tbody></table>
+            <div style="margin-top:10px" class="row">
+              <input id="ex-ds" placeholder="dataset_id" style="width:160px" />
+              <input id="ex-prompt" placeholder="prompt" style="flex:1" />
+              <input id="ex-expected" placeholder="expected substring" style="width:150px" />
+              <button class="btn sec" onclick="addExample()">Add Example</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3><span>Cross-Harness Eval Arena</span>
+              <div class="row">
+                <input id="ev-ds" placeholder="dataset_id" style="width:150px" />
+                <select id="ev-harness"><option value="auto">auto</option><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="omp">omp</option><option value="direct">direct</option></select>
+                <button class="btn" onclick="runEval()">Run Eval</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Experiment</th><th>Harness / Model</th><th>Status</th><th>Summary</th></tr></thead><tbody id="experiments-body"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SANDBOXES & MCP -->
+      <section id="tab-sandboxes" class="tab">
+        <div class="grid2">
+          <div class="card">
+            <h3>Keyless LangSmith SDK &amp; OpenAI Gateway Wiring</h3>
+            <pre id="env-snippets"></pre>
+          </div>
+          <div class="card">
+            <h3><span>Active Sandboxes (Tier 1 Worktree / Tier 2 Docker / Tier 3 SSH)</span>
+              <div class="row">
+                <button class="btn" onclick="createSandbox('worktree')">+ Worktree</button>
+                <button class="btn sec" onclick="createSSHSandbox()">+ SSH / Spark</button>
+              </div>
+            </h3>
+            <table><thead><tr><th>Name</th><th>Tier</th><th>Status</th><th>Root / Host</th></tr></thead><tbody id="sandboxes-body"></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>External MCP Client Bridge (Usable by Direct Go Agents: Maven / Spark / Qwen / Anthropic)</h3>
+          <table><thead><tr><th>Server</th><th>Source</th><th>Command</th><th>Action</th></tr></thead><tbody id="mcp-servers-body"></tbody></table>
+          <pre id="mcp-tools-out" style="display:none;margin-top:8px"></pre>
+        </div>
+        <div class="card">
+          <h3><span>Durable Cron Schedules</span>
+            <div class="row">
+              <input id="cron-name" placeholder="job name" style="width:130px" />
+              <input id="cron-expr" placeholder="*/15 * * * *" style="width:120px" class="mono" />
+              <input id="cron-prompt" placeholder="prompt to run on schedule" style="width:240px" />
+              <button class="btn" onclick="createCron()">+ Schedule</button>
+            </div>
+          </h3>
+          <table><thead><tr><th>Name</th><th>Schedule</th><th>Harness</th><th>Last Run</th></tr></thead><tbody id="crons-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- MEMORY, SIM & RULES INBOX -->
+      <section id="tab-memory" class="tab">
+        <div class="card">
+          <h3><span>Project Memory Explorer (.scratch/deepmode-memory.db)</span>
+            <input id="mem-q" placeholder="Search memories…" oninput="loadMemoryAndRules()" style="width:240px" />
+          </h3>
+          <table><thead><tr><th>Key</th><th>Kind</th><th>Content</th><th>Tags</th><th>Updated</th></tr></thead><tbody id="memory-body"></tbody></table>
+        </div>
+        <div class="card">
+          <h3><span>Prompt &amp; Skill Hub (SKILL.md / AGENTS.md / CLAUDE.md SHA-256)</span></h3>
+          <table><thead><tr><th>Path</th><th>SHA-256</th><th>Size</th><th>Updated</th><th>Action</th></tr></thead><tbody id="prompts-body"></tbody></table>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3><span>Rule Ledger &amp; Human-in-the-Loop Approvals</span>
+              <div class="row">
+                <input id="rule-id-in" placeholder="rule id" style="width:130px" />
+                <button class="btn" onclick="decideRule('approved')">Approve</button>
+                <button class="btn sec" onclick="decideRule('rejected')">Reject</button>
+              </div>
+            </h3>
+            <pre id="rules-json"></pre>
+          </div>
+          <div class="card">
+            <h3>Self-Improvement Memory (SIM)</h3>
+            <pre id="sim-json"></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+<script>
+let activeThread = null;
+let activeRunId = null;
+let oauthPollTimer = null;
+
+const authHeaders = (extra = {}) => {
+  const h = { ...extra };
+  const tok = localStorage.getItem('dmb_token');
+  if (tok) h['Authorization'] = 'Bearer ' + tok;
+  return h;
+};
+const api = async (url, opts = {}) => {
+  const merged = { ...opts, headers: authHeaders(opts.headers || {}) };
+  const r = await fetch(url, merged);
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch { return { raw: txt, status: r.status }; }
+};
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+    else node.setAttribute(k, String(v));
+  }
+  for (const ch of children.flat()) {
+    if (ch === undefined || ch === null || ch === false) continue;
+    node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
+  }
+  return node;
+};
+const emptyRow = (cols, msg) => el('tr', {}, el('td', { colspan: cols, class: 'muted' }, msg));
+const safeHTTPURL = (raw) => {
+  try {
+    const u = new URL(String(raw || ''));
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.toString() : '';
+  } catch { return ''; }
+};
+
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  };
+});
+
+async function loadStats() {
+  const d = await api('/api/studio/stats');
+  const st = d.stats || {};
+  document.getElementById('k-runs').textContent = st.total_runs || 0;
+  document.getElementById('k-threads').textContent = st.total_threads || 0;
+  document.getElementById('k-gates').textContent = `${st.passed_gates||0}/${st.total_gates||0}`;
+  document.getElementById('k-provs').textContent = `${d.connected_providers||0}/${d.total_providers||0}`;
+  document.getElementById('k-tokens').textContent = st.total_tokens || 0;
+  document.getElementById('cnt-runs').textContent = st.total_runs || 0;
+  document.getElementById('cnt-threads').textContent = st.total_threads || 0;
+  document.getElementById('cnt-provs').textContent = d.connected_providers || 0;
+  document.getElementById('cnt-gates').textContent = st.total_gates || 0;
+  document.getElementById('cnt-ds').textContent = st.total_datasets || 0;
+  document.getElementById('env-omp').textContent = d.omp_db_connected ? 'omp DB: connected' : 'omp DB: local only';
+  const origin = location.origin;
+  document.getElementById('env-snippets').textContent =
+`# 1. Point ANY LangSmith / LangChain / deepagents app here (NO API KEY):
+export LANGSMITH_ENDPOINT="${origin}"
+export LANGSMITH_TRACING="true"
+
+# 2. Point ANY OpenAI SDK at all 109 omp OAuth / Maven / Spark providers:
+export OPENAI_BASE_URL="${origin}/v1"
+export OPENAI_API_KEY="local-deepmode"
+
+# 3. Connect MCP clients (agy / claude / omp / codex / Cursor):
+Streamable HTTP MCP: ${origin}/mcp
+Stdio MCP:           dmb-studio serve --stdio`;
+}
+
+async function loadTraces() {
+  const q = encodeURIComponent(document.getElementById('trace-q').value || '');
+  const h = encodeURIComponent(document.getElementById('trace-harness').value || '');
+  const d = await api(`/runs?limit=80&q=${q}&harness=${h}`);
+  const tbody = document.getElementById('traces-body');
+  const runs = d.runs || [];
+  if (!runs.length) {
+    tbody.replaceChildren(emptyRow(7, 'No traces yet. Run a thread or set LANGSMITH_ENDPOINT=' + location.origin));
+    return;
+  }
+  tbody.replaceChildren(...runs.map(r => el('tr', { onclick: () => inspectRun(r.id) },
+    el('td', { class: 'mono' }, r.name || ''),
+    el('td', {}, el('span', { class: 'badge info' }, r.run_type || '')),
+    el('td', { class: 'mono' }, (r.harness || '') + (r.model ? ' / ' + r.model : '')),
+    el('td', {}, el('span', { class: 'badge ' + (r.status==='error'?'err':r.status==='running'?'run':'ok') }, r.status || '')),
+    el('td', { class: 'mono' }, (r.latency_ms || 0) + 'ms'),
+    el('td', { class: 'mono' }, r.total_tokens || 0),
+    el('td', { class: 'muted mono' }, (r.start_time || '').slice(11, 19))
+  )));
+}
+
+let lastInspectedRun = null;
+async function inspectRun(id) {
+  const d = await api('/runs/' + encodeURIComponent(id));
+  lastInspectedRun = d.run;
+  const spans = (d.trace_runs && d.trace_runs.length) ? d.trace_runs : (d.run ? [d.run] : []);
+  document.getElementById('td-title').textContent = `Trace ${(d.run?.trace_id||'').slice(0,8)} — ${spans.length} spans`;
+  const times = spans.map(s => Date.parse(s.start_time || '') || 0).filter(Boolean);
+  const tMin = times.length ? Math.min(...times) : 0;
+  const tMax = Math.max(tMin + 1, ...spans.map(s => (Date.parse(s.end_time || '') || Date.parse(s.start_time || '') || tMin) + Math.max(1, s.latency_ms || 0)));
+  const totalMs = Math.max(1, tMax - tMin);
+  const wf = document.getElementById('td-waterfall');
+  if (!spans.length) {
+    wf.replaceChildren(el('div', { class: 'muted' }, 'No spans'));
+  } else {
+    wf.replaceChildren(...spans.map(s => {
+      const st = Date.parse(s.start_time || '') || tMin;
+      const left = Math.max(0, Math.min(92, ((st - tMin) / totalMs) * 100));
+      const width = Math.max(4, Math.min(100 - left, (Math.max(1, s.latency_ms || 10) / totalMs) * 100));
+      const color = s.status === 'error' ? 'var(--red)' : s.run_type === 'tool' ? 'var(--purple)' : s.run_type === 'llm' ? 'var(--green)' : 'var(--accent)';
+      const indent = s.parent_run_id ? '18px' : '0px';
+      return el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', padding: '4px 0', boxShadow: 'inset 0 -1px 0 var(--border)', fontSize: '12px' } },
+        el('div', { class: 'mono', style: { width: '240px', paddingLeft: indent, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, s.name || ''),
+        el('div', { style: { flex: '1', background: '#080b10', height: '16px', borderRadius: '4px', position: 'relative' } },
+          el('div', { style: { position: 'absolute', left: left.toFixed(1) + '%', width: width.toFixed(1) + '%', height: '100%', background: color, borderRadius: '4px' } })
+        ),
+        el('div', { class: 'mono muted', style: { width: '70px', textAlign: 'right' } }, (s.latency_ms || 0) + 'ms')
+      );
+    }));
+  }
+  document.getElementById('td-json').textContent = JSON.stringify(d, null, 2);
+  document.getElementById('trace-detail').style.display = 'block';
+}
+
+async function promoteTraceToDataset() {
+  if (!lastInspectedRun) return;
+  const dsList = await api('/datasets');
+  let dsId = Array.isArray(dsList) && dsList.length ? dsList[0].id : '';
+  if (!dsId) {
+    const created = await api('/datasets', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: 'studio-promoted' }) });
+    dsId = created.id;
+  }
+  await api('/examples', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ dataset_id: dsId, inputs: lastInspectedRun.inputs || {}, outputs: lastInspectedRun.outputs || {}, source_run_id: lastInspectedRun.id })
+  });
+  alert('Promoted trace to dataset ' + dsId.slice(0,8));
+  loadEvals();
+}
+
+async function loadThreads() {
+  const list = await api('/threads');
+  const tbody = document.getElementById('threads-body');
+  const arr = Array.isArray(list) ? list : [];
+  if (!arr.length) {
+    tbody.replaceChildren(emptyRow(5, 'No threads yet.'));
+    return;
+  }
+  tbody.replaceChildren(...arr.map(t => el('tr', { onclick: () => selectThread(t.thread_id) },
+    el('td', { class: 'mono' }, (t.thread_id || '').slice(0, 8)),
+    el('td', {}, el('span', { class: 'badge info' }, t.harness || '')),
+    el('td', {}, el('span', { class: 'badge ' + (t.status==='error'?'err':t.status==='busy'?'run':'ok') }, t.status || '')),
+    el('td', { class: 'muted mono' }, (t.updated_at || '').slice(11, 19)),
+    el('td', {}, el('button', { class: 'btn sec', onclick: (ev) => { ev.stopPropagation(); selectThread(t.thread_id); } }, 'Open'))
+  )));
+}
+
+async function createThread() {
+  const harness = document.getElementById('new-harness').value;
+  const model = document.getElementById('new-model').value;
+  const t = await api('/threads', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ harness, model }) });
+  await loadThreads();
+  if (t.thread_id) selectThread(t.thread_id);
+}
+
+async function selectThread(id) {
+  activeThread = id;
+  const t = await api('/threads/' + encodeURIComponent(id));
+  document.getElementById('chat-title').textContent = `Thread ${id.slice(0,8)} (${t.harness}${t.model?' / '+t.model:''})`;
+  const msgs = (t.values && t.values.messages) ? t.values.messages : [];
+  const box = document.getElementById('chat-messages');
+  if (!msgs.length) {
+    box.replaceChildren(el('div', { class: 'muted' }, 'Empty thread — send a prompt below.'));
+    return;
+  }
+  box.replaceChildren(...msgs.map(m => el('div', { class: 'msg ' + (m.role==='user'?'user':'assistant') },
+    el('div', { class: 'muted' }, m.role || ''),
+    el('div', { style: { whiteSpace: 'pre-wrap', marginTop: '4px' } }, m.content || '')
+  )));
+}
+
+async function sendPrompt() {
+  if (!activeThread) await createThread();
+  const prompt = document.getElementById('chat-input').value.trim();
+  if (!prompt) return;
+  document.getElementById('btn-send').disabled = true;
+  document.getElementById('btn-cancel').style.display = 'inline-block';
+  const live = document.getElementById('live-stream');
+  live.style.display = 'block';
+  live.textContent = 'Streaming turn...\n';
+  const force_code_gates = document.getElementById('chk-force-gates').checked;
+  try {
+    const resp = await fetch(`/threads/${encodeURIComponent(activeThread)}/runs/stream`, {
+      method: 'POST', headers: authHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({ prompt, force_code_gates })
+    });
+    if (!resp.ok || !resp.body) {
+      const errTxt = await resp.text();
+      live.textContent += `[HTTP ${resp.status}] ${errTxt}\n`;
+    } else {
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop() || '';
+        for (const ch of chunks) {
+          const evLine = ch.split('\n').find(l => l.startsWith('event:'));
+          const dataLine = ch.split('\n').find(l => l.startsWith('data:'));
+          if (!dataLine) continue;
+          const evType = evLine ? evLine.slice(6).trim() : 'update';
+          let d = {};
+          try { d = JSON.parse(dataLine.slice(5).trim()); } catch {}
+          if (evType === 'metadata' && d.run_id) activeRunId = d.run_id;
+          if (evType === 'updates') {
+            if (d.kind === 'tool_call') live.textContent += `[tool] ${d.tool_name} ${d.command || d.file_path || ''}\n`;
+            else if (d.kind === 'text' && d.text) live.textContent += d.text + '\n';
+          } else if (evType === 'gate') {
+            live.textContent += `[gate] ${d.action}: ${d.message || ''}\n`;
+          } else if (evType === 'error') {
+            live.textContent += `[error] ${d.error || ''}\n`;
+          }
+          live.scrollTop = live.scrollHeight;
+        }
+      }
+    }
+  } catch (e) {
+    live.textContent += '[stream error] ' + e + '\n';
+  }
+  document.getElementById('chat-input').value = '';
+  document.getElementById('btn-send').disabled = false;
+  document.getElementById('btn-cancel').style.display = 'none';
+  activeRunId = null;
+  await selectThread(activeThread);
+  await refreshAll();
+}
+
+async function steerThread(action) {
+  if (!activeThread) return;
+  let message = '';
+  if (action === 'steer') {
+    message = prompt('Enter mid-run steering instruction for this thread:') || '';
+    if (!message.trim()) return;
+  }
+  await api(`/threads/${encodeURIComponent(activeThread)}/steer`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ action, run_id: activeRunId || '', message })
+  });
+  await selectThread(activeThread);
+}
+
+async function loadThreadDiff() {
+  if (!activeThread) return;
+  const d = await api(`/api/studio/threads/${encodeURIComponent(activeThread)}/diff`);
+  const pre = document.getElementById('chat-diff');
+  pre.style.display = 'block';
+  pre.textContent = d.diff || '(clean working tree — no diff vs base commit)';
+}
+
+async function forkCurrentThread() {
+  if (!activeThread) return;
+  const child = await api(`/threads/${encodeURIComponent(activeThread)}/copy`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  await loadThreads();
+  if (child.thread_id) selectThread(child.thread_id);
+}
+
+async function loadProviders() {
+  const q = encodeURIComponent(document.getElementById('prov-q').value || '');
+  const conn = document.getElementById('prov-conn').checked ? '1' : '0';
+  const d = await api(`/api/studio/providers?q=${q}&connected=${conn}`);
+  const tbody = document.getElementById('providers-body');
+  tbody.replaceChildren(...(d.providers || []).map(p => {
+    const accNodes = (p.accounts || []).map(a => el('span', { class: 'badge ' + (a.active?'ok':'err'), style: { marginRight: '4px' } }, `${a.source}:${a.email||a.identity||a.credential_type}`));
+    const acts = [];
+    if (p.login_kind === 'oauth-code' || p.login_kind === 'device-code') {
+      acts.push(el('button', { class: 'btn', onclick: () => startOAuth(p.id) }, 'OAuth Login'));
+    }
+    acts.push(el('button', { class: 'btn sec', onclick: () => saveKey(p.id) }, 'API Key'));
+    return el('tr', {},
+      el('td', {}, el('strong', {}, p.id), el('div', { class: 'muted' }, p.name || '')),
+      el('td', { class: 'mono' }, p.login_kind || ''),
+      el('td', {}, el('span', { class: 'badge ' + (p.connected?'ok':'info') }, p.connected ? 'connected' : 'available')),
+      el('td', {}, ...(accNodes.length ? accNodes : [el('span', { class: 'muted' }, '—')])),
+      el('td', { class: 'mono muted' }, p.base_url || '', el('br'), p.default_model || ''),
+      el('td', {}, el('div', { class: 'row' }, ...acts))
+    );
+  }));
+}
+
+async function startOAuth(id) {
+  if (oauthPollTimer) { clearInterval(oauthPollTimer); oauthPollTimer = null; }
+  const s = await api('/api/studio/providers/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id }) });
+  const b = document.getElementById('oauth-banner');
+  b.style.display = 'block';
+  if (s.error) {
+    b.replaceChildren(el('span', { class: 'badge err' }, 'Error'), ' ', s.error);
+    return;
+  }
+  const nodes = [
+    el('strong', {}, 'OAuth Login: ' + (s.provider_name || id)),
+    ' (' + (s.flow_kind || '') + ')',
+    el('br')
+  ];
+  if (s.user_code) {
+    nodes.push('User Code: ', el('strong', { class: 'mono' }, s.user_code), el('br'));
+  }
+  const safeLink = safeHTTPURL(s.auth_url);
+  if (safeLink) {
+    nodes.push(el('a', { href: safeLink, target: '_blank', rel: 'noopener noreferrer', style: { color: 'var(--accent)' } }, 'Open Authorization Page'));
+  }
+  const statusEl = el('div', { class: 'muted', style: { marginTop: '6px' } }, 'Waiting for OAuth completion…');
+  const codeInput = el('input', { id: 'manual-code', placeholder: 'Optional: paste redirect URL or code', style: { width: '320px' } });
+  const completeBtn = el('button', { class: 'btn sec', onclick: () => submitManualCode(s.session_id) }, 'Complete Code');
+  nodes.push(statusEl, el('div', { class: 'row', style: { marginTop: '8px' } }, codeInput, completeBtn));
+  b.replaceChildren(...nodes);
+
+  if (s.session_id) {
+    oauthPollTimer = setInterval(async () => {
+      const st = await api('/api/studio/providers/login/status?session_id=' + encodeURIComponent(s.session_id));
+      if (st.status === 'complete') {
+        clearInterval(oauthPollTimer); oauthPollTimer = null;
+        statusEl.textContent = 'Connected! Refreshing providers…';
+        await loadProviders();
+        await loadStats();
+      } else if (st.status === 'error') {
+        clearInterval(oauthPollTimer); oauthPollTimer = null;
+        statusEl.textContent = 'OAuth error: ' + (st.error || 'failed');
+      }
+    }, 2000);
+  }
+}
+
+async function submitManualCode(sid) {
+  const code = document.getElementById('manual-code').value;
+  const res = await api('/api/studio/providers/login/code', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ session_id: sid, code }) });
+  alert(res.error || 'Connected!');
+  if (oauthPollTimer) { clearInterval(oauthPollTimer); oauthPollTimer = null; }
+  loadProviders();
+}
+
+async function saveKey(id) {
+  const k = prompt(`Enter API key for ${id} (stored locally in studio.db):`);
+  if (!k) return;
+  await api('/api/studio/providers/apikey', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id, api_key: k }) });
+  loadProviders();
+}
+
+async function loadGatesAndHarnesses() {
+  const h = await api('/api/studio/harnesses');
+  document.getElementById('harnesses-body').replaceChildren(...(h.harnesses || []).map(x => el('tr', {},
+    el('td', { class: 'mono' }, el('strong', {}, x.id || '')),
+    el('td', {}, el('span', { class: 'badge ' + (x.installed&&x.allowed?'ok':'err') }, x.installed ? (x.allowed ? 'ready' : 'disabled') : 'missing')),
+    el('td', { class: 'mono' }, x.mode || ''),
+    el('td', { class: 'mono muted' }, x.binary || 'gateway')
+  )));
+  const g = await api('/api/studio/gates');
+  const verdicts = g.verdicts || [];
+  document.getElementById('gates-body').replaceChildren(...(verdicts.length ? verdicts.map(v => el('tr', {},
+    el('td', { class: 'mono' }, v.gate_name || ''),
+    el('td', {}, el('span', { class: 'badge ' + (v.ok?'ok':'err') }, v.ok ? 'PASS' : 'FAIL')),
+    el('td', { class: 'mono' }, (v.thread_id || '').slice(0, 8)),
+    el('td', {}, v.attempt || 0),
+    el('td', { class: 'mono' }, (v.problems || []).join('; ') || '—'),
+    el('td', { class: 'muted mono' }, (v.created_at || '').slice(11, 19))
+  )) : [emptyRow(6, 'No gate verdicts yet.')]));
+  const q = await api('/api/studio/quotas');
+  const events = q.events || [];
+  document.getElementById('quotas-body').replaceChildren(...(events.length ? events.map(e => el('tr', {},
+    el('td', { class: 'mono' }, e.harness || ''),
+    el('td', {}, el('span', { class: 'badge run' }, e.kind || '')),
+    el('td', { class: 'muted' }, (e.detail || '').slice(0, 80)),
+    el('td', { class: 'muted mono' }, (e.created_at || '').slice(11, 19))
+  )) : [emptyRow(4, 'No quota events.')]));
+}
+
+async function loadEvals() {
+  const ds = await api('/datasets');
+  const dsArr = Array.isArray(ds) ? ds : [];
+  document.getElementById('datasets-body').replaceChildren(...(dsArr.length ? dsArr.map(d => el('tr', {},
+    el('td', {}, el('strong', {}, d.name || '')),
+    el('td', { class: 'mono' }, d.id || ''),
+    el('td', { class: 'muted mono' }, (d.created_at || '').slice(0, 19))
+  )) : [emptyRow(3, 'No datasets yet.')]));
+  const ex = await api('/api/studio/experiments');
+  const exArr = ex.experiments || [];
+  document.getElementById('experiments-body').replaceChildren(...(exArr.length ? exArr.map(e => el('tr', {},
+    el('td', {}, el('strong', {}, e.name || '')),
+    el('td', { class: 'mono' }, `${e.harness||''} ${e.model||''}`.trim()),
+    el('td', {}, el('span', { class: 'badge ok' }, e.status || '')),
+    el('td', { class: 'mono' }, JSON.stringify(e.summary || {}))
+  )) : [emptyRow(4, 'No eval runs yet.')]));
+}
+
+async function createDataset() {
+  const name = document.getElementById('ds-name').value.trim();
+  if (!name) return;
+  const d = await api('/datasets', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name }) });
+  if (d.id) { document.getElementById('ex-ds').value = d.id; document.getElementById('ev-ds').value = d.id; }
+  loadEvals();
+}
+
+async function addExample() {
+  const dataset_id = document.getElementById('ex-ds').value.trim();
+  const promptText = document.getElementById('ex-prompt').value.trim();
+  const expected = document.getElementById('ex-expected').value.trim();
+  if (!dataset_id || !promptText) return;
+  await api('/examples', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, inputs: { prompt: promptText }, outputs: { expected } }) });
+  document.getElementById('ex-prompt').value = '';
+  document.getElementById('ex-expected').value = '';
+  alert('Example added!');
+}
+
+async function runEval() {
+  const dataset_id = document.getElementById('ev-ds').value.trim();
+  const harness = document.getElementById('ev-harness').value;
+  if (!dataset_id) return;
+  await api('/api/studio/evals/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ dataset_id, harness }) });
+  loadEvals(); loadTraces();
+}
+
+async function loadSandboxes() {
+  const d = await api('/api/v2/sandboxes/boxes');
+  const boxes = d.sandboxes || [];
+  document.getElementById('sandboxes-body').replaceChildren(...(boxes.length ? boxes.map(b => el('tr', {},
+    el('td', { class: 'mono' }, b.name || ''),
+    el('td', {}, el('span', { class: 'badge info' }, b.tier || '')),
+    el('td', {}, el('span', { class: 'badge ok' }, b.status || '')),
+    el('td', { class: 'mono muted' }, b.root_path || '')
+  )) : [emptyRow(4, 'No active sandboxes.')]));
+}
+
+async function createSandbox() {
+  await api('/api/v2/sandboxes/boxes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tier: 'worktree' }) });
+  loadSandboxes();
+}
+
+async function loadModels() {
+  const d = await api('/v1/models');
+  document.getElementById('all-models').replaceChildren(...(d.data || []).map(m => el('option', { value: m.id || '' })));
+}
+
+async function loadCrons() {
+  const list = await api('/crons');
+  const arr = Array.isArray(list) ? list : [];
+  document.getElementById('crons-body').replaceChildren(...(arr.length ? arr.map(c => el('tr', {},
+    el('td', {}, el('strong', {}, c.name || '')),
+    el('td', { class: 'mono' }, c.schedule || ''),
+    el('td', { class: 'mono' }, c.harness || 'auto'),
+    el('td', { class: 'muted mono' }, c.last_run_at || 'never')
+  )) : [emptyRow(4, 'No scheduled jobs yet.')]));
+}
+
+async function createCron() {
+  const name = document.getElementById('cron-name').value.trim();
+  const schedule = document.getElementById('cron-expr').value.trim();
+  const promptText = document.getElementById('cron-prompt').value.trim();
+  if (!name || !schedule) return;
+  await api('/crons', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, schedule, harness: 'auto', payload: { prompt: promptText } }) });
+  document.getElementById('cron-name').value = '';
+  loadCrons();
+}
+
+async function loadMemoryAndRules() {
+  const q = encodeURIComponent(document.getElementById('mem-q')?.value || '');
+  const mem = await api('/api/studio/memory?q=' + q);
+  const recs = mem.records || [];
+  document.getElementById('memory-body').replaceChildren(...(recs.length ? recs.map(r => el('tr', {},
+    el('td', { class: 'mono' }, r.key || ''),
+    el('td', {}, el('span', { class: 'badge info' }, r.kind || '')),
+    el('td', {}, r.content || ''),
+    el('td', { class: 'muted mono' }, r.tags || ''),
+    el('td', { class: 'muted mono' }, r.updated_at || '')
+  )) : [emptyRow(5, mem.exists ? 'No matching memories.' : 'No .scratch/deepmode-memory.db in repo yet.')]));
+  const rules = await api('/api/studio/rules');
+  document.getElementById('rules-json').textContent = JSON.stringify(rules, null, 2);
+  const sim = await api('/api/studio/sim');
+  document.getElementById('sim-json').textContent = JSON.stringify(sim, null, 2);
+  const pr = await api('/api/studio/prompts');
+  const prompts = pr.prompts || [];
+  document.getElementById('prompts-body').replaceChildren(...(prompts.length ? prompts.map(p => el('tr', {},
+    el('td', { class: 'mono' }, p.path || ''),
+    el('td', { class: 'mono muted' }, p.sha256 || ''),
+    el('td', { class: 'mono' }, (p.size_bytes || 0) + 'B'),
+    el('td', { class: 'muted mono' }, (p.updated_at || '').slice(0, 19)),
+    el('td', {}, el('button', { class: 'btn sec', onclick: () => snapshotPrompt(p.path) }, 'Snapshot'))
+  )) : [emptyRow(5, 'No SKILL.md / AGENTS.md found in repo root.')]));
+}
+
+async function snapshotPrompt(path) {
+  const res = await api('/api/studio/prompts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path, note: 'studio snapshot' }) });
+  alert(res.ok ? `Snapshotted ${path} @ ${res.sha256}` : (res.error || 'failed'));
+}
+
+async function decideRule(decision) {
+  const rule_id = document.getElementById('rule-id-in').value.trim();
+  if (!rule_id) return alert('Enter a rule ID first.');
+  const res = await api('/api/studio/rules/decide', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ rule_id, decision }) });
+  alert(res.ok ? `Rule ${rule_id} -> ${decision}` : (res.error || 'failed'));
+  loadMemoryAndRules();
+}
+
+async function loadAnalytics() {
+  const d = await api('/api/studio/analytics');
+  const qs = d.quota_windows || [];
+  const qWrap = document.getElementById('analytics-quotas');
+  if (!qs.length) {
+    qWrap.replaceChildren(el('div', { class: 'muted' }, 'No quota history rows in ~/.omp/agent/agent.db yet.'));
+  } else {
+    qWrap.replaceChildren(...qs.map(q => {
+      const pct = Math.min(100, Math.round((q.used_fraction || 0) * 100));
+      const col = pct > 85 ? 'var(--red)' : pct > 60 ? 'var(--amber)' : 'var(--green)';
+      return el('div', { style: { marginBottom: '8px' } },
+        el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '12px' } },
+          el('span', { class: 'mono' }, `${q.provider||''} (${q.label||q.window_label||''})`),
+          el('span', { class: 'mono' }, pct + '%')
+        ),
+        el('div', { style: { height: '8px', background: '#080b10', borderRadius: '4px', overflow: 'hidden' } },
+          el('div', { style: { width: pct + '%', height: '100%', background: col } })
+        )
+      );
+    }));
+  }
+  const perf = (d.model_perf || []).slice(0, 15);
+  document.getElementById('analytics-perf').replaceChildren(...(perf.length ? perf.map(m => el('tr', {},
+    el('td', { class: 'mono' }, m.model_key || ''),
+    el('td', { class: 'mono' }, (m.tok_per_sec || 0).toFixed(1)),
+    el('td', { class: 'mono' }, Math.round(m.avg_ttft_ms || 0) + 'ms'),
+    el('td', { class: 'mono' }, Math.round(m.samples || 0))
+  )) : [emptyRow(4, 'No model performance samples yet.')]));
+}
+
+async function loadArena() {
+  const d = await api('/api/studio/arena');
+  const matches = d.matches || [];
+  document.getElementById('cnt-arena').textContent = matches.length;
+  const wrap = document.getElementById('arena-matches');
+  if (!matches.length) {
+    wrap.replaceChildren(el('div', { class: 'card muted' }, 'No parallel arena matches yet. Launch one above!'));
+    return;
+  }
+  wrap.replaceChildren(...matches.map(m => el('div', { class: 'card' },
+    el('h3', {},
+      el('span', {}, `Arena ${(m.id||'').slice(0,8)} — ${(m.prompt||'').slice(0,90)}`),
+      el('span', { class: 'badge ' + (m.status==='merged'?'ok':m.status==='running'?'run':'info') }, m.status || '')
+    ),
+    el('div', { class: 'grid2' }, ...(m.candidates || []).map(c => el('div', {
+      class: 'card',
+      style: { background: 'var(--panel2)', margin: '0', boxShadow: c.index===m.winner_index ? 'inset 0 0 0 1px var(--green)' : 'inset 0 0 0 1px var(--border)' }
+    },
+      el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' } },
+        el('strong', {}, `#${c.index+1} ${c.label||''}${c.index===m.winner_index?' ★':''}`),
+        el('div', { class: 'row' },
+          el('span', { class: 'badge ' + (c.status==='error'?'err':c.status==='running'?'run':'ok') }, `${c.status||''} (${(c.score||0).toFixed(0)}pts)`),
+          el('button', { class: 'btn', onclick: () => mergeArenaWinner(m.id, c.index) }, 'Merge Winner')
+        )
+      ),
+      el('div', { class: 'muted mono' }, `Gates: ${c.gates_passed}/${c.gates_total} | Diff: ${c.diff_lines} lines | ${c.duration_ms}ms`),
+      el('pre', { style: { maxHeight: '180px', marginTop: '6px' } }, c.diff || c.answer || c.error || 'Running…')
+    )))
+  )));
+}
+
+async function launchArena() {
+  const promptText = document.getElementById('arena-prompt').value.trim();
+  if (!promptText) return;
+  const candidates = [
+    { harness: document.getElementById('ar-h1').value, model: document.getElementById('ar-m1').value.trim() },
+    { harness: document.getElementById('ar-h2').value, model: document.getElementById('ar-m2').value.trim() },
+  ];
+  const h3 = document.getElementById('ar-h3').value;
+  if (h3) candidates.push({ harness: h3, model: document.getElementById('ar-m3').value.trim() });
+  await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: promptText, candidates }) });
+  document.getElementById('arena-prompt').value = '';
+  loadArena();
+}
+
+async function mergeArenaWinner(id, idx) {
+  const res = await api(`/api/studio/arena/${encodeURIComponent(id)}/merge`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ candidate_index: idx }) });
+  alert(res.ok ? res.message : ('Merge blocked: ' + (res.error || 'unknown')));
+  loadArena();
+}
+
+async function loadMCPBridge() {
+  const d = await api('/api/studio/mcp/servers');
+  const servers = d.servers || [];
+  document.getElementById('mcp-servers-body').replaceChildren(...(servers.length ? servers.map(s => el('tr', {},
+    el('td', { class: 'mono' }, el('strong', {}, s.name || '')),
+    el('td', { class: 'mono' }, s.source || ''),
+    el('td', { class: 'mono muted' }, `${s.command||''} ${(s.args||[]).join(' ')}`.trim()),
+    el('td', {}, el('button', { class: 'btn sec', onclick: () => inspectMCPServer(s.name) }, 'List Tools'))
+  )) : [emptyRow(4, 'No external stdio MCP servers discovered.')]));
+}
+
+async function inspectMCPServer(name) {
+  const pre = document.getElementById('mcp-tools-out');
+  pre.style.display = 'block';
+  pre.textContent = 'Probing ' + name + '…';
+  const d = await api('/api/studio/mcp/tools?server=' + encodeURIComponent(name));
+  pre.textContent = JSON.stringify(d, null, 2);
+}
+
+async function createSSHSandbox() {
+  const host = prompt('SSH host (e.g. spark-10686.tail48ade4.ts.net or user@host:/tmp/work):', 'spark-10686.tail48ade4.ts.net');
+  if (!host) return;
+  await api('/api/v2/sandboxes/boxes', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tier: 'ssh', repo_root: host }) });
+  loadSandboxes();
+}
+
+async function refreshAll() {
+  await Promise.all([loadStats(), loadModels(), loadTraces(), loadThreads(), loadArena(), loadProviders(), loadGatesAndHarnesses(), loadAnalytics(), loadEvals(), loadSandboxes(), loadMCPBridge(), loadCrons(), loadMemoryAndRules()]);
+}
+refreshAll();
+</script>
+</body>
+</html>

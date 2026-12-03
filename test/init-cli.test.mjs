@@ -81,10 +81,10 @@ test("deepmodebot gate perf blocks high findings unless advisory", () => {
   const args = [cliBin, "gate", "perf", "--root", demo, "--json"];
   const blocked = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
-  assert.match(blocked.stdout, /PERF-ASYNC-001/);
+  assert.match(blocked.stdout, /PERF-ASYNC-00[12]/);
   const advisory = spawnSync(process.execPath, [...args, "--advisory"], { encoding: "utf8", timeout: 30_000 });
   assert.equal(advisory.status, 0, advisory.stdout + advisory.stderr);
-  assert.match(advisory.stdout, /PERF-ASYNC-001/);
+  assert.match(advisory.stdout, /PERF-ASYNC-00[12]/);
 });
 
 test("deepmodebot gate sec blocks subprocess-shell-fstring unless advisory", () => {

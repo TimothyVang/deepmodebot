@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 9,
+  "next_id": 10,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -670,6 +670,43 @@
           "split": "evolve",
           "cause_key": "A claimed check matched any executed command containing it as a word-boundary substring, so echo pytest or true # pytest satisfied the receipt cross-check",
           "proposal_sha256": "641b09b6136a444d16b3740b69c240e0e78718f18a476b8863cfdc38b26b08c9"
+        }
+      ]
+    },
+    {
+      "id": "P9",
+      "name": "deepmodebot CLI lacked self-hosted studio/serve/providers/harnesses subcommands and perf_audit.py lacked --root/--advisory CLI flags tested by init-cli.test.mjs",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Wire self-hosted Go dmb-studio CLI commands into bin/deepmodebot.mjs and add --root/--advisory flags in perf_audit.py",
+          "files": [
+            "bin/deepmodebot.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/perf-audit/perf_audit.py"
+          ],
+          "predicted": [
+            "init-cli-perf-root-passes",
+            "all-28-npm-tests-pass",
+            "dmb-studio-cli-wired"
+          ],
+          "fixed": [
+            "init-cli-perf-root-passes",
+            "all-28-npm-tests-pass",
+            "dmb-studio-cli-wired"
+          ],
+          "missed": [],
+          "passed": 28,
+          "total": 28,
+          "domain": "deepmodebot-harness",
+          "benchmark": "repo-checks",
+          "policy": "self-hosted-studio",
+          "split": "evolve",
+          "cause_key": "deepmodebot CLI lacked self-hosted studio/serve/providers/harnesses subcommands and perf_audit.py lacked --root/--advisory CLI flags tested by init-cli.test.mjs",
+          "proposal_sha256": "384ce2362a695af2e70dd9a16ba59d1e97e5348f588f3022f573716149537bd4"
         }
       ]
     }

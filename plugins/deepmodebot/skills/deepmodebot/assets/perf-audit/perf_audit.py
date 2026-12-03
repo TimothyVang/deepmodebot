@@ -546,10 +546,11 @@ def scan_paths(root: Path, explicit_files: list[str] | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit code for high-scale performance traps.")
-    parser.add_argument("--path", default=".", help="Repository or directory root to scan.")
+    parser.add_argument("--path", "--root", dest="path", default=".", help="Repository or directory root to scan.")
     parser.add_argument("--files", nargs="*", help="Optional explicit file paths to scan.")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     parser.add_argument("--fail-on-high", action="store_true", help="Exit 1 if any high-severity finding exists.")
+    parser.add_argument("--advisory", action="store_true", help="Report findings without failing exit status.")
     args = parser.parse_args(argv)
 
     root = Path(args.path).resolve()
@@ -565,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         for x in findings:
             print(f"[{x.severity.upper()}] {x.rule_id} {x.file}:{x.line} - {x.message} ({x.ref})")
 
-    if args.fail_on_high and any(x.severity == "high" for x in findings):
+    if args.fail_on_high and not args.advisory and any(x.severity == "high" for x in findings):
         return 1
     return 0
 
