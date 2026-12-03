@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 11,
+  "next_id": 12,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -775,6 +775,90 @@
           "split": "evolve",
           "cause_key": "loop.py exits at 0 iterations when baseline checks already pass instead of running a 3-stage project improvement cycle; gates lack non-code prompt linters and a 100-rule guardrail catalog; live omp hooks lock out or fail open across plugin upgrades; f2p/arena/trace_audit/Rust slop/suggest have Windows, CJS, staged-index, and false-positive gaps",
           "proposal_sha256": "c296244034c34dce7b433967998e750965296c59e41d98f079095075c5960b75"
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "name": "frontend-ui lacked Awwwards-level Persuade craft and deepmodebot lacked mechanical UI enforcement across ui_audit.py, dmb-gate ui, autoroute, project_setup, self_grill, and PreToolUse guards, allowing AI-slop sites to pass with 0 findings",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Overhaul frontend-ui skill with Awwwards SOTD/SOTM craft and teardowns (05b-awwwards-choreography.md, awwwards-teardowns.md, updated SKILL.md/00-art-direction/02-review-rubric/03-ai-tells); add 10 fail-closed AI-slop and animation-perf rules in 1:1 parity across ui_audit.py, native/dmb-gate/src/ui.rs, and gap_audit.py; add self-contained Playwright visual_gate.py; enforce frontend routing, CI/pre-commit wiring, DESIGN.md guard, UI reward-hack blocks, and self_grill UI receipts",
+          "files": [
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/00-art-direction.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/02-review-rubric.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/03-ai-tells.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/05b-awwwards-choreography.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/patterns/awwwards-teardowns.md",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py",
+            "plugins/deepmodebot/skills/frontend-ui/scripts/visual_gate.py",
+            "native/dmb-gate/src/ui.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/gap_audit.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/autoroute.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/setup/project_setup.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs"
+          ],
+          "predicted": [
+            "awwwards-craft-and-rubric",
+            "ai-slop-static-parity-py-rust",
+            "playwright-visual-runtime-gate",
+            "autoroute-website-triggers",
+            "setup-ci-precommit-ui-gate",
+            "pretooluse-design-contract-and-ui-anti-bypass",
+            "self-grill-ui-receipts"
+          ],
+          "fixed": [
+            "awwwards-craft-and-rubric",
+            "ai-slop-static-parity-py-rust",
+            "playwright-visual-runtime-gate",
+            "autoroute-website-triggers",
+            "setup-ci-precommit-ui-gate",
+            "pretooluse-design-contract-and-ui-anti-bypass",
+            "self-grill-ui-receipts"
+          ],
+          "missed": [],
+          "passed": 9,
+          "total": 9,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "frontend-ui lacked Awwwards-level Persuade craft and deepmodebot lacked mechanical UI enforcement across ui_audit.py, dmb-gate ui, autoroute, project_setup, self_grill, and PreToolUse guards, allowing AI-slop sites to pass with 0 findings",
+          "proposal_sha256": "303aafa5227a4d0434b3142ca1a5992031ba1dfe2a952cd91ce109e0d5a52be5"
+        },
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Sync Rust native/dmb-gate/src/gap.rs UI parity pairs with ui_audit.py, native/dmb-gate/src/ui.rs, and gap_audit.py",
+          "files": [
+            "native/dmb-gate/src/gap.rs"
+          ],
+          "predicted": [
+            "rust-gap-ui-parity"
+          ],
+          "fixed": [
+            "rust-gap-ui-parity"
+          ],
+          "missed": [],
+          "passed": 27,
+          "total": 27,
+          "domain": "frontend-ui-enforcement-and-awwwards-craft",
+          "benchmark": "deepmodebot-local-ci-and-adversarial-ui-gates",
+          "policy": "antigravity/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P11",
+          "proposal_sha256": "0d9b55ea5462cbc29bb49c2307c88a167525d65d3ae856fbfea205ae6b0e1c48"
         }
       ]
     }

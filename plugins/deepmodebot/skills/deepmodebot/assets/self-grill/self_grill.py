@@ -49,6 +49,7 @@ SHELL_OR_SCRIPT_EXTS = {".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat", ".py", "
 SCHEMA_OR_CONFIG_EXTS = {".json", ".yaml", ".yml", ".toml", ".sql", ".ini", ".cfg"}
 
 PROOF_EXTS = {".lean", ".v", ".thy", ".tla", ".smt2", ".tex"}
+UI_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
 NON_GIT_SKIP_DIRS = {
     ".git", ".scratch", ".worktrees", "__pycache__", "node_modules",
     ".venv", "venv", "target", "dist", "build", ".pytest_cache", ".lake",
@@ -603,6 +604,28 @@ def _scan_reward_hacks(root: Path, files: list[str], base: str | None, staged: b
     except Exception:
         return []
 
+
+def _scan_ui_findings(root: Path, ui_paths: list[str]) -> list[dict]:
+    ui_script = Path(__file__).resolve().parents[3] / "frontend-ui" / "scripts" / "ui_audit.py"
+    if not ui_script.is_file() or not ui_paths:
+        return []
+    try:
+        spec = importlib.util.spec_from_file_location("self_grill_ui_audit", ui_script)
+        if spec is None or spec.loader is None:
+            return []
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        findings: list[dict] = []
+        for rel in ui_paths:
+            p = root / rel
+            if not p.is_file():
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            findings.extend(mod.audit_source(txt, rel, p.suffix.lower()))
+        return findings
+    except Exception:
+        return []
 def _auto_merge_base(root: Path) -> str | None:
     branch_res = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
@@ -723,6 +746,7 @@ def inspect_diff(
     shell_paths = [p for p in files if Path(p).suffix.lower() in SHELL_OR_SCRIPT_EXTS]
     schema_paths = [p for p in files if Path(p).suffix.lower() in SCHEMA_OR_CONFIG_EXTS]
     skill_paths = [p for p in files if SKILL_OR_PROMPT_RE.search(p)]
+    ui_paths = [p for p in files if Path(p).suffix.lower() in UI_EXTS and p not in test_paths]
 
     if file_count == 0:
         measured_size = "none"
@@ -739,6 +763,7 @@ def inspect_diff(
     backend_perf_findings = _scan_backend_perf_traps(safe_root, files)
     proof_escapes = _scan_proof_escapes(safe_root, files)
     reward_hacks = _scan_reward_hacks(safe_root, files, effective_base, staged)
+    ui_findings = _scan_ui_findings(safe_root, ui_paths)
     questions = build_questions(
         phase="checks",
         files=files,
@@ -757,6 +782,8 @@ def inspect_diff(
         proof_paths=proof_paths,
         proof_escapes=proof_escapes,
         reward_hacks=reward_hacks,
+        ui_paths=ui_paths,
+        ui_findings=ui_findings,
     )
     recommend_cross_family = measured_size == "L" or bool(sensitive_paths) or bool(proof_paths)
     tree_digest = compute_tree_digest(safe_root)
@@ -792,6 +819,9 @@ def inspect_diff(
         "proof_escapes": proof_escapes[:25],
         "reward_hack_count": len(reward_hacks),
         "reward_hacks": reward_hacks[:25],
+        "ui_paths": ui_paths,
+        "ui_finding_count": len(ui_findings),
+        "ui_findings": ui_findings[:25],
         "recommend_cross_family_skeptic": recommend_cross_family,
         "questions": questions,
     }
@@ -818,6 +848,8 @@ def build_questions(
     proof_paths: list[str] | None = None,
     proof_escapes: list[dict] | None = None,
     reward_hacks: list[dict] | None = None,
+    ui_paths: list[str] | None = None,
+    ui_findings: list[dict] | None = None,
 ) -> list[dict]:
     items: list[dict] = []
     comment_count = added_comment_total if added_comment_total is not None else len(added_comments or [])
@@ -827,6 +859,8 @@ def build_questions(
     p_paths = list(proof_paths or [])
     p_escapes = list(proof_escapes or [])
     rh_list = list(reward_hacks or [])
+    u_paths = list(ui_paths or [])
+    u_findings = list(ui_findings or [])
     def add(qid: str, severity: str, category: str, prompt: str, trigger: str) -> None:
         items.append(
             {
@@ -930,6 +964,34 @@ def build_questions(
                 "skills",
                 "Did check_skill.py (and repo structural checks, byte budgets, and routing tests) pass after the final skill or prompt edit?",
                 "skills-touched",
+            )
+        if u_paths and (total_lines > 30 or len(u_paths) > 1 or bool(u_findings)):
+            blocking_ui = [f for f in u_findings if f.get("severity") in ("P0", "P1")]
+            find_note = (
+                f" Static gate flagged {len(blocking_ui)} blocking P0/P1 finding(s): "
+                + ", ".join(f"{f['file']}:{f['line']}({f['rule']})" for f in blocking_ui[:4]) + "."
+                if blocking_ui else ""
+            )
+            add(
+                "ui-design-contract",
+                "critical",
+                "frontend-ui",
+                f"Frontend files changed ({', '.join(u_paths[:4])}):{find_note} Does DESIGN.md lock mode, POV, OKLCH roles, font pairing, layout map, and banned-slop list, and did dmb-gate ui / ui_audit.py pass with 0 P0/P1 findings?",
+                "ui-touched",
+            )
+            add(
+                "ui-live-browser-proof",
+                "critical",
+                "frontend-ui",
+                "Did visual_gate.py (or live browser audit) pass at 1440x900 and 390x844 plus prefers-reduced-motion with zero console errors, zero overflow, loaded intended webfonts, WCAG AA contrast, and .scratch/ui-gate/ui-gate-receipt.json?",
+                "ui-touched",
+            )
+            add(
+                "ui-awwwards-critique",
+                "critical",
+                "frontend-ui",
+                "Did a clean-context blind critic score screenshots against 02-review-rubric.md (Awwwards 40/30/20/10 bar >= 8.0/10 on Persuade) and verify Round 2 polish fixes?",
+                "ui-touched",
             )
         if schema_paths:
             add(
@@ -1139,6 +1201,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         proof_paths=diff_info["proof_paths"],
         proof_escapes=diff_info["proof_escapes"],
         reward_hacks=diff_info["reward_hacks"],
+        ui_paths=diff_info["ui_paths"],
+        ui_findings=diff_info["ui_findings"],
     )
     for q in questions:
         if q["id"] in existing_answers:

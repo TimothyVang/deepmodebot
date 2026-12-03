@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -60,7 +61,20 @@ def _verify_bootstrap_tests() -> int:
     return 1
 
 
-def _synthesize_ci_yml(repo_name: str, report: dict) -> str:
+UI_FILE_EXTS = frozenset({".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".astro"})
+
+
+def _has_frontend_files(root: Path) -> bool:
+    skip = {".git", ".scratch", ".worktrees", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", ".next"}
+    for _cur_root, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip]
+        for name in names:
+            if Path(name).suffix.lower() in UI_FILE_EXTS:
+                return True
+    return False
+
+
+def _synthesize_ci_yml(repo_name: str, report: dict, *, has_frontend: bool = False) -> str:
     layers = report.get("layers") or {}
     static = list(layers.get("static_checks") or [])
     tests = list(layers.get("test_checks") or [])
@@ -102,6 +116,19 @@ def _synthesize_ci_yml(repo_name: str, report: dict) -> str:
         "    steps:",
         "      - name: zero-token-slop-gate",
         f"        run: {json.dumps(slop_cmd)}",
+    ]
+    if has_frontend:
+        created_jobs.append("ui-gate")
+        ui_audit_py = ASSETS_DIR.parents[1] / "frontend-ui" / "scripts" / "ui_audit.py"
+        ui_cmd = f"python -B {json.dumps(str(ui_audit_py))} . --json"
+        lines += [
+            "  ui-gate:",
+            "    timeout-minutes: 2",
+            "    steps:",
+            "      - name: mechanical-ui-and-slop-gate",
+            f"        run: {json.dumps(ui_cmd)}",
+        ]
+    lines += [
         "  gate:",
         f"    needs: [{', '.join(created_jobs)}]",
         "    timeout-minutes: 1",
@@ -213,6 +240,7 @@ def _install_pre_commit_hook(root: Path) -> str | None:
         return "skipped .git/hooks/pre-commit (custom hook already exists)"
     slop_py = (ASSETS_DIR / "local-ci" / "slop_gate.py").resolve().as_posix()
     rules_py = (ASSETS_DIR / "rules" / "rule_ledger.py").resolve().as_posix()
+    ui_py = (ASSETS_DIR.parents[1] / "frontend-ui" / "scripts" / "ui_audit.py").resolve().as_posix()
     native_bin = (ASSETS_DIR.parents[4] / "native" / "dmb-gate" / "target" / "release" / "dmb-gate").resolve().as_posix()
     script = (
         "#!/bin/sh\n"
@@ -223,10 +251,17 @@ def _install_pre_commit_hook(root: Path) -> str | None:
         f'  if command -v py >/dev/null 2>&1; then py -3 -B "{rules_py}" check --root . --staged; '
         f'else python3 -B "{rules_py}" check --root . --staged; fi\n'
         "}\n"
-        f'if [ -x "{native_bin}.exe" ]; then rules_check; exec "{native_bin}.exe" --root . --staged; fi\n'
-        f'if [ -x "{native_bin}" ]; then rules_check; exec "{native_bin}" --root . --staged; fi\n'
-        f'if command -v py >/dev/null 2>&1; then exec py -3 -B "{slop_py}" --root . --staged; fi\n'
-        f'exec python3 -B "{slop_py}" --root . --staged\n'
+        "ui_check() {\n"
+        "  staged_ui=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\\.(html|htm|css|scss|jsx|tsx|vue|svelte|astro)$' || true)\n"
+        "  [ -z \"$staged_ui\" ] && return 0\n"
+        f'  if [ -x "{native_bin}.exe" ]; then "{native_bin}.exe" ui --root . --fail-on-p1; return $?; fi\n'
+        f'  if [ -x "{native_bin}" ]; then "{native_bin}" ui --root . --fail-on-p1; return $?; fi\n'
+        f'  if command -v py >/dev/null 2>&1; then py -3 -B "{ui_py}" . --json >/dev/null; else python3 -B "{ui_py}" . --json >/dev/null; fi\n'
+        "}\n"
+        f'if [ -x "{native_bin}.exe" ]; then rules_check; ui_check; exec "{native_bin}.exe" --root . --staged; fi\n'
+        f'if [ -x "{native_bin}" ]; then rules_check; ui_check; exec "{native_bin}" --root . --staged; fi\n'
+        f'if command -v py >/dev/null 2>&1; then rules_check; ui_check; exec py -3 -B "{slop_py}" --root . --staged; fi\n'
+        f'rules_check; ui_check; exec python3 -B "{slop_py}" --root . --staged\n'
     )
     hook.write_text(script, encoding="utf-8", newline="\n")
     try:
@@ -265,7 +300,7 @@ def bootstrap_project(root: Path, *, with_dependabot: bool = False, install_hook
     if ci_path.is_symlink():
         raise SystemExit(f"refusing symlinked file: {ci_path}")
     if not ci_path.is_file():
-        ci_path.write_text(_synthesize_ci_yml(r.name, report), encoding="utf-8", newline="\n")
+        ci_path.write_text(_synthesize_ci_yml(r.name, report, has_frontend=_has_frontend_files(r)), encoding="utf-8", newline="\n")
         actions.append("created .deepmodebot/ci.yml")
 
     pol_path = dm_dir / "policy.xml"

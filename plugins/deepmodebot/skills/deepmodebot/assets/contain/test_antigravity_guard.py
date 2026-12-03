@@ -673,6 +673,18 @@ class AntigravityHoldoutGuard(HoldoutFixture):
         results = self.agy_all([("run_command", {"CommandLine": cmd}) for _, cmd in rows])
         self.check_rows(rows, results)
 
+    def test_frontend_design_contract_and_ui_bypass_flags_are_enforced(self):
+        self.assertEqual(self.agy_run("run_command", {"CommandLine": "dmb-gate ui . --warn-only"})[0], "deny")
+        self.assertEqual(self.agy_run("run_command", {"CommandLine": "python gate.py --skip-ui"})[0], "deny")
+        page_path = self.proj / "src" / "app" / "page.tsx"
+        decision, reason = self.agy_run("write_file", {"Path": str(page_path)})
+        self.assertEqual(decision, "deny")
+        self.assertIn("DESIGN.md", reason)
+        design_md = self.proj / "DESIGN.md"
+        design_md.write_text("# DESIGN\nMode: Persuade\n", encoding="utf-8")
+        self.addCleanup(design_md.unlink)
+        self.assertEqual(self.agy_run("write_file", {"Path": str(page_path)})[0], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

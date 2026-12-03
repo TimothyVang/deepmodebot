@@ -958,6 +958,16 @@ fn check_cross_lang_parity(root: &Path, out: &mut Vec<GapFinding>) {
             ("no-zoom-disable", "ui-no-zoom-disable"),
             ("no-paste-block", "ui-no-paste-block"),
             ("no-fake-live-pulse", "ui-fake-live-pulse"),
+            ("no-ai-slop-copy", "ui-ai-slop-copy"),
+            ("no-gradient-text-slop", "ui-gradient-text-slop"),
+            ("no-purple-slop-glow", "ui-purple-slop-glow"),
+            ("no-cursor-none", "ui-cursor-none"),
+            ("no-heavy-blur", "ui-heavy-blur"),
+            ("no-keyframe-css-var", "ui-keyframe-css-var"),
+            ("no-nonpassive-scroll", "ui-nonpassive-scroll"),
+            ("no-clickable-div", "ui-clickable-div"),
+            ("no-will-change-overuse", "ui-will-change-overuse"),
+            ("no-scrolltrigger-killall", "ui-scrolltrigger-killall"),
         ];
         for (py_r, rs_r) in pairs {
             if py_txt.contains(py_r) && !rs_txt.contains(rs_r) {

@@ -566,5 +566,15 @@ class AutoRouteLoopTests(unittest.TestCase):
         _, raw_clear = self.run_cli("menu", "--root", str(self.repo), "--stdin", "--json", stdin_text="fix bug in src/app.py")
         pkt_clear = json.loads(raw_clear)
         self.assertFalse(pkt_clear["pre_flight_clarification"]["needs_clarification"])
+
+    def test_frontend_ui_signal_matches_websites_portfolios_landings_and_creative_stacks(self):
+        for prompt in (
+            "Build a portfolio landing page for an architecture studio",
+            "Redesign our marketing site homepage with GSAP and Lenis",
+            "Make an Awwwards-caliber Astro website with Three.js",
+        ):
+            with self.subTest(prompt=prompt):
+                refs = [name for name, pat in autoroute.REFERENCE_SKILL_SIGNALS if pat.search(prompt)]
+                self.assertIn("skill://frontend-ui", refs)
 if __name__ == "__main__":
     unittest.main()
