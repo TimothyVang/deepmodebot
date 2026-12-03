@@ -12,6 +12,8 @@
     python loop.py improve [path_or_goal] [--cycles N] [--harness omp|claude|codex] [--max-cost USD] [--dry-run]
     python loop.py holdout add --root R --name N --cmd CMD [--cwd REL] [--timeout S] [--suite-dir DIR]
     python loop.py holdout run --root R [--json]        run private suites after the visible checks pass
+    python loop.py autoloop [run|plan|status|steer|queue-add|stop] ...
+                                                        5-hour autonomous closed loop (auto-route, verify, auto-push, next highest-value)
 
 A goal file is Markdown with frontmatter (one `key: value` per line):
     goal: one-line objective
@@ -2124,6 +2126,17 @@ def _holdout_cli(argv):
     return int(bool(report["failures"]))
 
 
+def _autoloop_cli(argv):
+    import importlib.util
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "autoloop.py")
+    spec = importlib.util.spec_from_file_location("_deepmodebot_autoloop", script)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"autoloop.py not found next to loop.py: {script}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return int(mod.main(argv))
+
+
 def evaluate_outer_reward_contract(fields, root, slug, holdout_dir, supervisor_seed=None):
     """Outer-supervisor post-check verification for ALL tasks (code/diff/CLI/UI/3D) using an ephemeral Ed25519 key."""
     from pathlib import Path
@@ -2584,8 +2597,10 @@ def run_status_cli(opts, root, fields, goal_rel, manifest_rel, manifest_data, ac
 def main():
     if sys.argv[1:2] == ["holdout"]:
         return _holdout_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["autoloop"]:
+        return _autoloop_cli(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["audit", "manifest", "status", "check", "run", "improve", "holdout"])
+    parser.add_argument("action", choices=["audit", "manifest", "status", "check", "run", "improve", "holdout", "autoloop"])
     parser.add_argument("goal", nargs="?", help="goal.md for status/check/run/improve, manifest.json for manifest, or repo path for audit/improve")
     parser.add_argument("--harness")
     parser.add_argument("--max-iterations", type=int)

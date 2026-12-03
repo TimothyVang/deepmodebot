@@ -127,8 +127,8 @@ jobs:
       - "plugins/deepmodebot/skills/deepmodebot/assets/loop/**"
       - "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/**"
     steps:
-      - name: Run goal-loop planner, 3-stage improve, SIM and holdout tests
-        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/loop -p "test_plan.py" && python -B -m unittest plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py -k ThreeStageImproveAndGuardrailPromptTests -k SelfImprovementMemory -k PrivateHoldouts
+      - name: Run goal-loop planner, 5h autoloop, 3-stage improve, SIM and holdout tests
+        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/loop -p "test_plan.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/loop -p "test_autoloop.py" && python -B -m unittest plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py -k ThreeStageImproveAndGuardrailPromptTests -k SelfImprovementMemory -k PrivateHoldouts
   gate-summary:
     needs: [anti-slop, rust-gate, go-net, skill-integrity, js-installer, python-core, loop-gate, ui-gate]
     timeout-minutes: 1

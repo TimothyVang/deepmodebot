@@ -194,7 +194,9 @@ class AgenticLoopTests(unittest.TestCase):
         state_file.write_text(json.dumps({"state": "OPEN", "isDraft": True, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}), encoding="utf-8")
         r1 = self.run_cli("ship-tick", "--root", str(self.repo), "--input", str(state_file), "--risk", "low", "--json")
         self.assertEqual(r1.returncode, 10)
-        self.assertEqual(json.loads(r1.stdout)["action"], "mark-ready")
+        p1 = json.loads(r1.stdout)
+        self.assertEqual(p1["action"], "mark-ready")
+        self.assertIn("simplify", p1["reason"].lower())
 
         # 2. One-way door escalates to high -> park-human (exit 0)
         state_file.write_text(json.dumps({"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviews": [{"author": "codex", "state": "COMMENTED"}]}), encoding="utf-8")
@@ -272,6 +274,14 @@ class AgenticLoopTests(unittest.TestCase):
         self.assertEqual(good_none.returncode, 0)
         ok2 = self.run_cli("hook-check", "--root", str(self.repo), "--event", "stop", "--session", "s2", "--dirty", "--require-friction", "--json")
         self.assertFalse(json.loads(ok2.stdout)["block"])
+
+        # Friction sweep branches (friction-log/*) auto-skip friction requirement to prevent infinite recursion
+        subprocess.run(["git", "checkout", "-q", "-b", "friction-log/sweep-20261202"], cwd=self.repo, check=True)
+        sw_skip = json.loads(
+            self.run_cli("hook-check", "--root", str(self.repo), "--event", "stop", "--session", "s3", "--dirty", "--require-friction", "--json").stdout
+        )
+        self.assertFalse(sw_skip["block"], sw_skip)
+        self.assertIn("friction-log", sw_skip["status"])
 
     def test_hook_check_pre_pr_and_pre_merge_gates(self) -> None:
         # pre-pr without body blocks

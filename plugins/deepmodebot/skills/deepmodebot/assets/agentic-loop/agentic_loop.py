@@ -894,7 +894,7 @@ def decide_ship_tick(
     if state["state"] == "CLOSED":
         return 0, {"action": "stop", "risk": eff_risk, "reason": "PR is closed without merging"}
     if state["isDraft"]:
-        return 10, {"action": "mark-ready", "risk": eff_risk, "reason": "PR is draft; mark ready so CI and reviewers run"}
+        return 10, {"action": "mark-ready", "risk": eff_risk, "reason": "PR is draft; run one simplify pass (reuse shared primitives, delete dead code) then mark ready so CI and reviewers run"}
     if state["mergeable"] == "CONFLICTING":
         return 10, {"action": "resolve-conflicts", "risk": eff_risk, "reason": "PR has merge conflicts with base branch"}
     if state["mergeStateStatus"] == "BEHIND":
@@ -1258,6 +1258,11 @@ def run_autopilot_audit(root: Path) -> dict[str, Any]:
     return {"ok": True, "done": done_count, "total": len(rungs), "rungs": rungs}
 
 
+def _current_git_branch(root: Path) -> str:
+    rc, out, _ = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], root, timeout=10)
+    return out.strip() if rc == 0 else ""
+
+
 def hook_check(
     root: Path,
     event: str,
@@ -1336,7 +1341,8 @@ def hook_check(
                         f"Park for human approval or run `agentic_loop.py ship-tick` after explicit human sign-off."
                     ),
                 }
-        if require_friction:
+        is_friction_sweep = _current_git_branch(root).startswith("friction-log/")
+        if require_friction and not is_friction_sweep:
             fres = friction_check(root, session)
             if not fres["recorded"]:
                 return {
@@ -1352,6 +1358,8 @@ def hook_check(
     if event == "stop":
         if not dirty or not require_friction:
             return {"block": False, "reason": "", "status": ""}
+        if _current_git_branch(root).startswith("friction-log/"):
+            return {"block": False, "reason": "", "status": "friction:skipped-on-friction-log-branch"}
         fres = friction_check(root, session)
         if not fres["recorded"]:
             return {

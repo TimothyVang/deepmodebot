@@ -19,7 +19,7 @@ Tool: `python -B "<this skill>/assets/agentic-loop/agentic_loop.py"` (`py -3 -B`
    - `## System recap` (`Risk: low | medium | high`, `Touches: <primitive> (composes | extends | adds)`, and valid Mermaid diagram with no `;` inside `sequenceDiagram` lines)
 
 ### P2 — Review, iteration, and verification
-5. **Deterministic `ship-pr` tick (`agentic_loop.py ship-tick`):** Prose shipping loops wander; run `ship-tick` against `.deepmodebot/ship-pr.json` and act on the single deterministic action it returns (`mark-ready`, `resolve-conflicts`, `update-branch`, `fix-ci`, `wait-ci`, `wait-review`, `address-review`, `park-human`, `ready-to-merge`, `verify-deploy`, `done`). Exit codes: `0` done/parked, `10` agent action needed, `20` waiting, `30` needs state input.
+5. **Deterministic `ship-pr` tick (`agentic_loop.py ship-tick`):** Prose shipping loops wander; run `ship-tick` against `.deepmodebot/ship-pr.json` and act on the single deterministic action it returns (`mark-ready` after one simplify pass on draft PRs, `resolve-conflicts`, `update-branch`, `fix-ci`, `wait-ci`, `wait-review`, `address-review`, `park-human`, `ready-to-merge`, `verify-deploy`, `done`). Exit codes: `0` done/parked, `10` agent action needed, `20` waiting, `30` needs state input.
 6. **Risk-based merges & post-merge SHA check:** `Door: one-way`, `adds` primitive, or sensitive paths (`auth`, `secrets`, `billing`, `migrations`, `hooks`, `policy`) escalate to `risk=high` and park for human approval (`humanApprovalFor`). After merge, run `deployCheck` with `SHIP_PR_SHA=<merge_sha>` so the loop closes on the running version, not on clicking Merge.
 7. **Test-expectation scrutiny:** `self_grill.py` flags diffs that edit both production code and tests so reviewers verify every modified assertion matches intent rather than rationalizing broken behavior.
 
@@ -37,6 +37,23 @@ Tool: `python -B "<this skill>/assets/agentic-loop/agentic_loop.py"` (`py -3 -B`
 - **Anti-tamper:** Blocks direct writes/deletes on `.scratch/agentic-loop/` and `--skip-agentic-loop` / `--skip-friction` / `--skip-pr-contract`.
 - **Pre-PR (`gh pr create`):** Enforces `primitives check`, `adr check`, orphan `TODO: remove` check, and full PR contract (`Intent`, `Door`, `Cleanup`, `Why`, `Testing`, `System recap`).
 - **Pre-Merge (`gh pr merge`):** Blocks autonomous merge on `risk=high` / `one-way` diffs without human approval and requires friction logging.
-- **Stop / `session_stop`:** Blocks finishing after repo edits until `friction file` or `friction none --checked ...` is recorded (capped cleanly at 3 continuations).
+- **Stop / `session_stop`:** Blocks finishing after repo edits until `friction file` or `friction none --checked ...` is recorded (capped cleanly at 3 continuations; auto-skipped on `friction-log/*` sweep branches to prevent infinite recursion).
+
+## Autonomous 5-Hour Closed Loop (`deepmodebot autoloop`)
+
+Pair this technique with `assets/loop/autoloop.py` (`deepmodebot autoloop run --hours 5 --auto-push` or `loop.py autoloop run ...`) to run continuously across a 5-hour wall-clock budget. Every wave is selected by a 5-tier deterministic sensor (`0. REPAIR_BROKEN_GATE -> 1. OPERATOR_STEER -> 2. FRICTION_SWEEP -> 3. ROADMAP_QUEUE -> 4. HIGHEST_VALUE_DISCOVERY`), auto-routed via `autoroute.py` + `primitives classify`, verified via `fast_check` + `check` + `slop_gate` + primitives/ADR checks, auto-committed & auto-pushed on a safe `autoloop/*` branch, and rolled back + deferred after 2 consecutive failures so the daemon immediately advances to the next highest-value task.
+
+```mermaid
+flowchart LR
+    Signal["Signal\nBroken gates · Steer · Friction · Roadmap · Suggest"] --> Route["Auto-Route\nautoroute + primitives + ADRs"]
+    Route --> Build["Build + Spec-to-100\nSimplify pass + local proof"]
+    Build --> Verify["Verify\ncheck + slop_gate + ADR"]
+    Verify -->|"Pass"| Push["Safe autoloop/* Commit + Push\nOptional PR / low-risk merge"]
+    Verify -->|"2nd Fail"| Rollback["Rollback + Defer + Park P1"]
+    Push --> Signal
+    Rollback --> Signal
+```
+
+Full 7 captured architecture diagrams from Kent C. Dodds' talk and Reveal.js deck (`#thesis`, `#pillars`, `#ladder`, `#ship-pr`, `#loops`, `#signal-loop`, and the 5-hour daemon architecture): `docs/research/closing-the-agentic-loop-diagrams.md`.
 
 **Done when** `primitives check`, `adr check`, `pr-check`, `ship-tick` (including post-merge `verify-deploy` when configured), and `friction check --strict` all pass.

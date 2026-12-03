@@ -30,6 +30,7 @@ primitives:
       - plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop
     docs:
       - plugins/deepmodebot/skills/deepmodebot/references/techniques/agentic-loop.md
+      - docs/research/closing-the-agentic-loop-diagrams.md
     adrs: []
 
   - id: local-ci-slop
@@ -84,13 +85,14 @@ primitives:
     adrs: []
 
   - id: autonomous-loop
-    name: Headless Goal Loop
+    name: Headless Goal and 5-Hour Autonomous Closed Loop
     group: orchestration
-    summary: Unattended manifest-driven execution loop with spec-rubric, sprint checkpoints, and fallback policies
+    summary: Manifest goal loop and 5-hour autonomous daemon with auto-route, verification, auto-push, and next-value discovery
     code:
       - plugins/deepmodebot/skills/deepmodebot/assets/loop
     docs:
       - plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md
+      - docs/research/closing-the-agentic-loop-diagrams.md
     adrs: []
 
 invariants:

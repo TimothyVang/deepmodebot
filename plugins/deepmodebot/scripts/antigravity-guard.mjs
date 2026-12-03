@@ -1681,7 +1681,7 @@ function main() {
   if (!process.env.DEEPMODEBOT_WORKER_ID && (specEnforced || loopEnforced) && isNonScratchRepoWrite(roots[0], absTarget)) {
     if (markPath && (!markState || !markState.editedRepo)) {
       try {
-        const base = markState ?? { active, mapInjected: false, specInjected: false, specEnforced, editedRepo: false, stopContinuations: 0 };
+        const base = markState ?? { active: false, mapInjected: false, specInjected: false, specEnforced, editedRepo: false, stopContinuations: 0 };
         writeMarkState(markPath, { ...base, editedRepo: true });
       } catch {
         // Non-fatal.

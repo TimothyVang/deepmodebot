@@ -1085,6 +1085,52 @@
           "split": "evolve",
           "cause_key": "Deepmode lacks machine-enforced Closing-the-Agentic-Loop guardrails (primitives catalog + ADR Revisit-if + short AGENTS.md map, structured PR Door/Cleanup/System-recap contract, deterministic ship-pr tick + one-way door risk gate + post-merge SHA check, test-expectation change scrutiny, and mandatory post-work friction logging) across Antigravity, Claude Code, and omp",
           "proposal_sha256": "1e0c7f60cee90b335b642b63d1a55e502bb75ebbf585d5103c76641c6828064d"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Add autonomous 5-hour closed-loop engine (autoloop.py + deepmodebot autoloop + loop.py autoloop) that runs across a 5h wall-clock deadline with rival-PID guard, tail-only rate-limit backoff, deterministic 5-tier priority scheduling (REPAIR_BROKEN_GATE -> OPERATOR_STEER -> FRICTION_SWEEP -> ROADMAP_QUEUE -> HIGHEST_VALUE_DISCOVERY via prompt_tools.suggest + agentic_loop.audit + improve_loop), automatic per-wave autoroute.py routing, Spec-to-100 + primitives/ADR/slop verification, rollback + defer-after-retry on failures, safe non-default auto-commit/auto-push/auto-PR with ship-tick, and Kent C. Dodds architectural diagrams from Zo4hSRXD1Ww",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/autoloop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/test_autoloop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop/agentic_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/agentic-loop/test_agentic_loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/agentic-loop.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "bin/deepmodebot.mjs",
+            ".deepmodebot/ci.yml",
+            ".deepmodebot/primitives.yaml",
+            ".omp/skills/verify-deepmodebot/features/README.md"
+          ],
+          "predicted": [
+            "autoloop-5h-unit-and-e2e-tests",
+            "autoloop-priority-autoroute-autopush-rollback",
+            "ship-tick-simplify-and-friction-branch-skip",
+            "cli-autoloop-plan-and-dry-run",
+            "skill-and-slop-gates-clean"
+          ],
+          "fixed": [
+            "autoloop-5h-unit-and-e2e-tests",
+            "autoloop-priority-autoroute-autopush-rollback",
+            "ship-tick-simplify-and-friction-branch-skip",
+            "antigravity-guard-unmarked-session-isolation",
+            "cli-autoloop-plan-and-dry-run"
+          ],
+          "missed": [
+            "skill-and-slop-gates-clean"
+          ],
+          "passed": 5,
+          "total": 5,
+          "domain": "agent-harness-closed-loop-enforcement",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P13",
+          "proposal_sha256": "50f8492da75fcb801449932619c9d32de21d59f211546935a5fa45ce336f215e"
         }
       ]
     }

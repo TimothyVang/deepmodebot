@@ -202,3 +202,38 @@ test("deepmodebot gate loop and friction validate primitives, PR contract, and f
   const fStrictOk = spawnSync(process.execPath, [cliBin, "gate", "friction", "check", "--root", demo, "--session", "cli-s", "--strict", "--json"], { encoding: "utf8", timeout: 30_000 });
   assert.equal(fStrictOk.status, 0, fStrictOk.stdout + fStrictOk.stderr);
 });
+
+test("deepmodebot autoloop queues, plans, and dry-runs auto-routed waves", () => {
+  const demo = join(tmp, "autoloop-demo");
+  mkdirSync(join(demo, "src"), { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  writeFileSync(join(demo, "src", "app.js"), "export const v = 1;\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  const qa = spawnSync(
+    process.execPath,
+    [cliBin, "autoloop", "queue-add", "--root", demo, "--title", "Add CLI health check", "--prompt", "Expose /health check", "--priority", "P0", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(qa.status, 0, qa.stdout + qa.stderr);
+  assert.equal(JSON.parse(qa.stdout).ok, true);
+
+  const plan = spawnSync(process.execPath, [cliBin, "autoloop", "plan", "--root", demo, "--no-probe-gates", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+  const pData = JSON.parse(plan.stdout);
+  assert.equal(pData.wave.tier, "ROADMAP_QUEUE");
+  assert.equal(pData.wave.title, "Add CLI health check");
+
+  const dry = spawnSync(
+    process.execPath,
+    [cliBin, "autoloop", "run", "--root", demo, "--dry-run", "--harness-cmd", `"${process.execPath}" -e "process.exit(0)"`, "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  const dData = JSON.parse(dry.stdout);
+  assert.equal(dData.dry_run, true);
+  assert.equal(dData.wave.title, "Add CLI health check");
+});

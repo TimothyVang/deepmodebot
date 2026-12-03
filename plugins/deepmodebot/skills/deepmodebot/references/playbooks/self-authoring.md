@@ -21,6 +21,7 @@ Within an approved task, deepmodebot may author and revise its own bounded loop 
    | Iterate until the check passes | Loop | Interactive: the harness's native `/goal` (or Antigravity `/schedule`). Unattended, scripted, or cross-harness (`omp|claude|codex`): `assets/loop/loop.py` |
    | Improve a metric (score, latency, pass rate) | Experiment loop | Hillclimb playbook (`references/playbooks/hillclimb.md`); omp `/autoresearch` |
    | Improve an existing project across 3 stages | Improvement loop | `assets/loop/loop.py improve [path_or_goal] [--cycles N]` (`audit_and_build` -> `critique_and_harden` -> `simplify_and_prove`) |
+   | Run autonomously for 5 hours (auto-route, auto-push, next highest-value) | 5-hour closed-loop daemon | `deepmodebot autoloop run --root . --hours 5 --auto-push` (`assets/loop/autoloop.py`, also `loop.py autoloop`) |
 
 3. **Write it.** Done when the artifact file exists at the chosen path with every field its kind requires below.
    - **Prompt:** run the **sharpen** technique (`references/techniques/sharpen.md`) first. Frontmatter `description` and `argument-hint`; the body states the goal, inputs (`$ARGUMENTS`), output, and the check that proves it worked.
@@ -113,6 +114,15 @@ Use one outer loop owner. SDK retries, graph step limits, Kubernetes reconciliat
 If a fixed contract cannot be satisfied, stop with evidence instead of generating a prompt that weakens it.
 
 Done when the next prompt has one evidence-backed action, the original check and caps remain unchanged, and no unresolved external effect will be blindly repeated.
+
+## 5-Hour Autonomous Closed Loop (`deepmodebot autoloop`)
+
+For unattended multi-hour runs that auto-route each wave, enforce Spec-to-100 + `slop_gate` + `agentic_loop`, auto-commit & auto-push on a safe `autoloop/*` branch, and automatically move to the next highest-value task for the full window, run `deepmodebot autoloop` (`assets/loop/autoloop.py` or `loop.py autoloop`):
+
+- **5-tier priority sensor:** `0. REPAIR_BROKEN_GATE` -> `1. OPERATOR_STEER` (`.scratch/autoloop/steer.txt`) -> `2. FRICTION_SWEEP` (actionable `P0-P3`, parking `needs-decision`) -> `3. ROADMAP_QUEUE` (`.scratch/autoloop/roadmap_queue.json`) -> `4. HIGHEST_VALUE_DISCOVERY` (`prompt_tools.py suggest` + 13-rung `agentic_loop.py audit`).
+- **Daemon survival guards:** Wall-clock `--hours 5` / preserved `--deadline-epoch`, rival-PID Win32/POSIX guard (`heartbeat.json`, `STATUS.md`, `history.jsonl`), API-key-stripped child env, tail-only 429/quota detection (`stderr[-2000:] + stdout[-2000:]`), and pre-wave snapshot rollback + `deferred_after_retry` (filing a parked `needs-decision` P1 friction item) after 2 failures so a stuck task never stalls the 5-hour window.
+- **Controls:** `deepmodebot autoloop plan --json` (zero-token preview), `queue-add`, `steer "<directive>"`, `status --json`, `stop` (`STOP` sentinel), and `run --hours 5 --auto-push [--auto-pr] [--auto-merge-low]`. Full architecture diagrams: `docs/research/closing-the-agentic-loop-diagrams.md`.
+
 
 ## Gates
 
