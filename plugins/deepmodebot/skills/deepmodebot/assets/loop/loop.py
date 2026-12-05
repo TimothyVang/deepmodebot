@@ -81,6 +81,9 @@ import time
 import tokenize
 
 sys.dont_write_bytecode = True
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 try:
     import tomllib
@@ -1406,13 +1409,17 @@ def find_bash():
 def run_limited(argv, minutes, stdin_text=None, **popen):
     """Run argv to the end, or kill its whole process tree after `minutes`. Returns (exit code, stdout); the exit
     code is None when the time limit was hit."""
+    if stdin_text is not None:
+        child_env = dict(popen.get("env") if popen.get("env") is not None else os.environ)
+        child_env.setdefault("PYTHONUTF8", "1")
+        child_env.setdefault("PYTHONIOENCODING", "utf-8")
+        popen["env"] = child_env
     if os.name == "nt":
         from windows_job import wrap_command
         argv = wrap_command(argv, shell=popen.pop("shell", False))
         popen["creationflags"] = popen.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace", start_new_session=os.name != "nt", **popen)
-
     def kill_tree():
         if os.name == "nt":
             proc.kill()
