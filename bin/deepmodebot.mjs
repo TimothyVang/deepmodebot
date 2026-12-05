@@ -42,7 +42,7 @@ Usage: deepmodebot <command>
              --check                          exit 1 if project setup is incomplete
     --install-hooks  install <1s .git/hooks/pre-commit running zero-token slop gate
     --dependabot     also generate .github/dependabot.yml with 7-day cooldown
-  gate [sub]         Run parallel check gate (slop|guardrails|reward|spec|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p|mutate|arena)
+  gate [sub]         Run parallel check gate (slop|guardrails|reward|spec|quality|ci|perf|ui|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|sim|worker|f2p|mutate|arena)
   sim [sub]          Self-Improvement Memory for harness edits (arXiv:2611.18856): init|read|propose|record|transfer|status|check
   rules [sub]        Track and approve the rules AI agents load in this repo (AGENTS.md, CLAUDE.md, .cursor/rules, skills, ...)
              status | review | log            what is approved, what waits, and every past decision
@@ -272,7 +272,7 @@ function runNativeSlop(nativeBin, passArgs, root) {
 function gate() {
   const passArgs = args.slice(1);
   const sub = passArgs[0] && !passArgs[0].startsWith("-") ? passArgs[0] : "slop";
-  const pyOnly = new Set(["guardrails", "spec", "seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena"]);
+  const pyOnly = new Set(["guardrails", "spec", "quality", "codequality", "seo", "docs", "sec", "rules", "worker", "f2p", "mutate", "arena"]);
   const advisory = (sub === "perf" || sub === "sec") && passArgs.includes("--advisory");
   if (advisory) passArgs.splice(passArgs.indexOf("--advisory"), 1);
   if (sub === "perf" && !advisory && !passArgs.includes("--fail-on-high")) passArgs.push("--fail-on-high");
@@ -310,6 +310,8 @@ function gate() {
     slop: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "local-ci", "slop_gate.py"),
     reward: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "reward-guard", "reward_guard.py"),
     spec: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "spec-rubric", "spec_rubric.py"),
+    quality: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "code-quality", "code_quality.py"),
+    codequality: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "code-quality", "code_quality.py"),
     ci: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "local-ci", "local_ci.py"),
     perf: join(pkgRoot, "plugins", "deepmodebot", "skills", "deepmodebot", "assets", "perf-audit", "perf_audit.py"),
     ui: join(pkgRoot, "plugins", "deepmodebot", "skills", "frontend-ui", "scripts", "ui_audit.py"),

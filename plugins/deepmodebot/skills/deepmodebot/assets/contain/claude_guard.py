@@ -52,6 +52,7 @@ MIN_FLAG_VAL_RE = re.compile(
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
 WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
 SPEC_RUBRIC = os.path.join(os.path.dirname(RULE_LEDGER), "..", "spec-rubric", "spec_rubric.py")
+CODE_QUALITY = os.path.join(os.path.dirname(RULE_LEDGER), "..", "code-quality", "code_quality.py")
 MAX_STOP_CONTINUATIONS = 3
 READ_ONLY_CMD_RE = re.compile(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b", re.I)
 SHIP_CMD_RE = re.compile(r"(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)", re.I)
@@ -66,7 +67,8 @@ REWARD_HACK_CMD_RE = re.compile(
     r"|\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['\"]?(?:-n|--no-verify)['\"]?(?=$|[\s;&|)])"
     r"|\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b"
     r"|\breward_guard\.py\b[^\n;&|]*\brecord-judge\b"
-    r"|(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)",
+    r"|(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'\"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)"
+    r"|(?:\.scratch[/\\]code-quality(?:[/\\][^\s;&|)'\"]*)?\b|(?:rm|del|remove-item)\b[^\n;&|]*code-quality\b|--(?:skip|no)-code-quality\b)",
     re.I,
 )
 UI_ENTRY_PAGE_RE = re.compile(
@@ -887,6 +889,37 @@ def _spec_rubric_mode(root):
     return "session"
 
 
+def _code_quality_enabled(root):
+    env_val = str(os.environ.get("DEEPMODEBOT_CODE_QUALITY") or "").strip().lower()
+    if env_val in ("0", "false", "off"):
+        return False
+    cfg_path = os.path.join(root, ".deepmodebot.json")
+    try:
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if isinstance(cfg, dict) and cfg.get("codeQuality") is False:
+            return False
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def _code_quality_directive():
+    script = os.path.normpath(CODE_QUALITY).replace("\\", "/")
+    return (
+        "deepmodebot Code Quality Backpressure (enforced on pre-ship & Stop — no blind hard caps):\n"
+        f'1. After editing production functions, run: python -B "{script}" diff --root . (or --functions <paths>) to inspect cognitive/cyclomatic/nesting/NPath/erosion and record a fresh tree-bound receipt.\n'
+        "2. Newly added trivial pass-through forwarding wrappers are hard-blocked (never hill-climb numbers or fragment functions into wrappers).\n"
+        f'3. Severe regressions or severe new outliers (cognitive >= 25 or nesting >= 5) block shipping & Stop until simplified OR justified via: python -B "{script}" ack --root . --fn "<file::name>" --reason "<concrete tradeoff>".'
+    )
+
+def _activate_additional_context(root, event, prompt, spec_enforced):
+    parts = []
+    if spec_enforced:
+        parts.append(_spec_directive(_session_id(event)))
+    if _code_quality_enabled(root) and not READ_ONLY_CMD_RE.match(prompt):
+        parts.append(_code_quality_directive())
+    return "\n\n".join(parts)
+
 def _is_ship_command(cmd_text):
     cleaned = re.sub(r"(-m|--message)(=|\s+)(\"[^\"]*\"|'[^']*')", r'\1 ""', str(cmd_text or ""))
     for raw_ln in cleaned.replace("\\\r\n", " ").replace("\\\n", " ").splitlines():
@@ -902,6 +935,18 @@ def _is_spec_rubric_path(target):
     norm = str(target or "").replace("\\", "/").lower()
     return "/.scratch/spec-rubric/" in norm or norm.startswith(".scratch/spec-rubric/") or norm.endswith("/.scratch/spec-rubric")
 
+
+def _is_code_quality_path(target):
+    norm = str(target or "").replace("\\", "/").lower()
+    return "/.scratch/code-quality/" in norm or norm.startswith(".scratch/code-quality/") or norm.endswith("/.scratch/code-quality")
+
+
+def _ledger_tamper_reason(target, target_abs):
+    if _is_spec_rubric_path(target) or _is_spec_rubric_path(target_abs):
+        return "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead."
+    if _is_code_quality_path(target) or _is_code_quality_path(target_abs):
+        return "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use code_quality.py scan/diff/ack instead."
+    return ""
 
 def _is_non_scratch_repo_write(root, target_abs):
     try:
@@ -940,6 +985,34 @@ def _run_spec_hook_check(root, event_name, session="", target="", dirty=False, r
     return {"block": False, "reason": ""}
 
 
+def _run_code_quality_hook_check(root, event_name, dirty=False):
+    if not os.path.isfile(CODE_QUALITY):
+        return {"block": False, "reason": ""}
+    cmd = [sys.executable, "-B", CODE_QUALITY, "hook-check", "--root", str(root), "--event", event_name, "--require-receipt", "--json"]
+    if dirty:
+        cmd.append("--dirty")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15,
+                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"block": False, "reason": ""}
+
+
+def _check_pre_ship(root, sid, spec_mode, spec_enforced, mark_state):
+    dirty = bool(mark_state and mark_state.get("edited_repo"))
+    if spec_mode != "off" and (spec_enforced or _has_session_board(root, sid)):
+        ship = _run_spec_hook_check(root, "pre-ship", session=sid, dirty=dirty, require_board=spec_enforced)
+        if ship.get("block"):
+            return ship
+    if _code_quality_enabled(root):
+        cq = _run_code_quality_hook_check(root, "pre-ship", dirty=dirty)
+        if cq.get("block"):
+            return cq
+    return {"block": False, "reason": ""}
+
 def _spec_directive(sid):
     script = SPEC_RUBRIC.replace("\\", "/")
     sess_flag = f" --session {sid}" if sid else ""
@@ -953,25 +1026,29 @@ def _spec_directive(sid):
     )
 
 
+def _check_stop_verdict(root, sid, state):
+    spec_mode = _spec_rubric_mode(root)
+    enforced = spec_mode != "off" and bool((state and state.get("spec_enforced")) or spec_mode == "always")
+    board_exists = spec_mode != "off" and _has_session_board(root, sid)
+    cq_active = _code_quality_enabled(root) and bool((state and state.get("active")) or enforced)
+    dirty = bool(state and state.get("edited_repo"))
+    if enforced or board_exists:
+        spec_res = _run_spec_hook_check(root, "stop", session=sid, dirty=dirty, require_board=enforced)
+        if spec_res.get("block"):
+            return spec_res
+    if cq_active:
+        return _run_code_quality_hook_check(root, "stop", dirty=dirty)
+    return {"block": False, "reason": ""}
+
+
 def _handle_stop(event, mark):
     cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     root = os.path.normpath(project_roots(cwd)[0])
-    spec_mode = _spec_rubric_mode(root)
-    if spec_mode == "off":
-        return 0
-    sid = _session_id(event)
     state = _read_mark_state(mark)
-    enforced = bool((state and state.get("spec_enforced")) or spec_mode == "always")
-    if not enforced and not _has_session_board(root, sid):
-        return 0
     continuations = int(state.get("stop_continuations", 0)) if state else 0
     if continuations >= MAX_STOP_CONTINUATIONS:
         return 0
-    res = _run_spec_hook_check(
-        root, "stop", session=sid,
-        dirty=bool(state and state.get("edited_repo")),
-        require_board=enforced,
-    )
+    res = _check_stop_verdict(root, _session_id(event), state)
     if res.get("block"):
         if mark and state is not None:
             state["stop_continuations"] = continuations + 1
@@ -979,7 +1056,7 @@ def _handle_stop(event, mark):
                 _write_mark_state(mark, state)
             except OSError:
                 pass
-        print(json.dumps({"decision": "block", "reason": res.get("reason", "Spec-to-100 board incomplete")}))
+        print(json.dumps({"decision": "block", "reason": res.get("reason", "deepmodebot stop gate blocked")}))
     return 0
 
 
@@ -1028,10 +1105,11 @@ def main():
                 "edited_repo": bool(prev.get("edited_repo")),
                 "stop_continuations": 0,
             })
-            if spec_enforced:
+            extra = _activate_additional_context(root, event, prompt, spec_enforced)
+            if extra:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
-                    "additionalContext": _spec_directive(_session_id(event)),
+                    "additionalContext": extra,
                 }}))
         return 0
     tool_name = event.get("tool_name")
@@ -1068,14 +1146,10 @@ def main():
             if bad:
                 deny(f"deepmodebot anti-reward-hacking guard blocked `{bad}`: builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]")
                 return 0
-            if _is_ship_command(cmd_str) and spec_mode != "off" and (spec_enforced or _has_session_board(root, sid)):
-                ship = _run_spec_hook_check(
-                    root, "pre-ship", session=sid,
-                    dirty=bool(mark_state and mark_state.get("edited_repo")),
-                    require_board=spec_enforced,
-                )
+            if _is_ship_command(cmd_str):
+                ship = _check_pre_ship(root, sid, spec_mode, spec_enforced, mark_state)
                 if ship.get("block"):
-                    deny(ship.get("reason", "Spec-to-100 board incomplete"))
+                    deny(ship.get("reason", "deepmodebot pre-ship gate blocked"))
                     return 0
         return 0
     if tool_name not in ("Write", "Edit", "NotebookEdit") or not (active or worker or spec_enforced):
@@ -1101,20 +1175,22 @@ def main():
         if design_reason:
             deny(design_reason)
             return 0
-    if _is_spec_rubric_path(target) or _is_spec_rubric_path(target_abs):
-        deny("deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.")
+    tamper_msg = _ledger_tamper_reason(target, target_abs)
+    if tamper_msg:
+        deny(tamper_msg)
         return 0
-    if not worker and spec_enforced and _is_non_scratch_repo_write(root, target_abs):
+    non_scratch_write = not worker and _is_non_scratch_repo_write(root, target_abs)
+    if non_scratch_write and spec_enforced:
         pre = _run_spec_hook_check(root, "pre-write", session=sid, target=target_abs, require_board=True)
         if pre.get("block"):
             deny(pre.get("reason", "Spec-to-100 board required before editing"))
             return 0
-        if mark and mark_state is not None and not mark_state.get("edited_repo"):
-            mark_state["edited_repo"] = True
-            try:
-                _write_mark_state(mark, mark_state)
-            except OSError:
-                pass
+    if non_scratch_write and mark and mark_state is not None and not mark_state.get("edited_repo"):
+        mark_state["edited_repo"] = True
+        try:
+            _write_mark_state(mark, mark_state)
+        except OSError:
+            pass
     return 0
 
 

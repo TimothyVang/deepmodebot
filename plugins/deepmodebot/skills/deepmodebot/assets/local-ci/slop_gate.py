@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import os
 import shutil
 import subprocess
 import sys
@@ -900,6 +901,81 @@ def _check_ui_receipt(root: Path, ui_changed: list[str], *, require_ui_receipt: 
             }]
     return []
 
+def _code_quality_enabled(root: Path) -> bool:
+    env_val = str(os.environ.get("DEEPMODEBOT_CODE_QUALITY") or "").strip().lower()
+    if env_val in ("0", "false", "off"):
+        return False
+    cfg_path = root / ".deepmodebot.json"
+    if cfg_path.is_file() and not cfg_path.is_symlink():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict) and cfg.get("codeQuality") is False:
+                return False
+        except (OSError, ValueError):
+            pass
+    return True
+
+
+def _check_code_quality_gate(
+    root: Path,
+    changed: list[str],
+    *,
+    staged: bool,
+    baseline: str | None,
+    explicit_files: list[str] | None,
+) -> list[dict]:
+    if not changed or not _code_quality_enabled(root):
+        return []
+    cq_path = ASSETS_DIR / "code-quality" / "code_quality.py"
+    if not cq_path.is_file():
+        return []
+    cq = _load_mod("dmb_code_quality_gate", cq_path)
+    verdict = cq.evaluate_gate(
+        root,
+        base=baseline if not staged and not explicit_files else None,
+        staged=staged,
+        explicit_files=changed if explicit_files else (),
+        require_receipt=False,
+    )
+    if verdict.get("passed"):
+        return []
+    out: list[dict] = []
+    if verdict.get("acks_tampered"):
+        out.append({
+            "severity": "P1", "rule": "code-quality-ack-tamper", "file": ".scratch/code-quality/acks.json", "line": 1,
+            "message": "Code-quality acknowledgement ledger failed integrity verification.",
+            "fix": "Remove tampered acks.json and record justifications via `code_quality.py ack`.",
+        })
+    for w in verdict.get("new_trivial_wrappers") or []:
+        out.append({
+            "severity": "P1", "rule": "code-quality-trivial-wrapper", "file": w["file"], "line": w["line"],
+            "message": f"Newly added trivial pass-through forwarding wrapper `{w['name']}`.",
+            "fix": "Inline the pass-through wrapper or replace with cohesive domain logic (cannot be acked).",
+        })
+    for item in verdict.get("unacked_regressions") or []:
+        deltas = ", ".join(f"{c['metric']} {c['before']}->{c['after']}" for c in item["changes"])
+        out.append({
+            "severity": "P1", "rule": "code-quality-regression", "file": item["file"], "line": item["line"],
+            "message": f"Unacked complexity regression in `{item['name']}` ({deltas}).",
+            "fix": f'Simplify `{item["name"]}` or justify via `code_quality.py ack --root . --fn "{item["key"]}" --reason "<concrete tradeoff>"`.',
+        })
+    for fn in verdict.get("unacked_outliers") or []:
+        key = f"{fn['file']}::{fn['name']}"
+        out.append({
+            "severity": "P1", "rule": "code-quality-outlier", "file": fn["file"], "line": fn["line"],
+            "message": f"Unacked severe new complexity outlier `{fn['name']}` (cognitive={fn['cognitive']}, nesting={fn['nesting']}).",
+            "fix": f'Simplify `{fn["name"]}` or justify via `code_quality.py ack --root . --fn "{key}" --reason "<concrete tradeoff>"`.',
+        })
+    for item in verdict.get("stale_acks") or []:
+        key = item.get("key") or f"{item['file']}::{item['name']}"
+        out.append({
+            "severity": "P1", "rule": "code-quality-ack-stale", "file": item["file"], "line": item["line"],
+            "message": f"Acknowledged hotspot `{item['name']}` worsened beyond its recorded metrics.",
+            "fix": f'Simplify `{item["name"]}` or re-justify via `code_quality.py ack --root . --fn "{key}" --reason "<concrete tradeoff>"`.',
+        })
+    return out
+
+
 def run_slop_gate(
     root: Path,
     *,
@@ -1045,6 +1121,9 @@ def run_slop_gate(
             resolved_root, changed=changed if explicit_files else None, staged=staged,
             base_ref=baseline if not staged and not explicit_files else None,
         )["findings"])
+    findings.extend(_check_code_quality_gate(
+        resolved_root, changed, staged=staged, baseline=baseline, explicit_files=explicit_files,
+    ))
 
     guardrails_path = ASSETS_DIR / "guardrails" / "guardrails.py"
     gm = _load_mod("dmb_guardrails", guardrails_path) if guardrails_path.is_file() else None

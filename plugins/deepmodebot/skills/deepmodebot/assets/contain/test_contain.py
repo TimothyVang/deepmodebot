@@ -875,6 +875,7 @@ console.log(JSON.stringify({
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertIn("Spec-to-100", res["startRes"]["message"]["content"])
+        self.assertIn("code_quality.py", res["startRes"]["message"]["content"])
         self.assertTrue(res["writeBeforeInit"]["block"])
         self.assertIsNone(res["scratchBeforeInit"])
         self.assertTrue(res["tamperWrite"]["block"])
@@ -886,6 +887,107 @@ console.log(JSON.stringify({
         self.assertIsNone(res["shipAt100"])
         self.assertIsNone(res["stopAt100"])
 
+
+    def test_claude_and_omp_enforce_code_quality_receipt_anti_tamper_wrappers_and_ack(self):
+        cq_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "code-quality" / "code_quality.py"
+        repo = self._fresh_repo("claude-cq-enforced")
+        (repo / "calc.py").write_text("def score(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+        git(repo, "add", "calc.py")
+        git(repo, "commit", "-q", "-m", "add calc")
+        data = self.tmp / "claude-cq-marks"
+        sid = "cq-s1"
+        env = {**self.env, "DEEPMODEBOT_SPEC_RUBRIC": "0", "CLAUDE_CONFIG_DIR": str(self.claude_dir)}
+
+        def call(mode, payload):
+            proc = subprocess.run(
+                [sys.executable, "-B", str(GUARD), mode, str(data)],
+                input=json.dumps(payload), capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout.strip()) if proc.stdout.strip() else {}
+
+        act = call("activate", {"session_id": sid, "cwd": str(repo), "prompt": "/deep refactor billing"})
+        ctx = act["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("code_quality.py", ctx)
+        self.assertIn("enforced on pre-ship & Stop", ctx)
+
+        tamper_w = call("if-active", {
+            "tool_name": "Write", "tool_input": {"file_path": str(repo / ".scratch" / "code-quality" / "receipt.json")},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(tamper_w["hookSpecificOutput"]["permissionDecision"], "deny")
+        tamper_sh = call("if-active", {
+            "tool_name": "Bash", "tool_input": {"command": "slop_gate.py --skip-code-quality"},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(tamper_sh["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # Edit function -> ship & stop blocked until diff + ack.
+        (repo / "calc.py").write_text(
+            "def score(x, a, b, c):\n"
+            "    if x > 0:\n        if a:\n            if b:\n                if c:\n"
+            "                    return 1\n                else:\n                    return 2\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        ship_blk = call("if-active", {
+            "tool_name": "Bash", "tool_input": {"command": 'git commit -m "wip"'},
+            "cwd": str(repo), "session_id": sid,
+        })
+        self.assertEqual(ship_blk["hookSpecificOutput"]["permissionDecision"], "deny")
+        stop_blk = call("stop", {"cwd": str(repo), "session_id": sid})
+        self.assertEqual(stop_blk.get("decision"), "block")
+
+        subprocess.run(
+            [sys.executable, "-B", str(cq_script), "ack", "--root", str(repo), "--fn", "calc.py::score",
+             "--reason", "Inline protocol dispatch keeps state transitions flat and zero-copy"],
+            check=True, capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(
+            call("if-active", {
+                "tool_name": "Bash", "tool_input": {"command": 'git commit -m "acked"'},
+                "cwd": str(repo), "session_id": sid,
+            }),
+            {},
+        )
+        self.assertEqual(call("stop", {"cwd": str(repo), "session_id": sid}), {})
+
+        if shutil.which("bun"):
+            omp_repo = self._fresh_repo("omp-cq-enforced")
+            (omp_repo / "calc.py").write_text("def score(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+            git(omp_repo, "add", "calc.py")
+            git(omp_repo, "commit", "-q", "-m", "add calc")
+            omp_driver = """
+const [hookUrl, repoPath, cqScript, pyExe] = process.argv.slice(2);
+const mod = await import(hookUrl);
+const handlers = {};
+mod.default({ on: (event, fn) => { handlers[event] = fn; } });
+const ctx = { cwd: repoPath, agent: { kind: "main" }, sessionManager: { getSessionId: () => "omp-cq-1" }, ui: { setStatus: () => {} } };
+const tamperW = await handlers.tool_call({ toolName: "write", input: { path: ".scratch/code-quality/receipt.json" } }, ctx);
+const tamperB = await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf .scratch/code-quality" } }, ctx);
+await Bun.write(repoPath + "/calc.py", "def score(x):\\n    if x > 0:\\n        return x\\n    return 0\\n\\ndef wrap(x):\\n    return score(x)\\n");
+const shipNoRcpt = await handlers.tool_call({ toolName: "bash", input: { command: 'git commit -m "wrap"' } }, ctx);
+const stopNoRcpt = await handlers.session_stop({}, ctx);
+await Bun.write(repoPath + "/calc.py", "def score(x):\\n    if x > 0:\\n        return x\\n    return 0\\n\\ndef clamp(x, hi):\\n    return hi if x > hi else x\\n");
+Bun.spawnSync([pyExe, "-B", cqScript, "diff", "--root", repoPath]);
+const shipClean = await handlers.tool_call({ toolName: "bash", input: { command: 'git commit -m "clean"' } }, ctx);
+const stopClean = await handlers.session_stop({}, ctx);
+console.log(JSON.stringify({ tamperW, tamperB, shipNoRcpt, stopNoRcpt, shipClean: shipClean ?? null, stopClean: stopClean ?? null }));
+"""
+            driver = self.tmp / "omp_cq_driver.mjs"
+            driver.write_text(omp_driver, encoding="utf-8")
+            proc = subprocess.run(
+                [shutil.which("bun"), str(driver), HOOK.as_uri(), str(omp_repo), str(cq_script), sys.executable],
+                capture_output=True, text=True, env={**self.env, "DEEPMODEBOT_SPEC_RUBRIC": "0"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(res["tamperW"]["block"])
+            self.assertTrue(res["tamperB"]["block"])
+            self.assertTrue(res["shipNoRcpt"]["block"])
+            self.assertEqual(res["stopNoRcpt"]["decision"], "block")
+            self.assertIsNone(res["shipClean"])
+            self.assertIsNone(res["stopClean"])
 
 if __name__ == "__main__":
     unittest.main()

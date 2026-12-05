@@ -16,15 +16,19 @@ globalThis.ytFetchTranscript = async (id, dir, tabName = "ytr") => {
     if (!btn) return { id, status: "no_transcript_button" };
     await btn.evaluate((b) => b.click());
     // YouTube A/B-tests two transcript panels; accept either.
+    // YouTube serves classic, PAmodern_transcript_view, and 2026-12 expanded engagement panels without target-id.
     const ok = await page.waitForSelector(
-      "ytd-transcript-segment-renderer, [target-id=PAmodern_transcript_view] transcript-segment-view-model",
+      "ytd-transcript-segment-renderer, transcript-segment-view-model",
       { timeout: 25000 },
     ).catch(() => null);
     if (!ok) return { id, status: "no_segments" };
     await new Promise((r) => setTimeout(r, 1200));
     return await page.evaluate((id) => {
       const items = [];
-      const modern = document.querySelector("[target-id=PAmodern_transcript_view]");
+      const modern = document.querySelector("[target-id=PAmodern_transcript_view]")
+        || [...document.querySelectorAll("ytd-engagement-panel-section-list-renderer")].find(
+          (p) => p.getAttribute("visibility") === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" && p.querySelector("transcript-segment-view-model"),
+        );
       if (modern && modern.querySelector("transcript-segment-view-model")) {
         for (const el of modern.querySelectorAll("timeline-chapter-view-model, transcript-segment-view-model")) {
           if (el.tagName.toLowerCase() === "timeline-chapter-view-model") items.push({ chapter: el.innerText.trim().split("\n")[0] });

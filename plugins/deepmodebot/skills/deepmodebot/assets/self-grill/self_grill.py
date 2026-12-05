@@ -1422,6 +1422,42 @@ def _load_spec_rubric_section(root: Path, slug: str | None = None) -> tuple[str,
         return "", None
 
 
+def _load_code_quality_section(root: Path, base: str | None = None, explicit_files: list[str] | None = None) -> tuple[str, dict | None]:
+    cq_path = Path(__file__).resolve().parent.parent / "code-quality" / "code_quality.py"
+    if not cq_path.is_file():
+        return "", None
+    try:
+        mod = sys.modules.get("dmb_self_grill_code_quality")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("dmb_self_grill_code_quality", cq_path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+        diff = mod.diff_repo(root, base=base, explicit_files=explicit_files or ())
+        acks_map, acks_tampered = mod.load_acks(root)
+        changed_set = set(diff.get("files_compared") or [])
+        active_acks = [
+            entry for entry in acks_map.values()
+            if not changed_set or entry.get("file") in changed_set
+        ]
+        summary = mod.format_brief_summary(diff, acks=active_acks)
+        if not summary:
+            return "", None
+        meta = {
+            "headline": diff["headline"],
+            "significant_worse": len(diff.get("significant_worse") or []),
+            "blocking_worse": len(diff.get("blocking_worse") or []),
+            "added_outliers": len(diff.get("added_outliers") or []),
+            "blocking_outliers": len(diff.get("blocking_outliers") or []),
+            "new_trivial_wrappers": len(diff.get("new_trivial_wrappers") or []),
+            "trivial_wrappers_after": (diff.get("erosion_after") or {}).get("trivial_wrappers_count", 0),
+            "acks_count": len(active_acks),
+            "acks_tampered": acks_tampered,
+        }
+        return "\n## Code Quality Backpressure\n" + summary, meta
+    except (OSError, ValueError, RuntimeError):
+        return "", None
+
 def build_prosecutor_bundle(
     root: Path,
     slug: str = "prosecutor",
@@ -1457,7 +1493,9 @@ def build_prosecutor_bundle(
     spec_section, spec_state = _load_spec_rubric_section(safe_root, spec_rubric_slug)
     if spec_section:
         sections.append(spec_section)
-
+    cq_section, cq_meta = _load_code_quality_section(safe_root, base=base, explicit_files=explicit_files)
+    if cq_section:
+        sections.append(cq_section)
     sensitive_set = set(diff_info.get("sensitive_paths") or [])
     flagged_set = {
         x["path"]
@@ -1532,6 +1570,7 @@ def build_prosecutor_bundle(
             {"slug": spec_state["slug"], "verdict": spec_state["verdict"], "verified_fresh": spec_state["verified_fresh"], "total": spec_state["total"]}
             if spec_state else None
         ),
+        "code_quality": cq_meta,
         "prosecutor_prompt": prosecutor_prompt,
     }
 

@@ -1933,6 +1933,8 @@ class ThreeStageImproveAndGuardrailPromptTests(unittest.TestCase):
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertIn("Active Spec-to-100 Scoreboard", dry.stdout)
         self.assertIn("S1", dry.stdout)
+        self.assertIn("Code Quality Backpressure", dry.stdout)
+        self.assertIn("code_quality.py", dry.stdout)
 
 if __name__ == "__main__":
     unittest.main()
