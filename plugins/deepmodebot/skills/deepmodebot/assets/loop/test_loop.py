@@ -20,6 +20,8 @@ FAKE = """
 import json, os, re, subprocess, sys, time
 action = os.environ.get("FAKE_ACTION", "noop")
 record = os.environ.get("FAKE_RECORD")
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 prompt = sys.stdin.read()
 if record:
     with open(record, "w", encoding="utf-8") as handle:

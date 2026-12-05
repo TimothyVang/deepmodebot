@@ -12,8 +12,10 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 NO_PYC_ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-
 ROOT = Path(__file__).resolve().parent.parent
 MAX_LINE_BYTES = 760  # omp read truncates lines at 768 characters
 BANNED = re.compile(

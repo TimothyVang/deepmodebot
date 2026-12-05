@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "paper": "https://arxiv.org/abs/2611.18856",
-  "next_id": 14,
+  "next_id": 15,
   "carried_from": null,
   "aliases": {},
   "problems": [
@@ -1123,6 +1123,42 @@
           "split": "evolve",
           "cause_key": "P13",
           "proposal_sha256": "b72a3a02c720aee810457abba3326d33ef208c21da8aa7873917d6433612327f"
+        }
+      ]
+    },
+    {
+      "id": "P14",
+      "name": "loop.py run_limited sends UTF-8 stdin to child processes on Windows without setting PYTHONUTF8=1 and scripts/check.py prints failure output without UTF-8 stdout reconfiguration, breaking test_loop.py and hiding failures behind UnicodeEncodeError on windows-latest",
+      "opened_round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Ensure loop.py run_limited passes UTF-8 Python stdio env to child processes and reconfigures stdout/stderr to UTF-8, reconfigure fake harness stdin in test_loop.py, and reconfigure stdout/stderr to UTF-8 in scripts/check.py",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py",
+            "scripts/check.py"
+          ],
+          "predicted": [
+            "loop-cp1252-windows-tests",
+            "check-py-utf8-reporting"
+          ],
+          "fixed": [
+            "loop-cp1252-windows-tests",
+            "check-py-utf8-reporting"
+          ],
+          "missed": [],
+          "passed": 2,
+          "total": 2,
+          "domain": "windows-utf8-stdio-portability",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "loop.py run_limited sends UTF-8 stdin to child processes on Windows without setting PYTHONUTF8=1 and scripts/check.py prints failure output without UTF-8 stdout reconfiguration, breaking test_loop.py and hiding failures behind UnicodeEncodeError on windows-latest",
+          "proposal_sha256": "b5a40f368d23719ccf37446f9b79806358b28542ea0f31118d1bb825ccd59630"
         }
       ]
     }
