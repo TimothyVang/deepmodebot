@@ -875,6 +875,7 @@ console.log(JSON.stringify({
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertIn("Spec-to-100", res["startRes"]["message"]["content"])
+        self.assertIn("code_quality.py", res["startRes"]["message"]["content"])
         self.assertTrue(res["writeBeforeInit"]["block"])
         self.assertIsNone(res["scratchBeforeInit"])
         self.assertTrue(res["tamperWrite"]["block"])
@@ -886,6 +887,19 @@ console.log(JSON.stringify({
         self.assertIsNone(res["shipAt100"])
         self.assertIsNone(res["stopAt100"])
 
+
+    def test_claude_activate_injects_directional_code_quality_directive_even_when_spec_off(self):
+        repo = self._fresh_repo("claude-cq-repo")
+        env = {**self.env, "DEEPMODEBOT_SPEC_RUBRIC": "0"}
+        out = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve().parent / "claude_guard.py"), "activate", str(self.tmp / "marks")],
+            input=json.dumps({"session_id": "cq-s1", "cwd": str(repo), "prompt": "/deep refactor billing"}),
+            capture_output=True, text=True, env=env, check=True,
+        )
+        payload = json.loads(out.stdout.strip())
+        ctx = payload["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("code_quality.py", ctx)
+        self.assertIn("non-blocking", ctx)
 
 if __name__ == "__main__":
     unittest.main()

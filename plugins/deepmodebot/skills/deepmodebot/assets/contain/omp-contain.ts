@@ -31,6 +31,7 @@ const LIVE_ASSETS_DIR = path.join(os.homedir(), ".omp", "plugins", "node_modules
 const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const SPEC_RUBRIC = path.join(RULES_DIR, "..", "spec-rubric", "spec_rubric.py");
+const CODE_QUALITY = path.join(RULES_DIR, "..", "code-quality", "code_quality.py");
 const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
@@ -1031,6 +1032,30 @@ function specRubricMode(root: string): "off" | "always" | "session" {
 	return "session";
 }
 
+function codeQualityEnabled(root: string): boolean {
+	const envVal = String(process.env.DEEPMODEBOT_CODE_QUALITY ?? "").trim().toLowerCase();
+	if (envVal === "0" || envVal === "false" || envVal === "off") return false;
+	const cfgPath = path.join(root, ".deepmodebot.json");
+	if (fs.existsSync(cfgPath)) {
+		try {
+			const cfg: unknown = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+			if (cfg && typeof cfg === "object" && (cfg as Record<string, unknown>).codeQuality === false) return false;
+		} catch (err) {
+			if (!(err instanceof SyntaxError)) throw err;
+		}
+	}
+	return true;
+}
+
+function codeQualityDirective(): string {
+	const script = resolveAssetScript("code-quality/code_quality.py", CODE_QUALITY).split(path.sep).join("/");
+	return (
+		"deepmodebot Code Quality Backpressure (directional, non-blocking — check as you go):\n" +
+		`- After finishing a non-trivial function/feature, run: py -3 -B "${script}" --functions <paths> (and \`diff --base HEAD\` before shipping).\n` +
+		"- Simplify worst cognitive/cyclomatic/nesting/NPath outliers while tests pass. Never hill-climb numbers or add trivial pass-through wrappers."
+	);
+}
+
 function isSpecRubricPath(targetPath: string): boolean {
 	const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
 	return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
@@ -1107,6 +1132,7 @@ export default function (pi: HookApi): void {
 	let hasEditedRepo = false;
 	let stopContinuations = 0;
 	let specInjected = false;
+	let qualityInjected = false;
 
 	// Show the owner, once per session, any agent rule changes they have not approved (rules_watch.py).
 	pi.on("session_start", async (_event, ctx) => {
@@ -1131,29 +1157,41 @@ export default function (pi: HookApi): void {
 		if (event?.reason === "revive" || ctx?.agent?.kind === "sub") return;
 		const cwd = ctx?.cwd ?? process.cwd();
 		const [root] = projectRoots(cwd);
-		if (specRubricMode(root) === "off") return;
+		const specOff = specRubricMode(root) === "off";
+		const cqOn = codeQualityEnabled(root);
+		if (specOff && !cqOn) return;
 		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
-		specTurnArmed = true;
-		stopContinuations = 0;
-		if (hasSessionBoard(root, sid)) {
-			const st = runSpecHookCheck(root, "stop", { session: sid, dirty: hasEditedRepo, strictSession: true });
-			if (st.status) ctx?.ui?.setStatus?.("deepmodebot-spec", st.status);
-			if (st.block) {
-				return {
-					message: {
-						customType: "deepmodebot-spec-rubric",
-						content: st.reason,
-						display: false,
-					},
-				};
+		if (!specOff) {
+			specTurnArmed = true;
+			stopContinuations = 0;
+			if (hasSessionBoard(root, sid)) {
+				const st = runSpecHookCheck(root, "stop", { session: sid, dirty: hasEditedRepo, strictSession: true });
+				if (st.status) ctx?.ui?.setStatus?.("deepmodebot-spec", st.status);
+				if (st.block) {
+					return {
+						message: {
+							customType: "deepmodebot-spec-rubric",
+							content: st.reason,
+							display: false,
+						},
+					};
+				}
 			}
 		}
-		if (!specInjected) {
+		const parts: string[] = [];
+		if (!specOff && !specInjected) {
 			specInjected = true;
+			parts.push(specRubricDirective(sid));
+		}
+		if (cqOn && !qualityInjected) {
+			qualityInjected = true;
+			parts.push(codeQualityDirective());
+		}
+		if (parts.length) {
 			return {
 				message: {
-					customType: "deepmodebot-spec-rubric",
-					content: specRubricDirective(sid),
+					customType: !specOff ? "deepmodebot-spec-rubric" : "deepmodebot-code-quality",
+					content: parts.join("\n\n"),
 					display: false,
 				},
 			};

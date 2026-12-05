@@ -37,7 +37,7 @@ READ_ONLY_MODES = frozenset({
 FLEXIBLE_SIZE_MODES = frozenset({
     "eval", "arena", "prompt-upgrade", "self-authoring", "video-forensics", "gen-ui", "webhook-ui", "model-setup",
     "modernize-pr", "expand-contract", "release-and-canary", "mutation-testing", "office-documents",
-    "pause-safely", "triage", "inner-loop", "tool-routing", "agent-collaboration", "visual-e2e",
+    "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing", "agent-collaboration", "visual-e2e",
     "create-verification-skill", "maintain-verification-skill",
     "create-formal-verification-skill", "maintain-formal-verification-skill",
 })
@@ -115,6 +115,7 @@ SPECIALIZED_SIGNALS = (
     ("self-grill", re.compile(r"\b(?:self[- ]grill|check\s+theater|mocking\s+stuff|tests\s+are\s+actually\s+catching|grill\s+(?:my|our|the|this)\s+(?:checks?|diff|tests?|code|work|implementation)|(?:find|look\s+for|hunt(?:\s+for)?|check\s+for)\s+(?:\d+\s+)?(?!(?:architecture|architectural|research)\s+gaps?\b)gaps?\b|(?<!suggest\s)overclaims?\b|what\s+(?:gaps?\s+)?did\s+(?:you|we)\s+miss|^are\s+you\s+sure\s*[?!.]*$)", re.I)),
     ("no-comments", re.compile(r"\b(?:no[- ]comments|comment[- ]sicko|(?:strip|remove|delete|clean)\b.{0,30}\bcomments)\b", re.I)),
     ("worktree-cleanup", re.compile(r"\b(?:clean\s+up|prune|delete|remove)\b.{0,25}\bworktrees?\b", re.I)),
+    ("code-quality", re.compile(r"\b(?:code[- ]quality\s+(?:metrics?|check|audit|diff|report)|cognitive\s+complexity|cyclomatic\s+complexity|npath(?:\s+complexity)?|structural\s+erosion|slop\s*code\s*bench)\b", re.I)),
 )
 
 REFERENCE_SKILL_SIGNALS = (

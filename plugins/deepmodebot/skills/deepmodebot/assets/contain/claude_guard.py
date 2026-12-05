@@ -52,6 +52,7 @@ MIN_FLAG_VAL_RE = re.compile(
 RULE_LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules", "rule_ledger.py")
 WORKER_GATE = os.path.join(os.path.dirname(RULE_LEDGER), "..", "worker-gate", "worker_gate.py")
 SPEC_RUBRIC = os.path.join(os.path.dirname(RULE_LEDGER), "..", "spec-rubric", "spec_rubric.py")
+CODE_QUALITY = os.path.join(os.path.dirname(RULE_LEDGER), "..", "code-quality", "code_quality.py")
 MAX_STOP_CONTINUATIONS = 3
 READ_ONLY_CMD_RE = re.compile(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b", re.I)
 SHIP_CMD_RE = re.compile(r"(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)", re.I)
@@ -887,6 +888,37 @@ def _spec_rubric_mode(root):
     return "session"
 
 
+def _code_quality_enabled(root):
+    env_val = str(os.environ.get("DEEPMODEBOT_CODE_QUALITY") or "").strip().lower()
+    if env_val in ("0", "false", "off"):
+        return False
+    cfg_path = os.path.join(root, ".deepmodebot.json")
+    try:
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if isinstance(cfg, dict) and cfg.get("codeQuality") is False:
+            return False
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def _code_quality_directive():
+    script = CODE_QUALITY.replace("\\", "/")
+    return (
+        "deepmodebot Code Quality Backpressure (directional, non-blocking — check as you go):\n"
+        f'- After finishing a non-trivial function/feature, run: python -B "{script}" --functions <paths> (and `diff --base HEAD` before shipping).\n'
+        "- Simplify worst cognitive/cyclomatic/nesting/NPath outliers while tests pass. Never hill-climb numbers or add trivial pass-through wrappers."
+    )
+
+
+def _activate_additional_context(root, event, prompt, spec_enforced):
+    parts = []
+    if spec_enforced:
+        parts.append(_spec_directive(_session_id(event)))
+    if _code_quality_enabled(root) and not READ_ONLY_CMD_RE.match(prompt):
+        parts.append(_code_quality_directive())
+    return "\n\n".join(parts)
+
 def _is_ship_command(cmd_text):
     cleaned = re.sub(r"(-m|--message)(=|\s+)(\"[^\"]*\"|'[^']*')", r'\1 ""', str(cmd_text or ""))
     for raw_ln in cleaned.replace("\\\r\n", " ").replace("\\\n", " ").splitlines():
@@ -1028,10 +1060,11 @@ def main():
                 "edited_repo": bool(prev.get("edited_repo")),
                 "stop_continuations": 0,
             })
-            if spec_enforced:
+            extra = _activate_additional_context(root, event, prompt, spec_enforced)
+            if extra:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
-                    "additionalContext": _spec_directive(_session_id(event)),
+                    "additionalContext": extra,
                 }}))
         return 0
     tool_name = event.get("tool_name")

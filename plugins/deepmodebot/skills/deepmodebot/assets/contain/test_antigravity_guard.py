@@ -98,8 +98,8 @@ class AntigravityGuardTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"Hook exited non-zero: {proc.stderr}")
         out = json.loads(proc.stdout.strip())
-        # rules-notice and spec-rubric steps have dedicated tests; filter them unless explicitly requested.
-        skip_kinds = {"rules-notice"} if include_spec_notice else {"rules-notice", "spec-rubric"}
+        # rules-notice, spec-rubric, and code-quality steps have dedicated tests; filter unless requested.
+        skip_kinds = {"rules-notice"} if include_spec_notice else {"rules-notice", "spec-rubric", "code-quality"}
         steps = [s for s in out.get("injectSteps", []) if s["systemMessage"]["metadata"].get("kind") not in skip_kinds]
         out.pop("injectSteps", None)
         if steps:
@@ -175,6 +175,25 @@ class AntigravityGuardTests(unittest.TestCase):
         )
         kinds = [s["systemMessage"]["metadata"].get("kind") for s in pre.get("injectSteps", [])]
         self.assertIn("spec-rubric", kinds)
+        self.assertIn("code-quality", kinds)
+        cq_step = next(s for s in pre["injectSteps"] if s["systemMessage"]["metadata"].get("kind") == "code-quality")
+        self.assertIn("code_quality.py", cq_step["systemMessage"]["systemMessage"])
+        self.assertIn("hill-climb", cq_step["systemMessage"]["systemMessage"])
+
+        # Opting out via DEEPMODEBOT_CODE_QUALITY=0 suppresses only code-quality while staying non-blocking.
+        pre_off, _ = self.run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": "conv-cq-off",
+                "invocationNum": 1,
+                "workspacePaths": [str(spec_repo)],
+                "lastUserInput": "/deep refactor parser",
+            },
+            env_extra={"DEEPMODEBOT_CODE_QUALITY": "0", "DEEPMODEBOT_SPEC_RUBRIC": "0"},
+            include_spec_notice=True,
+        )
+        off_kinds = [s["systemMessage"]["metadata"].get("kind") for s in pre_off.get("injectSteps", [])]
+        self.assertNotIn("code-quality", off_kinds)
 
         # Repo write before init is blocked, while .scratch/tmp is allowed.
         blocked_write, _ = self.run_hook(

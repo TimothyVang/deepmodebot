@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 72 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 73 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -57,7 +57,7 @@ Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list wit
 
 Large cross-cutting work with no clean fit, or step-away work that must be trusted later, routes to `references/techniques/figure-it-out.md` (designs a bespoke rigorous playbook). Standing multi-day programs route to `references/playbooks/run-a-goal.md` at program scale.
 
-## Full technique triggers (72)
+## Full technique triggers (73)
 
 Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`skill://tdd`, `skill://prototype`, `skill://teach`, `skill://wizard`, `skill://retro`, `skill://handoff`).
 
@@ -72,11 +72,13 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **Parallel fan-out & sibling coordination** → **swarm** (`references/techniques/swarm.md`) for matrices, races, fuzzing, partitions; **arena** (`references/techniques/arena.md`) for code/design bakeoffs; **agent-collaboration** (`references/techniques/agent-collaboration.md`) for sibling messaging and ACP routing; **coworkers** (`references/techniques/coworkers.md`) for direct peer handoffs.
 - **Contested design only** → **interrogate** (`references/techniques/interrogate.md`), keeping only findings a run proves.
 - **Open direction, blind spots, or vague ambition** → **tournament** (`references/techniques/tournament.md`) before locking one shape.
-- **Draft plan or goal to stress-test** → **grill** (`references/techniques/grill.md`; With docs mode when `GLOSSARY.md`/`docs/adr/` exist); **spec-rubric** (`references/techniques/spec-rubric.md`, `assets/spec-rubric/spec_rubric.py`, mandatory 0–100 gap-to-done rubric + hook enforcement across Antigravity, Claude Code, and `omp`); founder/10-star ambition & Cut/Keep/Amplify scope challenge → **product-lens** (`references/techniques/product-lens.md`); adversarial check/diff/overclaim Prosecutor audit → **self-grill** (`references/techniques/self-grill.md`, `assets/self-grill/self_grill.py`); mutant survival & property-based/fuzz hardening → **mutation-testing** (`references/techniques/mutation-testing.md`); vague goal before looping → **goal-review** (`references/techniques/goal-review.md`) then `self-authoring`.
+- **Draft plan or goal to stress-test** → **grill** (`references/techniques/grill.md`; With docs mode when `GLOSSARY.md`/`docs/adr/` exist); **spec-rubric** (`references/techniques/spec-rubric.md`, `assets/spec-rubric/spec_rubric.py`, 0–100 proof-gated rubric + hooks across Antigravity, Claude Code, and `omp`); founder/10-star ambition → **product-lens** (`references/techniques/product-lens.md`); vague goal before looping → **goal-review** (`references/techniques/goal-review.md`) then `self-authoring`.
+- **Adversarial diff, overclaim, or weak-test audit** → **self-grill** (`references/techniques/self-grill.md`, `assets/self-grill/self_grill.py`, Confession + Hotspot Prosecutor + Sieve); mutant survival & property/fuzz hardening → **mutation-testing** (`references/techniques/mutation-testing.md`).
 - **Formal math proofs, TLA+/SMT invariants & Claim-DAGs** → **formal-verification** (`references/techniques/formal-verification.md`, `assets/formal-verification/verify_proof.py`: Lean 4 + Comparator, Rocq, TLA+, Z3/SMT-LIB2, natural-language Claim-DAG counterexample stress-testing).
 - **Complex domain or questionable customer spec** → **sme-review** (`references/techniques/sme-review.md`) before locking a spec, starting a loop, or advancing past Sprint 1 (`sme_gate: "required"`); escalate unverified P0/P1 rules via **questionnaire** (`references/techniques/questionnaire.md`).
 - **Multi-PR or customer-facing spec** → cut **incremental sprints** (Tickets + Phased build sprint mode; Sprint 1 = verified feedback slice, Sprint 2..N stay queued/deferred in the Scope Manifest as remaining scope, never falsely marked done).
 - **Before unattended loops/queues or AI code slop** → **inner-loop** (`references/techniques/inner-loop.md`): harden fast static checks, anti-slop guards, and protected configs before scaling iterations.
+- **Maintainability, cognitive/cyclomatic/NPath complexity, or structural erosion** → **code-quality** (`references/techniques/code-quality.md`, `assets/code-quality/code_quality.py`, `deepmodebot gate quality`): standalone zero-dependency polyglot analyzer (`--functions`, `--files`, `diff --base`), directional check-as-you-go backpressure with anti-gaming trivial-wrapper counter-metrics (never a hard CI gate).
 - **Tool/skill routing** → **tool-routing** (`references/techniques/tool-routing.md`) for designing automatic tool or skill routers.
 - **Visual E2E, video forensics & design evidence** → **visual-e2e** (`references/techniques/visual-e2e.md`) to record/replay full E2E workflows with 3-agent sampled-frame image review (capped at 24 images, not full-video review); **open-design-evidence** (`references/techniques/open-design-evidence.md`) for portable SVG/Mermaid/HTML workflow diagrams linked to recordings (with a Penpot import/edit check; report raw-SVG or raster limits); **video-forensics** (`references/techniques/video-forensics.md`) for shot-by-shot `rea-video` / `VIDEO.md` deconstruction and remake verification.
 - **Rate limits, 429s, or heavy token burn** → `references/principles/guard-the-context-window.md` + `skill://agent-harnesses/references/delegation-efficiency.md` + `assets/quota-guard/quota_guard.py`: enforce nested anti-stacking (`max_subagents=0`), pin `flash_lite`/`flash` helpers, pack 1 `prosecutor-bundle.md` reviewer for `M`, use delta-only re-review + `<2 KB` `.scratch/quota-guard/` checkpoints, and prune disposables with `assets/cleanup/self_cleanup.py`.

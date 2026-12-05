@@ -20,6 +20,7 @@ The task date is 2026-11-13; some host capture timestamps are 2026-11-14 UTC. Se
 - [Historical recovery](history-recovery.md) reconciles 58 prior targets, 49 stored text artifacts and nine unresolved caption paths. Reused and overlapping collections are not added to the five-source totals above.
 - [The Next New Thing](https://www.youtube.com/watch?v=pnZh5PAF3VE) and [Github Awesome](https://www.youtube.com/watch?v=i5OYXeCUHwY) add 920 channel entries with full descriptions and two focused transcript reads, not 920 reviewed talks. The [reference library](../../../plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json) contains 52 primary repository inspections.
 - [Startup references](../../../plugins/deepmodebot/skills/deepmodebot/references/startup-ideas.md) include five research leads and the synthetic-data doctor-administration concept. The anonymous business anecdote is not revenue, clinical or demand validation.
+- [Boundary / AI That Works (`pg9lbGDUZUs`)](boundary-code-quality.md) adds a fullscope single-video capture (426 segments across 17 chapters, 20 stills, 4 verified primary sources) driving deepmodebot's standalone polyglot `code_quality.py` engine and automatic check-as-you-go backpressure.
 
 ## Durable findings
 

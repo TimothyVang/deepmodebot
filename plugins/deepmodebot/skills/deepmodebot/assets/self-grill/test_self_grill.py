@@ -524,6 +524,32 @@ class BlindBundleTests(unittest.TestCase):
         self.assertIn("Spec-to-100 Scoreboard Under Prosecution", bundle_text)
         self.assertIn("S1", bundle_text)
 
+    def test_prosecutor_bundle_attaches_directional_code_quality_delta(self):
+        target = self.repo / "calc.py"
+        target.write_text("def compute(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", "calc.py"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "add calc"], check=True, capture_output=True)
+        target.write_text(
+            "def compute(x, a, b, c):\n"
+            "    if x > 0:\n"
+            "        if a:\n"
+            "            if b:\n"
+            "                if c:\n"
+            "                    return 1\n"
+            "                else:\n"
+            "                    return 2\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        code, raw = self.run_cli("bundle", "--root", str(self.repo), "--slug", "cq-pros", "--json")
+        self.assertEqual(code, 0, raw)
+        res = json.loads(raw)
+        self.assertIsNotNone(res["code_quality"])
+        self.assertEqual(res["code_quality"]["significant_worse"], 1)
+        bundle_text = Path(res["bundle_path"]).read_text(encoding="utf-8")
+        self.assertIn("Code Quality Backpressure (Directional)", bundle_text)
+        self.assertIn("compute", bundle_text)
+
     def test_frontend_diff_emits_ui_findings_and_critical_ui_receipt_questions(self):
         ui_file = self.repo / "Landing.tsx"
         ui_file.write_text(

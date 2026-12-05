@@ -576,5 +576,30 @@ class AutoRouteLoopTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 refs = [name for name, pat in autoroute.REFERENCE_SKILL_SIGNALS if pat.search(prompt)]
                 self.assertIn("skill://frontend-ui", refs)
+
+    def test_code_quality_signal_routes_positive_and_rejects_near_miss(self):
+        sigs = autoroute.detect_specialized_signals("Audit cognitive complexity and NPath structural erosion in src/")
+        self.assertIn("code-quality", sigs)
+        near_miss = autoroute.detect_specialized_signals("Fix the login timeout bug in auth.py")
+        self.assertNotIn("code-quality", near_miss)
+        decision = {
+            "decoded_intent": "Audit cognitive complexity and structural erosion",
+            "deliverables": ["Complexity report"],
+            "primary_mode": "code-quality",
+            "route_file": "references/techniques/code-quality.md",
+            "secondary_techniques": ["code-quality"],
+            "size": "S",
+            "self_grill": "none",
+            "confidence": 0.95,
+        }
+        code, raw = self.run_cli(
+            "verify", "--root", str(self.repo),
+            "--prompt", "Audit cognitive complexity and NPath structural erosion in src/",
+            "--decision-stdin", "--strict", "--json",
+            stdin_text=json.dumps(decision),
+        )
+        result = json.loads(raw)
+        self.assertEqual((code, result["status"]), (0, "APPROVED"), result["violations"])
+        self.assertEqual(result["locked_plan"]["read_targets"], ["skill://deepmodebot/references/techniques/code-quality.md"])
 if __name__ == "__main__":
     unittest.main()

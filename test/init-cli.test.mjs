@@ -170,3 +170,33 @@ test("deepmodebot gate spec enforces 0-80 WIP cap and proof-gated 100 verdict", 
   assert.equal(okVerdict.status, 0, okVerdict.stdout + okVerdict.stderr);
   assert.equal(JSON.parse(okVerdict.stdout).verdict, "SPEC_RUBRIC_100_PASSED");
 });
+
+test("deepmodebot gate quality and codequality alias run standalone polyglot metrics and diff", () => {
+  const demo = join(tmp, "quality-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  writeFileSync(join(demo, "app.ts"), "export function score(x: number): number { return x > 0 ? x : 0; }\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  const scan = spawnSync(process.execPath, [cliBin, "gate", "quality", "--root", demo, "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(scan.status, 0, scan.stdout + scan.stderr);
+  const scanData = JSON.parse(scan.stdout);
+  assert.equal(scanData.overview.functions, 1);
+  assert.equal(scanData.functions[0].name, "score");
+
+  writeFileSync(
+    join(demo, "app.ts"),
+    "export function score(x: number, a: boolean, b: boolean, c: boolean): number {\n" +
+    "  if (x > 0) { if (a) { if (b) { if (c) { return 1; } else { return 2; } } } }\n" +
+    "  return 0;\n" +
+    "}\n",
+  );
+  const diff = spawnSync(process.execPath, [cliBin, "gate", "codequality", "diff", "--root", demo, "--base", "HEAD", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(diff.status, 0, diff.stdout + diff.stderr);
+  const diffData = JSON.parse(diff.stdout);
+  assert.equal(diffData.significant_worse.length, 1);
+  assert.equal(diffData.significant_worse[0].name, "score");
+});

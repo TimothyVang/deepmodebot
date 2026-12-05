@@ -36,6 +36,7 @@ const RULE_LEDGER = path.join(RULES_DIR, "rule_ledger.py");
 const RULES_WATCH = path.join(RULES_DIR, "rules_watch.py");
 const WORKER_GATE = path.resolve(RULES_DIR, "../worker-gate/worker_gate.py");
 const SPEC_RUBRIC = path.resolve(RULES_DIR, "../spec-rubric/spec_rubric.py");
+const CODE_QUALITY = path.resolve(RULES_DIR, "../code-quality/code_quality.py");
 const MAX_STOP_CONTINUATIONS = 3;
 const RULE_LEDGER_ERR = "__DEEPMODE_RULE_LEDGER_ERROR__";
 
@@ -340,6 +341,27 @@ function specRubricMode(root) {
     // No policy.xml override.
   }
   return "session";
+}
+
+function codeQualityEnabled(root) {
+  const envVal = String(process.env.DEEPMODEBOT_CODE_QUALITY ?? "").trim().toLowerCase();
+  if (envVal === "0" || envVal === "false" || envVal === "off") return false;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, ".deepmodebot.json"), "utf8"));
+    if (cfg && typeof cfg === "object" && cfg.codeQuality === false) return false;
+  } catch {
+    // Default enabled.
+  }
+  return true;
+}
+
+function codeQualityDirective() {
+  const script = resolveAssetScript("code-quality/code_quality.py", CODE_QUALITY).split(path.sep).join("/");
+  return (
+    "deepmodebot Code Quality Backpressure (directional, non-blocking — check as you go):\n" +
+    `- After finishing a non-trivial function/feature, run: py -3 -B "${script}" --functions <paths> (and \`diff --base HEAD\` before shipping).\n` +
+    "- Inspect the worst cognitive/cyclomatic/nesting/NPath outliers and simplify while tests stay green. Never hill-climb numbers or add trivial pass-through wrappers."
+  );
 }
 
 function isSpecRubricPath(targetPath) {
@@ -1373,6 +1395,7 @@ function main() {
         active: activated,
         mapInjected: false,
         specInjected: false,
+        qualityInjected: false,
         specEnforced,
         editedRepo: false,
         stopContinuations: 0,
@@ -1425,6 +1448,22 @@ function main() {
           systemMessage: {
             systemMessage: specRubricDirective(convId),
             metadata: { source: "deepmodebot", kind: "spec-rubric" },
+          },
+        });
+      }
+      if (codeQualityEnabled(preRoots[0]) && !curState.qualityInjected && isFreshTurn && !READ_ONLY_MAP_RE.test(promptText)) {
+        curState = { ...curState, qualityInjected: true };
+        if (markPath) {
+          try {
+            writeMarkState(markPath, curState);
+          } catch {
+            // Non-fatal.
+          }
+        }
+        steps.push({
+          systemMessage: {
+            systemMessage: codeQualityDirective(),
+            metadata: { source: "deepmodebot", kind: "code-quality" },
           },
         });
       }
