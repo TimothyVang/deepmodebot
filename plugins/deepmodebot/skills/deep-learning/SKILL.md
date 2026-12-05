@@ -13,7 +13,7 @@ Non-LLM deep learning reference: neural architectures, reinforcement learning, w
 
 | Task | Read |
 |---|---|
-| Inspect, diagnose, surgically repair, or hand-compile neural network weights without gradient descent (`READ` / `FIX` / `WRITE`); circuit analysis (`QK`/`OV`, induction heads, direction ablation, bypass units); `scripts/wsp.py` | `references/weight-space-programming.md` |
+| Inspect, diagnose, surgically repair, or hand-compile neural network weights without gradient descent (`READ` / `FIX` / `WRITE`); circuit analysis (`QK`/`OV`, induction heads, direction ablation, bypass units); `dmb dl wsp` | `references/weight-space-programming.md` |
 | Reinforcement learning (DQN, PPO, SAC, TD3, MuZero, DreamerV3, TD-MPC2, Offline RL CQL/IQL, Diffusion Policy, RND exploration, vectorized GPU sims) | `references/reinforcement-learning.md` |
 | Neural architectures (ResNet, U-Net, ViT, DINOv2, I-JEPA/V-JEPA 2, Mamba/Mamba-2 SSM, DDPM/Flow Matching/Rectified Flow, MoE, GCN/GAT/E(n)-GNN, Fourier Neural Operators, KAN, Modern Hopfield) | `references/neural-architectures.md` |
 | Optimizers, scaling & GPU/Rust ML systems (AdamW, Muon, SAM, muP, NTK, Double Descent, Grokking, BF16/FP8 mixed precision, FlashAttention, ZeRO/FSDP, Triton, JAX/Optax, Burn/Candle/tinygrad) | `references/training-optimization.md` |
@@ -21,8 +21,8 @@ Non-LLM deep learning reference: neural architectures, reinforcement learning, w
 
 ## Bundled Scripts (MIT, from `ulkuderner/weight-space-programming`)
 
-- `scripts/wsp.py` — NumPy-only weight-space toolkit (`load_weights`, `summarize`, `eff_rank`, `group_mass`, `ascii_grid`, `qk_ov`, `composition`, `baseline_composition`, `copying_score`, `EditSession`, `unit_direction`, `top_writers`, `ablate_direction`, `random_control`, `bypass_unit`, `Budget`, `paired_stats`).
-- `scripts/hf_passes.py` — Budgeted, logged `generate` / `teacher_forced` forward-pass evaluator for PyTorch/Transformers checkpoints (refunds failed passes; enforces no-training protocol).
+- `dmb dl wsp` — pure-Rust safetensors/JSON weight-space toolkit (`load_weights`, `summarize`, `eff_rank`, `group_mass`, `ascii_grid`, `qk_ov`, `composition`, `baseline_composition`, `copying_score`, `EditSession`, `unit_direction`, `top_writers`, `ablate_direction`, `random_control`, `bypass_unit`, `Budget`, `paired_stats`).
+- `dmb dl hf-passes` — budgeted, logged HuggingFace checkpoint & config pass auditor (enforces no-training protocol).
 
 ## Hard Engineering Rules
 
@@ -30,4 +30,4 @@ Non-LLM deep learning reference: neural architectures, reinforcement learning, w
 2. **Isolate causes.** Change one variable at a time (learning rate, architecture, reward term, or single targeted weight tensor) and confirm on held-out seeds/environments with paired standard error (`gain > 2 * SE`).
 3. **Never confuse LLM prompting with deep learning.** For LLM agent harnesses, RAG, or prompt orchestration, route to `skill://agent-harnesses` or `skill://domain-rules/references/ai-concepts.md`; this skill covers neural computation, RL, representation learning, and weight-space engineering.
 4. **Prevent silent numerical failure.** Log grad norms, activation variance, NaN/Inf counts, and effective rank; prefer BF16 over FP16 when hardware supports it; use deterministic seeds for ablations.
-5. **Respect licenses and attribution.** Bundled `scripts/wsp.py` and `scripts/hf_passes.py` are MIT-licensed (`LICENSE`, Caglar Ulkuderner); the adapted experiment catalogue follows CC BY 4.0 from Takehi, Teoh, Zhang & Khattab (MIT CSAIL, Nov 2026).
+5. **Respect licenses and attribution.** The `dmb dl wsp` and `dmb dl hf-passes` modules follow MIT attribution (`LICENSE`, Caglar Ulkuderner); the adapted experiment catalogue follows CC BY 4.0 from Takehi, Teoh, Zhang & Khattab (MIT CSAIL, Nov 2026).

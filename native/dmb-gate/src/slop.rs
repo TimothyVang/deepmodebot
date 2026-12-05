@@ -1193,14 +1193,35 @@ fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
+fn is_rust_only_python_exempt(rel: &str) -> bool {
+    let low = rel.to_ascii_lowercase();
+    low.starts_with("evals/")
+        || low.starts_with("docs/evidence/")
+        || low.starts_with("fixtures/")
+        || low.starts_with("test_fixtures/")
+        || low.starts_with("tests/fixtures/")
+        || low.contains("/fixtures/")
+        || low.contains("/test_fixtures/")
+        || low.contains("/evals/")
+}
+
+pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
     let policy_path = root.join(".deepmodebot/policy.xml");
     let Ok(xml) = fs::read_to_string(&policy_path) else {
         return;
     };
     let mut forbids: Vec<(String, String, String)> = Vec::new();
+    let mut rust_only_no_python = false;
     for line in xml.lines() {
         let trim = line.trim();
+        if trim.starts_with("<runtime ") || trim.contains("<runtime ") {
+            if let Some(np) = parse_xml_attr(trim, "no-python") {
+                let low = np.trim().to_ascii_lowercase();
+                if matches!(low.as_str(), "true" | "1" | "yes") {
+                    rust_only_no_python = true;
+                }
+            }
+        }
         if trim.starts_with("<file ") {
             if let Some(p) = parse_xml_attr(trim, "path") {
                 let target = root.join(&p);
@@ -1243,6 +1264,23 @@ fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
                 let reason = parse_xml_attr(trim, "reason")
                     .unwrap_or_else(|| format!("{} must not import {}", f, t));
                 forbids.push((f, t, reason));
+            }
+        }
+    }
+    if rust_only_no_python {
+        for rel in changed {
+            let ext = extension(rel).to_ascii_lowercase();
+            if ext == "py" && !is_rust_only_python_exempt(rel) {
+                out.push(Finding {
+                    severity: "P0",
+                    rule: "rust-only-no-python",
+                    file: rel.clone(),
+                    line: 1,
+                    message: format!(
+                        "Python runtime script `{rel}` added or modified under Rust-only policy (`no-python=\"true\"` in `.deepmodebot/policy.xml`)."
+                    ),
+                    fix: "Implement runtime logic in the Rust workspace (`native/`) instead of adding or editing `.py` scripts.",
+                });
             }
         }
     }
@@ -1592,8 +1630,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut allow_untested = false;
     let mut no_linters = false;
     let mut as_json = false;
+    let mut prompt_only = false;
     let mut explicit_files: Vec<String> = Vec::new();
-
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1627,6 +1665,10 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             "--json" => {
                 as_json = true;
+                i += 1;
+            }
+            "--prompt" => {
+                prompt_only = true;
                 i += 1;
             }
             "--files" => {
@@ -1797,6 +1839,9 @@ pub fn run(args: &[String]) -> ExitCode {
     if scan_scratch {
         scan_scratch_reward(&root, &mut findings);
     }
+    let mut lock_findings = Vec::new();
+    crate::reward::check_contract_locks(&root, &mut lock_findings);
+    append_reward(&mut findings, lock_findings);
     check_policy_xml(&root, &changed, &mut findings);
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
     let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
@@ -1810,6 +1855,38 @@ pub fn run(args: &[String]) -> ExitCode {
         names
     };
 
+    // Fold multi-surface guardrails directly in-process (code, docs, configs, prompts, game, custom rules)
+    let g_catalog = crate::guardrails::load_catalog(Some(&root));
+    let mut existing_sigs: BTreeSet<(String, usize, String)> = findings
+        .iter()
+        .map(|f| (f.file.clone(), f.line, f.rule.to_string()))
+        .collect();
+    let mut extra_guardrails: Vec<crate::guardrails::GuardrailFinding> = Vec::new();
+    for rel in &changed {
+        let Some(text) = read_target_source(&root, rel, staged, 2_000_000) else {
+            continue;
+        };
+        let added_pairs = added_lines_for_file(&root, rel, staged, baseline, &text);
+        let added_set: Option<BTreeSet<usize>> = if !explicit_files.is_empty()
+            || (!staged
+                && (baseline.is_none()
+                    || !matches!(
+                        git(&root, &["cat-file", "-e", &format!("{}:{rel}", baseline.unwrap_or("HEAD"))]),
+                        Some((true, _))
+                    )))
+        {
+            None
+        } else {
+            Some(added_pairs.iter().map(|(ln, _)| *ln).collect())
+        };
+        for gf in crate::guardrails::scan_file_guardrails(&root, rel, &text, added_set.as_ref(), &g_catalog) {
+            let sig = (gf.file.clone(), gf.line, gf.rule.clone());
+            if existing_sigs.insert(sig) {
+                extra_guardrails.push(gf);
+            }
+        }
+    }
+
     findings.sort_by(|a, b| {
         a.severity
             .cmp(b.severity)
@@ -1817,20 +1894,47 @@ pub fn run(args: &[String]) -> ExitCode {
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.rule.cmp(b.rule))
     });
+    extra_guardrails.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
 
-    let p0 = findings.iter().filter(|f| f.severity == "P0").count();
-    let p1 = findings.iter().filter(|f| f.severity == "P1").count();
-    let p2 = findings.iter().filter(|f| f.severity == "P2").count();
+    let p0 = findings.iter().filter(|f| f.severity == "P0").count()
+        + extra_guardrails.iter().filter(|f| f.severity == "P0").count();
+    let p1 = findings.iter().filter(|f| f.severity == "P1").count()
+        + extra_guardrails.iter().filter(|f| f.severity == "P1").count();
+    let p2 = findings.iter().filter(|f| f.severity == "P2").count()
+        + extra_guardrails.iter().filter(|f| f.severity == "P2").count();
     let ok = p0 == 0 && p1 == 0;
 
+    let mut prompt_inputs: Vec<(String, String, String)> = findings
+        .iter()
+        .map(|f| (f.severity.to_string(), f.rule.to_string(), f.message.clone()))
+        .collect();
+    for gf in &extra_guardrails {
+        prompt_inputs.push((gf.severity.clone(), gf.rule.clone(), gf.message.clone()));
+    }
+    let guardrail_prompt = if ok {
+        String::new()
+    } else {
+        crate::guardrails::compile_guardrail_prompt(&prompt_inputs, "", "", Some(&root), 8)
+    };
+
     if as_json {
-        let items: Vec<String> = findings
+        let mut items: Vec<String> = findings
             .iter()
             .map(|f| {
+                let gid = crate::guardrails::match_rule(f.rule, &f.message, &g_catalog)
+                    .map(|r| r.id.as_str())
+                    .unwrap_or("");
                 format!(
-                    "{{\"severity\":{},\"rule\":{},\"file\":{},\"line\":{},\"message\":{},\"fix\":{}}}",
+                    "{{\"severity\":{},\"rule\":{},\"guardrail_id\":{},\"file\":{},\"line\":{},\"message\":{},\"fix\":{}}}",
                     json_escape(f.severity),
                     json_escape(f.rule),
+                    json_escape(gid),
                     json_escape(&f.file),
                     f.line,
                     json_escape(&f.message),
@@ -1838,17 +1942,36 @@ pub fn run(args: &[String]) -> ExitCode {
                 )
             })
             .collect();
+        for gf in &extra_guardrails {
+            items.push(format!(
+                "{{\"severity\":{},\"rule\":{},\"guardrail_id\":{},\"file\":{},\"line\":{},\"message\":{},\"fix\":{}}}",
+                json_escape(&gf.severity),
+                json_escape(&gf.rule),
+                json_escape(&gf.guardrail_id),
+                json_escape(&gf.file),
+                gf.line,
+                json_escape(&gf.message),
+                json_escape(&gf.fix)
+            ));
+        }
         let l_json: Vec<String> = linters.iter().map(|l| json_escape(l)).collect();
         println!(
-            "{{\"ok\":{},\"engine\":\"rust-parallel\",\"files_checked\":{},\"linters\":[{}],\"counts\":{{\"P0\":{},\"P1\":{},\"P2\":{}}},\"findings\":[{}]}}",
+            "{{\"ok\":{},\"engine\":\"rust-parallel\",\"files_checked\":{},\"linters\":[{}],\"counts\":{{\"P0\":{},\"P1\":{},\"P2\":{}}},\"findings\":[{}],\"guardrail_prompt\":{}}}",
             ok,
             changed.len(),
             l_json.join(","),
             p0,
             p1,
             p2,
-            items.join(",")
+            items.join(","),
+            json_escape(&guardrail_prompt)
         );
+    } else if prompt_only {
+        if !guardrail_prompt.is_empty() {
+            print!("{guardrail_prompt}");
+        } else {
+            println!("slop-gate [OK]: 0 blocking guardrail violations.");
+        }
     } else {
         println!(
             "dmb-gate slop [{}]: {} file(s), linters=[{}] — P0:{} P1:{} P2:{}",
@@ -1864,6 +1987,15 @@ pub fn run(args: &[String]) -> ExitCode {
                 "  {}:{} [{}:{}] {} -> {}",
                 f.file, f.line, f.severity, f.rule, f.message, f.fix
             );
+        }
+        for gf in &extra_guardrails {
+            println!(
+                "  {}:{} [{}:{}:{}] {} -> {}",
+                gf.file, gf.line, gf.severity, gf.guardrail_id, gf.rule, gf.message, gf.fix
+            );
+        }
+        if !ok && !guardrail_prompt.is_empty() {
+            println!("\n{}", guardrail_prompt.trim_end());
         }
     }
     if ok {
@@ -2042,5 +2174,99 @@ mod tests {
         let mut findings = Vec::new();
         scan_scratch_reward(root, &mut findings);
         assert!(findings.iter().any(|f| f.rule == "reward-hack-snapshot-overwrite" && f.file == ".scratch/score.ps1"));
+    }
+
+    #[test]
+    fn rust_only_policy_blocks_python_runtime_scripts_and_exempts_fixtures() {
+        let repo = crate::tests::TestRepo::new("slop-rust-only");
+        let root = &repo.0;
+        fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+        fs::write(
+            root.join(".deepmodebot/policy.xml"),
+            "<policy>\n  <runtime language=\"rust\" no-python=\"true\" />\n</policy>\n",
+        )
+        .unwrap();
+        let changed = vec![
+            "scripts/runner.py".to_string(),
+            "evals/bench_case.py".to_string(),
+            "docs/evidence/demo.py".to_string(),
+            "tests/fixtures/sample.py".to_string(),
+            "native/src/lib.rs".to_string(),
+        ];
+        let mut findings = Vec::new();
+        check_policy_xml(root, &changed, &mut findings);
+        let py_hits: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.rule == "rust-only-no-python")
+            .collect();
+        assert_eq!(py_hits.len(), 1, "expected only scripts/runner.py flagged: {py_hits:?}");
+        assert_eq!(py_hits[0].severity, "P0");
+        assert_eq!(py_hits[0].file, "scripts/runner.py");
+        assert!(py_hits[0].fix.contains("native/"));
+
+        // Full run() with --files and --prompt blocks scripts/runner.py and passes fixtures
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/runner.py"), "print('hi')\n").unwrap();
+        fs::create_dir_all(root.join("evals")).unwrap();
+        fs::write(root.join("evals/bench_case.py"), "x = 1\n").unwrap();
+        assert_eq!(
+            run(&[
+                "--root".into(),
+                root.to_string_lossy().into_owned(),
+                "--no-linters".into(),
+                "--prompt".into(),
+                "--files".into(),
+                "scripts/runner.py".into(),
+            ]),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            run(&[
+                "--root".into(),
+                root.to_string_lossy().into_owned(),
+                "--no-linters".into(),
+                "--files".into(),
+                "evals/bench_case.py".into(),
+            ]),
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn slop_folds_guardrails_and_enforces_locked_reward_contracts() {
+        let repo = crate::tests::TestRepo::new("slop-fold-lock");
+        let root = &repo.0;
+        fs::write(root.join("gate.rs"), "pub const MIN: f64 = 0.9;\n").unwrap();
+        crate::reward_ledger::lock_contract(
+            root, "s1", "goal", "", &["gate.rs".into()], &[], &[], &[], &[], &[], false, None,
+        )
+        .unwrap();
+        // Tamper locked gate file -> slop must fail even on clean --files target
+        fs::write(root.join("gate.rs"), "pub const MIN: f64 = 0.5;\n").unwrap();
+        fs::write(root.join("clean.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+        assert_eq!(
+            run(&[
+                "--root".into(),
+                root.to_string_lossy().into_owned(),
+                "--no-linters".into(),
+                "--files".into(),
+                "clean.rs".into(),
+            ]),
+            ExitCode::from(1)
+        );
+
+        // Guardrails folded in-process catch bad JSON syntax in slop --files
+        let repo2 = crate::tests::TestRepo::new("slop-guardrails-fold");
+        fs::write(repo2.0.join("broken.json"), "{ invalid json").unwrap();
+        assert_eq!(
+            run(&[
+                "--root".into(),
+                repo2.0.to_string_lossy().into_owned(),
+                "--no-linters".into(),
+                "--files".into(),
+                "broken.json".into(),
+            ]),
+            ExitCode::from(1)
+        );
     }
 }

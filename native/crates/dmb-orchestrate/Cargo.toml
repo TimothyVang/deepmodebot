@@ -1,0 +1,23 @@
+[package]
+name = "dmb-orchestrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust orchestration, routing, self-grill, prompt-tools, quota, tournament, loop, E2E, formal proofs, gen-ui, PR tools, GitHub app, scrape, and dev scripts."
+
+[dependencies]
+dmb-core = { workspace = true }
+dmb-state = { workspace = true }
+dmb-gate = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+rusqlite = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+url = { workspace = true }

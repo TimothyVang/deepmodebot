@@ -1,0 +1,144 @@
+//! Native low-RAM stdio JSON-RPC 2.0 MCP server for `deepmodebot-omp`.
+//!
+//! Pure synchronous single-threaded stdio I/O loop (no async runtime overhead)
+//! with scoped OS-thread parallelism for concurrent `omp_run`/`omp_task` tool calls.
+//! Supports both newline-delimited JSON-RPC 2.0 and `Content-Length: N\r\n\r\n` framing.
+
+pub mod exec;
+pub mod handlers;
+pub mod protocol;
+pub mod resolve;
+
+use crate::handlers::{dispatch_request, is_concurrent_tool_call, DispatchOutcome};
+use crate::protocol::{err_response, ok_response, read_next_frame, rpc_error, write_frame};
+use serde_json::{Map, Value};
+use std::io::{self, BufRead, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::process::ExitCode;
+use std::sync::Mutex;
+
+pub use exec::{
+    build_child_env, execute_omp, inspect_omp_cli, parse_ndjson_output, parse_timeout_seconds,
+    quote_win_cmd_arg, resolve_omp_executable, NdjsonParser, OmpCliStatus, OmpExecResult,
+    ParsedNdjson, ServerEnv, MAX_NON_JSON_CHARS, MAX_STDERR_CHARS,
+};
+pub use protocol::{
+    server_info_value, tools_schema, AgentPreset, Framing, AGENT_PRESETS, DEFAULT_TIMEOUT_SECONDS,
+    LEGACY_PROTOCOLS, MAX_CONTENT_LENGTH, MAX_STDIN_BUFFER_BYTES, MAX_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SECONDS, MODERN_PROTOCOLS, SERVER_INSTRUCTIONS, SERVER_NAME, SERVER_VERSION,
+    SUPPORTED_PROTOCOLS, VALID_ROLES, VALID_THINKING,
+};
+pub use resolve::{
+    ancestor_dirs, collect_skill_roots, discover_skills, inspect_mcp_servers,
+    parse_frontmatter_summary, resolve_skill_uri, DiscoveredSkill, McpServerSummary,
+    SkillUriResult,
+};
+
+/// Handles a single parsed JSON-RPC 2.0 request object against the live process environment.
+/// Returns `None` for notifications (messages without an `id` field) or non-object payloads.
+pub fn handle_request(msg: &Value) -> Option<Value> {
+    handle_request_with_env(msg, &ServerEnv::Process)
+}
+
+/// Handles a single parsed JSON-RPC 2.0 request object using an explicit `ServerEnv`.
+/// Returns `None` for notifications (messages without an `id` field) or non-object payloads.
+pub fn handle_request_with_env(msg: &Value, env: &ServerEnv) -> Option<Value> {
+    let obj = msg.as_object()?;
+    let id = obj.get("id")?.clone();
+    Some(execute_request_object(obj, id, env))
+}
+
+fn execute_request_object(obj: &Map<String, Value>, id: Value, env: &ServerEnv) -> Value {
+    let result = catch_unwind(AssertUnwindSafe(|| dispatch_request(obj, env)));
+    match result {
+        Ok(DispatchOutcome::Result(res)) => ok_response(id, res),
+        Ok(DispatchOutcome::Error(err)) => err_response(id, err),
+        Err(panic_payload) => {
+            let detail = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Internal server panic".to_string()
+            };
+            err_response(id, rpc_error(-32603, detail, None))
+        }
+    }
+}
+
+/// Serves MCP JSON-RPC 2.0 messages from `reader` and writes framed responses to `writer`
+/// using the live process environment.
+pub fn serve_io<R: BufRead, W: Write + Send>(reader: R, writer: W) -> io::Result<()> {
+    serve_io_with_env(reader, writer, &ServerEnv::Process)
+}
+
+/// Serves MCP JSON-RPC 2.0 messages from `reader` and writes framed responses to `writer`
+/// using an explicit `ServerEnv`.
+///
+/// Fast synchronous RPCs run inline on the reader thread (zero thread overhead when idle).
+/// Child-spawning `omp_run` and `omp_task` calls execute concurrently on scoped OS threads
+/// with mutex-serialized frame writes so parallel tool calls overlap without interleaving
+/// and all in-flight calls drain cleanly before returning at EOF.
+pub fn serve_io_with_env<R: BufRead, W: Write + Send>(
+    mut reader: R,
+    writer: W,
+    env: &ServerEnv,
+) -> io::Result<()> {
+    let writer = Mutex::new(writer);
+
+    std::thread::scope(|scope| -> io::Result<()> {
+        while let Some((raw_text, framing)) = read_next_frame(&mut reader)? {
+            let parsed: Value = match serde_json::from_str(&raw_text) {
+                Ok(v) => v,
+                Err(_) => {
+                    let resp = err_response(Value::Null, rpc_error(-32700, "Parse error", None));
+                    write_locked(&writer, framing, &resp)?;
+                    continue;
+                }
+            };
+
+            let Some(obj) = parsed.as_object() else {
+                continue;
+            };
+
+            // Notifications carry no `id` and expect no response.
+            let Some(id) = obj.get("id").cloned() else {
+                continue;
+            };
+
+            if is_concurrent_tool_call(obj) {
+                let obj_owned = obj.clone();
+                let writer_ref = &writer;
+                scope.spawn(move || {
+                    let resp = execute_request_object(&obj_owned, id, env);
+                    let _ = write_locked(writer_ref, framing, &resp);
+                });
+            } else {
+                let resp = execute_request_object(obj, id, env);
+                write_locked(&writer, framing, &resp)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn write_locked<W: Write>(writer: &Mutex<W>, framing: Framing, payload: &Value) -> io::Result<()> {
+    let mut guard = writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    write_frame(&mut *guard, framing, payload)
+}
+
+/// Runs the native `deepmodebot-omp` MCP server on process stdin/stdout.
+pub fn run_omp_mcp_stdio() -> ExitCode {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    match serve_io(stdin.lock(), stdout) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(io::stderr(), "dmb-mcp stdio error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

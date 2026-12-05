@@ -1,0 +1,24 @@
+[package]
+name = "dmb-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified multi-call Rust CLI binary (dmb / deepmodebot / dmb-gate / dmb-net / dmb-studio)."
+
+[[bin]]
+name = "dmb"
+path = "src/main.rs"
+
+[dependencies]
+dmb-core = { workspace = true }
+dmb-gate = { workspace = true }
+dmb-state = { workspace = true }
+dmb-hooks = { workspace = true }
+dmb-mcp = { workspace = true }
+dmb-orchestrate = { workspace = true }
+dmb-tools = { workspace = true }
+dmb-net = { workspace = true }
+dmb-studio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }

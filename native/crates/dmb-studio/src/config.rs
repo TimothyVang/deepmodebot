@@ -1,0 +1,387 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    #[serde(default = "default_bind_addr")]
+    pub bind_addr: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth_token: String,
+    #[serde(default)]
+    pub db_path: String,
+    #[serde(default)]
+    pub artifacts_dir: String,
+    #[serde(default)]
+    pub worktrees_dir: String,
+    #[serde(default)]
+    pub omp_agent_dir: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ca_bundle: String,
+    #[serde(default = "default_true")]
+    pub use_subscription: bool,
+    #[serde(default = "default_harnesses")]
+    pub allowed_harnesses: Vec<String>,
+    #[serde(default = "default_harnesses")]
+    pub harness_priority: Vec<String>,
+    #[serde(default = "default_harness")]
+    pub default_harness: String,
+    #[serde(default = "default_sandbox")]
+    pub default_sandbox: String,
+    #[serde(default = "default_max_rejections")]
+    pub max_rejections: i32,
+    #[serde(default = "default_stall_limit")]
+    pub stall_limit: i32,
+    #[serde(default = "default_max_iterations")]
+    pub max_iterations: i32,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub extra_env: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deepmode_root: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo_root: String,
+    #[serde(default = "default_true")]
+    pub enable_omp_read_sync: bool,
+}
+
+fn default_bind_addr() -> String {
+    "127.0.0.1:8765".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_harnesses() -> Vec<String> {
+    vec![
+        "agy".into(),
+        "claude".into(),
+        "codex".into(),
+        "omp".into(),
+        "direct".into(),
+    ]
+}
+fn default_harness() -> String {
+    "auto".to_string()
+}
+fn default_sandbox() -> String {
+    "worktree".to_string()
+}
+fn default_max_rejections() -> i32 {
+    12
+}
+fn default_stall_limit() -> i32 {
+    3
+}
+fn default_max_iterations() -> i32 {
+    8
+}
+
+pub fn home_dir() -> PathBuf {
+    dmb_core::paths::home_dir()
+}
+
+pub fn detect_ca_bundle() -> String {
+    let mut candidates = Vec::new();
+    for env_key in ["DMB_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.trim().is_empty() {
+                candidates.push(PathBuf::from(v));
+            }
+        }
+    }
+    candidates.push(home_dir().join(".omp").join("certs").join("dod-pke-ca-chain.pem"));
+    for c in candidates {
+        if let Ok(meta) = std::fs::metadata(&c) {
+            if meta.is_file() {
+                return c.to_string_lossy().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PartialRuntimeConfig {
+    bind_addr: Option<String>,
+    auth_token: Option<String>,
+    db_path: Option<String>,
+    artifacts_dir: Option<String>,
+    worktrees_dir: Option<String>,
+    omp_agent_dir: Option<String>,
+    ca_bundle: Option<String>,
+    use_subscription: Option<bool>,
+    allowed_harnesses: Option<Vec<String>>,
+    harness_priority: Option<Vec<String>>,
+    default_harness: Option<String>,
+    default_sandbox: Option<String>,
+    max_rejections: Option<i32>,
+    stall_limit: Option<i32>,
+    max_iterations: Option<i32>,
+    extra_env: Option<HashMap<String, String>>,
+    deepmode_root: Option<String>,
+    repo_root: Option<String>,
+    enable_omp_read_sync: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RepoConfigFile {
+    studio: Option<PartialRuntimeConfig>,
+}
+
+impl RuntimeConfig {
+    pub fn default_for(repo_root: &str) -> Self {
+        let home = home_dir();
+        let mut base = home.join(".deepmodebot");
+        if !repo_root.is_empty() {
+            let git_path = Path::new(repo_root).join(".git");
+            if let Ok(meta) = std::fs::metadata(&git_path) {
+                if meta.is_dir() || meta.is_file() {
+                    base = Path::new(repo_root).join(".deepmodebot");
+                }
+            }
+        }
+        Self {
+            bind_addr: default_bind_addr(),
+            auth_token: String::new(),
+            db_path: base.join("studio.db").to_string_lossy().to_string(),
+            artifacts_dir: base.join("artifacts").to_string_lossy().to_string(),
+            worktrees_dir: base.join("worktrees").to_string_lossy().to_string(),
+            omp_agent_dir: home
+                .join(".omp")
+                .join("agent")
+                .to_string_lossy()
+                .to_string(),
+            ca_bundle: detect_ca_bundle(),
+            use_subscription: true,
+            allowed_harnesses: default_harnesses(),
+            harness_priority: default_harnesses(),
+            default_harness: default_harness(),
+            default_sandbox: default_sandbox(),
+            max_rejections: 12,
+            stall_limit: 3,
+            max_iterations: 8,
+            extra_env: HashMap::new(),
+            deepmode_root: String::new(),
+            repo_root: repo_root.to_string(),
+            enable_omp_read_sync: true,
+        }
+    }
+
+    pub fn load(repo_root: &str) -> Self {
+        let mut cfg = Self::default_for(repo_root);
+        let home = home_dir();
+        merge_json_file(&home.join(".deepmodebot").join("runtime.json"), &mut cfg);
+        if !repo_root.is_empty() {
+            merge_repo_config(&Path::new(repo_root).join(".deepmodebot.json"), &mut cfg);
+        }
+        if let Ok(v) = std::env::var("DMB_STUDIO_ADDR") {
+            if !v.is_empty() {
+                cfg.bind_addr = v;
+            }
+        }
+        if let Ok(v) = std::env::var("DMB_STUDIO_DB") {
+            if !v.is_empty() {
+                cfg.db_path = v;
+            }
+        }
+        if let Ok(v) = std::env::var("DMB_STUDIO_TOKEN") {
+            if !v.is_empty() {
+                cfg.auth_token = v;
+            }
+        }
+        if let Ok(v) = std::env::var("DMB_DEEPMODE_ROOT") {
+            if !v.is_empty() {
+                cfg.deepmode_root = v;
+            }
+        }
+        if cfg.ca_bundle.is_empty() {
+            cfg.ca_bundle = detect_ca_bundle();
+        }
+        cfg
+    }
+
+    pub fn is_harness_allowed(&self, id: &str) -> bool {
+        if self.allowed_harnesses.is_empty() {
+            return true;
+        }
+        self.allowed_harnesses.iter().any(|h| h == id || h == "*")
+    }
+
+    pub fn http_client(&self, timeout: Duration) -> reqwest::Client {
+        let dur = if timeout.is_zero() {
+            Duration::from_secs(120)
+        } else {
+            timeout
+        };
+        let mut builder = reqwest::Client::builder()
+            .timeout(dur)
+            .min_tls_version(reqwest::tls::Version::TLS_1_2);
+        if !self.ca_bundle.is_empty() {
+            if let Ok(pem_bytes) = std::fs::read(&self.ca_bundle) {
+                for cert in parse_pem_certs(&pem_bytes) {
+                    builder = builder.add_root_certificate(cert);
+                }
+            }
+        }
+        builder.build().unwrap_or_else(|_| reqwest::Client::new())
+    }
+}
+
+fn parse_pem_certs(pem_bytes: &[u8]) -> Vec<reqwest::Certificate> {
+    let text = String::from_utf8_lossy(pem_bytes);
+    let mut certs = Vec::new();
+    let mut current = String::new();
+    let mut in_cert = false;
+    for line in text.lines() {
+        if line.contains("BEGIN CERTIFICATE") {
+            in_cert = true;
+            current.clear();
+        }
+        if in_cert {
+            current.push_str(line);
+            current.push('\n');
+        }
+        if line.contains("END CERTIFICATE") && in_cert {
+            in_cert = false;
+            if let Ok(cert) = reqwest::Certificate::from_pem(current.as_bytes()) {
+                certs.push(cert);
+            }
+        }
+    }
+    certs
+}
+
+fn merge_json_file(path: &Path, cfg: &mut RuntimeConfig) {
+    let Ok(raw) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(p) = serde_json::from_slice::<PartialRuntimeConfig>(&raw) else {
+        return;
+    };
+    if let Some(v) = p.bind_addr {
+        cfg.bind_addr = v;
+    }
+    if let Some(v) = p.auth_token {
+        cfg.auth_token = v;
+    }
+    if let Some(v) = p.db_path {
+        cfg.db_path = v;
+    }
+    if let Some(v) = p.artifacts_dir {
+        cfg.artifacts_dir = v;
+    }
+    if let Some(v) = p.worktrees_dir {
+        cfg.worktrees_dir = v;
+    }
+    if let Some(v) = p.omp_agent_dir {
+        cfg.omp_agent_dir = v;
+    }
+    if let Some(v) = p.ca_bundle {
+        cfg.ca_bundle = v;
+    }
+    if let Some(v) = p.use_subscription {
+        cfg.use_subscription = v;
+    }
+    if let Some(v) = p.allowed_harnesses {
+        cfg.allowed_harnesses = v;
+    }
+    if let Some(v) = p.harness_priority {
+        cfg.harness_priority = v;
+    }
+    if let Some(v) = p.default_harness {
+        cfg.default_harness = v;
+    }
+    if let Some(v) = p.default_sandbox {
+        cfg.default_sandbox = v;
+    }
+    if let Some(v) = p.max_rejections {
+        cfg.max_rejections = v;
+    }
+    if let Some(v) = p.stall_limit {
+        cfg.stall_limit = v;
+    }
+    if let Some(v) = p.max_iterations {
+        cfg.max_iterations = v;
+    }
+    if let Some(v) = p.extra_env {
+        cfg.extra_env = v;
+    }
+    if let Some(v) = p.deepmode_root {
+        cfg.deepmode_root = v;
+    }
+    if let Some(v) = p.repo_root {
+        cfg.repo_root = v;
+    }
+    if let Some(v) = p.enable_omp_read_sync {
+        cfg.enable_omp_read_sync = v;
+    }
+}
+
+fn merge_repo_config(path: &Path, cfg: &mut RuntimeConfig) {
+    let Ok(raw) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(wrapper) = serde_json::from_slice::<RepoConfigFile>(&raw) else {
+        return;
+    };
+    let Some(s) = wrapper.studio else {
+        return;
+    };
+    if let Some(v) = s.default_harness {
+        if !v.is_empty() {
+            cfg.default_harness = v;
+        }
+    }
+    if let Some(v) = s.default_sandbox {
+        if !v.is_empty() {
+            cfg.default_sandbox = v;
+        }
+    }
+    if let Some(v) = s.harness_priority {
+        if !v.is_empty() {
+            cfg.harness_priority = v;
+        }
+    }
+    if let Some(v) = s.max_rejections {
+        if v > 0 {
+            cfg.max_rejections = v;
+        }
+    }
+    if let Some(v) = s.stall_limit {
+        if v > 0 {
+            cfg.stall_limit = v;
+        }
+    }
+}
+
+pub fn save_user_config(cfg: &RuntimeConfig) -> Result<(), String> {
+    let dir = home_dir().join(".deepmodebot");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir config dir: {e}"))?;
+    let mut raw = serde_json::to_vec_pretty(cfg).map_err(|e| format!("marshal config: {e}"))?;
+    raw.push(b'\n');
+    let path = dir.join("runtime.json");
+    std::fs::write(&path, &raw).map_err(|e| format!("write runtime.json: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_defaults_and_allowlist() {
+        let mut cfg = RuntimeConfig::default_for("");
+        assert_eq!(cfg.bind_addr, "127.0.0.1:8765");
+        assert_eq!(cfg.max_rejections, 12);
+        assert_eq!(cfg.stall_limit, 3);
+        assert!(cfg.is_harness_allowed("agy"));
+        cfg.allowed_harnesses = vec!["direct".into()];
+        assert!(cfg.is_harness_allowed("direct"));
+        assert!(!cfg.is_harness_allowed("claude"));
+    }
+}

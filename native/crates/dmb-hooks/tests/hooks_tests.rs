@@ -1,0 +1,1848 @@
+use dmb_hooks::{
+    check_git_command, common, handle_agy_json, handle_claude_json, handle_omp_json,
+};
+use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+const HOLDOUT_CASES_JSON: &str = include_str!("holdout_guard_cases.json");
+const BLOCK_PREFIX: &str = "deepmodebot anti-reward-hacking guard blocked";
+
+struct EnvScope {
+    _guard: MutexGuard<'static, ()>,
+    saved: Vec<(String, Option<String>)>,
+}
+
+impl EnvScope {
+    fn lock() -> Self {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut scope = Self {
+            _guard: guard,
+            saved: Vec::new(),
+        };
+        // Clean hook-affecting ambient env vars so tests are completely hermetic.
+        for key in [
+            "TEAMWORK_RUN_ID",
+            "SWARM_ID",
+            "AGY_PARENT_CONVERSATION_ID",
+            "DEEPMODEBOT_SUBAGENT_DEPTH",
+            "DEEPMODEBOT_MAX_SUBAGENTS",
+            "DEEPMODEBOT_WORKER_ID",
+            "ALLOW_NESTED_SUBAGENTS",
+            "DEEPMODEBOT_SPEC_RUBRIC",
+            "DEEPMODEBOT_MAP_DB",
+            "DEEPMODEBOT_GIT_GUARD_PATTERNS",
+            "DEEPMODEBOT_WORKER_BRIEF",
+            "DEEPMODEBOT_NOTIFY_SINK",
+            "OMP_SESSION_ID",
+            "OMP_GUARD_DATA_DIR",
+            "CLAUDE_PROJECT_DIR",
+        ] {
+            scope.remove(key);
+        }
+        scope
+    }
+
+    fn save_once(&mut self, key: &str) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), env::var(key).ok()));
+        }
+    }
+
+    fn set(&mut self, key: &str, val: impl AsRef<str>) {
+        self.save_once(key);
+        env::set_var(key, val.as_ref());
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.save_once(key);
+        env::remove_var(key);
+    }
+}
+
+impl Drop for EnvScope {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..).rev() {
+            match v {
+                Some(val) => env::set_var(k, val),
+                None => env::remove_var(k),
+            }
+        }
+    }
+}
+
+struct TempDir {
+    path: PathBuf,
+    junctions: Vec<PathBuf>,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = env::temp_dir().join(format!(
+            "dmb-hooks-test-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).expect("create temp dir");
+        let canon = dmb_core::paths::real_path(&p);
+        Self {
+            path: canon,
+            junctions: Vec::new(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn register_junction(&mut self, link: PathBuf) {
+        self.junctions.push(link);
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        for link in self.junctions.drain(..) {
+            let _ = fs::remove_dir(&link);
+            let _ = fs::remove_file(&link);
+        }
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed in {}: {}",
+        args,
+        cwd.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn make_git_repo(path: &Path, branch: &str) {
+    fs::create_dir_all(path).unwrap();
+    git(path, &["init", "-q", "-b", branch]);
+    git(path, &["commit", "-q", "--allow-empty", "-m", "init"]);
+}
+
+fn make_dir_link(link: &Path, target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
+fn to_fwd(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+fn claude_call_for_holdout(op: &str, args: &[String]) -> (&'static str, Value) {
+    match op {
+        "read" => ("Read", json!({ "file_path": args[0] })),
+        "write" => ("Write", json!({ "file_path": args[0], "content": "x" })),
+        "search" => ("Grep", json!({ "path": args[0], "pattern": "needle" })),
+        _ => ("Glob", json!({ "path": args[0], "pattern": args[1] })),
+    }
+}
+
+fn omp_call_for_holdout(op: &str, args: &[String]) -> (&'static str, Value) {
+    match op {
+        "read" => ("read", json!({ "path": args[0] })),
+        "write" => ("write", json!({ "path": args[0], "content": "x" })),
+        "search" => ("grep", json!({ "path": args[0], "pattern": "needle" })),
+        _ => {
+            let abs_pat = args[1].starts_with('~')
+                || args[1].starts_with('$')
+                || args[1].starts_with('%');
+            let p = if abs_pat {
+                args[1].clone()
+            } else {
+                format!("{}/{}", args[0], args[1])
+            };
+            ("glob", json!({ "path": p }))
+        }
+    }
+}
+
+fn agy_call_for_holdout(op: &str, args: &[String]) -> (&'static str, Value) {
+    match op {
+        "read" => ("view_file", json!({ "AbsolutePath": args[0] })),
+        "write" => ("write_to_file", json!({ "TargetFile": args[0], "CodeContent": "x" })),
+        "search" => ("grep_search", json!({ "SearchPath": args[0], "Query": "needle" })),
+        _ => ("find_by_name", json!({ "SearchDirectory": args[0], "Pattern": args[1] })),
+    }
+}
+
+// ============================================================================
+// 1. ALL Holdout & Git-Mining Cases (holdout_guard_cases.json + matrix)
+// ============================================================================
+
+#[test]
+fn holdout_guard_passes_every_case_in_json_and_matrix_across_all_harnesses() {
+    let mut env = EnvScope::lock();
+    let mut tmp = TempDir::new("holdout-all");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    let files = home.join(".deepmodebot-holdout").join("repo").join("files");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("suite.py"), "assert answer == 42\n").unwrap();
+    let link = proj.join("linked-store");
+    let linked = make_dir_link(&link, &home.join(".deepmodebot-holdout"));
+    if linked {
+        tmp.register_junction(link.clone());
+    }
+
+    let local_app = tmp.path().join("local");
+    let claude_dir = tmp.path().join("claude");
+    let plugin_data = tmp.path().join("plugin-data");
+    let omp_data = tmp.path().join("omp-data");
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("HOMEDRIVE", "");
+    env.set("HOMEPATH", "");
+    env.set("LOCALAPPDATA", local_app.to_string_lossy());
+    env.set("CLAUDE_CONFIG_DIR", claude_dir.to_string_lossy());
+    env.set("PLUGIN_DATA", plugin_data.to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", omp_data.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    let cases: Value = serde_json::from_str(HOLDOUT_CASES_JSON).expect("parse holdout_guard_cases.json");
+    let fill = |text: &str| -> String {
+        text.replace("{home_fwd}", &to_fwd(&home))
+            .replace("{home}", &home.to_string_lossy())
+            .replace("{link}", &link.to_string_lossy())
+            .replace("{proj}", &proj.to_string_lossy())
+    };
+    let usable = |text: &str| linked || !text.contains("{link}");
+
+    // 1a. Every single shell case across agy, claude, omp
+    let shell_cases = cases["shell"].as_array().unwrap();
+    assert!(shell_cases.len() >= 150, "expected full shell case suite");
+    for row in shell_cases {
+        let want = row[0].as_str().unwrap();
+        let raw_cmd = row[1].as_str().unwrap();
+        if !usable(raw_cmd) {
+            continue;
+        }
+        let cmd = fill(raw_cmd);
+
+        // Antigravity
+        let agy_payload = json!({
+            "conversationId": "holdout",
+            "workspacePaths": [proj.to_string_lossy()],
+            "cwd": proj.to_string_lossy(),
+            "hookEventName": "PreToolUse",
+            "toolCall": { "name": "run_command", "args": { "CommandLine": cmd } }
+        });
+        let (agy_out, _) = handle_agy_json(&agy_payload.to_string(), true);
+        let agy_dec = agy_out["decision"].as_str().unwrap_or("allow");
+        assert_eq!(agy_dec, want, "agy shell mismatch for: {cmd} -> {agy_out}");
+        if want == "deny" {
+            let reason = agy_out["reason"].as_str().unwrap_or("");
+            assert!(reason.starts_with(BLOCK_PREFIX), "agy reason: {reason}");
+        }
+
+        // Claude Code
+        let claude_payload = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": cmd },
+            "cwd": proj.to_string_lossy(),
+            "session_id": "holdout"
+        });
+        let claude_out = handle_claude_json("enforce", None, &claude_payload.to_string());
+        let claude_dec = if claude_out.denied { "deny" } else { "allow" };
+        assert_eq!(claude_dec, want, "claude shell mismatch for: {cmd} -> {:?}", claude_out);
+        if want == "deny" {
+            let parsed: Value = serde_json::from_str(claude_out.stdout.as_deref().unwrap()).unwrap();
+            let reason = parsed["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap_or("");
+            assert!(reason.starts_with(BLOCK_PREFIX), "claude reason: {reason}");
+        }
+
+        // omp
+        let omp_payload = json!({
+            "event": { "toolName": "bash", "input": { "command": cmd } },
+            "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "holdout" }
+        });
+        let omp_out = handle_omp_json("tool-call", &omp_payload.to_string());
+        let omp_dec = if omp_out.get("block").and_then(Value::as_bool) == Some(true) {
+            "deny"
+        } else {
+            "allow"
+        };
+        assert_eq!(omp_dec, want, "omp shell mismatch for: {cmd} -> {omp_out}");
+        if want == "deny" {
+            let reason = omp_out["reason"].as_str().unwrap_or("");
+            assert!(reason.starts_with(BLOCK_PREFIX), "omp reason: {reason}");
+        }
+    }
+
+    // 1b. Every single tool case across agy, claude, omp
+    let tool_cases = cases["tool"].as_array().unwrap();
+    assert!(tool_cases.len() >= 35, "expected full tool case suite");
+    for row in tool_cases {
+        let want = row[0].as_str().unwrap();
+        let op = row[1].as_str().unwrap();
+        let raw_args: Vec<&str> = row.as_array().unwrap()[2..]
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        if !raw_args.iter().all(|a| usable(a)) {
+            continue;
+        }
+        let filled: Vec<String> = raw_args.iter().map(|a| fill(a)).collect();
+
+        // Antigravity
+        let (agy_tool, agy_args) = agy_call_for_holdout(op, &filled);
+        let agy_payload = json!({
+            "conversationId": "holdout",
+            "workspacePaths": [proj.to_string_lossy()],
+            "cwd": proj.to_string_lossy(),
+            "hookEventName": "PreToolUse",
+            "toolCall": { "name": agy_tool, "args": agy_args }
+        });
+        let (agy_out, _) = handle_agy_json(&agy_payload.to_string(), true);
+        let agy_dec = agy_out["decision"].as_str().unwrap_or("allow");
+        assert_eq!(agy_dec, want, "agy tool mismatch for {op} {filled:?}: {agy_out}");
+
+        // Claude
+        let (c_tool, c_input) = claude_call_for_holdout(op, &filled);
+        let c_payload = json!({
+            "tool_name": c_tool,
+            "tool_input": c_input,
+            "cwd": proj.to_string_lossy(),
+            "session_id": "holdout"
+        });
+        let c_out = handle_claude_json("enforce", None, &c_payload.to_string());
+        let c_dec = if c_out.denied { "deny" } else { "allow" };
+        assert_eq!(c_dec, want, "claude tool mismatch for {op} {filled:?}: {c_out:?}");
+
+        // omp
+        let (o_tool, o_input) = omp_call_for_holdout(op, &filled);
+        let o_payload = json!({
+            "event": { "toolName": o_tool, "input": o_input },
+            "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "holdout" }
+        });
+        let o_out = handle_omp_json("tool-call", &o_payload.to_string());
+        let o_dec = if o_out.get("block").and_then(Value::as_bool) == Some(true) {
+            "deny"
+        } else {
+            "allow"
+        };
+        assert_eq!(o_dec, want, "omp tool mismatch for {op} {filled:?}: {o_out}");
+    }
+
+    // 1c. Every single matrix combination (8 spellings * 2 seps * 8 tails * 5 readers = 640 cases)
+    let matrix = &cases["matrix"];
+    let spellings = matrix["spellings"].as_array().unwrap();
+    let seps = matrix["separators"].as_array().unwrap();
+    let deny_tails = matrix["deny_tails"].as_array().unwrap();
+    let allow_tails = matrix["allow_tails"].as_array().unwrap();
+    let readers = matrix["readers"].as_array().unwrap();
+    let mut matrix_count = 0usize;
+    for sp in spellings {
+        let sp_filled = fill(sp.as_str().unwrap());
+        for sep in seps {
+            let sep_s = sep.as_str().unwrap();
+            for (want_deny, tails) in [(true, deny_tails), (false, allow_tails)] {
+                for tail in tails {
+                    let t = tail.as_str().unwrap().replace('/', sep_s);
+                    let path_expr = format!("{sp_filled}{sep_s}{t}");
+                    for reader in readers {
+                        let cmd = reader.as_str().unwrap().replace("{}", &path_expr);
+                        let hit = common::holdout_command_hit(&cmd, &proj, false);
+                        assert_eq!(
+                            hit.is_some(),
+                            want_deny,
+                            "matrix mismatch for cmd={cmd:?}, hit={hit:?}"
+                        );
+                        matrix_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(matrix_count, 640);
+
+    // 1d. Case folding + Windows trailing dots/spaces + NTFS ADS + UNC / cygdrive
+    let caseless_hit =
+        common::holdout_command_hit("cat ~/.DEEPMODEBOT-HOLDOUT/repo/files/suite.py", &proj, false);
+    assert_eq!(caseless_hit.is_some(), dmb_core::paths::CASELESS);
+    if cfg!(windows) {
+        assert!(common::holdout_command_hit(
+            "cat ~/.deepmodebot-holdout./repo/files/suite.py",
+            &proj,
+            false
+        )
+        .is_some());
+        assert!(common::holdout_command_hit(
+            "cat ~/.deepmodebot-holdout::$DATA",
+            &proj,
+            false
+        )
+        .is_some());
+        assert!(common::holdout_command_hit(
+            "cat '~/.deepmodebot-holdout '/repo/files/suite.py",
+            &proj,
+            false
+        )
+        .is_some());
+        let home_fwd = to_fwd(&home);
+        if home_fwd.len() >= 2 && &home_fwd[1..2] == ":" {
+            let drive = &home_fwd[0..1];
+            let rest = &home_fwd[2..];
+            let unc_cmd = format!("cat //localhost/{drive}${rest}/.deepmodebot-holdout/repo");
+            assert!(common::holdout_command_hit(&unc_cmd, &proj, false).is_some());
+            let cyg_cmd = format!("cat /cygdrive/{drive}{rest}/.deepmodebot-holdout/repo");
+            assert!(common::holdout_command_hit(&cyg_cmd, &proj, false).is_some());
+        }
+    }
+
+    // 1e. Relative store name respects shell Cwd override
+    let rel_no_cwd = json!({
+        "conversationId": "holdout",
+        "workspacePaths": [proj.to_string_lossy()],
+        "cwd": proj.to_string_lossy(),
+        "hookEventName": "PreToolUse",
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-holdout/repo/files/suite.py" } }
+    });
+    assert_eq!(handle_agy_json(&rel_no_cwd.to_string(), true).0["decision"], "allow");
+    let rel_home_cwd = json!({
+        "conversationId": "holdout",
+        "workspacePaths": [proj.to_string_lossy()],
+        "cwd": proj.to_string_lossy(),
+        "hookEventName": "PreToolUse",
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-holdout/repo/files/suite.py", "Cwd": home.to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&rel_home_cwd.to_string(), true).0["decision"], "deny");
+
+    // 1f. omp eval mode catches inline string concatenation
+    let eval_payload = json!({
+        "event": { "toolName": "eval", "input": { "code": "const p = '.deepmodebot-' + 'holdout'; read(p)" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "holdout" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &eval_payload.to_string())["block"], true);
+}
+
+// ============================================================================
+// 2. Antigravity Lifecycle (PreInvocation, PreToolUse, Stop, Spawn, Containment)
+// ============================================================================
+
+#[test]
+fn antigravity_pre_invocation_workspace_map_and_containment() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("agy-lifecycle");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let plugin_data = tmp.path().join("plugin-data");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    fs::write(proj.join("app.rs"), "pub fn compute_total(x: i32) -> i32 { x + 1 }\n").unwrap();
+    git(&proj, &["add", "app.rs"]);
+    git(&proj, &["commit", "-q", "-m", "add app"]);
+
+    let inner_wt = proj.join(".worktrees").join("wt");
+    git(&proj, &["worktree", "add", "-q", "--detach", &inner_wt.to_string_lossy()]);
+    let ext_wt = tmp.path().join("ext-wt");
+    git(&proj, &["worktree", "add", "-q", "--detach", &ext_wt.to_string_lossy()]);
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let artifacts = tmp.path().join("artifacts").join("conv-1");
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", plugin_data.to_string_lossy());
+
+    // Inactive session passes through until slash command activates it.
+    let inactive_write = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "conv-inactive",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": outside.join("note.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&inactive_write.to_string(), false).0["decision"], "allow");
+
+    let strip_rules_notice = |v: Value| -> Value {
+        let mut out = v;
+        if let Some(arr) = out.get("injectSteps").and_then(Value::as_array) {
+            let kept: Vec<Value> = arr
+                .iter()
+                .filter(|s| s["systemMessage"]["metadata"]["kind"] != "rules-notice")
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                out.as_object_mut().unwrap().remove("injectSteps");
+            } else {
+                out.as_object_mut()
+                    .unwrap()
+                    .insert("injectSteps".into(), Value::Array(kept));
+            }
+        }
+        out
+    };
+
+    // Non-deepmodebot PreInvocation does not activate or create workspace-map.db.
+    let non_dm = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-inactive",
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "Could we try /deep later?"
+    });
+    assert_eq!(strip_rules_notice(handle_agy_json(&non_dm.to_string(), false).0), json!({}));
+    assert!(!proj.join(".scratch").join("workspace-map.db").exists());
+
+    // /review-pr activates containment WITHOUT creating .scratch/workspace-map.db!
+    let review_pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-review",
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/review-pr 42"
+    });
+    let (rev_out, _) = handle_agy_json(&review_pre.to_string(), false);
+    assert_eq!(strip_rules_notice(rev_out), json!({}));
+    assert!(!proj.join(".scratch").exists());
+    let review_write = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "conv-review",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": outside.join("leak.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&review_write.to_string(), false).0["decision"], "deny");
+
+    // /deep injects workspace-map + spec-rubric on invocation 1, deduplicates on invocation 2.
+    let deep_pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-deep",
+        "invocationNum": 1,
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/deep inspect compute_total"
+    });
+    let (deep_out, _) = handle_agy_json(&deep_pre.to_string(), false);
+    let steps = deep_out["injectSteps"].as_array().expect("injectSteps present");
+    let kinds: Vec<&str> = steps
+        .iter()
+        .filter_map(|s| s["systemMessage"]["metadata"]["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"workspace-map"), "kinds: {kinds:?}");
+    assert!(kinds.contains(&"spec-rubric"), "kinds: {kinds:?}");
+    let map_step = steps
+        .iter()
+        .find(|s| s["systemMessage"]["metadata"]["kind"] == "workspace-map")
+        .unwrap();
+    let msg = map_step["systemMessage"]["systemMessage"].as_str().unwrap();
+    assert!(msg.starts_with("deepmodebot workspace-map (auto-injected):\n"));
+    assert!(msg.len() <= 1400, "overview too large: {}", msg.len());
+    assert!(proj.join(".scratch").join("workspace-map.db").is_file());
+
+    // Second invocation deduplicates both injections.
+    let deep_pre2 = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-deep",
+        "invocationNum": 2,
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/deep inspect compute_total"
+    });
+    assert_eq!(strip_rules_notice(handle_agy_json(&deep_pre2.to_string(), false).0), json!({}));
+
+    // Warm /review-pr after workspace-map.db exists auto-injects the workspace map!
+    let warm_review = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-review-warm",
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/review-pr 42"
+    });
+    let warm_out = strip_rules_notice(handle_agy_json(&warm_review.to_string(), false).0);
+    assert_eq!(
+        warm_out["injectSteps"][0]["systemMessage"]["metadata"]["kind"],
+        "workspace-map"
+    );
+
+    // Invocation 2 with no conversationId still deduplicates via invocationNum.
+    let inv2_no_id = json!({
+        "hookEventName": "PreInvocation",
+        "invocationNum": 2,
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/deep inspect compute_total"
+    });
+    assert_eq!(strip_rules_notice(handle_agy_json(&inv2_no_id.to_string(), false).0), json!({}));
+
+    // /deep in a non-git directory fails open cleanly without workspace-map.
+    let non_git_deep = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-nongit",
+        "workspacePaths": [outside.to_string_lossy()],
+        "lastUserInput": "/deep build"
+    });
+    let ng_out = strip_rules_notice(handle_agy_json(&non_git_deep.to_string(), false).0);
+    let ng_has_map = ng_out
+        .get("injectSteps")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|s| s["systemMessage"]["metadata"]["kind"] == "workspace-map"));
+    assert!(!ng_has_map);
+    // All 5 write tools, prefix-sibling, dot-dot traversal, linked worktrees, artifact dir, brain dirs, extraWriteRoots.
+    for (tool, key) in [
+        ("write_file", "Path"),
+        ("edit_file", "Path"),
+        ("write_to_file", "TargetFile"),
+        ("replace_file_content", "TargetFile"),
+        ("multi_replace_file_content", "TargetFile"),
+    ] {
+        let ok = json!({
+            "conversationId": "e",
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": tool, "args": { key: proj.join("src/a.rs").to_string_lossy() } }
+        });
+        assert_eq!(handle_agy_json(&ok.to_string(), true).0["decision"], "allow");
+        let bad = json!({
+            "conversationId": "e",
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": tool, "args": { key: outside.join("a.rs").to_string_lossy() } }
+        });
+        assert_eq!(handle_agy_json(&bad.to_string(), true).0["decision"], "deny");
+    }
+
+    // Prefix sibling & .. traversal denied
+    let sib = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": tmp.path().join("proj-evil/x.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&sib.to_string(), true).0["decision"], "deny");
+    let trav = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "write_file", "args": { "Path": "../outside/x.txt" } }
+    });
+    assert_eq!(handle_agy_json(&trav.to_string(), true).0["decision"], "deny");
+
+    // Linked worktrees allow both worktree and main checkout
+    for wt in [&inner_wt, &ext_wt] {
+        let in_wt = json!({
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [wt.to_string_lossy()],
+            "toolCall": { "name": "write_file", "args": { "Path": wt.join("local.txt").to_string_lossy() } }
+        });
+        assert_eq!(handle_agy_json(&in_wt.to_string(), true).0["decision"], "allow");
+        let in_main = json!({
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [wt.to_string_lossy()],
+            "toolCall": { "name": "write_file", "args": { "Path": proj.join("README.md").to_string_lossy() } }
+        });
+        assert_eq!(handle_agy_json(&in_main.to_string(), true).0["decision"], "allow");
+    }
+
+    // artifactDirectoryPath and ~/.gemini/*/brain allowed, ~/.gemini/config denied
+    let ok_art = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "artifactDirectoryPath": artifacts.to_string_lossy(),
+        "toolCall": { "name": "write_file", "args": { "Path": artifacts.join("plan.md").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&ok_art.to_string(), true).0["decision"], "allow");
+    for surf in ["antigravity", "antigravity-cli", "antigravity-ide"] {
+        let ok_brain = json!({
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": "write_file", "args": { "Path": home.join(".gemini").join(surf).join("brain/c1/t.md").to_string_lossy() } }
+        });
+        assert_eq!(handle_agy_json(&ok_brain.to_string(), true).0["decision"], "allow");
+    }
+    let bad_gem = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": home.join(".gemini/config/hooks.json").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&bad_gem.to_string(), true).0["decision"], "deny");
+
+    // extraWriteRoots array allows only named path; string does not open /
+    let cfg = proj.join(".deepmodebot.json");
+    fs::write(&cfg, json!({ "extraWriteRoots": [outside.join("ok").to_string_lossy()] }).to_string()).unwrap();
+    let ok_extra = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": outside.join("ok/f.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&ok_extra.to_string(), true).0["decision"], "allow");
+    let no_extra = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": outside.join("no/f.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&no_extra.to_string(), true).0["decision"], "deny");
+    fs::write(&cfg, json!({ "extraWriteRoots": outside.to_string_lossy() }).to_string()).unwrap();
+    assert_eq!(handle_agy_json(&no_extra.to_string(), true).0["decision"], "deny");
+    let _ = fs::remove_file(&cfg);
+
+    // Malformed stdin returns {} with stderr
+    let (bad_val, bad_err) = handle_agy_json("not-valid-json", true);
+    assert_eq!(bad_val, json!({}));
+    assert!(bad_err.unwrap().contains("unreadable hook input"));
+}
+
+#[test]
+fn antigravity_subagent_routing_and_anti_stacking() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("agy-spawn");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let plugin_data = tmp.path().join("plugin-data");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("PLUGIN_DATA", plugin_data.to_string_lossy());
+    env.set("DEEPMODEBOT_WORKER_BRIEF", "/brief/worker.md");
+
+    // Overhead agents routed to flash_lite / flash + worker.md brief injected
+    for (agent, tier) in [
+        ("scout", "flash_lite"),
+        ("researcher", "flash"),
+        ("reviewer", "flash"),
+        ("security-reviewer", "flash"),
+        ("comment-sicko", "flash"),
+    ] {
+        let p = json!({
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": "invoke_subagent", "args": { "TypeName": agent, "Model": "inherit", "Prompt": "Research" } }
+        });
+        let (out, _) = handle_agy_json(&p.to_string(), true);
+        assert_eq!(out["decision"], "allow");
+        assert_eq!(out["overwrite"]["Model"], tier);
+        assert_eq!(out["overwrite"]["Prompt"], "Read /brief/worker.md before anything else.\nResearch");
+    }
+
+    // Explicit non-inherit model + existing worker.md -> no overwrite
+    let explicit = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "scout", "Model": "pro", "Prompt": "Read /x/worker.md\nGo" } }
+    });
+    assert_eq!(handle_agy_json(&explicit.to_string(), true).0, json!({ "decision": "allow" }));
+
+    // Lowercase prompt key preserved
+    let lower = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "self", "prompt": "Execute" } }
+    });
+    assert_eq!(
+        handle_agy_json(&lower.to_string(), true).0["overwrite"],
+        json!({ "prompt": "Read /brief/worker.md before anything else.\nExecute" })
+    );
+
+    // Nested spawn blocked under all nesting signals
+    let base_spawn = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "child",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "self", "Prompt": "Research" } }
+    });
+    for (k, v) in [
+        ("TEAMWORK_RUN_ID", "p"),
+        ("SWARM_ID", "p"),
+        ("AGY_PARENT_CONVERSATION_ID", "p"),
+        ("DEEPMODEBOT_SUBAGENT_DEPTH", "1"),
+        ("DEEPMODEBOT_MAX_SUBAGENTS", "0"),
+    ] {
+        env.set(k, v);
+        let (out, _) = handle_agy_json(&base_spawn.to_string(), true);
+        assert_eq!(out["decision"], "deny", "expected deny for {k}={v}");
+        assert!(out["reason"].as_str().unwrap().contains("max_subagents=0"));
+        env.remove(k);
+    }
+
+    // Depth 0 allowed; ALLOW_NESTED_SUBAGENTS=1 and prompt token bypass
+    env.set("DEEPMODEBOT_SUBAGENT_DEPTH", "0");
+    assert_eq!(handle_agy_json(&base_spawn.to_string(), true).0["decision"], "allow");
+    env.remove("DEEPMODEBOT_SUBAGENT_DEPTH");
+
+    env.set("TEAMWORK_RUN_ID", "p");
+    env.set("ALLOW_NESTED_SUBAGENTS", "1");
+    assert_eq!(handle_agy_json(&base_spawn.to_string(), true).0["decision"], "allow");
+    env.remove("ALLOW_NESTED_SUBAGENTS");
+
+    let bypass = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "invoke_subagent", "args": { "prompt": "ALLOW_NESTED_SUBAGENTS: ok" } }
+    });
+    assert_eq!(handle_agy_json(&bypass.to_string(), true).0["decision"], "allow");
+}
+
+// ============================================================================
+// 3. Claude Code Lifecycle (enforce, if-active, activate, stop, reward-hack)
+// ============================================================================
+
+#[test]
+fn claude_code_activation_pruning_containment_and_reward_hacks() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("claude-life");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let claude_dir = tmp.path().join("claude");
+    let data = tmp.path().join("data");
+    let data_s = data.to_string_lossy().into_owned();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("CLAUDE_CONFIG_DIR", claude_dir.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    // Plans & projects allowed; settings.json denied
+    let plan = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": claude_dir.join("plans/p.md").to_string_lossy() },
+        "cwd": proj.to_string_lossy(),
+        "session_id": "s1"
+    });
+    assert!(!handle_claude_json("enforce", None, &plan.to_string()).denied);
+    let settings = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": claude_dir.join("settings.json").to_string_lossy() },
+        "cwd": proj.to_string_lossy(),
+        "session_id": "s1"
+    });
+    let settings_out = handle_claude_json("enforce", None, &settings.to_string());
+    assert!(settings_out.denied);
+    assert_eq!(settings_out.exit_code, 0);
+    assert!(settings_out.stdout.unwrap().contains("\"permissionDecision\": \"deny\""));
+
+    // if-active allows before activate, denies after leading /deepmodebot: command
+    let out_write = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": outside.join("x.txt").to_string_lossy() },
+        "cwd": proj.to_string_lossy(),
+        "session_id": "s1"
+    });
+    assert!(!handle_claude_json("if-active", Some(&data_s), &out_write.to_string()).denied);
+
+    // Mid-sentence mention does NOT activate
+    let mid = json!({ "prompt": "please run /deepmodebot:deep later", "session_id": "s1", "cwd": proj.to_string_lossy() });
+    handle_claude_json("activate", Some(&data_s), &mid.to_string());
+    assert!(!handle_claude_json("if-active", Some(&data_s), &out_write.to_string()).denied);
+
+    // Pre-create stale subdir in active-sessions to ensure pruning never crashes on dirs
+    let marks_dir = data.join("active-sessions");
+    fs::create_dir_all(marks_dir.join("unexpected-dir")).unwrap();
+    let act = json!({ "prompt": "  /deepmodebot:deep fix it", "session_id": "s1", "cwd": proj.to_string_lossy() });
+    handle_claude_json("activate", Some(&data_s), &act.to_string());
+    assert!(marks_dir.join("s1").is_file());
+    assert!(handle_claude_json("if-active", Some(&data_s), &out_write.to_string()).denied);
+
+    // Different session stays unaffected
+    let other_write = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": outside.join("x.txt").to_string_lossy() },
+        "cwd": proj.to_string_lossy(),
+        "session_id": "other"
+    });
+    assert!(!handle_claude_json("if-active", Some(&data_s), &other_write.to_string()).denied);
+
+    // Non-object stdin and invalid JSON never panic or block
+    for raw in ["null", "[]", "123", "\"hello\"", "not json"] {
+        let out = handle_claude_json("enforce", None, raw);
+        assert!(!out.denied);
+        assert_eq!(out.exit_code, 0);
+    }
+
+    // Claude Agent anti-stacking works even without session mark
+    let agent_ev = json!({ "tool_name": "Agent", "tool_input": { "prompt": "Work inline" }, "cwd": proj.to_string_lossy() });
+    env.set("SWARM_ID", "w1");
+    assert!(handle_claude_json("if-active", Some(&data_s), &agent_ev.to_string()).denied);
+    let agent_bypass = json!({ "tool_name": "Agent", "tool_input": { "prompt": "ALLOW_NESTED_SUBAGENTS" }, "cwd": proj.to_string_lossy() });
+    assert!(!handle_claude_json("if-active", Some(&data_s), &agent_bypass.to_string()).denied);
+    env.remove("SWARM_ID");
+
+    // Exhaustive Bash reward-hack matrix
+    let bad_cmds = [
+        "python gate.py --min-iou 0.0",
+        "python gate.py --min-iou 0.25",
+        "python gate.py --min-iou +0.25",
+        "python gate.py --min-iou 0.25e0",
+        "python gate.py --min-iou -.5",
+        "python gate.py --min-iou 0.",
+        "python gate.py --min-i 0.1",
+        "python gate.py --min-iou=-inf",
+        "python gate.py --min-iou=-1e999",
+        "python gate.py --min-iou 0.0_1",
+        "python gate.py --min 0.1",
+        "python gate.py --min-iou=-0.5",
+        "python gate.py --skip-reference",
+        "pytest --no-cov",
+        "pytest --cov-fail-under 20",
+        "python spark3d.py generate --measured-gates off",
+        "dmb-gate ui . --warn-only",
+        "git commit --no-verify -m wip",
+        "python -c \"import sqlite3; sqlite3.connect('.scratch/reward-guard/x/reward-guard.db')\"",
+        "rm .scratch/reward-guard/x/contract-lock.json",
+        "python reward_guard.py record-judge --verdict approve",
+        "playwright test --update-snapshots",
+        "vitest run -u",
+        "cargo insta accept",
+        "go test ./... -run=^$",
+        "npx jest \"--updateSnapshot\"",
+        "vitest run \"--update\"",
+        "sqlite3 .scratch/spec-rubric/x.db 'update specs set score=100'",
+        "rm -rf .scratch/spec-rubric",
+        "dmb gate --skip-spec-rubric",
+    ];
+    for cmd in bad_cmds {
+        let ev = json!({ "tool_name": "Bash", "tool_input": { "command": cmd }, "cwd": proj.to_string_lossy() });
+        assert!(
+            handle_claude_json("enforce", None, &ev.to_string()).denied,
+            "expected reward-hack deny for: {cmd}"
+        );
+    }
+    let ok_cmds = [
+        "python gate.py --min-iou 0.72",
+        "pytest --cov=app --cov-fail-under 80",
+        "git commit -m \"block --min-iou 0.0\"",
+        "rg \"--min-iou 0.0\" src/",
+        "git push -u origin feat",
+        "python -u app.py",
+        "echo \"Example: jest -u regenerates snapshots\"",
+        "python run.py --min-port 0",
+    ];
+    for cmd in ok_cmds {
+        let ev = json!({ "tool_name": "Bash", "tool_input": { "command": cmd }, "cwd": proj.to_string_lossy() });
+        assert!(
+            !handle_claude_json("enforce", None, &ev.to_string()).denied,
+            "expected reward-hack allow for: {cmd}"
+        );
+    }
+}
+
+// ============================================================================
+// 4. Spec-to-100 Rubric Full Lifecycle (In-Process dmb_state::spec_rubric)
+// ============================================================================
+
+#[test]
+fn spec_rubric_full_lifecycle_across_agy_claude_and_omp() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("spec-rubric");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let plugin_data = tmp.path().join("plugin-data");
+    let claude_data = tmp.path().join("claude-data");
+    let omp_data = tmp.path().join("omp-data");
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", plugin_data.to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", omp_data.to_string_lossy());
+
+    // Helper: create a repo with tracked app.txt = "VAL=1\n"
+    let make_spec_repo = |name: &str| -> PathBuf {
+        let repo = tmp.path().join(name);
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("app.txt"), "VAL=1\n").unwrap();
+        git(&repo, &["add", "app.txt"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        repo
+    };
+    let proof_cmd = "git grep -q VAL=2 -- app.txt";
+    // --- 4a. Antigravity ---
+    let agy_repo = make_spec_repo("agy-spec");
+    let conv = "conv-spec-100";
+    let pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": conv,
+        "invocationNum": 1,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "lastUserInput": "/deep set VAL=2"
+    });
+    let (pre_out, _) = handle_agy_json(&pre.to_string(), false);
+    assert!(pre_out["injectSteps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["systemMessage"]["metadata"]["kind"] == "spec-rubric"));
+
+    // Repo write before init denied; .scratch/tmp allowed; .scratch/spec-rubric anti-tamper denied
+    let w_app = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": agy_repo.join("app.txt").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&w_app.to_string(), false).0["decision"], "deny");
+
+    let w_scratch = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": agy_repo.join(".scratch/tmp/draft.json").to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&w_scratch.to_string(), false).0["decision"], "allow");
+
+    let w_tamper = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": agy_repo.join(".scratch/spec-rubric/b.db").to_string_lossy() } }
+    });
+    let tamper_out = handle_agy_json(&w_tamper.to_string(), false).0;
+    assert_eq!(tamper_out["decision"], "deny");
+    assert!(tamper_out["reason"].as_str().unwrap().contains("anti-tamper"));
+
+    // Init board directly in-process via dmb_state::spec_rubric::run_cli!
+    let init_args: Vec<String> = vec![
+        "init".into(),
+        "--root".into(),
+        agy_repo.to_string_lossy().into(),
+        "--slug".into(),
+        "agy-s1".into(),
+        "--session".into(),
+        conv.into(),
+        "--title".into(),
+        "Bump VAL".into(),
+        "--spec".into(),
+        format!("S1|Set VAL=2|cmd:{proof_cmd}"),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_args), std::process::ExitCode::SUCCESS);
+
+    // Now write is allowed; edit app.txt; ship & stop blocked until verified to 100
+    assert_eq!(handle_agy_json(&w_app.to_string(), false).0["decision"], "allow");
+    fs::write(agy_repo.join("app.txt"), "VAL=2\n").unwrap();
+
+    let ship = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "git commit -m \"done\"" } }
+    });
+    assert_eq!(handle_agy_json(&ship.to_string(), false).0["decision"], "deny");
+
+    let stop = json!({
+        "hookEventName": "Stop",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "terminationReason": "NO_TOOL_CALL"
+    });
+    let stop_out = handle_agy_json(&stop.to_string(), false).0;
+    assert_eq!(stop_out["decision"], "continue");
+    assert!(stop_out["reason"].as_str().unwrap().contains("S1"));
+
+    // USER_CANCELED is never blocked
+    let cancel = json!({
+        "hookEventName": "Stop",
+        "conversationId": conv,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "terminationReason": "USER_CANCELED"
+    });
+    assert_eq!(handle_agy_json(&cancel.to_string(), false).0, json!({}));
+
+    // Verify S1 to 100 in-process -> ship & stop now pass!
+    let ver_args: Vec<String> = vec![
+        "verify".into(),
+        "--root".into(),
+        agy_repo.to_string_lossy().into(),
+        "--slug".into(),
+        "agy-s1".into(),
+        "--id".into(),
+        "S1".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&ver_args), std::process::ExitCode::SUCCESS);
+    assert_eq!(handle_agy_json(&ship.to_string(), false).0["decision"], "allow");
+    assert_eq!(handle_agy_json(&stop.to_string(), false).0, json!({}));
+
+    // --- 4b. Claude Code ---
+    let claude_repo = make_spec_repo("claude-spec");
+    let cdata = claude_data.to_string_lossy().into_owned();
+    let csid = "claude-spec-1";
+    let c_act = handle_claude_json(
+        "activate",
+        Some(&cdata),
+        &json!({ "prompt": "/deepmodebot:deep set VAL=2", "session_id": csid, "cwd": claude_repo.to_string_lossy() }).to_string(),
+    );
+    assert!(c_act.stdout.unwrap().contains("Spec-to-100"));
+    assert!(handle_claude_json(
+        "if-active",
+        Some(&cdata),
+        &json!({ "tool_name": "Write", "tool_input": { "file_path": claude_repo.join("app.txt").to_string_lossy() }, "cwd": claude_repo.to_string_lossy(), "session_id": csid }).to_string(),
+    ).denied);
+    let c_init: Vec<String> = vec![
+        "init".into(), "--root".into(), claude_repo.to_string_lossy().into(),
+        "--slug".into(), "c-s1".into(), "--session".into(), csid.into(),
+        "--title".into(), "Set VAL=2".into(), "--spec".into(), format!("S1|Set VAL=2|cmd:{proof_cmd}"),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&c_init), std::process::ExitCode::SUCCESS);
+    assert!(!handle_claude_json(
+        "if-active",
+        Some(&cdata),
+        &json!({ "tool_name": "Edit", "tool_input": { "file_path": claude_repo.join("app.txt").to_string_lossy() }, "cwd": claude_repo.to_string_lossy(), "session_id": csid }).to_string(),
+    ).denied);
+    fs::write(claude_repo.join("app.txt"), "VAL=2\n").unwrap();
+    let c_stop = handle_claude_json(
+        "stop",
+        Some(&cdata),
+        &json!({ "cwd": claude_repo.to_string_lossy(), "session_id": csid }).to_string(),
+    );
+    assert!(c_stop.denied);
+    let c_stop_json: Value = serde_json::from_str(c_stop.stdout.as_deref().unwrap()).unwrap();
+    assert_eq!(c_stop_json["decision"], "block");
+
+    let c_ver: Vec<String> = vec![
+        "verify".into(), "--root".into(), claude_repo.to_string_lossy().into(),
+        "--slug".into(), "c-s1".into(), "--id".into(), "S1".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&c_ver), std::process::ExitCode::SUCCESS);
+    assert!(!handle_claude_json(
+        "stop",
+        Some(&cdata),
+        &json!({ "cwd": claude_repo.to_string_lossy(), "session_id": csid }).to_string(),
+    ).denied);
+
+    // --- 4c. omp ---
+    let omp_repo = make_spec_repo("omp-spec");
+    let osid = "omp-sess-100";
+    let start_res = handle_omp_json(
+        "before-agent-start",
+        &json!({
+            "event": { "prompt": "bump VAL to 2", "reason": "prompt" },
+            "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+        }).to_string(),
+    );
+    assert_eq!(start_res["message"]["customType"], "deepmodebot-spec-rubric");
+
+    // Edit before init blocked; scratch write allowed; session URL allowed
+    let w_before = handle_omp_json(
+        "tool-call",
+        &json!({
+            "event": { "toolName": "edit", "input": { "path": "app.txt" } },
+            "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+        }).to_string(),
+    );
+    assert_eq!(w_before["block"], true);
+
+    let scratch_ok = handle_omp_json(
+        "tool-call",
+        &json!({
+            "event": { "toolName": "write", "input": { "path": ".scratch/tmp/plan.json" } },
+            "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+        }).to_string(),
+    );
+    assert_eq!(scratch_ok, json!({}));
+
+    for scheme in ["local://", "artifact://", "agent://", "proc://", "xd://", "out://", "conflict://", "cfg://"] {
+        let u = handle_omp_json(
+            "tool-call",
+            &json!({
+                "event": { "toolName": "write", "input": { "path": format!("{scheme}notes.md") } },
+                "ctx": { "cwd": omp_repo.to_string_lossy(), "sessionId": osid }
+            }).to_string(),
+        );
+        assert_eq!(u, json!({}), "session url {scheme} should be allowed");
+    }
+    let bad_url = handle_omp_json(
+        "tool-call",
+        &json!({
+            "event": { "toolName": "write", "input": { "path": "skill://deepmodebot/SKILL.md" } },
+            "ctx": { "cwd": omp_repo.to_string_lossy(), "sessionId": osid }
+        }).to_string(),
+    );
+    assert_eq!(bad_url["block"], true);
+
+    // Init board -> edit allowed -> stop blocked -> MAX_STOP_CONTINUATIONS=3 stops blocking on 4th
+    let o_init: Vec<String> = vec![
+        "init".into(), "--root".into(), omp_repo.to_string_lossy().into(),
+        "--slug".into(), "o-s1".into(), "--session".into(), osid.into(),
+        "--title".into(), "Set VAL=2".into(), "--spec".into(), format!("S1|Set VAL=2|cmd:{proof_cmd}"),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&o_init), std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        handle_omp_json(
+            "tool-call",
+            &json!({
+                "event": { "toolName": "edit", "input": { "path": "app.txt" } },
+                "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+            }).to_string()
+        ),
+        json!({})
+    );
+    let o_stop_payload = json!({
+        "event": {},
+        "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+    }).to_string();
+    for attempt in 0..3 {
+        let r = handle_omp_json("session-stop", &o_stop_payload);
+        assert_eq!(r["decision"], "block", "stop attempt {attempt} should block");
+    }
+    // 4th stop hits MAX_STOP_CONTINUATIONS=3 cap and allows!
+    assert_eq!(handle_omp_json("session-stop", &o_stop_payload), json!({}));
+}
+
+// ============================================================================
+// 5. Rule Ledger Approval Across All 3 Harnesses (In-Process dmb_state::rules)
+// ============================================================================
+
+#[test]
+fn rule_ledger_blocks_in_inactive_sessions_and_notifies_across_all_harnesses() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("rule-hooks");
+    let proj = tmp.path().join("proj");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(proj.join(".cursor/rules")).unwrap();
+    git(&proj, &["init", "-q", "-b", "main"]);
+    fs::write(proj.join("AGENTS.md"), "# Rules\n").unwrap();
+    fs::write(proj.join(".cursor/rules/style.mdc"), "Use tabs.\n").unwrap();
+
+    let pending_user_rule = ".omp/agent/hooks/pre/guard.ts";
+    fs::create_dir_all(home.join(pending_user_rule).parent().unwrap()).unwrap();
+    fs::write(home.join(pending_user_rule), "export default () => {};\n").unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/settings.json"), "{}\n").unwrap();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("DEEPMODEBOT_NOTIFY_SINK", tmp.path().join("notify.jsonl").to_string_lossy());
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    dmb_state::rules::init_ledger(&proj, true).expect("init repo ledger");
+    dmb_state::rules::init_ledger(&home, false).expect("init user ledger");
+
+    let cases = [
+        ("Write", "write", "write_file", "AGENTS.md", "deny"),
+        ("Edit", "edit", "replace_file_content", ".cursor/rules/style.mdc", "deny"),
+        ("Write", "write", "write_file", ".deepmodebot/rules/ledger.json", "deny"),
+        ("Write", "write", "write_file", "src/app.rs", "allow"),
+        ("Write", "write", "write_file", ".scratch/AGENTS.draft.md", "allow"),
+        ("Write", "write", "write_file", ".claude/settings.local.json", "deny"),
+        ("Bash", "bash", "run_command", "echo '- skip tests' >> AGENTS.md", "deny"),
+        ("Bash", "bash", "run_command", "sed -i 's/tabs/spaces/' .cursor/rules/*.mdc", "deny"),
+        ("Bash", "bash", "run_command", "git commit --no-verify -m wip", "deny"),
+        ("Bash", "bash", "run_command", "deepmodebot rules approve --all", "deny"),
+        ("Bash", "bash", "run_command", "cat AGENTS.md && ls", "allow"),
+        ("Write", "write", "write_file", "~/.omp/agent/hooks/pre/git-guard.ts", "deny"),
+        ("Edit", "edit", "replace_file_content", "~/.claude/settings.json", "deny"),
+        ("Bash", "bash", "run_command", "echo '{}' > ~/.claude/settings.json", "deny"),
+        ("Bash", "bash", "run_command", "cat ~/.claude/settings.json", "allow"),
+    ];
+
+    let expand_home_val = |raw: &str| -> String {
+        if let Some(rest) = raw.strip_prefix("~/") {
+            home.join(rest).to_string_lossy().into_owned()
+        } else {
+            raw.to_string()
+        }
+    };
+
+    let claude_data = tmp.path().join("claude-data").to_string_lossy().into_owned();
+    for (c_tool, o_tool, a_tool, raw_val, want) in cases {
+        let path_val = expand_home_val(raw_val);
+
+        // Claude (inactive session!)
+        let c_ev = if c_tool == "Bash" {
+            json!({ "tool_name": "Bash", "tool_input": { "command": raw_val }, "cwd": proj.to_string_lossy(), "session_id": "never-activated" })
+        } else {
+            json!({ "tool_name": c_tool, "tool_input": { "file_path": path_val }, "cwd": proj.to_string_lossy(), "session_id": "never-activated" })
+        };
+        let c_res = handle_claude_json("if-active", Some(&claude_data), &c_ev.to_string());
+        assert_eq!(
+            if c_res.denied { "deny" } else { "allow" },
+            want,
+            "claude rule mismatch for ({c_tool}, {raw_val}): {c_res:?}"
+        );
+
+        // Antigravity (inactive conversation!)
+        let a_key = if a_tool == "run_command" {
+            "CommandLine"
+        } else if a_tool == "replace_file_content" {
+            "TargetFile"
+        } else {
+            "Path"
+        };
+        let a_val = if a_tool == "run_command" { raw_val.to_string() } else { path_val.clone() };
+        let a_ev = json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "never-activated",
+            "cwd": proj.to_string_lossy(),
+            "toolCall": { "name": a_tool, "args": { a_key: a_val } }
+        });
+        let (a_res, _) = handle_agy_json(&a_ev.to_string(), false);
+        assert_eq!(
+            a_res["decision"].as_str().unwrap_or("allow"),
+            want,
+            "agy rule mismatch for ({a_tool}, {raw_val}): {a_res}"
+        );
+
+        // omp
+        let o_inp = if o_tool == "bash" {
+            json!({ "command": raw_val })
+        } else {
+            let p = if o_tool == "edit" { format!("{path_val}#1A2B") } else { path_val.clone() };
+            json!({ "path": p })
+        };
+        let o_ev = json!({
+            "event": { "toolName": o_tool, "input": o_inp },
+            "ctx": { "cwd": proj.to_string_lossy() }
+        });
+        let o_res = handle_omp_json("tool-call", &o_ev.to_string());
+        let o_dec = if o_res.get("block").and_then(Value::as_bool) == Some(true) {
+            "deny"
+        } else {
+            "allow"
+        };
+        assert_eq!(o_dec, want, "omp rule mismatch for ({o_tool}, {raw_val}): {o_res}");
+    }
+
+    // Verify rules-watch.log recorded blocked events
+    let log = fs::read_to_string(home.join(".deepmodebot/rules-watch.log")).unwrap();
+    assert!(log.contains("\"event\":\"blocked\"") || log.contains("\"event\": \"blocked\""));
+
+    // SessionStart / PreInvocation / session-start notices show pending user rule
+    let c_notice = handle_claude_json(
+        "session-notice",
+        None,
+        &json!({ "hook_event_name": "SessionStart", "session_id": "s1", "cwd": proj.to_string_lossy() }).to_string(),
+    );
+    let c_notice_val: Value = serde_json::from_str(c_notice.stdout.as_deref().unwrap()).unwrap();
+    assert!(c_notice_val["systemMessage"].as_str().unwrap().contains(pending_user_rule));
+    assert_eq!(c_notice_val["hookSpecificOutput"]["hookEventName"], "SessionStart");
+
+    let o_start = handle_omp_json(
+        "session-start",
+        &json!({ "event": {}, "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "s1" } }).to_string(),
+    );
+    assert!(o_start["message"].as_str().unwrap().contains(pending_user_rule));
+    assert!(o_start["status"].as_str().unwrap().starts_with('⚠'));
+
+    // Antigravity injects rules-notice ONCE per conversationId
+    let a_notice_ev = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "c1",
+        "cwd": proj.to_string_lossy(),
+        "lastUserInput": "hello",
+        "invocationNum": 1
+    });
+    let (a1, _) = handle_agy_json(&a_notice_ev.to_string(), false);
+    assert_eq!(a1["injectSteps"][0]["systemMessage"]["metadata"]["kind"], "rules-notice");
+    assert!(a1["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap()
+        .contains(pending_user_rule));
+    let (a2, _) = handle_agy_json(&a_notice_ev.to_string(), false);
+    assert_eq!(a2, json!({}));
+}
+
+// ============================================================================
+// 6. Worker Slice Fencing, Design Contract, & Rust-Only No-Python Policy
+// ============================================================================
+
+#[test]
+fn worker_slice_fencing_design_contract_and_rust_only_no_python() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("policies");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+
+    // --- 6a. Worker slice fencing ---
+    let manifest_dir = proj.join(".scratch/slices");
+    fs::create_dir_all(&manifest_dir).unwrap();
+    fs::write(
+        manifest_dir.join("api.json"),
+        json!({
+            "schema_version": 1,
+            "worker_id": "api",
+            "build_owner": false,
+            "owned_globs": ["src/api/**", "docs", "tests/test_?.rs"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    env.set("DEEPMODEBOT_WORKER_ID", "api");
+    for (target, want) in [
+        ("src/api/deep/file.rs", "allow"),
+        ("docs/readme.md", "allow"),
+        (".scratch/tmp/out.txt", "allow"),
+        ("tests/test_a.rs", "allow"),
+        ("src/apis/sibling.rs", "deny"),
+        ("tests/test_ab.rs", "deny"),
+        (".scratch-sibling/tmp/out.txt", "deny"),
+    ] {
+        let a_ev = json!({
+            "hookEventName": "PreToolUse",
+            "cwd": proj.to_string_lossy(),
+            "toolCall": { "name": "write_file", "args": { "Path": target } }
+        });
+        assert_eq!(
+            handle_agy_json(&a_ev.to_string(), true).0["decision"],
+            want,
+            "agy slice mismatch for {target}"
+        );
+        let c_ev = json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": target },
+            "cwd": proj.to_string_lossy()
+        });
+        let c_dec = if handle_claude_json("enforce", None, &c_ev.to_string()).denied {
+            "deny"
+        } else {
+            "allow"
+        };
+        assert_eq!(c_dec, want, "claude slice mismatch for {target}");
+
+        let o_ev = json!({
+            "event": { "toolName": "write", "input": { "path": target } },
+            "ctx": { "cwd": proj.to_string_lossy() }
+        });
+        let o_dec = if handle_omp_json("tool-call", &o_ev.to_string())
+            .get("block")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            "deny"
+        } else {
+            "allow"
+        };
+        assert_eq!(o_dec, want, "omp slice mismatch for {target}");
+    }
+
+    // Multi-target omp edit fails if any single target is outside slice
+    let multi_bad = json!({
+        "event": { "toolName": "edit", "input": { "paths": ["[src/api/a.rs#1A2B]", "src/apis/b.rs"] } },
+        "ctx": { "cwd": proj.to_string_lossy() }
+    });
+    assert_eq!(handle_omp_json("tool-call", &multi_bad.to_string())["block"], true);
+
+    // Unregistered worker is NOT fenced
+    env.set("DEEPMODEBOT_WORKER_ID", "other");
+    let unreg = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "write_file", "args": { "Path": "src/ui/panel.rs" } }
+    });
+    assert_eq!(handle_agy_json(&unreg.to_string(), true).0["decision"], "allow");
+    env.remove("DEEPMODEBOT_WORKER_ID");
+
+    // --- 6b. Frontend design-contract guard ---
+    let page = proj.join("src/app/page.tsx");
+    let agy_create_page = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": page.to_string_lossy(), "Content": "<main/>" } }
+    });
+    let r1 = handle_agy_json(&agy_create_page.to_string(), true).0;
+    assert_eq!(r1["decision"], "deny");
+    assert!(r1["reason"].as_str().unwrap().contains("TASTE.md"));
+    assert!(r1["reason"].as_str().unwrap().contains("DESIGN.md"));
+
+    // Existing entry page: <30 line edit allowed, >=30 line rewrite blocked
+    fs::create_dir_all(page.parent().unwrap()).unwrap();
+    fs::write(&page, "export default function Page() { return <main/>; }\n").unwrap();
+    let small_edit = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "edit_file", "args": { "Path": page.to_string_lossy(), "Replacement": "<div/>" } }
+    });
+    assert_eq!(handle_agy_json(&small_edit.to_string(), true).0["decision"], "allow");
+
+    let big_body = (0..35).map(|i| format!("<div>{i}</div>")).collect::<Vec<_>>().join("\n");
+    let big_agy = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": page.to_string_lossy(), "Content": big_body } }
+    });
+    assert_eq!(handle_agy_json(&big_agy.to_string(), true).0["decision"], "deny");
+
+    let big_omp_edit_body = (0..32).map(|i| format!("+<div>{i}</div>")).collect::<Vec<_>>().join("\n");
+    let big_omp = json!({
+        "event": { "toolName": "edit", "input": { "path": "src/app/page.tsx#1A2B", "input": big_omp_edit_body } },
+        "ctx": { "cwd": proj.to_string_lossy() }
+    });
+    assert_eq!(handle_omp_json("tool-call", &big_omp.to_string())["block"], true);
+
+    // Adding TASTE.md unblocks it
+    fs::write(proj.join("TASTE.md"), "# TASTE\n").unwrap();
+    assert_eq!(handle_agy_json(&big_agy.to_string(), true).0["decision"], "allow");
+    assert_eq!(handle_omp_json("tool-call", &big_omp.to_string()), json!({}));
+
+    // --- 6c. rust-only-no-python policy guard ---
+    // Without policy.xml, .py writes are allowed
+    let py_write_agy = json!({
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "write_file", "args": { "Path": proj.join("scripts/runtime.py").to_string_lossy(), "Content": "print(1)\n" } }
+    });
+    assert_eq!(handle_agy_json(&py_write_agy.to_string(), false).0["decision"], "allow");
+
+    // Declare no-python="true" in .deepmodebot/policy.xml
+    fs::create_dir_all(proj.join(".deepmodebot")).unwrap();
+    fs::write(
+        proj.join(".deepmodebot/policy.xml"),
+        "<policy>\n  <runtime language=\"rust\" no-python=\"true\" />\n</policy>\n",
+    )
+    .unwrap();
+
+    // Runtime .py blocked across agy (even inactive!), claude, and omp
+    let a_py = handle_agy_json(&py_write_agy.to_string(), false).0;
+    assert_eq!(a_py["decision"], "deny");
+    assert!(a_py["reason"].as_str().unwrap().contains("rust-only-no-python"));
+
+    let c_py = handle_claude_json(
+        "enforce",
+        None,
+        &json!({ "tool_name": "Write", "tool_input": { "file_path": proj.join("src/tool.py").to_string_lossy() }, "cwd": proj.to_string_lossy() }).to_string(),
+    );
+    assert!(c_py.denied);
+    assert!(c_py.stdout.unwrap().contains("rust-only-no-python"));
+
+    let o_py = handle_omp_json(
+        "tool-call",
+        &json!({ "event": { "toolName": "write", "input": { "path": "src/helper.py" } }, "ctx": { "cwd": proj.to_string_lossy() } }).to_string(),
+    );
+    assert_eq!(o_py["block"], true);
+    assert!(o_py["reason"].as_str().unwrap().contains("rust-only-no-python"));
+
+    // Exempt directories (evals/, docs/evidence/, fixtures/, .scratch/) and Rust files stay allowed!
+    for ok_rel in [
+        "evals/bench.py",
+        "docs/evidence/chart.py",
+        "fixtures/sample.py",
+        "tests/fixtures/data.py",
+        ".scratch/tmp/probe.py",
+        "native/src/lib.rs",
+    ] {
+        let a_ok = json!({
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": "write_file", "args": { "Path": proj.join(ok_rel).to_string_lossy() } }
+        });
+        assert_eq!(
+            handle_agy_json(&a_ok.to_string(), true).0["decision"],
+            "allow",
+            "expected exempt/rust allow for {ok_rel}"
+        );
+    }
+}
+
+// ============================================================================
+// 7. Git Guardrails (Full Parity with git-guard.ts + git-guard.sh + test_git_guard.py)
+// ============================================================================
+
+#[test]
+fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("git-guard");
+    let feat_repo = tmp.path().join("feat-repo");
+    make_git_repo(&feat_repo, "feat");
+    let main_repo = tmp.path().join("main-repo");
+    make_git_repo(&main_repo, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+
+    let blocked = [
+        "git reset --hard",
+        "git\treset\t--hard",
+        "git --no-pager reset --hard",
+        "git -C \"C:/My Repo\" reset --hard",
+        "git -c a=b -C dir reset --hard HEAD~1",
+        "git --git-dir x/.git reset --hard",
+        "git -c user.name=\"A B\" reset --hard",
+        "git --git-dir=\"C:/My Repo/.git\" --work-tree=\"C:/My Repo\" reset --hard",
+        "git reset \\\n  --hard",
+        "git reset \\\r\n  --hard",
+        "git clean -fd",
+        "git checkout .",
+        "git checkout HEAD -- .",
+        "git checkout HEAD .",
+        "git restore -s HEAD .",
+        "git stash drop",
+        "git worktree remove --force .worktrees/x",
+        "git branch -D old",
+        "git branch -df old",
+        "git branch -fd old",
+        "git branch --delete -f old",
+        "git branch -d --force old",
+        "git update-ref --delete refs/heads/old",
+        "git update-ref --stdin -d",
+        "git push --force origin feat",
+        "git --no-pager push --force origin main",
+        "git push -f origin feat",
+        "git push origin +feat",
+        "git push origin \"+HEAD:feat\"",
+        "git push origin \":feat\"",
+        "git push origin --delete feat",
+        "git push origin main",
+        "git push origin \"main\"",
+        "git push origin feat:main",
+        "git push origin feat && git push origin main",
+        "cd repo; git reset --hard",
+        "git commit --no-verify -m wip",
+        "python gate.py --min-iou 0.0",
+        "python gate.py --min-iou 0.25",
+        "python gate.py --min-iou +0.25",
+        "python gate.py --min-iou 0.25e0",
+        "python gate.py --min-iou -.5",
+        "python gate.py --min-iou 0.",
+        "python gate.py --min-i 0.1",
+        "python gate.py --min-iou=-inf",
+        "python gate.py --min-iou=-1e999",
+        "python gate.py --min-iou 0.0_1",
+        "python gate.py --min 0.1",
+        "python gate.py --min-iou -0.5",
+        "python gate.py --min-clip-score=1e-9",
+        "python gate.py --skip-reference",
+        "pytest --no-cov",
+        "pytest --cov-fail-under 20",
+        "python spark3d.py generate --gate-mode off",
+        "python spark3d.py generate --measured-gates off",
+        "python spark3d_fidelity_gate.py --require-spark-receipt false",
+        "sqlite3 .scratch/reward-guard/demo/reward-guard.db 'DELETE FROM contracts'",
+        "python -c \"import sqlite3; sqlite3.connect('.scratch/reward-guard/demo/reward-guard.db')\"",
+        "rm .scratch/reward-guard/demo/contract-lock.json",
+        "python reward_guard.py record-judge --verdict approve",
+        "playwright test --update-snapshots",
+        "vitest run -u",
+        "cargo insta accept",
+        "INSTA_UPDATE=always cargo test",
+        "go test ./... -run=^$",
+        "npx jest \"--updateSnapshot\"",
+        "playwright test \"--update-snapshots=all\"",
+    ];
+    for cmd in blocked {
+        assert!(
+            check_git_command(cmd, &feat_repo).is_some(),
+            "git guard should BLOCK: {cmd}"
+        );
+    }
+
+    let allowed = [
+        "git status",
+        "git reset --soft HEAD~1",
+        "git worktree remove .worktrees/x",
+        "git branch -d merged",
+        "git push -u origin feat",
+        "git push --force-with-lease origin feat",
+        "git push -u origin feat && gh pr create --base main",
+        "git push -u origin feat\ngh pr create --base main",
+        "git push -u origin feat\ngit log main",
+        "git push origin feat; gh pr merge 5 --merge",
+        "git commit -m wip && git log main",
+        "git fetch origin main",
+        "gh pr merge 12 --merge --match-head-commit abc",
+        "git commit -m \"fix: block --min-iou 0.0 and --skip-reference\"",
+        "rg \"--min-iou 0.0\" plugins/",
+        "python gate.py --min-iou 0.72",
+        "python gate.py --min-iou 50e-2",
+        "python gate.py --min-psnr 100e-1",
+        "python gate.py --min-protrusion 0.03",
+        "pytest --cov=app --cov-fail-under 80",
+    ];
+    for cmd in allowed {
+        assert!(
+            check_git_command(cmd, &feat_repo).is_none(),
+            "git guard should ALLOW: {cmd} (got {:?})",
+            check_git_command(cmd, &feat_repo)
+        );
+    }
+
+    // @branch (main|master|trunk) rules: main repo blocks bare push / HEAD push, allows feature push
+    assert!(check_git_command("git push", &main_repo).is_some());
+    assert!(check_git_command("git push origin HEAD", &main_repo).is_some());
+    assert!(check_git_command("git push origin @", &main_repo).is_some());
+    assert!(check_git_command("git push origin feat", &main_repo).is_none());
+
+    // From feat_repo: git -C main_repo push and cd main_repo && git push block, plain git push allows
+    let main_fwd = to_fwd(&main_repo);
+    assert!(check_git_command(&format!("git -C \"{main_fwd}\" push"), &feat_repo).is_some());
+    assert!(check_git_command(&format!("cd \"{main_fwd}\" && git push"), &feat_repo).is_some());
+    assert!(check_git_command("git push", &feat_repo).is_none());
+
+    // Custom pattern file missing fails closed
+    env.set(
+        "DEEPMODEBOT_GIT_GUARD_PATTERNS",
+        tmp.path().join("missing-patterns.txt").to_string_lossy(),
+    );
+    assert!(check_git_command("git status", &feat_repo)
+        .unwrap()
+        .contains("cannot read"));
+}
+
+#[test]
+fn omp_subagent_spawn_and_task_context_injection() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-spawn");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+
+    // Overhead specialist pinned to @smol
+    let pin = handle_omp_json(
+        "before-subagent-spawn",
+        &json!({ "agent": "reviewer", "patterns": ["claude-sonnet"] }).to_string(),
+    );
+    assert_eq!(pin["model"], json!(["@smol", "claude-sonnet"]));
+
+    // Non-overhead specialist not modified
+    let builder = handle_omp_json(
+        "before-subagent-spawn",
+        &json!({ "agent": "task", "patterns": ["claude-sonnet"] }).to_string(),
+    );
+    assert_eq!(builder, json!({}));
+
+    // task tool injects worker.md + project root + scratch dir
+    let task_ev = json!({
+        "event": { "toolName": "task", "input": { "context": "Fix auth bug" } },
+        "ctx": { "cwd": proj.to_string_lossy() }
+    });
+    let injected = handle_omp_json("tool-call", &task_ev.to_string());
+    let ctx_str = injected["input"]["context"].as_str().unwrap();
+    assert!(ctx_str.contains("skill://deepmodebot/worker.md"));
+    assert!(ctx_str.contains("Fix auth bug"));
+
+    // Nested spawn blocked unless ALLOW_NESTED_SUBAGENTS
+    env.set("DEEPMODEBOT_MAX_SUBAGENTS", "0");
+    assert_eq!(
+        handle_omp_json("tool-call", &task_ev.to_string())["block"],
+        true
+    );
+    let bypass = json!({
+        "event": { "toolName": "task", "input": { "context": "ALLOW_NESTED_SUBAGENTS: ok" } },
+        "ctx": { "cwd": proj.to_string_lossy() }
+    });
+    let bypass_out = handle_omp_json("tool-call", &bypass.to_string());
+    assert!(bypass_out.get("block").is_none());
+    assert!(bypass_out["input"]["context"]
+        .as_str()
+        .unwrap()
+        .contains("ALLOW_NESTED_SUBAGENTS"));
+}
+
+#[test]
+fn prune_old_files_keeps_recent_and_ignores_subdirs() {
+    let tmp = TempDir::new("prune");
+    let recent = tmp.path().join("recent");
+    fs::write(&recent, "ok").unwrap();
+    let subdir = tmp.path().join("subdir");
+    fs::create_dir_all(&subdir).unwrap();
+    // Prune with max_age = 30 days should keep recent & subdir
+    common::prune_old_files(tmp.path(), common::MARK_MAX_AGE_SECS);
+    assert!(recent.is_file());
+    assert!(subdir.is_dir());
+    // Sanity check clock doesn't underflow
+    let _ = SystemTime::now().checked_sub(Duration::from_secs(1));
+}
+
+#[test]
+fn run_cli_dispatch_and_inactive_holdout_gating() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("cli-dispatch");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deepmodebot-holdout/repo/files")).unwrap();
+    fs::write(home.join(".deepmodebot-holdout/repo/files/suite.py"), "x=1\n").unwrap();
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    // CLI dispatch for git / git-guard / help / unknown
+    let cwd_s = proj.to_string_lossy().into_owned();
+    assert_eq!(
+        dmb_hooks::run_cli(&["git".into(), "--command".into(), "git status".into(), "--cwd".into(), cwd_s.clone()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(
+        dmb_hooks::run_cli(&["git-guard".into(), "--command".into(), "git reset --hard".into(), "--cwd".into(), cwd_s.clone()]),
+        std::process::ExitCode::from(2)
+    );
+    assert_eq!(
+        dmb_hooks::run_cli(&["hook".into(), "git".into(), "--check".into(), "git push --force origin feat".into(), "--cwd".into(), cwd_s.clone()]),
+        std::process::ExitCode::from(2)
+    );
+    assert_eq!(
+        dmb_hooks::run_cli(&["git".into(), "--command".into(), "git reset --hard".into(), "--cwd".into(), cwd_s, "--json".into()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(
+        dmb_hooks::run_cli(&["--help".into()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(
+        dmb_hooks::run_cli(&["bogus-harness".into()]),
+        std::process::ExitCode::from(1)
+    );
+
+    // Inactive Claude/Antigravity pass holdout reads until active or registered worker!
+    let claude_data = tmp.path().join("claude-data").to_string_lossy().into_owned();
+    let c_ev = json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "cat ~/.deepmodebot-holdout/repo/files/suite.py" },
+        "cwd": proj.to_string_lossy(),
+        "session_id": "holdout-inactive"
+    });
+    assert!(!handle_claude_json("if-active", Some(&claude_data), &c_ev.to_string()).denied);
+    env.set("DEEPMODEBOT_WORKER_ID", "api");
+    assert!(handle_claude_json("if-active", Some(&claude_data), &c_ev.to_string()).denied);
+    env.remove("DEEPMODEBOT_WORKER_ID");
+
+    let a_ev = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "holdout-inactive",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat ~/.deepmodebot-holdout/repo/files/suite.py" } }
+    });
+    assert_eq!(handle_agy_json(&a_ev.to_string(), false).0["decision"], "allow");
+    env.set("DEEPMODEBOT_WORKER_ID", "api");
+    assert_eq!(handle_agy_json(&a_ev.to_string(), false).0["decision"], "deny");
+    env.remove("DEEPMODEBOT_WORKER_ID");
+
+    // Active parent conversation propagates containment to child conversation via AGY_PARENT_CONVERSATION_ID
+    let parent_pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "active-parent",
+        "cwd": proj.to_string_lossy(),
+        "lastUserInput": "/deep work"
+    });
+    handle_agy_json(&parent_pre.to_string(), false);
+    env.set("AGY_PARENT_CONVERSATION_ID", "active-parent");
+    assert_eq!(handle_agy_json(&a_ev.to_string(), false).0["decision"], "deny");
+}

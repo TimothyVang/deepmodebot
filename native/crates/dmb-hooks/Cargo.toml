@@ -1,0 +1,17 @@
+[package]
+name = "dmb-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust cross-harness lifecycle hooks (Antigravity, Claude Code, omp, git-guard) with zero Python/Node subprocesses."
+
+[dependencies]
+dmb-core = { workspace = true }
+dmb-state = { workspace = true }
+dmb-gate = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }

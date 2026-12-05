@@ -1,12 +1,12 @@
 {
-  "description": "Claude Code worker guards: active deepmodebot sessions fence file writes to the project root and check Bash for reward hacking. Registered workers also get exclusive file-write fences, and Agent calls are checked for unauthorized nested spawns. Rule approval applies in every session; SessionStart shows pending rule changes.",
+  "description": "Claude Code worker guards (100% pure Rust via `dmb hook claude`): active deepmodebot sessions fence file writes, check Bash for reward hacking, enforce Spec-to-100 and Rust-only policy, check exclusive worker slices and nested spawns, and enforce owner rule approval.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; for f in \"${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/deepmodebot/assets/contain/claude-guard.sh\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/deepmodebot/assets/contain/claude-guard.sh\"; do [ -f \"$f\" ] && exec \"${BASH:-bash}\" \"$f\" session-notice \"$d\"; done; exit 0"
+            "command": "dmb hook claude session-notice"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; for f in \"${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/deepmodebot/assets/contain/claude-guard.sh\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/deepmodebot/assets/contain/claude-guard.sh\"; do [ -f \"$f\" ] && exec \"${BASH:-bash}\" \"$f\" activate \"$d\"; done; exit 0"
+            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude activate \"$d\""
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; for f in \"${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/deepmodebot/assets/contain/claude-guard.sh\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/deepmodebot/assets/contain/claude-guard.sh\"; do [ -f \"$f\" ] && exec \"${BASH:-bash}\" \"$f\" if-active \"$d\"; done; exit 0"
+            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude if-active \"$d\""
           }
         ]
       }
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; for f in \"${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills/deepmodebot/assets/contain/claude-guard.sh\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/deepmodebot/assets/contain/claude-guard.sh\"; do [ -f \"$f\" ] && exec \"${BASH:-bash}\" \"$f\" stop \"$d\"; done; exit 0"
+            "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude stop \"$d\""
           }
         ]
       }

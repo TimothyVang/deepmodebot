@@ -14,7 +14,7 @@ Explore the project first (`package.json`, existing components, tokens), then lo
 - **Choose Surface Mode & Bar first:**
   - **Operate** (apps, dashboards, settings, agent consoles): precision, speed, hierarchy, and restraint (`05-motion.md`, starter kits in `assets/themes/`).
   - **Persuade / Flagship** (portfolios, landings, brand/product launches, scrollytelling): **Awwwards 8.0+ bar** (Design 40%, Usability 30%, Creativity 20%, Content 10% + 6 Developer areas) using `05b-awwwards-choreography.md` and `awwwards-teardowns.md`.
-- **Finalize Web (`1440×900`) + Mobile (`390×844`) preferences & lock `TASTE.md` + `UX_RULES.md` before coding UI:** Present 2–3 Web presets and Mobile nav patterns (`scripts/taste_init.py --list-presets`). Once the user picks their preferred Web + Mobile UI/UX design, run `scripts/taste_init.py` to generate project-specific `TASTE.md` + `UX_RULES.md` (or write `DESIGN.md`), then run `agents_md.py build .` so `AGENTS.md` enforces them. Active guards block new/rewritten entry pages until `TASTE.md` or `DESIGN.md` exists.
+- **Finalize Web (`1440×900`) + Mobile (`390×844`) preferences & lock `TASTE.md` + `UX_RULES.md` before coding UI:** Present 2–3 Web presets and Mobile nav patterns (`dmb gate taste-init --list-presets`). Once the user picks their preferred Web + Mobile UI/UX design, run `dmb gate taste-init` to generate project-specific `TASTE.md` + `UX_RULES.md` (or write `DESIGN.md`), then run `dmb gate agents build .` so `AGENTS.md` enforces them. Active guards block new/rewritten entry pages until `TASTE.md` or `DESIGN.md` exists.
 - **Defaults are tells; bans are enforced defaults:** Explicit brief words documented in `TASTE.md` / `DESIGN.md` override stylistic tells, never `UX_RULES.md` ergonomics, accessibility, or runtime perf floors.
 
 ## Always apply
@@ -38,7 +38,7 @@ Explore the project first (`package.json`, existing components, tokens), then lo
 
 | Task | Read |
 | --- | --- |
-| Per-project `TASTE.md` (Web + Mobile lock), Vibe-Code Autopsy, Tufte/FT data viz | `references/playbook/00a-taste-constitution.md`, `scripts/taste_init.py`, `assets/templates/TASTE.md` |
+| Per-project `TASTE.md` (Web + Mobile lock), Vibe-Code Autopsy, Tufte/FT data viz | `references/playbook/00a-taste-constitution.md`, `dmb gate taste-init`, `assets/templates/TASTE.md` |
 | 150 binary pass/fail UX rules (IA, Fitts's Law, forms, tables, AI ops, mobile/a11y) | `references/playbook/10-ux-rules.md`, `assets/templates/UX_RULES.md` |
 | Art direction, `DESIGN.md`, archetypes, starter CSS kits | `references/playbook/00-art-direction.md`, `assets/themes/awwwards-monograph.css`, `assets/themes/awwwards-brutalist.css`, `assets/themes/layouts.css`, `references/playbook/06-typography-layout.md`, `references/playbook/06a-color.md` |
 | Awwwards choreography, Lenis/GSAP single-RAF, WebGL gating | `references/playbook/05b-awwwards-choreography.md`, `references/patterns/awwwards-teardowns.md` |

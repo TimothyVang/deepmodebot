@@ -1142,6 +1142,18 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
             });
         }
     }
+    if is_style {
+        let solid_borders = low_full.matches("px solid").count();
+        if solid_borders >= 12 {
+            out.push(UiFinding {
+                severity: "P2",
+                rule: "ui-border-budget",
+                file: rel.to_string(),
+                line: 1,
+                message: "High solid-border count (>= 12); prefer spacing, ground shifts, or hairlines.",
+            });
+        }
+    }
 
     if matches!(ext.as_str(), "html" | "htm") && low_full.contains("<html") {
         if !low_full.contains("lang=") {
@@ -1188,8 +1200,17 @@ pub fn run(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--warn-only" => {
-                fail_on_p1 = false;
-                i += 1;
+                eprintln!("dmb-gate ui error: --warn-only is forbidden (UI gate fails closed on P0/P1).");
+                return ExitCode::from(2);
+            }
+            "--browser-snippet" => {
+                println!(
+                    "(() => {{ const vw = window.innerWidth; const overflowX = Math.max(0, document.documentElement.scrollWidth - vw); \
+                     const h1 = document.querySelector('h1'); const bodySize = parseFloat(getComputedStyle(document.body).fontSize) || 16; \
+                     const h1Size = h1 ? parseFloat(getComputedStyle(h1).fontSize) : 0; \
+                     return {{ viewport: `${{vw}}x${{window.innerHeight}}`, overflowX, bodySizePx: bodySize, h1SizePx: h1Size, h1ToBodyRatio: h1Size ? Number((h1Size / bodySize).toFixed(2)) : null }}; }})()"
+                );
+                return ExitCode::SUCCESS;
             }
             "--json" => {
                 as_json = true;
@@ -1358,5 +1379,14 @@ export function Header() {
         let tsx = "<motion.div initial={{ opacity: 0, y: 20 }}>a</motion.div>\n".repeat(4);
         let tsx_rules: Vec<&str> = scan_ui("Cards.tsx", &tsx).into_iter().map(|f| f.rule).collect();
         assert!(tsx_rules.contains(&"ui-uniform-fade-up-spam"), "missing ui-uniform-fade-up-spam in {tsx_rules:?}");
+    }
+
+    #[test]
+    fn rejects_warn_only_and_enforces_border_budget_and_browser_snippet() {
+        assert_eq!(run(&["--warn-only".into()]), ExitCode::from(2));
+        assert_eq!(run(&["--browser-snippet".into()]), ExitCode::SUCCESS);
+        let borders = ".c { border: 1px solid #ccc; }\n".repeat(12);
+        let rules: Vec<&str> = scan_ui("soup.css", &borders).into_iter().map(|f| f.rule).collect();
+        assert!(rules.contains(&"ui-border-budget"), "missing ui-border-budget in {rules:?}");
     }
 }

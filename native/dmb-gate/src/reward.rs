@@ -2480,7 +2480,7 @@ fn parse_json_string_map(txt: &str, section_key: &str) -> Vec<(String, String)> 
     pairs
 }
 
-fn check_contract_locks(root: &Path, out: &mut Vec<RewardFinding>) {
+pub(crate) fn check_contract_locks(root: &Path, out: &mut Vec<RewardFinding>) {
     let rg_dir = root.join(".scratch").join("reward-guard");
     let Ok(entries) = fs::read_dir(&rg_dir) else {
         return;
@@ -2711,7 +2711,49 @@ fn changed_files(
     clean.into_iter().collect()
 }
 
+pub(crate) fn scan_root_findings(root: &Path) -> Vec<RewardFinding> {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let changed = changed_files(&root, false, &[], None, true);
+    let per_file = parallel_map(&changed, |rel| {
+        let mut local = Vec::new();
+        let (added, hunks) = diff_file_hunks(&root, rel, false, None);
+        let full_txt = fs::read_to_string(root.join(rel)).ok();
+        let rs_cfg_ln = if rel.ends_with(".rs") {
+            full_txt.as_deref().and_then(find_rs_cfg_test_line)
+        } else {
+            None
+        };
+        let mypy_set = full_txt.as_deref().map(find_mypy_section_lines);
+        if !added.is_empty() || !hunks.is_empty() {
+            scan_file_reward_hacks_full(
+                rel,
+                &added,
+                &hunks,
+                false,
+                true,
+                rs_cfg_ln,
+                mypy_set.as_ref(),
+                full_txt.as_deref(),
+                &mut local,
+            );
+        }
+        local
+    });
+    let mut findings: Vec<RewardFinding> = per_file.into_iter().flatten().collect();
+    check_contract_locks(&root, &mut findings);
+    findings.extend(discover_scratch_scripts_and_symlinks(&root).1);
+    findings
+}
+
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(first) = args.first().map(String::as_str) {
+        if matches!(
+            first,
+            "lock-contract" | "record-provenance" | "run-judge" | "verdict" | "record-judge"
+        ) {
+            return crate::reward_ledger::run_ledger_subcmd(first, &args[1..]);
+        }
+    }
     let mut root = PathBuf::from(".");
     let mut base_ref: Option<String> = None;
     let mut staged = false;

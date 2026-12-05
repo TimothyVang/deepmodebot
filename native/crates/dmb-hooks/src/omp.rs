@@ -1,0 +1,661 @@
+use crate::common::{
+    allow_nested_subagents, containment_deny_reason, design_contract_deny_reason,
+    extra_write_roots_for, find_shell_reward_hack, has_session_board, holdout_command_hit,
+    holdout_reason_quoted, holdout_tool_hit, is_any_url, is_nested_env, is_non_scratch_repo_write,
+    is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
+    prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
+    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
+    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers, HarnessKind, SpecMode,
+    MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP,
+    SPEC_ANTI_TAMPER_REASON,
+};
+use dmb_core::crypto::sha256_hex;
+use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::env;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const WRITE_TOOLS: &[&str] = &["write", "edit", "ast_edit"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OmpSessionState {
+    #[serde(default)]
+    spec_turn_armed: bool,
+    #[serde(default)]
+    has_edited_repo: bool,
+    #[serde(default)]
+    stop_continuations: usize,
+    #[serde(default)]
+    spec_injected: bool,
+}
+
+fn omp_guard_data_dir() -> PathBuf {
+    for key in ["OMP_GUARD_DATA_DIR", "PLUGIN_DATA"] {
+        if let Ok(v) = env::var(key) {
+            if !v.trim().is_empty() {
+                return PathBuf::from(v.trim());
+            }
+        }
+    }
+    home_dir()
+        .join(".omp")
+        .join("agent")
+        .join("deepmodebot-guard")
+}
+
+fn session_state_path(sid: &str) -> PathBuf {
+    omp_guard_data_dir()
+        .join("sessions")
+        .join(format!("{sid}.json"))
+}
+
+fn read_session_state(sid: &str, inline_state: Option<&Value>) -> OmpSessionState {
+    let mut state = fs::read_to_string(session_state_path(sid))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<OmpSessionState>(&raw).ok())
+        .unwrap_or_default();
+    if let Some(obj) = inline_state.and_then(Value::as_object) {
+        if let Some(v) = obj.get("specTurnArmed").and_then(Value::as_bool) {
+            state.spec_turn_armed = v;
+        }
+        if let Some(v) = obj.get("hasEditedRepo").and_then(Value::as_bool) {
+            state.has_edited_repo = v;
+        }
+        if let Some(v) = obj.get("stopContinuations").and_then(Value::as_u64) {
+            state.stop_continuations = v as usize;
+        }
+        if let Some(v) = obj.get("specInjected").and_then(Value::as_bool) {
+            state.spec_injected = v;
+        }
+    }
+    state
+}
+
+fn write_session_state(sid: &str, state: &OmpSessionState) {
+    let path = session_state_path(sid);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(s) = serde_json::to_string(state) {
+        let _ = fs::write(&path, s);
+    }
+}
+
+fn split_event_and_ctx<'a>(payload: &'a Value) -> (&'a Value, &'a Value) {
+    let ev = payload.get("event").filter(|v| v.is_object()).unwrap_or(payload);
+    let ctx = payload.get("ctx").filter(|v| v.is_object()).unwrap_or(payload);
+    (ev, ctx)
+}
+
+fn resolve_cwd(ctx: &Value, payload: &Value) -> PathBuf {
+    for src in [ctx, payload] {
+        if let Some(c) = src.get("cwd").and_then(Value::as_str) {
+            let t = c.trim();
+            if !t.is_empty() {
+                return expand_home(t);
+            }
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn is_subagent(ctx: &Value) -> bool {
+    ctx.get("agent")
+        .and_then(|a| a.get("kind"))
+        .and_then(Value::as_str)
+        == Some("sub")
+}
+
+fn resolve_omp_session_id(ev: &Value, ctx: &Value, payload: &Value) -> String {
+    let candidates = [
+        ctx.get("sessionId").and_then(Value::as_str),
+        ctx.get("session_id").and_then(Value::as_str),
+        ctx.get("sessionManager")
+            .and_then(|s| s.get("sessionId").or_else(|| s.get("session_id")))
+            .and_then(Value::as_str),
+        ev.get("sessionId").and_then(Value::as_str),
+        ev.get("session_id").and_then(Value::as_str),
+        payload.get("sessionId").and_then(Value::as_str),
+        payload.get("session_id").and_then(Value::as_str),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let clean = sanitize_id(cand);
+        if !clean.is_empty() {
+            return clean.chars().take(96).collect();
+        }
+    }
+    let file_candidates = [
+        ctx.get("sessionFile").and_then(Value::as_str),
+        ctx.get("session_file").and_then(Value::as_str),
+        ctx.get("sessionManager")
+            .and_then(|s| s.get("sessionFile").or_else(|| s.get("session_file")))
+            .and_then(Value::as_str),
+        payload.get("sessionFile").and_then(Value::as_str),
+    ];
+    for cand in file_candidates.into_iter().flatten() {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty() {
+            let digest = sha256_hex(trimmed.as_bytes());
+            return format!("omp-{}", &digest[..16]);
+        }
+    }
+    if let Ok(env_sid) = env::var("OMP_SESSION_ID") {
+        let clean = sanitize_id(&env_sid);
+        if !clean.is_empty() {
+            return clean.chars().take(96).collect();
+        }
+    }
+    "omp-default".to_string()
+}
+
+fn allowed_roots_omp(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut allowed: Vec<PathBuf> = roots.to_vec();
+    allowed.extend(extra_write_roots_for(roots));
+    allowed.into_iter().map(|p| real_path(&p)).collect()
+}
+
+fn omp_targets(input: &Value) -> Vec<String> {
+    let mut raw = Vec::new();
+    if let Some(obj) = input.as_object() {
+        if let Some(p) = obj.get("path").and_then(Value::as_str) {
+            raw.push(p.to_string());
+        }
+        if let Some(arr) = obj.get("paths").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(p) = item.as_str() {
+                    raw.push(p.to_string());
+                }
+            }
+        }
+    }
+    raw.into_iter()
+        .map(|p| strip_omp_target_wrappers(&p))
+        .filter(|p| !p.is_empty() && !is_session_url(p))
+        .collect()
+}
+
+fn written_line_count(tool_name: &str, input: &Value) -> usize {
+    match tool_name {
+        "write" => {
+            let text = input.get("content").and_then(Value::as_str).unwrap_or("");
+            if text.is_empty() {
+                0
+            } else {
+                text.split('\n').count()
+            }
+        }
+        "edit" => {
+            let body = input.get("input").and_then(Value::as_str).unwrap_or("");
+            body.lines().filter(|ln| ln.starts_with('+')).count()
+        }
+        "ast_edit" => {
+            let text = input.get("rewrite").and_then(Value::as_str).unwrap_or("");
+            if text.is_empty() {
+                0
+            } else {
+                text.split('\n').count()
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn omp_slice_write_block(root: &Path, cwd: &Path, files: &[String]) -> Option<Value> {
+    let worker = env::var("DEEPMODEBOT_WORKER_ID").ok()?;
+    if worker.is_empty() {
+        return None;
+    }
+    let resolved_root = real_path(root);
+    let manifest = resolved_root
+        .join(".scratch")
+        .join("slices")
+        .join(format!("{worker}.json"));
+    if !manifest.exists() {
+        // Still reject invalid worker IDs if set.
+        if let Some(err) = slice_deny_reason(root, "") {
+            return Some(json!({ "block": true, "reason": err }));
+        }
+        return None;
+    }
+    for target in files {
+        if is_any_url(target) {
+            return Some(json!({
+                "block": true,
+                "reason": format!("deepmodebot: {target} is outside the owned slice for {worker}"),
+            }));
+        }
+        let abs = absolute(target, cwd);
+        if let Some(reason) = slice_deny_reason(root, &abs.to_string_lossy()) {
+            return Some(json!({ "block": true, "reason": reason }));
+        }
+    }
+    None
+}
+
+fn handle_session_start(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    let cwd = resolve_cwd(ctx, payload);
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    prune_old_files(&omp_guard_data_dir().join("sessions"), MARK_MAX_AGE_SECS);
+
+    let mut out = Map::new();
+    if let Some(raw_notice) = rules_watch_notice(&cwd, "omp") {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw_notice) {
+            if let Some(msg) = parsed
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert("message".to_string(), json!(msg));
+                out.insert(
+                    "notify".to_string(),
+                    json!({ "message": msg, "type": "warning" }),
+                );
+            }
+            if let Some(st) = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert("status".to_string(), json!(st));
+            }
+        }
+    }
+    let roots = resolve_project_roots(&cwd);
+    let root = &roots[0];
+    if has_session_board(root, &sid) {
+        let st = spec_hook_check(root, "stop", &sid, "", false, false, true);
+        if !st.status.is_empty() {
+            out.insert("specStatus".to_string(), json!(st.status));
+        }
+    }
+    Value::Object(out)
+}
+
+fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    if ev.get("reason").and_then(Value::as_str) == Some("revive") || is_subagent(ctx) {
+        return json!({});
+    }
+    let cwd = resolve_cwd(ctx, payload);
+    let roots = resolve_project_roots(&cwd);
+    let root = &roots[0];
+    if spec_rubric_mode(root) == SpecMode::Off {
+        return json!({});
+    }
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    prune_old_files(&omp_guard_data_dir().join("sessions"), MARK_MAX_AGE_SECS);
+    let mut state = read_session_state(&sid, payload.get("state"));
+    state.spec_turn_armed = true;
+    state.stop_continuations = 0;
+
+    if has_session_board(root, &sid) {
+        let st = spec_hook_check(root, "stop", &sid, "", state.has_edited_repo, false, true);
+        write_session_state(&sid, &state);
+        if st.block {
+            let mut out = Map::new();
+            out.insert(
+                "message".to_string(),
+                json!({
+                    "customType": "deepmodebot-spec-rubric",
+                    "content": st.reason,
+                    "display": false,
+                }),
+            );
+            if !st.status.is_empty() {
+                out.insert("specStatus".to_string(), json!(st.status));
+            }
+            return Value::Object(out);
+        }
+        if !st.status.is_empty() {
+            return json!({ "specStatus": st.status });
+        }
+    }
+
+    if !state.spec_injected {
+        state.spec_injected = true;
+        write_session_state(&sid, &state);
+        return json!({
+            "message": {
+                "customType": "deepmodebot-spec-rubric",
+                "content": spec_rubric_directive(&sid, HarnessKind::Omp),
+                "display": false,
+            }
+        });
+    }
+
+    write_session_state(&sid, &state);
+    json!({})
+}
+
+fn handle_before_subagent_spawn(ev: &Value) -> Value {
+    if is_nested_env(false)
+        && env::var("ALLOW_NESTED_SUBAGENTS")
+            .map(|v| v != "1")
+            .unwrap_or(true)
+    {
+        return json!({
+            "block": true,
+            "reason": OMP_NESTED_REASON,
+        });
+    }
+    let model_role = ev
+        .get("modelRole")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let agent = ev.get("agent").and_then(Value::as_str).unwrap_or("");
+    let patterns: Vec<String> = ev
+        .get("patterns")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    if model_role.is_none()
+        && is_overhead_agent(agent)
+        && patterns.first().map(String::as_str) != Some("@smol")
+    {
+        let mut model = Vec::with_capacity(patterns.len() + 1);
+        model.push("@smol".to_string());
+        model.extend(patterns);
+        return json!({
+            "model": model,
+            "note": "deepmodebot: pinned overhead specialist to @smol",
+        });
+    }
+    json!({})
+}
+
+fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    let cwd = resolve_cwd(ctx, payload);
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    let mut state = read_session_state(&sid, payload.get("state"));
+    let empty_obj = json!({});
+    let tool_name = ev
+        .get("toolName")
+        .or_else(|| ev.get("tool_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let input = ev
+        .get("input")
+        .filter(|v| v.is_object())
+        .unwrap_or(&empty_obj);
+
+    if tool_name == "task" {
+        let context = input
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if is_nested_env(false) && !allow_nested_subagents(context) {
+            return json!({
+                "block": true,
+                "reason": OMP_NESTED_REASON,
+            });
+        }
+        if context.contains("worker.md") {
+            return json!({});
+        }
+        let roots = resolve_project_roots(&cwd);
+        let root = &roots[0];
+        let next_context = format!(
+            "Read skill://deepmodebot/worker.md before anything else.\nProject root: {} | Scratch & TMPDIR: {}\n{context}",
+            root.display(),
+            root.join(".scratch").join("tmp").display()
+        );
+        let mut next_input = input.as_object().cloned().unwrap_or_default();
+        next_input.insert("context".to_string(), json!(next_context));
+        return json!({ "input": Value::Object(next_input) });
+    }
+
+    if tool_name == "bash" || tool_name == "eval" {
+        let raw_cmd = if tool_name == "bash" {
+            input.get("command").and_then(Value::as_str).unwrap_or("")
+        } else {
+            input.get("code").and_then(Value::as_str).unwrap_or("")
+        };
+        let normalized_cmd = if tool_name == "eval" {
+            raw_cmd.replace(['`', '}', ']'], " ")
+        } else {
+            raw_cmd.to_string()
+        };
+        if let Some(hit) = find_shell_reward_hack(&normalized_cmd) {
+            return json!({
+                "block": true,
+                "reason": format!(
+                    "deepmodebot anti-reward-hacking guard blocked \"{hit}\": {REWARD_HACK_SUFFIX_OMP}"
+                ),
+            });
+        }
+        let run_dir = input
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|c| absolute(c.trim(), &cwd))
+            .unwrap_or_else(|| cwd.clone());
+        if let Some(holdout) =
+            holdout_command_hit(&normalized_cmd, &run_dir, tool_name == "eval")
+        {
+            return json!({
+                "block": true,
+                "reason": holdout_reason_quoted(&holdout),
+            });
+        }
+        let ship_roots = resolve_project_roots(&run_dir);
+        let ship_root = &ship_roots[0];
+        let spec_mode = spec_rubric_mode(ship_root);
+        let enforced = spec_mode != SpecMode::Off
+            && (state.spec_turn_armed || spec_mode == SpecMode::Always);
+        if is_ship_command(&normalized_cmd)
+            && spec_mode != SpecMode::Off
+            && (enforced || has_session_board(ship_root, &sid))
+        {
+            let ship = spec_hook_check(
+                ship_root,
+                "pre-ship",
+                &sid,
+                "",
+                state.has_edited_repo,
+                enforced,
+                true,
+            );
+            if ship.block {
+                return json!({ "block": true, "reason": ship.reason });
+            }
+        }
+        if tool_name == "eval" {
+            return json!({});
+        }
+        if let Some(reason) = rule_deny_reason(&run_dir, &[], raw_cmd) {
+            return json!({ "block": true, "reason": reason });
+        }
+        return json!({});
+    }
+
+    if let Some(holdout_tool) = holdout_tool_hit(tool_name, input, &cwd) {
+        return json!({
+            "block": true,
+            "reason": holdout_reason_quoted(&holdout_tool),
+        });
+    }
+
+    if !WRITE_TOOLS.contains(&tool_name) {
+        return json!({});
+    }
+
+    let roots = resolve_project_roots(&cwd);
+    let root = &roots[0];
+    let files = omp_targets(input);
+
+    if let Some(slice_block) = omp_slice_write_block(root, &cwd, &files) {
+        return slice_block;
+    }
+
+    let allowed = allowed_roots_omp(&roots);
+    for target in &files {
+        if !is_any_url(target)
+            && path_inside_any(&real_path(&absolute(target, &cwd)), &allowed)
+        {
+            continue;
+        }
+        return json!({
+            "block": true,
+            "reason": containment_deny_reason(root, target),
+        });
+    }
+
+    let lines = written_line_count(tool_name, input);
+    for target in &files {
+        if is_any_url(target) {
+            continue;
+        }
+        let resolved = real_path(&absolute(target, &cwd));
+        if let Some(design_reason) = design_contract_deny_reason(root, &resolved, target, lines) {
+            return json!({ "block": true, "reason": design_reason });
+        }
+        if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved, target) {
+            return json!({ "block": true, "reason": py_reason });
+        }
+    }
+
+    let non_url_files: Vec<String> = files
+        .iter()
+        .filter(|t| !is_any_url(t))
+        .cloned()
+        .collect();
+    if let Some(rule_reason) = rule_deny_reason(&cwd, &non_url_files, "") {
+        return json!({ "block": true, "reason": rule_reason });
+    }
+
+    for target in &files {
+        if is_any_url(target) {
+            continue;
+        }
+        let abs = absolute(target, &cwd);
+        if is_spec_rubric_path(target) || is_spec_rubric_path(&abs.to_string_lossy()) {
+            return json!({
+                "block": true,
+                "reason": SPEC_ANTI_TAMPER_REASON,
+            });
+        }
+    }
+
+    let spec_mode = spec_rubric_mode(root);
+    let has_worker = env::var("DEEPMODEBOT_WORKER_ID")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let enforced = !is_subagent(ctx)
+        && !has_worker
+        && spec_mode != SpecMode::Off
+        && (state.spec_turn_armed || spec_mode == SpecMode::Always);
+    if enforced {
+        for target in &files {
+            if is_any_url(target) {
+                continue;
+            }
+            let abs = absolute(target, &cwd);
+            if !is_non_scratch_repo_write(root, &abs) {
+                continue;
+            }
+            let pre = spec_hook_check(
+                root,
+                "pre-write",
+                &sid,
+                &abs.to_string_lossy(),
+                false,
+                true,
+                true,
+            );
+            if pre.block {
+                return json!({ "block": true, "reason": pre.reason });
+            }
+            state.has_edited_repo = true;
+            write_session_state(&sid, &state);
+        }
+    }
+
+    json!({})
+}
+
+fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    if is_subagent(ctx) {
+        return json!({});
+    }
+    let cwd = resolve_cwd(ctx, payload);
+    let roots = resolve_project_roots(&cwd);
+    let root = &roots[0];
+    let spec_mode = spec_rubric_mode(root);
+    if spec_mode == SpecMode::Off {
+        return json!({});
+    }
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    let mut state = read_session_state(&sid, payload.get("state"));
+    let enforced = state.spec_turn_armed || spec_mode == SpecMode::Always;
+    if !enforced && !has_session_board(root, &sid) {
+        return json!({});
+    }
+    if state.stop_continuations >= MAX_STOP_CONTINUATIONS {
+        return json!({});
+    }
+    let stop_check = spec_hook_check(
+        root,
+        "stop",
+        &sid,
+        "",
+        state.has_edited_repo,
+        enforced,
+        true,
+    );
+    if stop_check.block {
+        state.stop_continuations += 1;
+        write_session_state(&sid, &state);
+        return json!({
+            "decision": "block",
+            "reason": stop_check.reason,
+        });
+    }
+    json!({})
+}
+
+pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
+    if !payload.is_object() {
+        return json!({});
+    }
+    let (ev, ctx) = split_event_and_ctx(payload);
+    match event_kind {
+        "session-start" | "session_start" => handle_session_start(ev, ctx, payload),
+        "before-agent-start" | "before_agent_start" => handle_before_agent_start(ev, ctx, payload),
+        "before-subagent-spawn" | "before_subagent_spawn" => handle_before_subagent_spawn(ev),
+        "tool-call" | "tool_call" => handle_tool_call(ev, ctx, payload),
+        "session-stop" | "session_stop" => handle_session_stop(ev, ctx, payload),
+        _ => json!({}),
+    }
+}
+
+/// Parse raw omp hook JSON and produce the JSON verdict object.
+pub fn handle_omp_json(event_kind: &str, raw_json: &str) -> Value {
+    match serde_json::from_str::<Value>(raw_json) {
+        Ok(payload) => handle_omp_event(event_kind, &payload),
+        Err(_) => json!({}),
+    }
+}
+
+/// CLI entrypoint for `dmb hook omp <session-start | before-agent-start | tool-call | session-stop | before-subagent-spawn>`.
+pub fn run_cli(args: &[String]) -> ExitCode {
+    let Some(kind) = args.first().map(String::as_str) else {
+        eprintln!(
+            "usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|session-stop>"
+        );
+        return ExitCode::from(1);
+    };
+    let mut raw = String::new();
+    let _ = io::stdin().read_to_string(&mut raw);
+    let out = handle_omp_json(kind, &raw);
+    println!("{out}");
+    ExitCode::SUCCESS
+}

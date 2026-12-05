@@ -32,7 +32,7 @@ Read before any task that touches API keys, tokens, `.env` files, passwords, use
 
 ## What deepmodebot enforces
 
-Nothing on reads. deepmodebot's write guards (`skill://deepmodebot/assets/contain/claude_guard.py`, `skill://deepmodebot/assets/contain/omp-contain.ts`, and Antigravity's plugin `antigravity-guard.mjs`) only keep file-tool writes inside the project root; agents can read `.env`, keys, credential files, and saved sessions. The rules above keep values out of output and commits. To block reads, apply the optional settings below.
+Nothing on reads. deepmodebot's pure-Rust write guards (`dmb hook claude`, `dmb hook omp` via `skill://deepmodebot/assets/contain/omp-contain.ts`, and `dmb hook agy`) only keep file-tool writes inside the project root; agents can read `.env`, keys, credential files, and saved sessions. The rules above keep values out of output and commits. To block reads, apply the optional settings below.
 
 ## Optional harness settings (user-level, the user applies them)
 

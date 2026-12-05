@@ -1,13 +1,19 @@
 [package]
 name = "dmb-gate"
-version = "0.4.0"
-edition = "2021"
-license = "MIT"
-description = "Zero-dependency parallel multi-threaded Rust gate, local CI, perf, UI, cleanup & agents engine for deepmodebot."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Parallel multi-threaded Rust gate, local CI, perf, UI, SEO, docs, sec, reward, SIM, guardrails & Rust-only enforcement engine for deepmodebot."
 
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
+[dependencies]
+dmb-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+rusqlite = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+zip = { workspace = true }
+flate2 = { workspace = true }

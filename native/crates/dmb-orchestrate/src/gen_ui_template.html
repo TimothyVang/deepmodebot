@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>__PAGE_TITLE__</title>
+  <style>
+    :root, [data-theme="dark"] {
+      color-scheme: dark;
+      --bg-canvas: oklch(0.145 0.011 168);
+      --bg-surface: oklch(0.185 0.012 168);
+      --bg-elevated: oklch(0.225 0.013 168);
+      --bg-subtle: oklch(0.125 0.010 168);
+      --bg-dock: oklch(0.175 0.012 168 / 0.84);
+      --fg-primary: oklch(0.935 0.009 92);
+      --fg-secondary: oklch(0.75 0.010 140);
+      --fg-muted: oklch(0.63 0.010 155);
+      --border-subtle: oklch(0.95 0.008 168 / 0.09);
+      --border-strong: oklch(0.95 0.008 168 / 0.18);
+      --rim-light: inset 0 1px 0 oklch(1 0 0 / 0.065);
+      --shadow-surface: 0 1px 2px oklch(0 0 0 / 0.28), 0 8px 24px oklch(0 0 0 / 0.18);
+      --accent: oklch(0.79 0.068 164);
+      --accent-hover: oklch(0.84 0.072 164);
+      --accent-fg: oklch(0.15 0.015 168);
+      --accent-soft: oklch(0.79 0.068 164 / 0.13);
+      --status-p0-bg: oklch(0.32 0.085 24 / 0.55);
+      --status-p0-fg: oklch(0.84 0.12 24);
+      --status-p1-bg: oklch(0.33 0.075 76 / 0.55);
+      --status-p1-fg: oklch(0.86 0.11 76);
+      --status-p2-bg: oklch(0.31 0.055 215 / 0.55);
+      --status-p2-fg: oklch(0.84 0.08 215);
+      --status-ok-bg: oklch(0.31 0.065 156 / 0.55);
+      --status-ok-fg: oklch(0.84 0.10 156);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-sans: "Inter", "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "DM Mono", ui-monospace, Menlo, Consolas, monospace;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg-canvas: oklch(0.965 0.007 92);
+      --bg-surface: oklch(0.992 0.004 92);
+      --bg-elevated: oklch(0.948 0.008 92);
+      --bg-subtle: oklch(0.935 0.009 92);
+      --bg-dock: oklch(0.985 0.005 92 / 0.86);
+      --fg-primary: oklch(0.19 0.014 168);
+      --fg-secondary: oklch(0.39 0.014 165);
+      --fg-muted: oklch(0.52 0.012 162);
+      --border-subtle: oklch(0.19 0.014 168 / 0.09);
+      --border-strong: oklch(0.19 0.014 168 / 0.18);
+      --rim-light: inset 0 1px 0 oklch(1 0 0 / 0.85);
+      --shadow-surface: 0 1px 2px oklch(0 0 0 / 0.03), 0 4px 14px oklch(0 0 0 / 0.04);
+      --accent: oklch(0.41 0.088 166);
+      --accent-hover: oklch(0.36 0.092 166);
+      --accent-fg: oklch(0.985 0.004 92);
+      --accent-soft: oklch(0.41 0.088 166 / 0.10);
+      --status-p0-bg: oklch(0.93 0.045 24);
+      --status-p0-fg: oklch(0.42 0.14 24);
+      --status-p1-bg: oklch(0.94 0.05 76);
+      --status-p1-fg: oklch(0.43 0.12 76);
+      --status-p2-bg: oklch(0.93 0.035 215);
+      --status-p2-fg: oklch(0.40 0.10 215);
+      --status-ok-bg: oklch(0.93 0.045 156);
+      --status-ok-fg: oklch(0.38 0.11 156);
+    }
+    * { box-sizing: border-box; }
+    ::selection { background: var(--accent-soft); color: var(--fg-primary); }
+    body {
+      margin: 0;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      padding-bottom: 104px;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .shell {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 36px 24px 48px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      padding-bottom: 24px;
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .title-group { min-width: 0; flex: 1 1 320px; }
+    .title-group h1 {
+      font-family: var(--font-display);
+      font-size: clamp(1.5rem, 2.2vw, 1.9rem);
+      font-weight: 650;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      text-wrap: balance;
+      margin: 0 0 6px;
+    }
+    .title-group p {
+      margin: 0;
+      color: var(--fg-muted);
+      font-size: 0.82rem;
+      font-family: var(--font-mono);
+      overflow-wrap: anywhere;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      background: var(--accent-soft);
+      color: var(--accent);
+      letter-spacing: 0.01em;
+    }
+    .btn {
+      min-height: 36px;
+      padding: 7px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--fg-primary);
+      font-size: 0.83rem;
+      font-weight: 550;
+      cursor: pointer;
+      box-shadow: var(--rim-light);
+      transition: transform 110ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out;
+    }
+    .btn:hover { background: var(--bg-elevated); border-color: var(--border-strong); }
+    .btn:active { transform: scale(0.97); }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: transparent;
+      font-weight: 650;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: transparent; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 1px;
+      margin-bottom: 28px;
+      background: var(--border-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      box-shadow: var(--rim-light), var(--shadow-surface);
+      overflow: hidden;
+    }
+    .metric-tile {
+      background: var(--bg-surface);
+      padding: 16px 20px;
+      position: relative;
+    }
+    .metric-tile .m-label {
+      color: var(--fg-muted);
+      font-size: 0.75rem;
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    .metric-tile .m-val {
+      font-size: 1.6rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-tile[data-tone="warn"] .m-val { color: var(--status-p0-fg); }
+    .metric-tile[data-tone="ok"] .m-val { color: var(--status-ok-fg); }
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 28px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      min-height: 34px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-size: 0.8rem;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+    }
+    .pill:hover { background: var(--bg-surface); color: var(--fg-primary); }
+    .pill[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: oklch(from var(--accent) l c h / 0.35);
+      font-weight: 650;
+    }
+    .search-input {
+      min-height: 36px;
+      min-width: 290px;
+      padding: 7px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      color: var(--fg-primary);
+      font-size: 0.84rem;
+      transition: border-color 140ms ease-out, background-color 140ms ease-out;
+    }
+    .search-input::placeholder { color: var(--fg-muted); }
+    .search-input:focus { background: var(--bg-surface); border-color: var(--accent); }
+    .card-check {
+      width: 18px;
+      height: 18px;
+      margin: 2px 2px 2px 0;
+      cursor: pointer;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+    }
+    .section { margin-bottom: 36px; }
+    .section-head { margin-bottom: 16px; }
+    .section-head h2 {
+      font-family: var(--font-display);
+      font-size: 1.12rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      margin: 0 0 3px;
+    }
+    .section-head p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--fg-muted);
+    }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--rim-light), var(--shadow-surface);
+      transition: border-color 150ms ease-out, background-color 150ms ease-out;
+    }
+    .card:hover { border-color: var(--border-strong); }
+    .card[data-selected="true"] {
+      border-color: oklch(from var(--accent) l c h / 0.55);
+      box-shadow: inset 3px 0 0 var(--accent), var(--rim-light), var(--shadow-surface);
+    }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+    .card-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .prio {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      letter-spacing: 0.02em;
+    }
+    .prio-P0 { background: var(--status-p0-bg); color: var(--status-p0-fg); }
+    .prio-P1 { background: var(--status-p1-bg); color: var(--status-p1-fg); }
+    .prio-P2 { background: var(--status-p2-bg); color: var(--status-p2-fg); }
+    .kind-tag {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--fg-muted);
+      padding: 2px 6px;
+      background: var(--bg-subtle);
+      border-radius: 4px;
+    }
+    .card h3 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .evidence-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 0 0 12px;
+      padding: 0;
+      list-style: none;
+    }
+    .evidence-list li {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      background: var(--bg-subtle);
+      color: var(--fg-secondary);
+      padding: 3px 8px;
+      border-radius: 4px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .prompt-box {
+      margin: 0;
+      padding: 13px 15px;
+      background: var(--bg-subtle);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.55;
+      color: var(--fg-primary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .options-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .opt-btn {
+      min-height: 36px;
+      padding: 7px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      color: var(--fg-secondary);
+      font-size: 0.83rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 130ms ease-out, border-color 130ms ease-out, color 130ms ease-out;
+    }
+    .opt-btn:hover { background: var(--bg-elevated); color: var(--fg-primary); }
+    .opt-btn[aria-checked="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .meta-note {
+      font-size: 0.82rem;
+      color: var(--fg-secondary);
+      margin: 6px 0 0;
+    }
+    .finding-row {
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 2fr);
+      gap: 12px;
+      align-items: center;
+      padding: 12px 16px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 0.84rem;
+    }
+    .finding-row > * { min-width: 0; overflow-wrap: anywhere; }
+    .finding-row .prio, .finding-row .kind-tag { justify-self: start; }
+    .finding-row:first-child { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+    .finding-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+    .finding-row:only-child { border-radius: var(--radius-md); }
+    .dock {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--bg-dock);
+      backdrop-filter: blur(16px) saturate(1.5);
+      -webkit-backdrop-filter: blur(16px) saturate(1.5);
+      border-top: 1px solid var(--border-strong);
+      box-shadow: var(--rim-light);
+      padding: 12px 24px calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 20;
+    }
+    .dock-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .status-toast {
+      font-size: 0.82rem;
+      color: var(--fg-secondary);
+      font-family: var(--font-mono);
+    }
+    @media (pointer: coarse), (max-width: 720px) {
+      .btn, .pill, .opt-btn, .search-input { min-height: 44px; min-width: 44px; }
+      .shell { padding: 20px 16px 40px; }
+      .search-input { min-width: 0; width: 100%; }
+      .card-top { flex-direction: column; align-items: stretch; }
+      .finding-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+      .dock { padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn, .pill, .opt-btn, .card, .search-input { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <script id="a2ui-payload" type="application/a2ui+json">
+__A2UI_JSON__
+  </script>
+  <main id="a2ui-root" class="shell" aria-live="polite"></main>
+  <footer class="dock" role="region" aria-label="Agent dispatch bar">
+    <div class="dock-inner">
+      <div id="dock-summary" class="status-toast">Ready</div>
+      <div class="toolbar">
+        <button id="copy-combined-btn" type="button" class="btn btn-primary">Copy selected /deep prompt</button>
+        <button id="copy-action-btn" type="button" class="btn">Copy A2UI 1.0 action JSON</button>
+      </div>
+    </div>
+  </footer>
+  <script>
+    (() => {
+      const raw = document.getElementById("a2ui-payload").textContent;
+      const bundle = JSON.parse(raw);
+      const createMsg = bundle.messages.find(m => m.createSurface).createSurface;
+      const compList = bundle.messages.find(m => m.updateComponents).updateComponents.components;
+      const dataModel = JSON.parse(JSON.stringify(bundle.messages.find(m => m.updateDataModel).updateDataModel.value));
+      const compMap = new Map(compList.map(c => [c.id, c]));
+      let activePrio = "ALL";
+      let searchQuery = "";
+      let lastActionMessage = null;
+
+      function getPointer(obj, ptr) {
+        if (ptr === "/") return obj;
+        if (typeof ptr !== "string" || !ptr.startsWith("/")) return undefined;
+        let cur = obj;
+        for (const seg of ptr.slice(1).split("/")) {
+          const key = seg.replace(/~1/g, "/").replace(/~0/g, "~");
+          if (cur == null) return undefined;
+          cur = Array.isArray(cur) ? cur[Number(key)] : cur[key];
+        }
+        return cur;
+      }
+
+      const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+      function setPointer(obj, ptr, val) {
+        if (typeof ptr !== "string" || !ptr.startsWith("/") || ptr === "/") return false;
+        const parts = ptr.slice(1).split("/").map(s => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+        let cur = obj;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (cur == null || typeof cur !== "object" || FORBIDDEN_KEYS.has(parts[i])) return false;
+          const k = Array.isArray(cur) ? Number(parts[i]) : parts[i];
+          cur = cur[k];
+        }
+        const rawLeaf = parts[parts.length - 1];
+        if (cur == null || typeof cur !== "object" || FORBIDDEN_KEYS.has(rawLeaf)) return false;
+        const leaf = Array.isArray(cur) ? Number(rawLeaf) : rawLeaf;
+        if (Array.isArray(cur) && (!Number.isInteger(leaf) || leaf < 0 || leaf >= cur.length)) return false;
+        cur[leaf] = val;
+        return true;
+      }
+
+      function resolveProp(prop) {
+        if (prop && typeof prop === "object" && !Array.isArray(prop) && Object.keys(prop).length === 1 && "@path" in prop) {
+          return getPointer(dataModel, prop["@path"]);
+        }
+        if (Array.isArray(prop)) return prop.map(resolveProp);
+        if (prop && typeof prop === "object") {
+          const out = {};
+          for (const [k, v] of Object.entries(prop)) out[k] = resolveProp(v);
+          return out;
+        }
+        return prop;
+      }
+
+      function emitAction(sourceId, actionSpec) {
+        if (!actionSpec || !actionSpec.event) return null;
+        const msg = {
+          version: "1.0",
+          action: {
+            name: actionSpec.event.name,
+            surfaceId: createMsg.surfaceId,
+            sourceComponentId: sourceId,
+            timestamp: new Date().toISOString(),
+            context: resolveProp(actionSpec.event.context || {})
+          }
+        };
+        lastActionMessage = msg;
+        return msg;
+      }
+
+      function el(tag, attrs = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null) continue;
+          if (k === "className") node.className = v;
+          else if (k === "textContent") node.textContent = String(v);
+          else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+          else node.setAttribute(k, String(v));
+        }
+        for (const ch of children) {
+          if (ch == null) continue;
+          node.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+        }
+        return node;
+      }
+
+      async function copyText(text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          setToast(label);
+        } catch (_err) {
+          const ta = el("textarea", { style: "position:fixed;opacity:0" });
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+          setToast(label);
+        }
+      }
+
+      function setToast(msg) {
+        const dock = document.getElementById("dock-summary");
+        if (dock) dock.textContent = msg;
+      }
+
+      function matchesFilter(textBlob, prio) {
+        if (activePrio !== "ALL" && prio !== activePrio) return false;
+        if (!searchQuery) return true;
+        return textBlob.toLowerCase().includes(searchQuery.toLowerCase());
+      }
+
+      function renderNode(id) {
+        const comp = compMap.get(id);
+        if (!comp) return null;
+        const type = comp.component;
+
+        if (type === "Text") {
+          return el("span", { textContent: resolveProp(comp.text) });
+        }
+
+        if (type === "MetricStrip") {
+          return el("section", { className: "metrics", "aria-label": "Repository and audit metrics" }, (comp.children || []).map(renderNode));
+        }
+
+        if (type === "MetricTile") {
+          const tone = resolveProp(comp.tone) || "neutral";
+          return el("div", { className: "metric-tile", "data-tone": tone }, [
+            el("div", { className: "m-label", textContent: resolveProp(comp.label) }),
+            el("div", { className: "m-val", textContent: resolveProp(comp.value) })
+          ]);
+        }
+
+        if (type === "Section") {
+          const renderedChildren = (comp.children || []).map(renderNode).filter(Boolean);
+          if (renderedChildren.length === 0) return null;
+          return el("section", { className: "section" }, [
+            el("div", { className: "section-head" }, [
+              el("h2", { textContent: resolveProp(comp.heading) }),
+              comp.summary ? el("p", { textContent: resolveProp(comp.summary) }) : null
+            ]),
+            el("div", { className: "stack" }, renderedChildren)
+          ]);
+        }
+
+        if (type === "SuggestionCard") {
+          const idx = comp.itemIndex;
+          const prio = resolveProp(comp.priority);
+          const kind = resolveProp(comp.kind);
+          const title = resolveProp(comp.title);
+          const evidence = resolveProp(comp.evidence) || [];
+          const prompt = resolveProp(comp.prompt);
+          const selected = Boolean(resolveProp(comp.selected));
+          const blob = [prio, kind, title, prompt, ...evidence].join(" ");
+          if (!matchesFilter(blob, prio)) return null;
+
+          const selPtr = (comp.selected && typeof comp.selected === "object" && comp.selected["@path"])
+            ? comp.selected["@path"]
+            : ("/suggestions/" + idx + "/selected");
+          const checkbox = el("input", {
+            type: "checkbox",
+            className: "card-check",
+            "data-focus-key": "chk:" + id,
+            "aria-label": "Select " + title,
+            onChange: (e) => {
+              setPointer(dataModel, selPtr, e.target.checked);
+              renderSurface("chk:" + id);
+            }
+          });
+          checkbox.checked = selected;
+
+          return el("article", { className: "card", "data-selected": String(selected) }, [
+            el("div", { className: "card-top" }, [
+              el("div", { className: "card-title-row" }, [
+                checkbox,
+                el("span", { className: "prio prio-" + prio, textContent: prio }),
+                el("span", { className: "kind-tag", textContent: kind }),
+                el("h3", { textContent: title })
+              ]),
+              el("button", {
+                type: "button",
+                className: "btn",
+                "data-focus-key": "btn:" + id,
+                textContent: "Copy /deep prompt",
+                onClick: () => {
+                  emitAction(id, comp.action);
+                  copyText(prompt, "Copied [" + prio + "] /deep prompt to clipboard");
+                }
+              })
+            ]),
+            evidence.length ? el("ul", { className: "evidence-list", "aria-label": "Evidence anchors" }, evidence.map(ev => el("li", { textContent: ev }))) : null,
+            el("pre", { className: "prompt-box", textContent: prompt })
+          ]);
+        }
+
+        if (type === "DecisionCard") {
+          const choicePtr = (comp.choice && typeof comp.choice === "object" && comp.choice["@path"])
+            ? comp.choice["@path"]
+            : ("/decisions/" + (Number.isInteger(comp.itemIndex) ? comp.itemIndex : 0) + "/choice");
+          const question = resolveProp(comp.question);
+          const choice = resolveProp(comp.choice);
+          const options = resolveProp(comp.options) || [];
+          const why = resolveProp(comp.why);
+          const reverse = resolveProp(comp.reverse);
+          const searchBlob = [comp.decisionId || "", question, choice, why || "", reverse || "", ...options].join(" ").toLowerCase();
+          if (searchQuery && !searchBlob.includes(searchQuery.toLowerCase())) return null;
+
+          const selectOption = (opt, optIdx) => {
+            setPointer(dataModel, choicePtr, opt);
+            emitAction(id, comp.action);
+            renderSurface("opt:" + id + ":" + optIdx);
+          };
+
+          return el("article", { className: "card", "data-selected": "true" }, [
+            el("div", { className: "card-title-row" }, [
+              el("span", { className: "kind-tag", textContent: comp.decisionId }),
+              el("h3", { textContent: question })
+            ]),
+            el("div", {
+              className: "options-grid",
+              role: "radiogroup",
+              "aria-label": question,
+              onKeydown: (e) => {
+                if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(e.key) || !options.length) return;
+                e.preventDefault();
+                const curIdx = Math.max(0, options.indexOf(choice));
+                const delta = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
+                const nextIdx = (curIdx + delta + options.length) % options.length;
+                selectOption(options[nextIdx], nextIdx);
+              }
+            }, options.map((opt, optIdx) => el("button", {
+              type: "button",
+              role: "radio",
+              className: "opt-btn",
+              "data-focus-key": "opt:" + id + ":" + optIdx,
+              tabIndex: (opt === choice || (options.indexOf(choice) < 0 && optIdx === 0)) ? 0 : -1,
+              "aria-checked": String(opt === choice),
+              textContent: opt,
+              onClick: () => selectOption(opt, optIdx)
+            }))),
+            why ? el("p", { className: "meta-note", textContent: "Why: " + why }) : null,
+            reverse ? el("p", { className: "meta-note", textContent: "Reversal path: " + reverse }) : null
+          ]);
+        }
+
+        if (type === "FindingRow") {
+          const sev = resolveProp(comp.severity);
+          const cat = resolveProp(comp.category);
+          const loc = resolveProp(comp.location);
+          const detail = resolveProp(comp.detail);
+          if (!matchesFilter([sev, cat, loc, detail].join(" "), sev)) return null;
+          return el("div", { className: "finding-row" }, [
+            el("span", { className: "prio prio-" + (sev === "P0" || sev === "P1" || sev === "P2" ? sev : "P1"), textContent: sev }),
+            el("span", { className: "kind-tag", textContent: cat }),
+            el("code", { textContent: loc }),
+            el("span", { textContent: detail })
+          ]);
+        }
+
+        if (type === "ActionButton") {
+          if (id === "export_btn") return null;
+          const labelNode = comp.child ? renderNode(comp.child) : "Run action";
+          const cls = comp.variant === "primary" ? "btn btn-primary" : "btn";
+          return el("button", {
+            type: "button",
+            className: cls,
+            "data-focus-key": "act:" + id,
+            onClick: () => {
+              const msg = emitAction(id, comp.action);
+              if (msg) setToast("Dispatched A2UI action: " + msg.action.name);
+            }
+          }, [labelNode]);
+        }
+
+        if (type === "SurfaceShell") {
+          const hasFilterable = Boolean(
+            (dataModel.suggestions && dataModel.suggestions.length > 0) ||
+            (dataModel.findings && dataModel.findings.length > 0) ||
+            (dataModel.decisions && dataModel.decisions.length > 0)
+          );
+          const searchInput = el("input", {
+            type: "search",
+            id: "cockpit-search",
+            "data-focus-key": "search",
+            className: "search-input",
+            placeholder: "Filter by file, rule, or keyword (/ to focus)",
+            "aria-label": "Filter items",
+            value: searchQuery,
+            onInput: (e) => {
+              searchQuery = e.target.value;
+              renderBodyOnly();
+            }
+          });
+
+          const header = el("header", { className: "topbar" }, [
+            el("div", { className: "title-group" }, [
+              el("h1", { textContent: resolveProp(comp.title) }),
+              el("p", { textContent: resolveProp(comp.subtitle) })
+            ]),
+            el("div", { className: "toolbar" }, [
+              el("span", { className: "badge", textContent: resolveProp(comp.modeBadge) }),
+              el("button", {
+                type: "button",
+                className: "btn",
+                "data-focus-key": "theme-toggle",
+                textContent: "Toggle theme",
+                onClick: () => {
+                  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+                  document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+                }
+              })
+            ])
+          ]);
+
+          const controls = hasFilterable ? el("div", { className: "controls-bar" }, [
+            el("div", { className: "pill-row", role: "group", "aria-label": "Filter by priority" }, ["ALL", "P0", "P1", "P2"].map(p => el("button", {
+              type: "button",
+              className: "pill",
+              "data-focus-key": "pill:" + p,
+              "aria-pressed": String(activePrio === p),
+              textContent: p === "ALL" ? "All priorities" : p,
+              onClick: () => {
+                activePrio = p;
+                renderSurface("pill:" + p);
+              }
+            }))),
+            searchInput
+          ]) : null;
+
+          const bodyContainer = el("div", { id: "cockpit-body" }, (comp.children || []).map(renderNode));
+          return el("div", {}, [header, controls, bodyContainer]);
+        }
+        return null;
+      }
+
+      function renderBodyOnly() {
+        const body = document.getElementById("cockpit-body");
+        const rootComp = compMap.get("root");
+        if (!body || !rootComp) return;
+        body.replaceChildren(...(rootComp.children || []).map(renderNode).filter(Boolean));
+        updateDockSummary();
+      }
+
+      function updateDockSummary() {
+        const selectedSug = (dataModel.suggestions || []).filter(s => s.selected).length;
+        const decCount = (dataModel.decisions || []).length;
+        const parts = [];
+        if (dataModel.suggestions && dataModel.suggestions.length) parts.push(selectedSug + " of " + dataModel.suggestions.length + " prompt(s) selected");
+        if (decCount) parts.push(decCount + " decision(s) active");
+        setToast(parts.join(" · ") || "A2UI 1.0 surface ready");
+      }
+
+      function buildCombinedPrompt() {
+        const chosen = (dataModel.suggestions || []).filter(s => s.selected);
+        const decs = dataModel.decisions || [];
+        const lines = [];
+        if (chosen.length === 1 && decs.length === 0) return chosen[0].prompt;
+        if (chosen.length > 0) {
+          lines.push("/deep [HARDCORE MODE] Execute the following selected full-scope deliverables end-to-end:");
+          chosen.forEach((s, idx) => {
+            lines.push((idx + 1) + ". [" + s.priority + "/" + s.kind + "] " + s.title + ": " + s.prompt.replace(/^\/deep\s+/i, ""));
+          });
+        }
+        if (decs.length > 0) {
+          lines.push("Locked decisions from cockpit:");
+          decs.forEach(d => lines.push("- " + d.id + " (" + d.question + "): " + d.choice));
+        }
+        return lines.join("\n") || "/deep Inspect repository and propose next steps.";
+      }
+
+      function renderSurface(focusKey) {
+        const prevKey = focusKey || (document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-focus-key"));
+        const mount = document.getElementById("a2ui-root");
+        mount.replaceChildren(renderNode("root"));
+        updateDockSummary();
+        if (prevKey) {
+          const nextEl = mount.querySelector('[data-focus-key="' + CSS.escape(prevKey) + '"]');
+          if (nextEl && typeof nextEl.focus === "function") nextEl.focus();
+        }
+      }
+
+      document.getElementById("copy-combined-btn").addEventListener("click", () => {
+        const exportComp = compMap.get("export_btn");
+        if (exportComp) emitAction("export_btn", exportComp.action);
+        copyText(buildCombinedPrompt(), "Copied combined /deep prompt to clipboard");
+      });
+
+      document.getElementById("copy-action-btn").addEventListener("click", () => {
+        let msg = lastActionMessage;
+        if (!msg) {
+          const exportComp = compMap.get("export_btn");
+          msg = exportComp ? emitAction("export_btn", exportComp.action) : {
+            version: "1.0",
+            action: {
+              name: "submit_cockpit_selection",
+              surfaceId: createMsg.surfaceId,
+              sourceComponentId: "root",
+              timestamp: new Date().toISOString(),
+              context: dataModel
+            }
+          };
+        }
+        copyText(JSON.stringify(msg, null, 2), "Copied A2UI 1.0 renderer_to_agent action JSON");
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "/" && document.activeElement && document.activeElement.tagName !== "INPUT") {
+          const inp = document.getElementById("cockpit-search");
+          if (inp) {
+            e.preventDefault();
+            inp.focus();
+          }
+        }
+      });
+
+      renderSurface();
+    })();
+  </script>
+</body>
+</html>

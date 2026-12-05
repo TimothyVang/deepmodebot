@@ -5,6 +5,17 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  rust-workspace:
+    timeout-minutes: 8
+    inputs:
+      - "native/Cargo.toml"
+      - "native/Cargo.lock"
+      - "native/dmb-gate/**"
+      - "native/crates/**"
+    steps:
+      - name: Run full 10-crate Rust workspace tests
+        run: cargo test --manifest-path native/Cargo.toml --workspace
+
   skill-integrity:
     timeout-minutes: 3
     inputs:
@@ -14,121 +25,58 @@ jobs:
       - "plugins/deepmodebot/commands/*.md"
       - "plugins/deepmodebot/skills/deepmodebot/worker.md"
       - ".omp/RULES.md"
-      - "plugins/deepmodebot/skills/deepmodebot/scripts/check_skill.py"
       - "AGENTS.md"
       - "CLAUDE.md"
     steps:
-      - name: Validate all 18 skills and references
-        run: python -B -c "import glob, subprocess, sys; dirs=sorted(glob.glob('plugins/deepmodebot/skills/*') + glob.glob('plugins/deepmodebot/.antigravity-plugin/skills/*')); sys.exit(subprocess.call([sys.executable, '-B', 'plugins/deepmodebot/skills/deepmodebot/scripts/check_skill.py', *dirs]))"
+      - name: Validate all skills, manifests, and repo links via Rust dmb
+        run: dmb check
       - name: Verify AGENTS.md, CLAUDE.md and .omp/RULES.md managed blocks
-        run: python -B plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py check .
-      - name: Validate Node ESM scripts
-        run: node --check plugins/deepmodebot/scripts/omp-mcp-server.mjs && node --check plugins/deepmodebot/scripts/antigravity-guard.mjs
+        run: dmb gate agents check .
 
-  js-installer:
+  cli-smoke:
     timeout-minutes: 3
     inputs:
-      - "bin/*.mjs"
-      - "lib/*.mjs"
+      - "bin/deepmodebot.mjs"
       - "test/*.test.mjs"
       - "package.json"
       - ".claude-plugin/*.json"
       - ".omp-plugin/*.json"
       - "plugins/deepmodebot/.claude-plugin/*.json"
-      - "plugins/deepmodebot/.omp-plugin/*.json"
       - "plugins/deepmodebot/.antigravity-plugin/*.json"
+      - "plugins/deepmodebot/.codex-plugin/*.json"
     steps:
-      - name: Run npm installer and manifest tests
+      - name: Run Rust-backed CLI and manifest tests
         run: npm test
 
-  python-core:
-    timeout-minutes: 5
+  sim-gate:
+    timeout-minutes: 2
     inputs:
-      - "scripts/*.py"
-      - "plugins/deepmodebot/skills/frontend-ui/scripts/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/memory/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/sim/*.py"
       - ".deepmodebot/sim.json"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/agents-md/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/setup/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/e2e/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/workspace-map/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/prompt-tools/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/cleanup/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/gen-ui/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric/*.py"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/rules/*"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/contain/*"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/autoroute/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/worker-gate/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/quota-guard/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/perf-audit/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/security-audit/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/gap-audit/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/**"
-      - "plugins/deepmodebot/scripts/antigravity-guard.mjs"
-      - "plugins/deepmodebot/hooks/hooks.json"
+      - ".deepmodebot/policy.xml"
+      - "native/dmb-gate/src/**"
+      - "native/crates/**"
+      - "plugins/**"
     steps:
-      - name: Run repo scripts and UI audit tests
-        run: python -B -m unittest discover -s scripts -p "test_*.py"
-      - name: Run core asset tests (memory, local-ci, reward-guard, spec-rubric, setup, e2e, workspace-map, prompt-tools, agents-md, cleanup, gen-ui)
-        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/memory -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/local-ci -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/reward-guard -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/spec-rubric -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/setup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/e2e -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/workspace-map -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/prompt-tools -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/agents-md -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/cleanup -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/gen-ui -p "test_*.py"
-      - name: Run autoroute, quota, performance, security, gap and guardrails gate tests
-        run: python -B -c "from pathlib import Path; import subprocess, sys; root=Path('plugins/deepmodebot/skills/deepmodebot/assets'); names=('autoroute','quota-guard','perf-audit','security-audit','gap-audit','guardrails'); sys.exit(next((rc for name in names if (rc := subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(root/name),'-p','test_*.py']))),0))"
-      - name: Run worker gate tests when shipped
-        run: python -B -c "from pathlib import Path; import subprocess, sys; path=Path('plugins/deepmodebot/skills/deepmodebot/assets/worker-gate'); sys.exit(subprocess.call([sys.executable,'-B','-m','unittest','discover','-s',str(path),'-p','test_*.py']) if path.is_dir() else 0)"
-      - name: Run rule approval tests (ledger, gate, and the Claude Code, omp and Antigravity hooks)
-        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/rules -p "test_*.py" && python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/contain -p "test_rule_hooks.py"
-      - name: Run Self-Improvement Memory tests and gate (arXiv:2611.18856)
-        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/sim -p "test_*.py" && python -B plugins/deepmodebot/skills/deepmodebot/assets/sim/sim.py check --root .
+      - name: Verify Self-Improvement Memory (arXiv:2611.18856)
+        run: dmb gate sim check --root .
 
   anti-slop:
     timeout-minutes: 2
     steps:
-      - name: Zero-token diff-only anti-slop, secret, linter, boundary & budget gate
-        run: python -B plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py --root . --allow-config-change
-
-  rust-gate:
-    timeout-minutes: 3
-    inputs:
-      - "native/dmb-gate/Cargo.toml"
-      - "native/dmb-gate/src/*.rs"
-    steps:
-      - name: Run zero-dependency parallel Rust dmb-gate unit tests
-        run: cargo test --manifest-path native/dmb-gate/Cargo.toml
-
-  go-net:
-    timeout-minutes: 3
-    inputs:
-      - "native/dmb-net/go.mod"
-      - "native/dmb-net/*.go"
-    steps:
-      - name: Run zero-dependency concurrent Go dmb-net tests
-        run: go test -C native/dmb-net ./...
+      - name: Zero-token Rust diff-only anti-slop, secret, guardrails, reward & rust-only gate
+        run: dmb gate slop --root . --allow-config-change
 
   ui-gate:
-    timeout-minutes: 3
+    timeout-minutes: 2
     inputs:
       - "plugins/deepmodebot/skills/frontend-ui/assets/themes/*.css"
-      - "plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py"
     steps:
-      - name: Audit starter CSS themes with ui_audit.py
-        run: python -B plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py plugins/deepmodebot/skills/frontend-ui/assets/themes --json
+      - name: Audit starter CSS themes with Rust dmb gate ui
+        run: dmb gate ui plugins/deepmodebot/skills/frontend-ui/assets/themes --json
 
-
-  loop-gate:
-    timeout-minutes: 3
-    inputs:
-      - "plugins/deepmodebot/skills/deepmodebot/assets/loop/**"
-      - "plugins/deepmodebot/skills/deepmodebot/assets/guardrails/**"
-    steps:
-      - name: Run goal-loop planner, 3-stage improve, SIM and holdout tests
-        run: python -B -m unittest discover -s plugins/deepmodebot/skills/deepmodebot/assets/loop -p "test_plan.py" && python -B -m unittest plugins/deepmodebot/skills/deepmodebot/assets/loop/test_loop.py -k ThreeStageImproveAndGuardrailPromptTests -k SelfImprovementMemory -k PrivateHoldouts
   gate-summary:
-    needs: [anti-slop, rust-gate, go-net, skill-integrity, js-installer, python-core, loop-gate, ui-gate]
+    needs: [rust-workspace, skill-integrity, cli-smoke, sim-gate, anti-slop, ui-gate]
     timeout-minutes: 1
     steps:
-      - name: Confirm zero stray bytecode caches in tracked plugin tree
-        run: python -B -c "import pathlib, sys; p=[x for x in pathlib.Path('plugins').rglob('*.pyc')]; sys.exit(1 if p else 0)"
+      - name: Confirm zero Python runtime scripts remain in plugins/ or scripts/
+        run: dmb gate slop --root . --allow-config-change --no-linters

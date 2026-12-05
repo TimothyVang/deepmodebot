@@ -1,0 +1,19 @@
+[package]
+name = "dmb-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Async Rust concurrent network/API engine (trending, pr-overlap, fetch-papers, webhook) replacing Go dmb-net."
+
+[dependencies]
+dmb-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+url = { workspace = true }
+regex = { workspace = true }

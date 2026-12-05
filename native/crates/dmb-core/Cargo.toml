@@ -1,0 +1,19 @@
+[package]
+name = "dmb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared low-RAM core primitives (paths, git, SQLite, crypto, process/job objects, walk, JSON) for deepmodebot."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }

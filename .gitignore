@@ -9,6 +9,7 @@ plugins/deepmodebot/skills/deepmodebot/assets/github-app/brand.local.json
 # design-skill working files (local only)
 docs/.taste-skill/
 docs/shots/
+native/target/
 native/dmb-gate/target/
 native/dmb-net/bin/
 native/dmb-studio/bin/
