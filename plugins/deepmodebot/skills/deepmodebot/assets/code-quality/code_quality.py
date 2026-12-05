@@ -13,20 +13,31 @@ SlopCodeBench's structural erosion + abstraction-waste counter-metrics:
     (`CC > 10`), and top-20% cognitive concentration
   - Anti-gaming counter-metric: trivial pass-through wrapper detection
 
-Directional by design: exits 0 on valid scans so agents simplify real hotspots
-without hill-climbing numbers or fragmenting code into micro-wrappers.
+Enforcement model (Boundary + SlopCodeBench backpressure, no blind hard caps):
+  - `scan` and `diff` exit 0 so agents always inspect metrics freely, and write a
+    tree-bound freshness receipt under `.scratch/code-quality/receipt.json`.
+  - Newly added trivial pass-through forwarding wrappers are hard-blocked (unackable).
+  - Severe regressions or severe new outliers (`cognitive >= 25` or `nesting >= 5`)
+    block `verdict`, `hook-check`, and `slop_gate.py` until simplified OR recorded
+    with a concrete tradeoff via `ack --fn <file::name> --reason "<tradeoff>"`.
 
 Usage:
     python -B code_quality.py [--root DIR] [--files | --functions] [--metrics LIST] [--all] [--json] [PATHS...]
     python -B code_quality.py diff [--root DIR] [--base REF] [--staged] [--files a,b] [--markdown] [--json]
+    python -B code_quality.py ack --root DIR --fn <file::name> --reason "<concrete tradeoff>" [--base REF] [--json]
+    python -B code_quality.py verdict --root DIR [--base REF] [--staged] [--require-receipt] [--json]
+    python -B code_quality.py hook-check --root DIR --event pre-ship|stop [--base REF] [--staged] [--dirty] [--require-receipt] [--json]
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from fractions import Fraction
+import hashlib
 import json
 import math
 import os
@@ -34,6 +45,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from typing import Sequence
 
 sys.dont_write_bytecode = True
@@ -47,6 +60,31 @@ HIGH_CC_THRESHOLD = 10
 OUTLIER_COGNITIVE = 15
 OUTLIER_NESTING = 4
 NPATH_TEXT_CAP = 10**18
+BLOCK_COGNITIVE_DELTA = 4
+BLOCK_COGNITIVE_HOT_DELTA = 3
+BLOCK_COGNITIVE_HOT_FLOOR = 15
+BLOCK_CYCLOMATIC_DELTA = 4
+BLOCK_NESTING_DELTA = 2
+BLOCK_NESTING_FLOOR = 3
+BLOCK_EXITS_DELTA = 3
+BLOCK_EXITS_FLOOR = 5
+BLOCK_NPATH_RATIO = 4
+BLOCK_NPATH_FLOOR = 256
+BLOCK_OUTLIER_COGNITIVE = 25
+BLOCK_OUTLIER_NESTING = 5
+MIN_ACK_REASON_CHARS = 15
+ACK_VAGUE_RE = re.compile(
+    r"^(?:ok|okay|fine|good|lgtm|wip|todo|fixme|skip|ignore|ignored|approved|accepted|"
+    r"needed|required|necessary|complex|complicated|hard|tricky|legacy|existing|refactor later|"
+    r"looks good|will fix|wontfix|n/?a|none|done|same|temp|temporary)[\s.!?,;:-]*$",
+    re.I,
+)
+BUILTIN_WRAPPER_CALLEES = frozenset(dir(builtins)) | frozenset({
+    "String", "Number", "Boolean", "BigInt", "Symbol", "Array", "Object",
+    "JSON", "Math", "Date", "RegExp", "Error", "Promise", "Map", "Set",
+    "parseInt", "parseFloat", "encodeURIComponent", "decodeURIComponent",
+    "Ok", "Err", "Some", "Box", "Arc", "Rc", "Vec", "Path", "PathBuf",
+})
 
 PYTHON_EXTS = frozenset({".py", ".pyw"})
 BRACE_EXTS = frozenset({
@@ -77,12 +115,13 @@ BRANCH_BASES = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
 
 BRACE_TOKEN_RE = re.compile(
     r"""(?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
-    r"""|(?P<literal>r(?P<hash>#+)"[\s\S]*?"(?P=hash)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^\n]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`)"""
-    r"""|(?P<op>=>|->|::|\?\?|\?\.|&&|\|\||[=!<>]=|[{}()\[\];,?:=.<>])"""
+    r"""|(?P<literal>r(?P<hash>#+)"[\s\S]*?"(?P=hash)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^\n]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\b(?:0[xXbBoO][0-9A-Fa-f_]+|\d[\d_]*(?:\.\d[\d_]*)?)\b)"""
+    r"""|(?P<op>=>|->|::|\?\?|\?\.|&&|\|\||[=!<>]=|[{}()\[\];,?:=.<>/])"""
     r"""|(?P<word>[A-Za-z_$][A-Za-z0-9_$]*)""",
 )
+JS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+JS_REGEX_PREV = frozenset({"=", "(", "[", "{", ",", ":", ";", "!", "?", "&&", "||", "=>", "return", "case", "throw", "typeof", "in", "of"})
 BLOCK_COMMENT_DELIM_RE = re.compile(r"/\*|\*/")
-
 CONTROL_KEYWORDS = frozenset({
     "if", "else", "for", "while", "do", "loop", "switch", "match", "catch",
     "try", "finally", "with", "synchronized", "unsafe", "defer", "return",
@@ -166,6 +205,24 @@ class MetricChange:
             return step >= DEPTH_STEP
         return step >= BRANCH_STEP
 
+    def blocking_regression(self) -> bool:
+        if self.after <= self.before:
+            return False
+        step = self.after - self.before
+        if self.metric == "cognitive":
+            return step >= BLOCK_COGNITIVE_DELTA or (
+                self.after >= BLOCK_COGNITIVE_HOT_FLOOR and step >= BLOCK_COGNITIVE_HOT_DELTA
+            )
+        if self.metric == "cyclomatic":
+            return step >= BLOCK_CYCLOMATIC_DELTA
+        if self.metric == "nesting":
+            return step >= BLOCK_NESTING_DELTA and self.after >= BLOCK_NESTING_FLOOR
+        if self.metric == "exits":
+            return step >= BLOCK_EXITS_DELTA and self.after >= BLOCK_EXITS_FLOOR
+        if self.metric == "npath":
+            return self.after >= BLOCK_NPATH_FLOOR and self.after >= max(self.before, 1) * BLOCK_NPATH_RATIO
+        return False
+
     def ratio(self, worse: bool) -> Fraction:
         if worse:
             return Fraction(self.after, max(self.before, 1))
@@ -196,6 +253,10 @@ class FunctionChange:
     def significant(self) -> bool:
         return any(c.significant() for c in self.changes)
 
+    @property
+    def blocking(self) -> bool:
+        return any(c.blocking_regression() for c in self.changes)
+
     def largest_move(self) -> Fraction:
         is_worse = self.worse
         return max((c.ratio(is_worse) for c in self.changes), default=Fraction(0, 1))
@@ -207,11 +268,14 @@ class FunctionChange:
 
     def to_dict(self) -> dict:
         return {
+            "key": self.function.key,
             "name": self.function.name,
             "file": self.function.file,
             "line": self.function.line,
             "worse": self.worse,
             "significant": self.significant,
+            "blocking": self.blocking,
+            "metrics": {m: self.function.metric_value(m) for m in DIFF_METRICS},
             "changes": [c.to_dict() for c in self.changes],
         }
 
@@ -239,39 +303,35 @@ def _is_test_path(rel: str) -> bool:
     return bool(TEST_FILE_RE.search(rel.replace("\\", "/")))
 
 
+def _brace_line_step(stripped: str, in_block: bool) -> tuple[bool, int]:
+    if in_block:
+        if "*/" not in stripped:
+            return True, 0
+        tail = stripped.split("*/", 1)[1].strip()
+        return False, int(bool(tail and not tail.startswith("//")))
+    if stripped.startswith("//"):
+        return False, 0
+    if stripped.startswith("/*"):
+        if "*/" not in stripped[2:]:
+            return True, 0
+        tail = stripped.split("*/", 1)[1].strip()
+        return False, int(bool(tail and not tail.startswith("//")))
+    return False, 1
+
+
 def _count_code_lines(lines: Sequence[str], start: int, end: int, ext: str) -> int:
     lo = max(0, start - 1)
     hi = min(len(lines), end)
-    is_py = ext in PYTHON_EXTS
+    if ext in PYTHON_EXTS:
+        return sum(1 for raw in lines[lo:hi] if (s := raw.strip()) and not s.startswith("#"))
     count = 0
     in_block = False
     for raw in lines[lo:hi]:
         s = raw.strip()
         if not s:
             continue
-        if is_py:
-            if s.startswith("#"):
-                continue
-            count += 1
-            continue
-        if in_block:
-            if "*/" in s:
-                in_block = False
-                tail = s.split("*/", 1)[1].strip()
-                if tail and not tail.startswith("//"):
-                    count += 1
-            continue
-        if s.startswith("//"):
-            continue
-        if s.startswith("/*"):
-            if "*/" not in s[2:]:
-                in_block = True
-            else:
-                tail = s.split("*/", 1)[1].strip()
-                if tail and not tail.startswith("//"):
-                    count += 1
-            continue
-        count += 1
+        in_block, delta = _brace_line_step(s, in_block)
+        count += delta
     return count
 
 
@@ -323,8 +383,20 @@ def _py_bool_decisions(expr: ast.AST | None) -> int:
     return total
 
 
+def _py_is_exempt_wrapper_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if node.name.startswith("__") and node.name.endswith("__"):
+        return True
+    for dec in node.decorator_list:
+        dname = _py_callee_name(dec.func if isinstance(dec, ast.Call) else dec)
+        if dname in ("abstractmethod", "overload", "property"):
+            return True
+    return False
+
+
 def _py_is_trivial_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Detect SlopCodeBench-style 1-statement pass-through wrappers."""
+    """Detect SlopCodeBench-style 1-statement pass-through forwarding wrappers."""
+    if _py_is_exempt_wrapper_fn(node):
+        return False
     stmts = list(node.body)
     if stmts and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
         stmts = stmts[1:]
@@ -332,27 +404,22 @@ def _py_is_trivial_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool
     if len(stmts) != 1:
         return False
     only = stmts[0]
-    expr = None
-    if isinstance(only, ast.Return) and only.value is not None:
-        expr = only.value
-    elif isinstance(only, ast.Expr):
-        expr = only.value
+    expr = only.value if isinstance(only, (ast.Return, ast.Expr)) else None
     if not isinstance(expr, ast.Call):
         return False
-    nested_calls = sum(1 for sub in ast.walk(expr) if isinstance(sub, ast.Call))
-    if nested_calls != 1:
+    callee = _py_callee_name(expr.func)
+    if callee in BUILTIN_WRAPPER_CALLEES:
+        return False
+    if sum(1 for sub in ast.walk(expr) if isinstance(sub, ast.Call)) != 1:
         return False
     has_logic = any(isinstance(sub, (ast.IfExp, ast.BoolOp, ast.BinOp, ast.Compare, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.Lambda)) for sub in ast.walk(expr))
     if has_logic:
         return False
     fn_params = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs) if a.arg not in ("self", "cls")]
-    if not fn_params:
-        return False
     call_args = list(expr.args) + [kw.value for kw in expr.keywords]
-    if len(call_args) != len(fn_params):
+    if not fn_params or len(call_args) != len(fn_params):
         return False
     return all(isinstance(arg, ast.Name) and arg.id in fn_params for arg in call_args)
-
 
 def _py_param_count(args: ast.arguments, is_method: bool) -> int:
     names = [a.arg for a in (*args.posonlyargs, *args.args)]
@@ -583,37 +650,72 @@ def analyze_python(rel: str, text: str) -> list[FunctionMetrics]:
 # ---------------------------------------------------------------------------
 
 
+def _skip_rust_nested_comment(text: str, start: int) -> int:
+    depth, pos = 1, start + 2
+    while depth and (delim := BLOCK_COMMENT_DELIM_RE.search(text, pos)) is not None:
+        pos = delim.end()
+        depth += 1 if delim[0] == "/*" else -1
+    return len(text) if depth else pos
+
+
+def _skip_js_regex_literal(text: str, start: int) -> int | None:
+    pos = start + 1
+    n = len(text)
+    in_class = False
+    while pos < n:
+        ch = text[pos]
+        if ch == "\n" or ch == "\r":
+            return None
+        if ch == "\\":
+            pos += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            end = pos + 1
+            while end < n and text[end].isalpha():
+                end += 1
+            return end
+        pos += 1
+    return None
+
+
+def _track_bracket(val: str, idx: int, stack: list[int], closes: dict[int, int], tokens: list[str]) -> None:
+    pairs = {"}": "{", ")": "(", "]": "["}
+    if val in ("{", "(", "["):
+        stack.append(idx)
+    elif val in pairs and stack and tokens[stack[-1]] == pairs[val]:
+        closes[stack.pop()] = idx
+
+
 def _tokenize_brace(text: str, ext: str) -> tuple[list[str], list[int], dict[int, int]]:
     tokens: list[str] = []
     lines: list[int] = []
     closes: dict[int, int] = {}
     stack: list[int] = []
-    pairs = {"}": "{", ")": "(", "]": "["}
     line = 1
     pos = 0
     while match := BRACE_TOKEN_RE.search(text, pos):
         line += text.count("\n", pos, match.start())
         start, pos = match.span()
         if ext == ".rs" and text.startswith("/*", start):
-            depth, pos = 1, start + 2
-            while depth and (delim := BLOCK_COMMENT_DELIM_RE.search(text, pos)) is not None:
-                pos = delim.end()
-                depth += 1 if delim[0] == "/*" else -1
-            if depth:
-                pos = len(text)
+            pos = _skip_rust_nested_comment(text, start)
             line += text.count("\n", start, pos)
             continue
         if match.group("comment") is None:
             val = "<lit>" if match.group("literal") is not None else match[0]
-            if ext == ".go" and text[start] == "`":
+            if ext in JS_EXTS and val == "/" and (not tokens or tokens[-1] in JS_REGEX_PREV):
+                end_re = _skip_js_regex_literal(text, start)
+                if end_re is not None:
+                    pos = end_re
+                    val = "<lit>"
+            elif ext == ".go" and text[start] == "`":
                 end_tick = text.find("`", start + 1)
                 pos = end_tick + 1 if end_tick >= 0 else len(text)
                 val = "<lit>"
-            idx = len(tokens)
-            if val in ("{", "(", "["):
-                stack.append(idx)
-            elif val in pairs and stack and tokens[stack[-1]] == pairs[val]:
-                closes[stack.pop()] = idx
+            _track_bracket(val, len(tokens), stack, closes, tokens)
             tokens.append(val)
             lines.append(line)
         line += text.count("\n", start, pos)
@@ -676,6 +778,50 @@ def _count_brace_params(tokens: Sequence[str], closes: dict[int, int], open_pare
     if first_is_self:
         count = max(0, count - 1)
     return max(0, count)
+
+
+def _extract_param_ident(chunk: Sequence[str]) -> str | None:
+    head: list[str] = []
+    depth = 0
+    for tok in chunk:
+        if tok in ("(", "[", "{", "<"):
+            depth += 1
+        elif tok in (")", "]", "}", ">"):
+            depth = max(0, depth - 1)
+        elif depth == 0 and tok in (":", "="):
+            break
+        elif depth == 0:
+            head.append(tok)
+    idents = [t for t in head if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", t) and t not in MODIFIER_KEYWORDS and t not in ("self", "this", "mut", "ref", "in", "out")]
+    return idents[-1] if idents else None
+
+
+def _brace_param_names(tokens: Sequence[str], closes: dict[int, int], open_paren: int) -> list[str]:
+    close_paren = closes.get(open_paren, open_paren)
+    if close_paren <= open_paren + 1:
+        return []
+    inner = tokens[open_paren + 1:close_paren]
+    if inner in (["void"], ["self"], ["&", "self"], ["&", "mut", "self"], ["mut", "self"]):
+        return []
+    chunks: list[list[str]] = [[]]
+    depth = 0
+    for tok in inner:
+        if tok in ("(", "[", "{", "<"):
+            depth += 1
+        elif tok in (")", "]", "}", ">"):
+            depth = max(0, depth - 1)
+        elif tok == "," and depth == 0:
+            chunks.append([])
+            continue
+        chunks[-1].append(tok)
+    names: list[str] = []
+    for chunk in chunks:
+        if not chunk or chunk in (["self"], ["&", "self"], ["&", "mut", "self"], ["mut", "self"]):
+            continue
+        ident = _extract_param_ident(chunk)
+        if ident:
+            names.append(ident)
+    return names
 
 
 def _match_keyword_func(tokens: Sequence[str], closes: dict[int, int], i: int, limit: int) -> tuple[str, int, int, int] | None:
@@ -832,12 +978,11 @@ class _BraceBodyAnalyzer:
         self.explicit_exits = 0
         self.callees: set[str] = set()
 
-    def measure(self, body_open: int, body_close: int) -> tuple[int, int, int, int, int, int, bool]:
+    def measure(self, body_open: int, body_close: int, param_names: Sequence[str] = ()) -> tuple[int, int, int, int, int, int, bool]:
         npath = self._walk_block(body_open + 1, body_close, depth=0)
         implicit_exit = 0 if self._ends_unconditionally(body_open + 1, body_close) else 1
-        trivial = self._is_trivial_wrapper(body_open + 1, body_close)
+        trivial = self._is_trivial_wrapper(body_open + 1, body_close, param_names)
         return self.cognitive, self.cyclomatic, self.max_nesting, npath, self.explicit_exits + implicit_exit, len(self.callees), trivial
-
     def _record_depth(self, depth: int) -> None:
         if depth > self.max_nesting:
             self.max_nesting = depth
@@ -861,8 +1006,8 @@ class _BraceBodyAnalyzer:
             scan += 1
         return last_stmt < hi and self.tokens[last_stmt] in ("return", "throw")
 
-    def _is_trivial_wrapper(self, lo: int, hi: int) -> bool:
-        if self.cognitive > 0 or self.cyclomatic > 1 or self.max_nesting > 0:
+    def _is_trivial_wrapper(self, lo: int, hi: int, param_names: Sequence[str]) -> bool:
+        if self.cognitive > 0 or self.cyclomatic > 1 or self.max_nesting > 0 or not param_names:
             return False
         slice_toks = [t for t in self.tokens[lo:hi] if t != ";"]
         if not slice_toks:
@@ -878,11 +1023,18 @@ class _BraceBodyAnalyzer:
         head = slice_toks[:paren_pos]
         if not head or any(t not in (".", "::") and not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", t) for t in head):
             return False
+        if head[0] in BUILTIN_WRAPPER_CALLEES or head[-1] in BUILTIN_WRAPPER_CALLEES:
+            return False
         inner = slice_toks[paren_pos + 1:-1]
         if not inner:
             return False
-        return all(t == "," or re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", t) for t in inner)
-
+        args = [t for t in inner if t != ","]
+        if len(args) != len(param_names):
+            return False
+        if any(t != "," and not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", t) for t in inner):
+            return False
+        param_set = set(param_names)
+        return all(arg in param_set for arg in args)
     def _record_callee_before(self, i: int, lo: int) -> None:
         if i <= lo:
             return
@@ -1164,8 +1316,9 @@ def analyze_brace(rel: str, text: str, ext: str) -> list[FunctionMetrics]:
     results: list[FunctionMetrics] = []
     for qname, start_line, open_p, body_open, body_close in _extract_brace_functions(tokens, tok_lines, closes, ext):
         end_line = tok_lines[body_close]
+        param_names = _brace_param_names(tokens, closes, open_p)
         analyzer = _BraceBodyAnalyzer(tokens, closes)
-        cog, cyc, nest, npath, exits, fan_out, trivial = analyzer.measure(body_open, body_close)
+        cog, cyc, nest, npath, exits, fan_out, trivial = analyzer.measure(body_open, body_close, param_names)
         sloc = _count_code_lines(raw_lines, start_line, end_line, ext)
         results.append(FunctionMetrics(
             name=qname,
@@ -1384,7 +1537,7 @@ def _changed_files(root: Path, base: str | None, staged: bool, explicit_files: S
 
 
 def _read_git_blob(root: Path, ref: str | None, rel: str) -> str | None:
-    if not ref:
+    if ref is None:
         return None
     res = _git(root, "show", f"{ref}:{rel}")
     return res.stdout if res.returncode == 0 else None
@@ -1434,26 +1587,41 @@ def compare_function_sets(base_fns: Sequence[FunctionMetrics], head_fns: Sequenc
 
     sig_worse = [c for c in worse if c.significant]
     sig_better = [c for c in better if c.significant]
+    blocking_worse = [c for c in worse if c.blocking]
     added_outliers = [
         fn for fn in added
         if fn.cognitive >= OUTLIER_COGNITIVE or fn.nesting >= OUTLIER_NESTING
+    ]
+    blocking_outliers = [
+        fn for fn in added
+        if fn.cognitive >= BLOCK_OUTLIER_COGNITIVE or fn.nesting >= BLOCK_OUTLIER_NESTING
+    ]
+    base_wrapper_keys = {fn.key for fn in base_fns if fn.trivial_wrapper}
+    new_trivial_wrappers = [
+        fn for fn in head_fns
+        if fn.trivial_wrapper and fn.key not in base_wrapper_keys
     ]
     base_lines = sum(fn.lines for fn in base_fns)
     head_lines = sum(fn.lines for fn in head_fns)
     base_erosion = _compute_erosion(base_fns)
     head_erosion = _compute_erosion(head_fns)
+    has_function_delta = bool(worse or better or added or removed or new_trivial_wrappers)
 
     headline = _build_diff_headline(len(worse), len(better), len(added), len(removed), base_lines, head_lines)
     return {
         "headline": headline,
         "base_lines": base_lines,
         "head_lines": head_lines,
+        "has_function_delta": has_function_delta,
         "worse": [c.to_dict() for c in worse],
         "significant_worse": [c.to_dict() for c in sig_worse],
+        "blocking_worse": [c.to_dict() for c in blocking_worse],
         "better": [c.to_dict() for c in better],
         "significant_better": [c.to_dict() for c in sig_better],
         "added": [fn.to_dict() for fn in added],
         "added_outliers": [fn.to_dict() for fn in added_outliers],
+        "blocking_outliers": [fn.to_dict() for fn in blocking_outliers],
+        "new_trivial_wrappers": [fn.to_dict() for fn in new_trivial_wrappers],
         "removed": removed,
         "erosion_before": base_erosion,
         "erosion_after": head_erosion,
@@ -1582,7 +1750,7 @@ def format_files(report: dict, show_all: bool, top: int) -> str:
 
 
 def format_diff_markdown(diff: dict, max_rows: int = 12) -> str:
-    lines = [f"### Code Quality Delta (directional, non-blocking)", "", diff["headline"], ""]
+    lines = ["### Code Quality Delta", "", diff["headline"], ""]
     sig_worse = diff.get("significant_worse") or []
     sig_better = diff.get("significant_better") or []
     outliers = diff.get("added_outliers") or []
@@ -1611,18 +1779,473 @@ def format_diff_markdown(diff: dict, max_rows: int = 12) -> str:
     return "\n".join(lines)
 
 
-def format_brief_summary(diff: dict) -> str:
+def format_brief_summary(diff: dict, acks: Sequence[dict] = ()) -> str:
     """Compact telemetry block for self_grill.py Prosecutor and loop.py prompts."""
     if not diff.get("files_compared"):
         return ""
     sig_w = diff.get("significant_worse") or []
     outliers = diff.get("added_outliers") or []
+    new_wrappers = diff.get("new_trivial_wrappers") or []
     ea = diff.get("erosion_after") or {}
-    eb = diff.get("erosion_before") or {}
-    has_signal = bool(sig_w or outliers or ea.get("trivial_wrappers_count", 0) > eb.get("trivial_wrappers_count", 0))
+    has_signal = bool(sig_w or outliers or new_wrappers)
     if not has_signal and not (diff.get("significant_better") or []):
-        return f"Code Quality Delta (directional): {diff['headline']} (no significant complexity regressions; high-CC mass {ea.get('high_cc_mass_pct', 0.0):.1f}%)."
-    return format_diff_markdown(diff, max_rows=8)
+        base_text = f"Code Quality Delta: {diff['headline']} (no significant complexity regressions; high-CC mass {ea.get('high_cc_mass_pct', 0.0):.1f}%)."
+    else:
+        base_text = format_diff_markdown(diff, max_rows=8)
+    if not acks:
+        return base_text
+    ack_lines = ["", "### Acknowledged Complexity Tradeoffs (Prosecutor audit required)"]
+    for item in acks:
+        m = item.get("metrics") or {}
+        ack_lines.append(
+            f"- `{item['fn_key']}` (cognitive={m.get('cognitive', '?')}, cyclomatic={m.get('cyclomatic', '?')}, "
+            f"nesting={m.get('nesting', '?')}): {item['reason']}"
+        )
+    return base_text + "\n" + "\n".join(ack_lines)
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed enforcement: tree-bound receipts, justified acks, verdict & hooks
+# ---------------------------------------------------------------------------
+
+
+def _is_git_repo(root: Path) -> bool:
+    if (root / ".git").exists():
+        return True
+    return _git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
+
+
+def _state_dir(root: Path, *, create: bool = True) -> Path:
+    if root.is_symlink():
+        raise ValueError(f"refusing symlinked root: {root}")
+    scratch = root / ".scratch"
+    if scratch.is_symlink():
+        raise ValueError(f"refusing symlinked .scratch dir: {scratch}")
+    cq_dir = scratch / "code-quality"
+    if cq_dir.is_symlink():
+        raise ValueError(f"refusing symlinked code-quality dir: {cq_dir}")
+    if create:
+        scratch.mkdir(parents=True, exist_ok=True)
+        gi = scratch / ".gitignore"
+        if not gi.exists():
+            gi.write_text("*\n", encoding="utf-8")
+        cq_dir.mkdir(parents=True, exist_ok=True)
+    return cq_dir
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(str(tmp_path), str(path))
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _sha256_text(text: str | None) -> str:
+    if text is None:
+        return "MISSING"
+    norm = text.replace("\r\n", "\n")
+    return hashlib.sha256(norm.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _compute_code_tree_sha(root: Path, base: str | None, files: Sequence[str], *, staged: bool = False) -> str:
+    h = hashlib.sha256()
+    h.update(f"mode:{'staged' if staged else 'worktree'}\n".encode("utf-8"))
+    for rel in sorted(files):
+        b_hash = _sha256_text(_read_git_blob(root, base, rel))
+        h_hash = _sha256_text(_read_head_source(root, rel, staged))
+        h.update(f"{rel}|{b_hash}|{h_hash}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def _staged_differs_from_worktree(root: Path, *, include_tests: bool = False) -> bool:
+    staged_files = _changed_files(root, None, staged=True, explicit_files=())
+    if not include_tests:
+        staged_files = [f for f in staged_files if not _is_test_path(f)]
+    for rel in staged_files:
+        idx_src = _read_head_source(root, rel, staged=True)
+        wt_src = _read_head_source(root, rel, staged=False)
+        if (idx_src or "").replace("\r\n", "\n") != (wt_src or "").replace("\r\n", "\n"):
+            return True
+    return False
+
+
+def _receipt_digest(code_tree_sha: str, mode: str, staged: bool, base: str, files: Sequence[str]) -> str:
+    files_json = json.dumps(sorted(files), separators=(",", ":"), ensure_ascii=True)
+    payload = f"dmb-cq-receipt-v1|{code_tree_sha}|{mode}|{int(staged)}|{base}|{files_json}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _ack_digest(fn_key: str, metrics: dict[str, int], reason: str) -> str:
+    clean_metrics = {m: int(metrics.get(m, 0)) for m in DIFF_METRICS}
+    m_json = json.dumps(clean_metrics, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    payload = f"dmb-cq-ack-v1|{fn_key}|{m_json}|{reason}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def record_receipt(
+    root: Path,
+    diff: dict,
+    *,
+    mode: str = "diff",
+    staged: bool = False,
+) -> dict | None:
+    root = root.resolve()
+    files = list(diff.get("files_compared") or [])
+    if not files or not _is_git_repo(root):
+        return None
+    base = str(diff.get("base") or "")
+    tree_sha = _compute_code_tree_sha(root, base or None, files, staged=staged)
+    receipt = {
+        "version": 1,
+        "mode": mode,
+        "staged": bool(staged),
+        "base": base,
+        "files_compared": sorted(files),
+        "code_tree_sha": tree_sha,
+        "has_function_delta": bool(diff.get("has_function_delta")),
+        "blocking_worse_count": len(diff.get("blocking_worse") or []),
+        "blocking_outliers_count": len(diff.get("blocking_outliers") or []),
+        "new_trivial_wrappers_count": len(diff.get("new_trivial_wrappers") or []),
+        "observed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "receipt_sha256": _receipt_digest(tree_sha, mode, staged, base, files),
+    }
+    path = _state_dir(root, create=True) / "receipt.json"
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked receipt: {path}")
+    _atomic_write_text(path, json.dumps(receipt, indent=2) + "\n")
+    return receipt
+
+
+def _load_receipt(root: Path) -> tuple[dict | None, bool]:
+    cq_dir = _state_dir(root, create=False)
+    path = cq_dir / "receipt.json"
+    if path.is_symlink():
+        return None, True
+    if not path.is_file():
+        return None, False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, True
+    if not isinstance(data, dict):
+        return None, True
+    expected = _receipt_digest(
+        str(data.get("code_tree_sha") or ""),
+        str(data.get("mode") or ""),
+        bool(data.get("staged")),
+        str(data.get("base") or ""),
+        list(data.get("files_compared") or []),
+    )
+    if data.get("receipt_sha256") != expected:
+        return None, True
+    return data, False
+
+
+def _validate_ack_reason(reason: str) -> str:
+    clean = re.sub(r"\s+", " ", str(reason or "")).strip()
+    if len(clean) < MIN_ACK_REASON_CHARS:
+        raise ValueError(
+            f"ack --reason must explain the concrete engineering tradeoff (at least {MIN_ACK_REASON_CHARS} characters)."
+        )
+    if ACK_VAGUE_RE.match(clean):
+        raise ValueError(f"vague boilerplate ack --reason rejected ({clean!r}); state the concrete invariant or tradeoff.")
+    words = re.findall(r"[A-Za-z0-9_]+", clean)
+    if len(set(w.lower() for w in words)) < 3:
+        raise ValueError("ack --reason must contain a concrete tradeoff explanation (at least 3 distinct words).")
+    return clean
+
+
+def load_acks(root: Path) -> tuple[dict[str, dict], bool]:
+    cq_dir = _state_dir(root, create=False)
+    path = cq_dir / "acks.json"
+    if path.is_symlink():
+        return {}, True
+    if not path.is_file():
+        return {}, False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, True
+    if not isinstance(data, dict) or not isinstance(data.get("acks"), dict):
+        return {}, True
+    valid: dict[str, dict] = {}
+    for key, entry in data["acks"].items():
+        if not isinstance(entry, dict):
+            return {}, True
+        metrics = entry.get("metrics")
+        reason = str(entry.get("reason") or "")
+        if not isinstance(metrics, dict) or entry.get("fn_key") != key:
+            return {}, True
+        if entry.get("ack_sha256") != _ack_digest(key, metrics, reason):
+            return {}, True
+        valid[key] = entry
+    return valid, False
+
+
+def _ack_covers_metrics(ack: dict, metrics: dict[str, int]) -> bool:
+    saved = ack.get("metrics") or {}
+    return all(int(metrics.get(m, 0)) <= int(saved.get(m, 0)) for m in DIFF_METRICS)
+
+
+def _item_metrics(item: dict) -> dict[str, int]:
+    if isinstance(item.get("metrics"), dict):
+        return {m: int(item["metrics"].get(m, 0)) for m in DIFF_METRICS}
+    return {m: int(item.get(m, 0)) for m in DIFF_METRICS}
+
+
+def _item_key(item: dict) -> str:
+    return str(item.get("key") or f"{item['file']}::{item['name']}")
+
+
+def _match_selector(selector: str, items: Sequence[dict]) -> dict | None:
+    norm = selector.strip().replace("\\", "/")
+    exact = [it for it in items if _item_key(it) == norm]
+    if exact:
+        return exact[0]
+    by_name = [it for it in items if it.get("name") == norm]
+    if len(by_name) == 1:
+        return by_name[0]
+    if len(by_name) > 1:
+        keys = ", ".join(_item_key(it) for it in by_name)
+        raise ValueError(f"ambiguous --fn {selector!r}; specify full key: {keys}")
+    return None
+
+
+def record_ack(
+    root: Path,
+    fn_selector: str,
+    reason: str,
+    *,
+    base: str | None = None,
+    staged: bool = False,
+) -> dict:
+    root = root.resolve()
+    clean_reason = _validate_ack_reason(reason)
+    diff = diff_repo(root, base=base, staged=staged)
+    wrappers = diff.get("new_trivial_wrappers") or []
+    if _match_selector(fn_selector, wrappers) is not None:
+        raise ValueError(
+            f"trivial pass-through wrapper {fn_selector!r} cannot be acknowledged; "
+            "inline it or extract a cohesive helper with real logic."
+        )
+    candidates = [
+        *(diff.get("blocking_worse") or []),
+        *(diff.get("blocking_outliers") or []),
+        *(diff.get("significant_worse") or []),
+        *(diff.get("added_outliers") or []),
+    ]
+    target = _match_selector(fn_selector, candidates)
+    if target is None:
+        avail = sorted({_item_key(it) for it in candidates})
+        hint = f" (current candidates: {', '.join(avail[:8])})" if avail else " (no regressions or outliers in current diff)"
+        raise ValueError(f"function {fn_selector!r} not found in current complexity regressions/outliers{hint}")
+    fn_key = _item_key(target)
+    metrics = _item_metrics(target)
+    acks, tampered = load_acks(root)
+    if tampered:
+        acks = {}
+    entry = {
+        "fn_key": fn_key,
+        "file": target["file"],
+        "name": target["name"],
+        "line": target["line"],
+        "metrics": metrics,
+        "reason": clean_reason,
+        "acked_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ack_sha256": _ack_digest(fn_key, metrics, clean_reason),
+    }
+    acks[fn_key] = entry
+    acks_path = _state_dir(root, create=True) / "acks.json"
+    if acks_path.is_symlink():
+        raise ValueError(f"refusing symlinked acks file: {acks_path}")
+    _atomic_write_text(acks_path, json.dumps({"version": 1, "acks": acks}, indent=2) + "\n")
+    record_receipt(root, diff, mode="ack", staged=staged)
+    return {"ok": True, "ack": entry}
+
+
+def _classify_acked_items(
+    items: Sequence[dict],
+    acks: dict[str, dict],
+) -> tuple[list[dict], list[dict], list[dict]]:
+    unacked: list[dict] = []
+    stale_acked: list[dict] = []
+    acked: list[dict] = []
+    for item in items:
+        key = _item_key(item)
+        metrics = _item_metrics(item)
+        saved = acks.get(key)
+        if saved is None:
+            unacked.append(item)
+        elif _ack_covers_metrics(saved, metrics):
+            acked.append(saved)
+        else:
+            stale_acked.append(item)
+    return unacked, stale_acked, acked
+
+
+def _format_gate_block_reason(
+    script_hint: str,
+    *,
+    eval_staged: bool,
+    receipt_issue: str,
+    acks_tampered: bool,
+    wrappers: Sequence[dict],
+    unacked_worse: Sequence[dict],
+    unacked_outliers: Sequence[dict],
+    stale_items: Sequence[dict],
+) -> str:
+    lines = ["deepmodebot code-quality gate blocked:"]
+    staged_flag = " --staged" if eval_staged else ""
+    if acks_tampered:
+        lines.append("- Anti-tamper: `.scratch/code-quality/acks.json` failed integrity verification. Re-record justifications via `code_quality.py ack`.")
+    for w in wrappers[:5]:
+        lines.append(
+            f"- Hard block (anti-gaming trivial wrapper): `{_item_key(w)}` ({w['file']}:{w['line']}) is a pass-through forwarding wrapper. "
+            "Inline it or replace with cohesive logic (cannot be acknowledged)."
+        )
+    for item in unacked_worse[:5]:
+        deltas = ", ".join(f"{c['metric']} {_fmt_int(c['before'])}->{_fmt_int(c['after'])}" for c in item["changes"])
+        lines.append(f"- Unacked regression: `{_item_key(item)}` ({item['file']}:{item['line']}): {deltas}")
+    for fn in unacked_outliers[:5]:
+        lines.append(
+            f"- Unacked severe outlier: `{_item_key(fn)}` ({fn['file']}:{fn['line']}): "
+            f"cognitive={fn['cognitive']}, cyclomatic={fn['cyclomatic']}, nesting={fn['nesting']}, lines={fn['lines']}"
+        )
+    for item in stale_items[:5]:
+        lines.append(f"- Stale ack (function worsened after acknowledgement): `{_item_key(item)}` ({item['file']}:{item['line']})")
+    if receipt_issue:
+        lines.append(f"- {receipt_issue}")
+    remedies: list[str] = []
+    if unacked_worse or unacked_outliers or stale_items:
+        sample = _item_key((unacked_worse or unacked_outliers or stale_items)[0])
+        remedies.append(
+            f'Simplify the hotspot(s) and re-run `py -3 -B "{script_hint}" diff --root .{staged_flag}`, '
+            f'OR justify an irreducible tradeoff via `py -3 -B "{script_hint}" ack --root .{staged_flag} --fn "{sample}" --reason "<concrete tradeoff>"`.'
+        )
+    elif receipt_issue:
+        remedies.append(f'Run `py -3 -B "{script_hint}" diff --root .{staged_flag}` and inspect the complexity delta before continuing.')
+    if remedies:
+        lines.append("Fix: " + " ".join(remedies))
+    return "\n".join(lines)
+
+
+def _check_receipt_freshness(
+    root: Path,
+    live_tree_sha: str,
+    *,
+    eval_staged: bool,
+) -> tuple[bool, str]:
+    receipt, tampered = _load_receipt(root)
+    if tampered:
+        return False, "Anti-tamper: `.scratch/code-quality/receipt.json` failed integrity verification."
+    if receipt is None:
+        return False, "Missing fresh code-quality receipt for changed production functions."
+    if receipt.get("code_tree_sha") != live_tree_sha:
+        kind = "staged index" if eval_staged else "working tree"
+        return False, f"Stale code-quality receipt: production code in {kind} changed after the last `code_quality.py` run."
+    return True, ""
+
+
+def evaluate_gate(
+    root: Path,
+    *,
+    base: str | None = None,
+    staged: bool = False,
+    explicit_files: Sequence[str] = (),
+    require_receipt: bool = False,
+    check_staged_mismatch: bool = False,
+) -> dict:
+    root = root.resolve()
+    if not explicit_files and not _is_git_repo(root):
+        return {"passed": True, "block": False, "verdict": "NOT_GIT_REPO", "status": "", "reason": "", "acked": []}
+    eval_staged = staged or (check_staged_mismatch and not explicit_files and _staged_differs_from_worktree(root))
+    diff = diff_repo(root, base=base, staged=eval_staged, explicit_files=explicit_files)
+    files = diff.get("files_compared") or []
+    if not files:
+        return {"passed": True, "block": False, "verdict": "NO_CODE_CHANGES", "status": "", "reason": "", "acked": [], "diff": diff}
+    if not diff.get("has_function_delta"):
+        return {"passed": True, "block": False, "verdict": "NO_FUNCTION_CHANGES", "status": "", "reason": "", "acked": [], "diff": diff}
+    live_sha = _compute_code_tree_sha(root, diff.get("base"), files, staged=eval_staged)
+    acks, acks_tampered = load_acks(root)
+    unacked_worse, stale_worse, acked_w = _classify_acked_items(diff.get("blocking_worse") or [], acks)
+    unacked_outliers, stale_outliers, acked_o = _classify_acked_items(diff.get("blocking_outliers") or [], acks)
+    wrappers = list(diff.get("new_trivial_wrappers") or [])
+    stale_items = [*stale_worse, *stale_outliers]
+    acked_list = [*acked_w, *acked_o]
+    receipt_fresh = True
+    receipt_issue = ""
+    if require_receipt:
+        receipt_fresh, receipt_issue = _check_receipt_freshness(root, live_sha, eval_staged=eval_staged)
+    blocked = bool(acks_tampered or wrappers or unacked_worse or unacked_outliers or stale_items or not receipt_fresh)
+    script_hint = Path(__file__).resolve().as_posix()
+    reason = ""
+    if blocked:
+        reason = _format_gate_block_reason(
+            script_hint,
+            eval_staged=eval_staged,
+            receipt_issue=receipt_issue,
+            acks_tampered=acks_tampered,
+            wrappers=wrappers,
+            unacked_worse=unacked_worse,
+            unacked_outliers=unacked_outliers,
+            stale_items=stale_items,
+        )
+    verdict_code = "CODE_QUALITY_PASSED" if not blocked else (
+        "TRIVIAL_WRAPPER_BLOCKED" if wrappers else (
+            "UNACKED_COMPLEXITY" if (unacked_worse or unacked_outliers or stale_items) else "RECEIPT_REQUIRED"
+        )
+    )
+    status = "cq ok" if not blocked else f"cq blocked ({verdict_code.lower()})"
+    return {
+        "passed": not blocked,
+        "block": blocked,
+        "verdict": verdict_code,
+        "status": status,
+        "reason": reason,
+        "staged_checked": eval_staged,
+        "code_tree_sha": live_sha,
+        "receipt_fresh": receipt_fresh,
+        "acks_tampered": acks_tampered,
+        "new_trivial_wrappers": wrappers,
+        "unacked_regressions": unacked_worse,
+        "unacked_outliers": unacked_outliers,
+        "stale_acks": stale_items,
+        "acked": acked_list,
+        "diff": diff,
+    }
+
+
+def _maybe_record_scan_receipt(root: Path, report: dict, paths: Sequence[str], *, no_receipt: bool) -> None:
+    if no_receipt or not _is_git_repo(root):
+        return
+    dirty = _git(root, "status", "--porcelain")
+    if dirty.returncode != 0 or not dirty.stdout.strip():
+        return
+    diff = diff_repo(root)
+    changed_prod = set(diff.get("files_compared") or [])
+    if not changed_prod:
+        return
+    scanned = {row["file"] for row in (report.get("files") or [])}
+    if not paths or changed_prod.issubset(scanned):
+        record_receipt(root, diff, mode="scan", staged=False)
 
 
 def _parse_metrics(raw: str | None) -> list[str]:
@@ -1638,7 +2261,7 @@ def _parse_metrics(raw: str | None) -> list[str]:
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="code_quality.py",
-        description="Standalone zero-dependency polyglot code-quality analyzer (directional, exits 0).",
+        description="Standalone zero-dependency polyglot code-quality analyzer and fail-closed backpressure gate.",
     )
     sub = p.add_subparsers(dest="cmd")
 
@@ -1651,9 +2274,37 @@ def _build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument("--staged", action="store_true", help="Compare staged index vs base.")
     diff_p.add_argument("--files", default="", help="Comma-separated repo-relative files.")
     diff_p.add_argument("--include-tests", action="store_true", help="Include test files.")
+    diff_p.add_argument("--no-receipt", action="store_true", help="Do not write freshness receipt.")
     diff_p.add_argument("--markdown", action="store_true", help="Render PR-ready Markdown.")
     diff_p.add_argument("--json", action="store_true", help="Emit structured JSON.")
+
+    ack_p = sub.add_parser("ack", help="Record a concrete engineering tradeoff justification for a blocking hotspot.")
+    ack_p.add_argument("--root", default=".", help="Repository root.")
+    ack_p.add_argument("--fn", required=True, help="Function key (`file::name` or unique function name).")
+    ack_p.add_argument("--reason", required=True, help="Concrete architectural/engineering tradeoff explanation.")
+    ack_p.add_argument("--base", default=None, help="Git base ref (auto-detected if omitted).")
+    ack_p.add_argument("--staged", action="store_true", help="Match against staged index diff.")
+    ack_p.add_argument("--json", action="store_true", help="Emit structured JSON.")
+
+    verdict_p = sub.add_parser("verdict", help="Evaluate fail-closed code-quality gate verdict (exit 1 when blocked).")
+    verdict_p.add_argument("--root", default=".", help="Repository root.")
+    verdict_p.add_argument("--base", default=None, help="Git base ref (auto-detected if omitted).")
+    verdict_p.add_argument("--staged", action="store_true", help="Evaluate staged index vs base.")
+    verdict_p.add_argument("--files", default="", help="Comma-separated repo-relative files.")
+    verdict_p.add_argument("--require-receipt", action="store_true", help="Require a fresh receipt matching current code tree.")
+    verdict_p.add_argument("--strict", action="store_true", help="Exit 1 when blocked (default on verdict).")
+    verdict_p.add_argument("--json", action="store_true", help="Emit structured JSON.")
+
+    hook_p = sub.add_parser("hook-check", help="Lifecycle hook gate check (always exits 0 with JSON verdict).")
+    hook_p.add_argument("--root", default=".", help="Repository root.")
+    hook_p.add_argument("--event", required=True, choices=("pre-ship", "stop"), help="Hook lifecycle event.")
+    hook_p.add_argument("--base", default=None, help="Git base ref (auto-detected if omitted).")
+    hook_p.add_argument("--staged", action="store_true", help="Evaluate staged index vs base.")
+    hook_p.add_argument("--dirty", action="store_true", help="Session edited repository files.")
+    hook_p.add_argument("--require-receipt", action="store_true", help="Require a fresh code_quality.py receipt.")
+    hook_p.add_argument("--json", action="store_true", help="Emit structured JSON.")
     return p
+
 
 def _add_scan_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("paths", nargs="*", help="Optional relative file or directory paths.")
@@ -1665,33 +2316,70 @@ def _add_scan_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--all", action="store_true", help="Show every row instead of top 10.")
     parser.add_argument("--top", type=int, default=DEFAULT_TOP, help="Max rows without --all.")
     parser.add_argument("--include-tests", action="store_true", help="Include test files.")
+    parser.add_argument("--no-receipt", action="store_true", help="Do not write freshness receipt.")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON.")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    parser = _build_parser()
-    if not raw_argv or raw_argv[0] not in ("scan", "diff", "-h", "--help"):
-        raw_argv = ["scan", *raw_argv]
-    args = parser.parse_args(raw_argv)
-    root = Path(args.root).resolve()
-    if not root.exists():
-        print(f"error: root does not exist: {root}", file=sys.stderr)
-        return 2
+def _cmd_diff(args: argparse.Namespace, root: Path) -> int:
+    explicit = [x for x in args.files.split(",") if x.strip()] if args.files else []
+    res = diff_repo(root, base=args.base, staged=args.staged, explicit_files=explicit, include_tests=args.include_tests)
+    if not args.no_receipt and not explicit:
+        record_receipt(root, res, mode="diff", staged=args.staged)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(format_diff_markdown(res))
+    return 0
 
-    if args.cmd == "diff":
-        explicit = [x for x in args.files.split(",") if x.strip()] if args.files else []
-        res = diff_repo(root, base=args.base, staged=args.staged, explicit_files=explicit, include_tests=args.include_tests)
-        if args.json:
-            print(json.dumps(res, indent=2))
-        elif args.markdown:
-            print(format_diff_markdown(res))
-        else:
-            print(format_diff_markdown(res))
-        return 0
 
+def _cmd_ack(args: argparse.Namespace, root: Path) -> int:
+    res = record_ack(root, args.fn, args.reason, base=args.base, staged=args.staged)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        ack = res["ack"]
+        print(f"Acknowledged {ack['fn_key']} (metrics={ack['metrics']}): {ack['reason']}")
+    return 0
+
+
+def _cmd_verdict(args: argparse.Namespace, root: Path) -> int:
+    explicit = [x for x in args.files.split(",") if x.strip()] if args.files else []
+    res = evaluate_gate(
+        root,
+        base=args.base,
+        staged=args.staged,
+        explicit_files=explicit,
+        require_receipt=args.require_receipt,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(res["reason"] if res["block"] else f"{res['verdict']}: {res['status'] or 'clean'}")
+    return 0 if res["passed"] else 1
+
+
+def _cmd_hook_check(args: argparse.Namespace, root: Path) -> int:
+    res = evaluate_gate(
+        root,
+        base=args.base,
+        staged=args.staged,
+        require_receipt=args.require_receipt,
+        check_staged_mismatch=(args.event == "pre-ship"),
+    )
+    payload = {
+        "block": bool(res["block"]),
+        "reason": str(res["reason"]),
+        "status": str(res["status"]),
+        "verdict": str(res["verdict"]),
+    }
+    print(json.dumps(payload))
+    return 0
+
+
+def _cmd_scan(args: argparse.Namespace, root: Path) -> int:
     metrics = _parse_metrics(args.metrics)
     report = analyze_root(root, paths=args.paths, include_tests=args.include_tests)
+    _maybe_record_scan_receipt(root, report, args.paths, no_receipt=args.no_receipt)
     if args.json:
         payload = {k: v for k, v in report.items() if k != "_fn_objs"}
         print(json.dumps(payload, indent=2))
@@ -1703,6 +2391,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(format_overview(report, metrics))
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = _build_parser()
+    if not raw_argv or raw_argv[0] not in ("scan", "diff", "ack", "verdict", "hook-check", "-h", "--help"):
+        raw_argv = ["scan", *raw_argv]
+    args = parser.parse_args(raw_argv)
+    root = Path(args.root).resolve()
+    if not root.exists():
+        print(f"error: root does not exist: {root}", file=sys.stderr)
+        return 2
+    handlers = {
+        "scan": _cmd_scan,
+        "diff": _cmd_diff,
+        "ack": _cmd_ack,
+        "verdict": _cmd_verdict,
+        "hook-check": _cmd_hook_check,
+    }
+    try:
+        return handlers[args.cmd](args, root)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

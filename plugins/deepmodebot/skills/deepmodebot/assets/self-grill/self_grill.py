@@ -1434,16 +1434,27 @@ def _load_code_quality_section(root: Path, base: str | None = None, explicit_fil
             sys.modules[spec.name] = mod
             spec.loader.exec_module(mod)
         diff = mod.diff_repo(root, base=base, explicit_files=explicit_files or ())
-        summary = mod.format_brief_summary(diff)
+        acks_map, acks_tampered = mod.load_acks(root)
+        changed_set = set(diff.get("files_compared") or [])
+        active_acks = [
+            entry for entry in acks_map.values()
+            if not changed_set or entry.get("file") in changed_set
+        ]
+        summary = mod.format_brief_summary(diff, acks=active_acks)
         if not summary:
             return "", None
         meta = {
             "headline": diff["headline"],
             "significant_worse": len(diff.get("significant_worse") or []),
+            "blocking_worse": len(diff.get("blocking_worse") or []),
             "added_outliers": len(diff.get("added_outliers") or []),
+            "blocking_outliers": len(diff.get("blocking_outliers") or []),
+            "new_trivial_wrappers": len(diff.get("new_trivial_wrappers") or []),
             "trivial_wrappers_after": (diff.get("erosion_after") or {}).get("trivial_wrappers_count", 0),
+            "acks_count": len(active_acks),
+            "acks_tampered": acks_tampered,
         }
-        return "\n## Code Quality Backpressure (Directional)\n" + summary, meta
+        return "\n## Code Quality Backpressure\n" + summary, meta
     except (OSError, ValueError, RuntimeError):
         return "", None
 

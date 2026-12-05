@@ -196,6 +196,15 @@ function label(status: Status) -> string {
         fns = cq.analyze_source("widget.tsx", weird_tsx)
         self.assertIsInstance(fns, list)
 
+        # Regression: JS/TS regex literals containing quotes must not desynchronize subsequent template literals.
+        regex_ts = (
+            "const RE = /(?:^|[\\s])['\"]?--min['\"]?/gi;\n"
+            "const RAW = String.raw`(?:foo|bar)['\"]?baz`;\n"
+            "function alpha(x: number): number { return x > 0 ? x : 0; }\n"
+            "function beta(y: number): number { return y + 1; }\n"
+        )
+        re_fns = {f.name for f in cq.analyze_source("guard.ts", regex_ts)}
+        self.assertEqual(re_fns, {"alpha", "beta"})
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             (repo / "a.py").write_text("def only_a(x):\n    return x\n", encoding="utf-8")
@@ -266,6 +275,186 @@ class CodeQualityDiffAndCliTests(unittest.TestCase):
                 )
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertTrue(run.stdout.strip())
+
+    def _init_repo(self, td: str) -> Path:
+        repo = Path(td)
+        _git(repo, "init")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "config", "user.name", "Test")
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text(
+            "X = 1\n\ndef handle(x):\n    if x > 0:\n        return x\n    return 0\n",
+            encoding="utf-8",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "base")
+        return repo
+
+    def test_fail_closed_receipt_staleness_and_staged_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            app = repo / "src" / "app.py"
+
+            # Constant-only edit has zero function delta -> never blocks.
+            app.write_text("X = 2\n\ndef handle(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+            const_chk = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "hook-check", "--root", str(repo), "--event", "stop", "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(const_chk.returncode, 0, const_chk.stderr)
+            self.assertFalse(json.loads(const_chk.stdout)["block"])
+
+            # Adding a clean function requires a fresh receipt before stop/pre-ship.
+            clean_src = (
+                "X = 2\n\n"
+                "def handle(x):\n    if x > 0:\n        return x\n    return 0\n\n"
+                "def fmt(x):\n    return str(x)\n"
+            )
+            app.write_text(clean_src, encoding="utf-8")
+            no_rcpt = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(no_rcpt.returncode, 1)
+            self.assertEqual(json.loads(no_rcpt.stdout)["verdict"], "RECEIPT_REQUIRED")
+
+            # Running diff records fresh receipt (and builtin str(x) is NOT flagged as trivial wrapper).
+            diff_run = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "diff", "--root", str(repo), "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(diff_run.returncode, 0, diff_run.stderr)
+            ok_rcpt = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(ok_rcpt.returncode, 0, ok_rcpt.stdout)
+            self.assertEqual(json.loads(ok_rcpt.stdout)["verdict"], "CODE_QUALITY_PASSED")
+
+            # Staging identical bytes keeps receipt fresh (no false staleness on git add).
+            _git(repo, "add", "src/app.py")
+            after_add = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "hook-check", "--root", str(repo), "--event", "pre-ship", "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertFalse(json.loads(after_add.stdout)["block"])
+
+            # Sneak-staging a wrapper while reverting worktree clean is caught by pre-ship mismatch check.
+            app.write_text(clean_src + "\ndef sneak(a, b):\n    return handle(a)\n", encoding="utf-8")
+            _git(repo, "add", "src/app.py")
+            app.write_text(clean_src, encoding="utf-8")
+            sneak_chk = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "hook-check", "--root", str(repo), "--event", "pre-ship", "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertTrue(json.loads(sneak_chk.stdout)["block"])
+
+            # Tampering with receipt.json is rejected by anti-tamper digest verification.
+            rcpt_path = repo / ".scratch" / "code-quality" / "receipt.json"
+            rcpt_data = json.loads(rcpt_path.read_text(encoding="utf-8"))
+            rcpt_data["mode"] = "forged"
+            rcpt_path.write_text(json.dumps(rcpt_data), encoding="utf-8")
+            tamper_chk = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "hook-check", "--root", str(repo), "--event", "stop", "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertTrue(json.loads(tamper_chk.stdout)["block"])
+            self.assertIn("Anti-tamper", json.loads(tamper_chk.stdout)["reason"])
+
+    def test_trivial_wrapper_hard_blocked_and_unackable_across_python_and_ts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            (repo / "src" / "helper.py").write_text(
+                "def _impl(a, b):\n    return a + b\n\n"
+                "def forward_wrapper(a, b):\n    return _impl(a, b)\n\n"
+                "def coerce(x):\n    return int(x)\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "helper.ts").write_text(
+                "function core(a: number, b: number) { return a + b; }\n"
+                "export function wrapTs(a: number, b: number) { return core(a, b); }\n"
+                "export function toNum(v: string) { return Number(v); }\n"
+                "export function withConst(a: number) { return core(a, 1); }\n",
+                encoding="utf-8",
+            )
+            verdict = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(verdict.returncode, 1)
+            vdata = json.loads(verdict.stdout)
+            self.assertEqual(vdata["verdict"], "TRIVIAL_WRAPPER_BLOCKED")
+            wrapper_names = {w["name"] for w in vdata["new_trivial_wrappers"]}
+            self.assertEqual(wrapper_names, {"forward_wrapper", "wrapTs"})
+
+            # Attempting to ack a trivial wrapper is refused.
+            ack_fail = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "ack", "--root", str(repo),
+                 "--fn", "src/helper.py::forward_wrapper",
+                 "--reason", "Attempting to excuse a pure pass-through wrapper function"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(ack_fail.returncode, 2)
+            self.assertIn("cannot be acknowledged", ack_fail.stderr)
+
+    def test_severe_regression_requires_simplify_or_concrete_ack_and_invalidates_on_worsening(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            app = repo / "src" / "app.py"
+            app.write_text(
+                "X = 1\n\ndef handle(x, a, b, c):\n"
+                "    if x > 0:\n        if a:\n            if b:\n                if c:\n"
+                "                    return 1\n                else:\n                    return 2\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            blocked = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertEqual(json.loads(blocked.stdout)["verdict"], "UNACKED_COMPLEXITY")
+
+            # Vague/short ack reason is rejected.
+            for bad_reason in ("ok", "too short", "complex"):
+                bad = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPT), "ack", "--root", str(repo),
+                     "--fn", "src/app.py::handle", "--reason", bad_reason],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(bad.returncode, 2)
+
+            # Concrete tradeoff ack succeeds and unlocks verdict with --require-receipt.
+            good_ack = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "ack", "--root", str(repo),
+                 "--fn", "src/app.py::handle",
+                 "--reason", "Protocol frame state transitions stay inline to preserve zero-allocation parser layout",
+                 "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(good_ack.returncode, 0, good_ack.stderr)
+            passed = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--require-receipt", "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(passed.returncode, 0, passed.stdout)
+
+            # Making the acked function worse invalidates the ack automatically.
+            app.write_text(
+                "X = 1\n\ndef handle(x, a, b, c, d):\n"
+                "    if x > 0:\n        if a:\n            if b:\n                if c:\n"
+                "                    if d:\n                        return 3\n"
+                "                    return 1\n                else:\n                    return 2\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            stale = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "verdict", "--root", str(repo), "--json"],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(stale.returncode, 1)
+            sdata = json.loads(stale.stdout)
+            self.assertEqual(len(sdata["stale_acks"]), 1)
 
 
 if __name__ == "__main__":

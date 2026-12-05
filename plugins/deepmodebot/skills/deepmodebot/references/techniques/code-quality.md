@@ -4,7 +4,17 @@
 
 Tests prove behavior, not maintainability. Agents pass tests while quietly accumulating nested branches, stringly-typed flags, and monolithic functions. Turning subjective "vibes" into fast, directional complexity feedback lets the agent spot and simplify weak code on its own while context is fresh.
 
-Tool: `python -B "<this skill>/assets/code-quality/code_quality.py"` (`py -3 -B` on Windows), or `deepmodebot gate quality` (alias `codequality`). Standalone and zero-dependency across Python, TS/JS, Rust, Go, Java, C/C++, C#, BAML, Swift, Kotlin, and Zig. Always exits `0` on valid scans because metrics are directional, never a rigid CI gate.
+Tool: `python -B "<this skill>/assets/code-quality/code_quality.py"` (`py -3 -B` on Windows), or `deepmodebot gate quality` (alias `codequality`). Standalone and zero-dependency across Python, TS/JS, Rust, Go, Java, C/C++, C#, BAML, Swift, Kotlin, and Zig. `scan` and `diff` exit `0` and record a fresh tree-bound receipt under `.scratch/code-quality/receipt.json`; `verdict` / `hook-check` / `slop_gate.py` enforce the fail-closed backpressure contract below without blind numeric caps.
+
+## Fail-closed enforcement (no blind numeric caps)
+
+Enforced across Antigravity (`PreToolUse` / `Stop`), Claude Code (`PreToolUse` / `Stop`), `omp` (`tool_call` / `session_stop`), and `slop_gate.py`:
+
+- **Fresh-check receipt required:** When production functions change, pre-ship (`git commit`, `git push`, `gh pr create`, `gh pr merge`) and `Stop` require a fresh `code_quality.py` receipt whose SHA-256 matches the current code tree (including staged-vs-worktree mismatch checks). Docs-only, test-only, and constant-only edits pass with zero friction.
+- **Hard-block anti-gaming wrappers:** Newly added trivial pass-through forwarding wrappers are blocked outright by hooks and `slop_gate.py` and cannot be acknowledged via `ack` (builtin 1-liners like `str(x)` are exempt).
+- **Simplify-or-justify severe hotspots:** Severe regressions (`cognitive` +4 or +3 at >=15, `cyclomatic` +4, `nesting` +2 at >=3, `exits` +3 at >=5, `npath` >=4x at >=256) or severe new outliers (`cognitive >= 25` or `nesting >= 5`) block shipping, `Stop`, and `slop_gate.py` until either simplified and re-checked OR justified via `code_quality.py ack --root . --fn "<file::name>" --reason "<concrete tradeoff>"`.
+- **Stale-on-worsening + Prosecutor audit:** Each `ack` rejects vague excuses (`< 15` chars or boilerplate), binds to exact metrics (invalidating automatically if complexity worsens), and surfaces in `self_grill.py bundle` for fresh-context Prosecutor review.
+- **Anti-tamper & opt-out:** Direct edits/deletes to `.scratch/code-quality/` and `--skip-code-quality` / `--no-code-quality` flags are blocked. Users can explicitly opt out via `DEEPMODEBOT_CODE_QUALITY=0` or `.deepmodebot.json` `{"codeQuality": false}`.
 
 ## Check-as-you-go workflow
 
@@ -13,12 +23,11 @@ Tool: `python -B "<this skill>/assets/code-quality/code_quality.py"` (`py -3 -B`
 2. **Read the flagged code before changing it.** Metrics point your eyes where to spend tokens; they never replace reading. A flat union/dispatch table with many cases can be cleaner than a deep hierarchy.
    Done when every edit improves actual reader load with tests still green.
 3. **Never hill-climb the numbers.** Splitting a function or adding pass-through wrappers solely to shrink a complexity number makes the code harder to follow by scattering logic across call hops. Watch the competing counter-metrics (`trivial_wrappers` and `tiny_functions_pct`) alongside complexity (`cognitive`, `cyclomatic`, `npath`, `nesting`, `exits`) and structural erosion (`high_cc_mass_pct` = share of `cyclomatic * sqrt(lines)` in functions with `CC > 10`).
-   Done when no trivial forwarding wrappers were introduced to game complexity.
-4. **Weigh tradeoffs explicitly.** When an optimization or edge-case fix yields a tiny gain at a steep complexity cost, check `code_quality.py diff --base HEAD` and revert or ask before keeping the complexity spike.
-   Done when any significant regression (`cognitive`/`cyclomatic` +3, `nesting`/`exits` +2, `npath` +4 and >=2x) is either simplified or justified against its measured benefit.
+   Done when zero trivial forwarding wrappers were introduced to game complexity.
+4. **Weigh tradeoffs explicitly.** When an optimization or edge-case fix yields a tiny gain at a steep complexity cost, check `code_quality.py diff --base HEAD` and revert, simplify, or record a concrete `ack --fn ... --reason "..."` before keeping it.
+   Done when every blocking regression or severe outlier is simplified or backed by a valid, concrete `ack`.
 5. **Compare side-by-side.** Quality is far easier to recognize comparatively than in isolation. Run `code_quality.py diff --base <ref> --markdown` (also auto-attached in `self_grill.py bundle`) to inspect worse vs better functions before shipping.
-   Done when the base-vs-head delta shows no unexplained structural erosion.
-
+   Done when `code_quality.py verdict --root . --require-receipt` passes cleanly.
 ## Idiomatic Bad/Good patterns
 
 Use concrete contrasts rather than vague "write clean code" reminders:
@@ -42,4 +51,4 @@ Use concrete contrasts rather than vague "write clean code" reminders:
 - First-party companions: [Teaching Agents to Write Maintainable Code](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code), `BoundaryML/baml-action` (`compare.baml` significance thresholds), and [SlopCodeBench](https://www.scbench.ai/) (`arXiv:2603.24755`, `mass.py` structural erosion and `waste.py` wrapper detection).
 - Full verified capture archive (transcript, 20 frames, lessons, SHA-256 manifest): `AI Video References/2026-12-05-boundary-code-quality-pg9lbGDUZUs` ([Drive folder](https://drive.google.com/drive/folders/1-8PM2BWHY93frNP_7Fgvybr-SmESCPCn), member `lessons-learned/lessons.md`).
 
-**Done when** touched code has been checked as you went with `code_quality.py`, every significant complexity regression or added outlier was inspected and either simplified or justified, and zero trivial wrappers were added to game scores.
+**Done when** touched production functions have a fresh `code_quality.py` receipt, zero new trivial wrappers exist, and every severe regression or outlier is simplified or backed by a concrete `ack` audited in `self_grill.py`.

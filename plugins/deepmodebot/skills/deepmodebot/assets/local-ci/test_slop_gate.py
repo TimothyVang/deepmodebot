@@ -340,5 +340,52 @@ class SlopGateTests(unittest.TestCase):
         staged_res = sg.run_slop_gate(self.repo, staged=True, allow_config_change=True, allow_untested=True, run_linters=False)
         self.assertIn(("README.md", "AI081"), {(f["file"], f.get("guardrail_id")) for f in staged_res["findings"]})
 
+    def test_code_quality_blocks_trivial_wrappers_and_unacked_regressions_until_acked_or_disabled(self):
+        cq_script = Path(__file__).resolve().parent.parent / "code-quality" / "code_quality.py"
+        svc = self.repo / "svc.py"
+        svc.write_text("def handle(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+        _git(self.repo, "add", "svc.py")
+        _git(self.repo, "commit", "-q", "-m", "add svc")
+
+        # Newly added trivial pass-through wrapper fails P1.
+        svc.write_text(
+            "def handle(x):\n    if x > 0:\n        return x\n    return 0\n\n"
+            "def handle_wrapper(x):\n    return handle(x)\n",
+            encoding="utf-8",
+        )
+        wrap_res = sg.run_slop_gate(self.repo, allow_untested=True, run_linters=False)
+        self.assertFalse(wrap_res["ok"], wrap_res)
+        self.assertIn(("svc.py", "code-quality-trivial-wrapper"), {(f["file"], f["rule"]) for f in wrap_res["findings"]})
+
+        # Severe complexity regression fails P1 until justified via code_quality.py ack.
+        svc.write_text(
+            "def handle(x, a, b, c):\n"
+            "    if x > 0:\n        if a:\n            if b:\n                if c:\n"
+            "                    return 1\n                else:\n                    return 2\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        reg_res = sg.run_slop_gate(self.repo, allow_untested=True, run_linters=False)
+        self.assertFalse(reg_res["ok"], reg_res)
+        self.assertIn(("svc.py", "code-quality-regression"), {(f["file"], f["rule"]) for f in reg_res["findings"]})
+
+        subprocess.run(
+            [sys.executable, "-B", str(cq_script), "ack", "--root", str(self.repo), "--fn", "svc.py::handle",
+             "--reason", "Inline protocol dispatch keeps zero-allocation parser transitions intact"],
+            check=True, capture_output=True, text=True,
+        )
+        acked_res = sg.run_slop_gate(self.repo, allow_untested=True, run_linters=False)
+        self.assertTrue(acked_res["ok"], acked_res)
+
+        # Explicit opt-out in .deepmodebot.json disables code-quality enforcement cleanly.
+        (self.repo / ".deepmodebot.json").write_text('{"codeQuality": false}\n', encoding="utf-8")
+        svc.write_text(
+            "def handle(x):\n    if x > 0:\n        return x\n    return 0\n\n"
+            "def handle_wrapper(x):\n    return handle(x)\n",
+            encoding="utf-8",
+        )
+        off_res = sg.run_slop_gate(self.repo, allow_untested=True, run_linters=False)
+        self.assertNotIn("code-quality-trivial-wrapper", {f["rule"] for f in off_res["findings"]})
+
 if __name__ == "__main__":
     unittest.main()

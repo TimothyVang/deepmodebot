@@ -1075,6 +1075,54 @@
           "split": "evolve",
           "cause_key": "Agents pass tests while shipping structurally eroded, deeply nested, stringly-typed code because deepmodebot has no built-in polyglot code-quality backpressure tool (cognitive, cyclomatic, NPath, nesting, exits, structural erosion, anti-gaming trivial-wrapper counter-metric, and base-vs-head significant diffs) or automatic check-as-you-go injection across Antigravity, Claude Code, omp, self-grill, and loop",
           "proposal_sha256": "297bdb835e66e8b9c3eec828484df18228265e92c18945ab85b46b3cc1d077eb"
+        },
+        {
+          "round": 2,
+          "sample": "s1",
+          "accepted": true,
+          "backfilled": false,
+          "what": "Upgrade code-quality backpressure to fail-closed mechanical enforcement: tree-hash receipts, hard-blocked anti-gaming trivial wrappers, simplify-or-justify acks for severe regressions/outliers, anti-tamper path and flag blocks, pre-ship and Stop/session_stop enforcement across antigravity-guard.mjs, claude_guard.py, and omp-contain.ts, slop_gate.py P1 integration, and Prosecutor ack audit in self_grill.py",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/code-quality/code_quality.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/code-quality/test_code_quality.py",
+            "plugins/deepmodebot/scripts/antigravity-guard.mjs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/claude_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_antigravity_guard.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/test_contain.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/local-ci/test_slop_gate.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/assets/self-grill/test_self_grill.py",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/code-quality.md",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md",
+            "test/init-cli.test.mjs"
+          ],
+          "predicted": [
+            "code-quality-enforcement-tests",
+            "agy-code-quality-hooks",
+            "claude-and-omp-code-quality-hooks",
+            "slop-gate-code-quality-enforcement",
+            "self-grill-ack-audit-and-repo-checks"
+          ],
+          "fixed": [
+            "code-quality-enforcement-tests",
+            "agy-code-quality-hooks",
+            "claude-and-omp-code-quality-hooks",
+            "slop-gate-code-quality-enforcement",
+            "self-grill-ack-audit-and-repo-checks"
+          ],
+          "missed": [],
+          "passed": 5,
+          "total": 5,
+          "domain": "agent-harness-code-quality-backpressure",
+          "benchmark": "deepmodebot-local-ci-and-hook-suites",
+          "policy": "google/gemini-4-neon",
+          "split": "evolve",
+          "cause_key": "P13",
+          "proposal_sha256": "b72a3a02c720aee810457abba3326d33ef208c21da8aa7873917d6433612327f"
         }
       ]
     }

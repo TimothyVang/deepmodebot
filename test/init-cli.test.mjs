@@ -194,9 +194,20 @@ test("deepmodebot gate quality and codequality alias run standalone polyglot met
     "  return 0;\n" +
     "}\n",
   );
+  const failVerdict = spawnSync(process.execPath, [cliBin, "gate", "quality", "verdict", "--root", demo, "--require-receipt", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(failVerdict.status, 1, failVerdict.stdout + failVerdict.stderr);
   const diff = spawnSync(process.execPath, [cliBin, "gate", "codequality", "diff", "--root", demo, "--base", "HEAD", "--json"], { encoding: "utf8", timeout: 30_000 });
   assert.equal(diff.status, 0, diff.stdout + diff.stderr);
   const diffData = JSON.parse(diff.stdout);
   assert.equal(diffData.significant_worse.length, 1);
   assert.equal(diffData.significant_worse[0].name, "score");
+  const ackRun = spawnSync(
+    process.execPath,
+    [cliBin, "gate", "quality", "ack", "--root", demo, "--fn", "app.ts::score", "--reason", "Inline protocol dispatch keeps state transitions flat and zero-copy"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(ackRun.status, 0, ackRun.stdout + ackRun.stderr);
+  const okVerdict = spawnSync(process.execPath, [cliBin, "gate", "quality", "verdict", "--root", demo, "--require-receipt", "--json"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(okVerdict.status, 0, okVerdict.stdout + okVerdict.stderr);
+  assert.equal(JSON.parse(okVerdict.stdout).verdict, "CODE_QUALITY_PASSED");
 });

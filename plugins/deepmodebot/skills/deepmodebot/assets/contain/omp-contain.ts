@@ -72,6 +72,7 @@ const REWARD_HACK_CMD_RE = new RegExp(
 		String.raw`\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b`,
 		String.raw`\breward_guard\.py\b[^\n;&|]*\brecord-judge\b`,
 		String.raw`(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)`,
+		String.raw`(?:\.scratch[/\\]code-quality(?:[/\\][^\s;&|)'"]*)?\b|(?:rm|del|remove-item)\b[^\n;&|]*code-quality\b|--(?:skip|no)-code-quality\b)`,
 	].join("|"),
 	"i",
 );
@@ -1050,9 +1051,10 @@ function codeQualityEnabled(root: string): boolean {
 function codeQualityDirective(): string {
 	const script = resolveAssetScript("code-quality/code_quality.py", CODE_QUALITY).split(path.sep).join("/");
 	return (
-		"deepmodebot Code Quality Backpressure (directional, non-blocking — check as you go):\n" +
-		`- After finishing a non-trivial function/feature, run: py -3 -B "${script}" --functions <paths> (and \`diff --base HEAD\` before shipping).\n` +
-		"- Simplify worst cognitive/cyclomatic/nesting/NPath outliers while tests pass. Never hill-climb numbers or add trivial pass-through wrappers."
+		"deepmodebot Code Quality Backpressure (enforced on pre-ship & session_stop — no blind hard caps):\n" +
+		`1. After editing production functions, run: py -3 -B "${script}" diff --root . (or --functions <paths>) to inspect cognitive/cyclomatic/nesting/NPath/erosion and record a fresh tree-bound receipt.\n` +
+		"2. Newly added trivial pass-through forwarding wrappers are hard-blocked (never hill-climb numbers or fragment functions into wrappers).\n" +
+		`3. Severe regressions or severe new outliers (cognitive >= 25 or nesting >= 5) block shipping & session_stop until simplified OR justified via: py -3 -B "${script}" ack --root . --fn "<file::name>" --reason "<concrete tradeoff>".`
 	);
 }
 
@@ -1061,6 +1063,26 @@ function isSpecRubricPath(targetPath: string): boolean {
 	return norm.includes("/.scratch/spec-rubric/") || norm.startsWith(".scratch/spec-rubric/") || norm.endsWith("/.scratch/spec-rubric");
 }
 
+function isCodeQualityPath(targetPath: string): boolean {
+	const norm = String(targetPath ?? "").replace(/\\/g, "/").toLowerCase();
+	return norm.includes("/.scratch/code-quality/") || norm.startsWith(".scratch/code-quality/") || norm.endsWith("/.scratch/code-quality");
+}
+
+function ledgerTamperBlock(target: string, abs: string): Block | undefined {
+	if (isSpecRubricPath(target) || isSpecRubricPath(abs)) {
+		return {
+			block: true,
+			reason: "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.",
+		};
+	}
+	if (isCodeQualityPath(target) || isCodeQualityPath(abs)) {
+		return {
+			block: true,
+			reason: "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use code_quality.py scan/diff/ack instead.",
+		};
+	}
+	return undefined;
+}
 function isNonScratchRepoWrite(root: string, absTarget: string): boolean {
 	const rel = path.relative(real(root), real(absTarget)).replace(/\\/g, "/");
 	if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return false;
@@ -1110,6 +1132,52 @@ function runSpecHookCheck(
 	} catch {
 		return { block: false, reason: "", status: "" };
 	}
+}
+
+function runCodeQualityHookCheck(
+	root: string,
+	eventName: "pre-ship" | "stop",
+	opts: { dirty?: boolean } = {},
+): { block: boolean; reason: string; status: string } {
+	const script = resolveAssetScript("code-quality/code_quality.py", CODE_QUALITY);
+	if (!fs.existsSync(script)) return { block: false, reason: "", status: "" };
+	const cliArgs = ["hook-check", "--root", root, "--event", eventName, "--require-receipt", "--json"];
+	if (opts.dirty) cliArgs.push("--dirty");
+	const out = runPython(script, cliArgs, "", 15_000);
+	if (!out) return { block: false, reason: "", status: "" };
+	try {
+		const parsed = JSON.parse(out.trim()) as { block?: unknown; reason?: unknown; status?: unknown };
+		return {
+			block: Boolean(parsed.block),
+			reason: String(parsed.reason ?? ""),
+			status: String(parsed.status ?? ""),
+		};
+	} catch {
+		return { block: false, reason: "", status: "" };
+	}
+}
+
+function checkPreShipBlock(
+	shipRoot: string,
+	sid: string,
+	specMode: string,
+	enforced: boolean,
+	hasEditedRepo: boolean,
+): Block | undefined {
+	if (specMode !== "off" && (enforced || hasSessionBoard(shipRoot, sid))) {
+		const ship = runSpecHookCheck(shipRoot, "pre-ship", {
+			session: sid,
+			dirty: hasEditedRepo,
+			requireBoard: enforced,
+			strictSession: true,
+		});
+		if (ship.block) return { block: true, reason: ship.reason };
+	}
+	if (codeQualityEnabled(shipRoot)) {
+		const cq = runCodeQualityHookCheck(shipRoot, "pre-ship", { dirty: hasEditedRepo });
+		if (cq.block) return { block: true, reason: cq.reason };
+	}
+	return undefined;
 }
 
 function specRubricDirective(sessionId: string): string {
@@ -1232,14 +1300,9 @@ export default function (pi: HookApi): void {
 			const [shipRoot] = projectRoots(runDir);
 			const specMode = specRubricMode(shipRoot);
 			const enforced = specMode !== "off" && (specTurnArmed || specMode === "always");
-			if (isShipCommand(normalizedCmd) && specMode !== "off" && (enforced || hasSessionBoard(shipRoot, sid))) {
-				const ship = runSpecHookCheck(shipRoot, "pre-ship", {
-					session: sid,
-					dirty: hasEditedRepo,
-					requireBoard: enforced,
-					strictSession: true,
-				});
-				if (ship.block) return { block: true, reason: ship.reason };
+			if (isShipCommand(normalizedCmd)) {
+				const shipBlock = checkPreShipBlock(shipRoot, sid, specMode, enforced, hasEditedRepo);
+				if (shipBlock) return shipBlock;
 			}
 			if (event.toolName === "eval") return;
 			return ruleBlock(runDir, [], typeof command === "string" ? command : "");
@@ -1275,21 +1338,17 @@ export default function (pi: HookApi): void {
 		for (const target of files) {
 			if (ANY_URL.test(target)) continue;
 			const abs = absolute(target, cwd);
-			if (isSpecRubricPath(target) || isSpecRubricPath(abs)) {
-				return {
-					block: true,
-					reason: "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use spec_rubric.py init/update/verify/reverify-all instead.",
-				};
-			}
+			const tamper = ledgerTamperBlock(target, abs);
+			if (tamper) return tamper;
 		}
 		const specMode = specRubricMode(root);
 		const enforced = ctx?.agent?.kind !== "sub" && !process.env.DEEPMODEBOT_WORKER_ID
 			&& specMode !== "off" && (specTurnArmed || specMode === "always");
-		if (enforced) {
-			for (const target of files) {
-				if (ANY_URL.test(target)) continue;
-				const abs = absolute(target, cwd);
-				if (!isNonScratchRepoWrite(root, abs)) continue;
+		for (const target of files) {
+			if (ANY_URL.test(target)) continue;
+			const abs = absolute(target, cwd);
+			if (!isNonScratchRepoWrite(root, abs)) continue;
+			if (enforced) {
 				const pre = runSpecHookCheck(root, "pre-write", {
 					session: sid,
 					target: abs,
@@ -1297,9 +1356,9 @@ export default function (pi: HookApi): void {
 					strictSession: true,
 				});
 				if (pre.block) return { block: true, reason: pre.reason };
-				hasEditedRepo = true;
 				if (pre.status) ctx?.ui?.setStatus?.("deepmodebot-spec", pre.status);
 			}
+			hasEditedRepo = true;
 		}
 	});
 	pi.on("session_stop", async (_event, ctx) => {
@@ -1307,21 +1366,32 @@ export default function (pi: HookApi): void {
 		const cwd = ctx?.cwd ?? process.cwd();
 		const [root] = projectRoots(cwd);
 		const specMode = specRubricMode(root);
-		if (specMode === "off") return;
 		const sid = resolveOmpSessionId(ctx, fallbackSessionId);
-		const enforced = specTurnArmed || specMode === "always";
-		if (!enforced && !hasSessionBoard(root, sid)) return;
+		const enforced = specMode !== "off" && (specTurnArmed || specMode === "always");
+		const boardExists = specMode !== "off" && hasSessionBoard(root, sid);
+		const cqOn = codeQualityEnabled(root);
+		if (!enforced && !boardExists && !cqOn) return;
 		if (stopContinuations >= MAX_STOP_CONTINUATIONS) return;
-		const stopCheck = runSpecHookCheck(root, "stop", {
-			session: sid,
-			dirty: hasEditedRepo,
-			requireBoard: enforced,
-			strictSession: true,
-		});
-		if (stopCheck.status) ctx?.ui?.setStatus?.("deepmodebot-spec", stopCheck.status);
-		if (stopCheck.block) {
-			stopContinuations += 1;
-			return { decision: "block", reason: stopCheck.reason };
+		if (enforced || boardExists) {
+			const stopCheck = runSpecHookCheck(root, "stop", {
+				session: sid,
+				dirty: hasEditedRepo,
+				requireBoard: enforced,
+				strictSession: true,
+			});
+			if (stopCheck.status) ctx?.ui?.setStatus?.("deepmodebot-spec", stopCheck.status);
+			if (stopCheck.block) {
+				stopContinuations += 1;
+				return { decision: "block", reason: stopCheck.reason };
+			}
+		}
+		if (cqOn) {
+			const cqStop = runCodeQualityHookCheck(root, "stop", { dirty: hasEditedRepo });
+			if (cqStop.status) ctx?.ui?.setStatus?.("deepmodebot-quality", cqStop.status);
+			if (cqStop.block) {
+				stopContinuations += 1;
+				return { decision: "block", reason: cqStop.reason };
+			}
 		}
 	});
 }

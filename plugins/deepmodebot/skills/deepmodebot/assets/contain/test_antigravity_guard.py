@@ -261,6 +261,126 @@ class AntigravityGuardTests(unittest.TestCase):
         ok_stop, _ = self.run_hook(stop_payload)
         self.assertEqual(ok_stop, {})
 
+    def test_code_quality_enforces_receipt_anti_tamper_wrappers_and_ack_on_pre_ship_and_stop(self):
+        cq_script = PLUGIN / "skills" / "deepmodebot" / "assets" / "code-quality" / "code_quality.py"
+        cq_repo = self.tmp / "cq-agy-repo"
+        cq_repo.mkdir()
+        git(cq_repo, "init", "-q", "-b", "main")
+        (cq_repo / "calc.py").write_text("def score(x):\n    if x > 0:\n        return x\n    return 0\n", encoding="utf-8")
+        git(cq_repo, "add", "calc.py")
+        git(cq_repo, "commit", "-q", "-m", "init")
+        conv = "conv-cq-enforced"
+        env_cq = {"DEEPMODEBOT_SPEC_RUBRIC": "0"}
+
+        pre, _ = self.run_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": conv,
+                "invocationNum": 1,
+                "workspacePaths": [str(cq_repo)],
+                "lastUserInput": "/deep refactor calc",
+            },
+            env_extra=env_cq,
+            include_spec_notice=True,
+        )
+        cq_step = next(s for s in pre["injectSteps"] if s["systemMessage"]["metadata"].get("kind") == "code-quality")
+        self.assertIn("enforced on pre-ship & Stop", cq_step["systemMessage"]["systemMessage"])
+
+        # Anti-tamper blocks direct writes and shell tampering of .scratch/code-quality/ and --skip-code-quality.
+        tamper_w, _ = self.run_hook(
+            self.pre_tool_payload("write_file", cq_repo / ".scratch" / "code-quality" / "receipt.json", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(tamper_w["decision"], "deny")
+        self.assertIn("anti-tamper", tamper_w["reason"])
+        tamper_sh, _ = self.run_hook(
+            self.pre_tool_payload("run_command", "rm -rf .scratch/code-quality", arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(tamper_sh["decision"], "deny")
+        skip_sh, _ = self.run_hook(
+            self.pre_tool_payload("run_command", "slop_gate.py --skip-code-quality", arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(skip_sh["decision"], "deny")
+
+        # Adding a clean function without running code_quality.py blocks git commit and Stop.
+        (cq_repo / "calc.py").write_text(
+            "def score(x):\n    if x > 0:\n        return x\n    return 0\n\n"
+            "def clamp(v, hi):\n    return hi if v > hi else v\n",
+            encoding="utf-8",
+        )
+        ship_no_rcpt, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "add clamp"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(ship_no_rcpt["decision"], "deny")
+        self.assertIn("code_quality.py", ship_no_rcpt["reason"])
+        stop_payload = {
+            "hookEventName": "Stop",
+            "conversationId": conv,
+            "workspacePaths": [str(cq_repo)],
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        stop_no_rcpt, _ = self.run_hook(stop_payload, env_extra=env_cq)
+        self.assertEqual(stop_no_rcpt.get("decision"), "continue")
+
+        # Running code_quality.py diff records a fresh receipt -> ship and Stop now pass.
+        py = shutil.which("python") or "python"
+        subprocess.run([py, "-B", str(cq_script), "diff", "--root", str(cq_repo)], check=True, capture_output=True, text=True, env=self.base_env)
+        ok_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "add clamp"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(ok_ship["decision"], "allow")
+        self.assertEqual(self.run_hook(stop_payload, env_extra=env_cq)[0], {})
+
+        # Trivial pass-through wrapper stays blocked even after running diff.
+        (cq_repo / "calc.py").write_text(
+            "def score(x):\n    if x > 0:\n        return x\n    return 0\n\n"
+            "def score_wrap(x):\n    return score(x)\n",
+            encoding="utf-8",
+        )
+        subprocess.run([py, "-B", str(cq_script), "diff", "--root", str(cq_repo)], check=True, capture_output=True, text=True, env=self.base_env)
+        wrap_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "wrap"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(wrap_ship["decision"], "deny")
+        self.assertIn("trivial wrapper", wrap_ship["reason"])
+
+        # Severe regression blocks until justified via concrete ack, and DEEPMODEBOT_CODE_QUALITY=0 disables enforcement.
+        (cq_repo / "calc.py").write_text(
+            "def score(x, a, b, c):\n"
+            "    if x > 0:\n        if a:\n            if b:\n                if c:\n"
+            "                    return 1\n                else:\n                    return 2\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        subprocess.run([py, "-B", str(cq_script), "diff", "--root", str(cq_repo)], check=True, capture_output=True, text=True, env=self.base_env)
+        reg_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "reg"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(reg_ship["decision"], "deny")
+        self.assertIn("Unacked regression", reg_ship["reason"])
+        off_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "reg"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra={**env_cq, "DEEPMODEBOT_CODE_QUALITY": "0"},
+        )
+        self.assertEqual(off_ship["decision"], "allow")
+        subprocess.run(
+            [py, "-B", str(cq_script), "ack", "--root", str(cq_repo), "--fn", "calc.py::score",
+             "--reason", "Inline protocol dispatch avoids dynamic branch indirection in hot frame loop"],
+            check=True, capture_output=True, text=True, env=self.base_env,
+        )
+        acked_ship, _ = self.run_hook(
+            self.pre_tool_payload("run_command", 'git commit -m "acked"', arg_key="CommandLine", conv_id=conv, workspace=cq_repo),
+            env_extra=env_cq,
+        )
+        self.assertEqual(acked_ship["decision"], "allow")
+        self.assertEqual(self.run_hook(stop_payload, env_extra=env_cq)[0], {})
+
     def test_invocation_overwrites_only_prompt_and_implicit_overhead_model(self):
         payload = self.pre_tool_payload("invoke_subagent", "Research", arg_key="Prompt")
         args = payload["toolCall"]["args"]

@@ -50,7 +50,7 @@ No remote, local-review ask, or ordinary local S/M edit → **local edit** (unco
 
 **4. Tier, Prosecutor & SME.** Pick smallest benchmark-proven tier (`references/delegation.md`). Run `self_grill.py init --phase plan` before risky coding and `--phase both --refresh` + `self_grill.py bundle` (**Confession + Adaptive Hotspot Prosecutor + Sieve**, `references/techniques/self-grill.md`) on M/L or sensitive diffs before replying. Complex/unclear domains → **sme-review** (+ **questionnaire**) before specs, loops, or Sprint 2+.
 
-**5. Act, quality, CI gate, clean, report.** Follow Autonomy gates/hard stops. Check code quality as you go (`assets/code-quality/code_quality.py --functions` / `diff`, `references/techniques/code-quality.md`, directional, never hill-climb). When `.deepmodebot/ci.yml` exists, run `assets/local-ci/local_ci.py run --cached` before done/PR, record durable lessons in `project_memory.py`, and run `assets/cleanup/self_cleanup.py --apply`. Report result and proof.
+**5. Act, quality, CI gate, clean, report.** Follow Autonomy gates/hard stops. Check code quality as you go (`assets/code-quality/code_quality.py --functions` / `diff`, `references/techniques/code-quality.md`; fail-closed receipt, anti-wrapper, and simplify-or-`ack` enforced on ship/Stop/`slop_gate.py`). When `.deepmodebot/ci.yml` exists, run `assets/local-ci/local_ci.py run --cached` before done/PR, record durable lessons in `project_memory.py`, and run `assets/cleanup/self_cleanup.py --apply`. Report result and proof.
 
 ## Reasoning gates
 

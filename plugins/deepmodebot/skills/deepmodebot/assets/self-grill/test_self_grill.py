@@ -546,10 +546,25 @@ class BlindBundleTests(unittest.TestCase):
         res = json.loads(raw)
         self.assertIsNotNone(res["code_quality"])
         self.assertEqual(res["code_quality"]["significant_worse"], 1)
+        self.assertEqual(res["code_quality"]["blocking_worse"], 1)
         bundle_text = Path(res["bundle_path"]).read_text(encoding="utf-8")
-        self.assertIn("Code Quality Backpressure (Directional)", bundle_text)
+        self.assertIn("## Code Quality Backpressure", bundle_text)
         self.assertIn("compute", bundle_text)
 
+        # Recording a concrete ack surfaces it directly in the Prosecutor bundle for fresh-context audit.
+        cq_script = Path(__file__).resolve().parent.parent / "code-quality" / "code_quality.py"
+        subprocess.run(
+            [sys.executable, "-B", str(cq_script), "ack", "--root", str(self.repo), "--fn", "calc.py::compute",
+             "--reason", "Explicit protocol dispatch retains zero-allocation parser state machine"],
+            check=True, capture_output=True, text=True,
+        )
+        code2, raw2 = self.run_cli("bundle", "--root", str(self.repo), "--slug", "cq-pros-ack", "--json")
+        self.assertEqual(code2, 0, raw2)
+        res2 = json.loads(raw2)
+        self.assertEqual(res2["code_quality"]["acks_count"], 1)
+        bundle_text2 = Path(res2["bundle_path"]).read_text(encoding="utf-8")
+        self.assertIn("Acknowledged Complexity Tradeoffs", bundle_text2)
+        self.assertIn("zero-allocation parser state machine", bundle_text2)
     def test_frontend_diff_emits_ui_findings_and_critical_ui_receipt_questions(self):
         ui_file = self.repo / "Landing.tsx"
         ui_file.write_text(
