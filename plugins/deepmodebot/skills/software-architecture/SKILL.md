@@ -2,7 +2,7 @@
 name: software-architecture
 description: "Repo layout/monorepos, domain ontology & typed models, databases/migrations/RLS, queues/workflows, APIs, observability, and deploy/IaC guidance."
 metadata:
-  as-of: "2026-11-26"
+  as-of: "2026-12-06"
 ---
 
 # Architecture: monorepos, ontology, databases, backend infrastructure
@@ -12,16 +12,16 @@ Read before designing or changing a project's shape: repo layout and workspace t
 | File | Read when |
 |---|---|
 | `references/monorepos.md` | Monorepo or not; `apps/` and `packages/` layout; pnpm, Turborepo, Nx, uv, Go, Cargo, Bazel; enforced boundaries; affected-only CI and caching; nested `AGENTS.md`; worktrees for parallel agents |
-| `references/ontology.md` | Naming the domain: glossary, bounded contexts, ADRs; one typed model (Pydantic, Zod, LinkML) feeding API, DB, and agent tools; RDF, OWL, SHACL; property graphs; semantic layers; Palantir-style ontology for agent actions; GraphRAG and agent memory |
+| `references/ontology.md` | Naming the domain & choosing ontology architecture: glossary, bounded contexts, ADRs; LinkML; RDF/OWL/SHACL; property graphs; semantic layers; Palantir/Fabric IQ operational ontologies; 3-layer context ontologies + `arXiv:2604.00555` benchmarks; GraphRAG and agent memory |
+| `references/ontology-systems-blueprint.md` | Building executable ontology systems end-to-end: `L1`-`L5` coupling ladder, W3C SHACL sandbox-validate-commit gate, table-backed 4-tool operational ontology (`propose_action` + audit log), 3-layer priority token packer + tool quality gate + 4-check `L4` output validator, and replay harness |
 | `references/databases.md` | Choosing a database or extension, hosted free tiers and branching, schema and migrations in the repo, ORMs, zero-downtime migrations, tenancy and RLS, IDs, backups, and letting agents near a database safely |
-| `references/backend-infrastructure.md` | Monolith or services, reliability (timeouts, retries, idempotency, SLOs, health checks), queues and durable workflows, caching, API style and errors, OpenTelemetry, deployment and IaC, capacity and cost |
 
 These files build on `skill://domain-rules/references/backend-system-design.md` and `skill://deepmodebot/references/principles/model-the-domain.md`; where they disagree, these primary-source files win. For opinionated SvelteKit/Convex/Cloudflare web-app defaults, see `skill://deep-stack`; this skill holds primary-source defaults for relational monoliths, Postgres 18, and single-package vs monorepo decisions. Cloud security lives in `skill://cloud-devsecops`; secrets and auth in `skill://secrets-and-auth`.
 
 ## Rules for the agent
 
 1. **Name before you build.** Add or reuse terms in `docs/GLOSSARY.md` and map each to one code, DB, API, and event name. Record a choice between real options as an ADR in `docs/adr/`.
-2. **One source of truth for the domain model.** A typed model (Pydantic or Zod; LinkML when three or more artifacts or languages need it) feeds the API schema, DB mapping, and agent tool schemas. Never hand-maintain two copies.
+2. **One source of truth; the model proposes, the ontology decides.** A typed model (Pydantic/Zod; LinkML for 3+ artifacts) feeds API, DB, and agent schemas. Never rely on prompt prose for financial, safety, or compliance invariants: enforce mutations via SHACL sandbox or operational action gates (`propose_action` returning exact refused rule + audit log), and pair regulated context ontologies with a 4-check `L4` output validator.
 3. **Start simple and say what would force a change.** Modular monolith, one Postgres, a Postgres-backed job queue, REST plus OpenAPI. Add a service, queue, graph, or vector store only when you can name the force (scale, isolation, ownership, query shape) and write it in the ADR.
 4. **One repo, enforced boundaries.** `apps/*` and `packages/*`; one package owns each database's schema and migrations; boundaries checked in CI (`turbo boundaries` or dependency-cruiser, import-linter, Go `internal/`).
 5. **Migrations are expand-contract and reviewed.** Lint them (Squawk), set `lock_timeout`, build indexes concurrently, and never run destructive commands (`DROP`, `TRUNCATE`, `migrate reset`, `push --force`) against shared data without the user's yes.

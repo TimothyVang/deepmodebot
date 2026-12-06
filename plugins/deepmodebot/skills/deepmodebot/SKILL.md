@@ -80,7 +80,7 @@ Paths live in `dmb autoroute menu --json` and `references/catalog.md`; open veri
 
 ## Playbooks, Principles & Library
 
-List playbook steps (`<n>. <short imperative>`) in `todo`; read `references/principles/<name>.md` before citing. Full index (30/26/74): `references/catalog.md`, `references/README.md`.
+List playbook steps (`<n>. <short imperative>`) in `todo`; read `references/principles/<name>.md` before citing. Full index (30/26/75): `references/catalog.md`, `references/README.md`.
 
 - **Playbooks (30):** `investigation`, `bug-fix`, `perf-issue`, `hillclimb`, `runtime-forensics`, `trace-forensics`, `feature`, `end-to-end`, `refactoring`, `prototype`, `visual-parity`, `reference-rebuild`, `authoring-a-skill`, `self-authoring`, `eval`, `setup`, `spec`, `tickets`, `triage`, `phased-build`, `wayfinder`, `babysit`, `shipping`, `opening-a-pr`, `run-a-goal`, `work-a-queue`, `session-pickup`, `pause-safely`, `handoff`, `worktree-cleanup` (bespoke -> **figure-it-out**).
 - **Library:** `skill://frontend-ui`, `skill://deep-stack`, `skill://seo-and-geo`, `skill://office-documents`, `skill://agent-harnesses`, `skill://secrets-and-auth`, `skill://software-architecture`, `skill://domain-rules`, `skill://cloud-devsecops`, `skill://deep-learning` (`dmb dl wsp`), `skill://app-automation-relay`, `skill://statechart`, `skill://create-formal-verification-skill`, `skill://maintain-formal-verification-skill`.

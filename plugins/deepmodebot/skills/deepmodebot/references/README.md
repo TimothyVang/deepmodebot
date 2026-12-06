@@ -24,7 +24,7 @@ For vague intent, quantitative milestones and independent two-of-three goal revi
 
 **Rule approval** (which agent rule files and memory conventions the owner has approved, proposing a rule change, owner-only `deepmodebot rules` commands, the ledger and its gate) → `references/rule-approval.md`.
 
-**Architecture: monorepos, ontology, databases, backend infrastructure** (repo layout and workspace tooling, domain vocabulary and typed models, knowledge graphs and semantic layers, choosing, organizing, or migrating a database, multi-tenancy, queues and durable workflows, API style, reliability, observability, deployment, IaC) → `skill://software-architecture`, then only the file it routes to. Cited and dated 2026-11-11; it builds on `skill://domain-rules/references/backend-system-design.md` and the model-the-domain principle rather than repeating them.
+**Architecture: monorepos, ontology systems, databases, backend infrastructure** (repo layout, domain models, executable agent ontologies with RDF/SHACL, operational action gates, context budgets, and output validators, knowledge graphs, databases, queues, APIs, observability, IaC) → `skill://software-architecture` (ontology refs checked 2026-12-06; remaining refs checked 2026-11-11). Builds on `skill://domain-rules/references/backend-system-design.md`, `references/techniques/ontology-systems.md`, and the model-the-domain principle.
 
 **Agent-assisted language rewrites** (assessing a Rust migration, choosing incremental replacement versus an all-at-once port, or preserving behavior during a rewrite) → `references/rust-migration-case-studies.md`. Cited accounts from the GitHub Copilot runtime and Bun; reported outcomes are separate from transferable guidance.
 

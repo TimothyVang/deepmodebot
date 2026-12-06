@@ -3,8 +3,9 @@
 Most projects need a shared vocabulary, not a formal ontology. Keep a glossary, bounded contexts and ADRs, and use one typed domain model (Pydantic or Zod). Map each term to exactly one code, DB and API name. That covers about 90% of cases [inference].
 Use LinkML when one model has to produce three or more artifacts (Pydantic, SQL DDL, JSON Schema, SHACL, OWL, TypeScript). Use RDF + SHACL only when you exchange linked data with outside parties or need standard vocabularies such as schema.org or SKOS.
 Use a property graph only when multi-hop traversal is the main query shape. On Postgres, start with Apache AGE. Check licenses before you pick: Neo4j CE is GPLv3, Memgraph is BSL, FalkorDB is SSPL, and Kuzu is archived.
-For agents, the ontology is the typed tool surface. Define object types, link types and *actions* (validated, permissioned mutations), as Palantir Foundry does. Do not give agents raw write SQL or Cypher.
+For agents, the ontology is an executable contract, not prompt prose: **the model proposes; the ontology decides** ([Meiling He, 2026](https://www.youtube.com/watch?v=bupiAnYlUIw), 07:37). Define object types, link types, and validated, permissioned *actions* (Palantir Foundry / Microsoft Fabric IQ style), plus output validation for regulated domains. Do not give agents raw write SQL or Cypher.
 Do not treat LLM-built knowledge graphs (GraphRAG, LightRAG, Graphiti) as a source of truth. Give them a prescribed schema, keep provenance, and budget for indexing cost.
+For hands-on implementation patterns (W3C SHACL sandbox gate, table-backed operational ontology with 4-tool surface, and 3-layer context ontology + output validator), read `references/ontology-systems-blueprint.md`.
 
 ## How the three layers connect
 
@@ -178,6 +179,62 @@ Use a semantic layer only once you have a warehouse and recurring metric questio
 
 Prefer a domain MCP server whose tools are your action types over a generic query server [inference from Palantir tools + Neo4j caution].
 
+### Three executable agent ontology architectures & 2026 empirical evidence
+
+Prompt prose (`"never refund twice"`) fails silently when money, safety, or regulation is at stake because nothing evaluates it mechanically ([Meiling He, 2026](https://www.youtube.com/watch?v=bupiAnYlUIw), 00:00-01:25; [Gruber 1993](https://doi.org/10.1006/knac.1993.1008)). Production systems converge on three executable patterns — full code blueprints live in `references/ontology-systems-blueprint.md`:
+
+1. **Pattern A — Standards-based graph + closed-world SHACL gate (`bupiAnYlUIw`, 03:57-07:45):** OWL 2 assumes an open world (two refunds under `maxCount 1` can be inferred identical unless `owl:differentFrom` is stated), so **MUST DO:** validate agent writes with **SHACL** (`sh:inversePath`, `sh:maxCount`, `sh:sparql`) inside a **sandbox-copy-validate-commit** wrapper; commit only when `conforms == true`, else rollback and return the standard `sh:message`, `focusNode`, and `resultPath`.
+2. **Pattern B — Operational ontology over existing tables (`bupiAnYlUIw`, 07:53-10:25):** Map existing relational tables to typed **object types**, foreign keys to bidirectional **link types**, and state mutations to **action types** with declarative precondition rules, atomic multi-object edits, and an immutable audit log. Platforms using this pattern include [Palantir Foundry Ontology](https://palantir.com/docs/foundry/ontology/why-ontology), [Microsoft Fabric IQ](https://learn.microsoft.com/en-us/fabric/iq/overview) (Ignite Nov 2025 preview), and Airbus Skywise (vendor-reported 33% A350 production acceleration in 2019).
+   - **MUST DO:** expose a minimal **4-tool agent surface** (`describe_ontology`, `get_object`, `search_around`, `propose_action`) where every refusal returns `{ok: false, refused_by: "<exact rule>"}` with zero state mutation.
+3. **Pattern C — Three-layer context ontology + tool gate + output validator ([Luong Tuan & Sanyal, arXiv:2604.00555v5](https://arxiv.org/abs/2604.00555), 2026-04-01; `bupiAnYlUIw`, 10:36-17:30):** Split enterprise context into **Role** (authority, decision patterns, tone, target metrics), **Domain** (hierarchical industry tree with inheritance, tenant overlays, metric formulas and healthy ranges, governance frameworks), and **Interaction** (typed handoffs, approval chains, escalations).
+   - **MUST DO:** pack prompts under a fixed token budget in strict priority **`Role > Domain > Interaction`** (shed lowest priority first), gate tool discovery by industry match + quality threshold (e.g., block `0.82 < 0.85`), and enforce a 4-check **output validator (`L4`)** on terminology, metric ranges, valid handoffs, and in-jurisdiction regulations.
+
+```mermaid
+flowchart LR
+    U["User Task"] --> R["L1 Resolve & Pack (Role > Domain > Interaction)"]
+    R --> T["L2 Tool Gate (Industry Match + Quality Threshold)"]
+    T --> M["LLM Proposes Action or Structured Answer"]
+    M --> A["L3 Action Gate (SHACL Sandbox or Operational Rules)"]
+    A -->|"Pass"| C["Atomic Commit + Audit Log"]
+    A -->|"Refuse"| F["No Mutation + Return Named Rule"]
+    M --> V["L4 Output Validator (Terms, Metrics, Handoffs, Regs)"]
+    V -->|"Fail"| F
+    V -->|"Pass"| O["Verified Agent Response"]
+```
+
+#### Ontology coupling maturity ladder (`arXiv:2604.00555v5`, Table 1)
+
+| Level | Name | Mechanism |
+|---|---|---|
+| `L0` | Ungrounded | LLM operates without ontological context |
+| `L1` | Context-Injected | Ontology injects structured prompt context (input-side) |
+| `L2` | Discovery-Constrained | Ontology filters eligible tools/skills by domain and quality threshold |
+| `L3` | Process-Gated | Ontology enforces preconditions, approvals, and escalations before state change |
+| `L4` | Output-Validated | Ontology validates structured LLM outputs post-generation (designed in paper; implemented in Build C) |
+| `L5` | Closed-Loop | Bidirectional coupling: constrains inputs, gates actions, validates outputs, evolves from experience |
+
+#### Empirical benchmark summary (`arXiv:2604.00555v5`, 1,800 runs, 5 verticals × 10 tasks × 4 conditions × 3 models × 3 reps)
+
+| Condition | Grand Avg | FinTech (US) | Insurance (US) | Healthcare (US) | Banking (VN) | Insurance (VN) | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `C1` none | 0.58 | 0.66 | 0.71 | 0.63 | 0.47 | 0.45 | Unassisted baseline |
+| `C2` RAG | **0.83** | **0.94** | 0.78 | **0.92** | 0.77 | 0.72 | Highest average; difference vs `C3` not statistically significant |
+| `C3` ontology (`L1`–`L2`) | 0.77 | 0.77 (+0.12) | **0.79** (+0.08) | 0.81 (+0.17) | 0.76 (+0.29) | 0.74 (+0.28) | Significant gains in Metric Accuracy ($p_{\text{corr}}<.001$) and Role Consistency (`0.51-0.84 -> 0.91-0.94`, $p_{\text{corr}}=.003$) |
+| `C4` onto+check | 0.80 | 0.85 | 0.77 | 0.84 | **0.81** | **0.75** | Recovers `PCI-DSS` regression (`0.42 -> 0.89`) |
+
+- **Inverse Parametric Knowledge Effect:** Under-represented verticals (Vietnamese banking/insurance) gained **>2×** more from ontologies (`+0.28` to `+0.29`) than US verticals (`+0.08` to `+0.17`), while well-known standards saw **regressions** under ontology-only `C3` (`FT-T7 PCI-DSS`: `1.00 -> 0.42`, recovered to `0.89` in `C4`; `IN-T1 combined ratio`: `0.81 -> 0.50`; `IN-T2 persistency/lapse`: `0.87 -> 0.57`).
+- **Limits:** Preprint (not yet peer-reviewed); LLM-as-a-judge; expected answers and RAG docs generated from shared blueprints; 15–20 tasks per metric; **RAG + Ontology combined was not tested** ([arXiv:2604.00555](https://arxiv.org/abs/2604.00555); reference code [hemeiling/youtube-video-code](https://github.com/hemeiling/youtube-video-code/tree/main/02-ontology-for-ai-agents)).
+
+#### When to use what (`bupiAnYlUIw`, 17:31-18:20)
+
+```mermaid
+flowchart LR
+    AG["Agent Need"] -->|"Knows facts & terms"| RAG["Well-Curated RAG"]
+    AG -->|"Mutates business state"| ACT["Executable Action Gate (SHACL or Operational Rules)"]
+    AG -->|"Governed role, tenant ranges & handoffs"| CTX["3-Layer Context Ontology + L4 Output Validator"]
+    AG -->|"Facts + regulated actions/roles"| BOTH["Combine RAG + Action Gate + Output Validator"]
+```
+
 ## Decision table
 
 | Situation | Approach | Why | Source |
@@ -189,8 +246,9 @@ Prefer a domain MCP server whose tools are your action types over a generic quer
 | Queries are mostly multi-hop paths (fraud rings, dependency graphs, permissions graphs) | Property graph: Apache AGE if you are on Postgres; else Neo4j CE (GPLv3) | Cypher expresses traversals that are painful in SQL | [AGE](https://github.com/apache/age), [Neo4j](https://github.com/neo4j/neo4j) |
 | Rich typing: n-ary relations, inheritance, rule inference in the DB | TypeDB | Schema is an ontology | [TypeDB](https://github.com/typedb/typedb) |
 | Agents answer metric questions over a warehouse | Semantic layer (MetricFlow, Cube or Malloy) | Deterministic metric SQL instead of guessed SQL | [dbt blog](https://www.getdbt.com/blog/open-source-metricflow-governed-metrics) |
-| Agents mutate business state | Palantir-style ontology: object/link types + one tool per action with validation, permission and audit | Bounded, reviewable side effects | [Palantir](https://www.palantir.com/docs/foundry/ontology/core-concepts) |
-| Q&A over a large unstructured corpus with global questions | GraphRAG (budget for it) or LightRAG | Community summaries answer corpus-wide questions | [GraphRAG](https://microsoft.github.io/graphrag/) |
+| Agents mutate business state (refunds, approvals, work orders) | Operational ontology (`Pattern B`: 4-tool surface + rule preconditions + audit log) or W3C SHACL sandbox gate (`Pattern A`) | Bounded, machine-checked side effects; model proposes, ontology decides | [Palantir](https://www.palantir.com/docs/foundry/ontology/core-concepts), [bupiAnYlUIw](https://www.youtube.com/watch?v=bupiAnYlUIw) |
+| Agents need governed roles, tenant metric bounds, and real handoffs in regulated/niche domains | 3-layer Context Ontology (`Role > Domain > Interaction`) + tool quality gate + 4-check `L4` output validator (pair with RAG for broad fact recall) | Statistically significant Role Consistency & Metric Accuracy gains; blocks hallucinated metrics/handoffs/regulations | [arXiv:2604.00555](https://arxiv.org/abs/2604.00555) |
+| Q&A over factual docs or large unstructured corpus | Well-curated RAG first (`0.83` avg in `arXiv:2604.00555`); GraphRAG or LightRAG only when global multi-hop questions fail | Beats ontology-only on general fact recall without risking parametric regressions | [arXiv:2604.00555](https://arxiv.org/abs/2604.00555), [GraphRAG](https://microsoft.github.io/graphrag/) |
 | Long-lived agent memory with changing facts | Graphiti with prescribed Pydantic entity types | Bi-temporal invalidation keeps history | [Graphiti](https://github.com/getzep/graphiti) |
 
 ## Minimal example: one domain in LinkML
@@ -275,6 +333,10 @@ Note: LinkML names SQL tables after classes. If your DB convention is snake_case
 - **Schemas the provider rejects.** OpenAI Structured Outputs supports only a subset of JSON Schema. Test that the generated schema is accepted, not just valid ([OpenAI](https://platform.openai.com/docs/guides/structured-outputs)).
 - **Unauthenticated memory servers.** Graphiti's reference MCP/REST servers ship without auth ([Graphiti README](https://github.com/getzep/graphiti)).
 - **Agent-written metrics.** Ad-hoc SQL for "revenue" gives a different number every run. Route metric questions through named functions or a semantic layer ([dbt](https://www.getdbt.com/blog/open-source-metricflow-governed-metrics)).
+- **Prompt-only business invariants.** Writing `"never refund twice"` only in a system prompt leaves nothing to mechanically evaluate the mutation. Encode money, safety, and compliance invariants in SHACL or operational action preconditions (`bupiAnYlUIw`, 01:05, 07:37).
+- **Input-only ontology (`L1` without `L4`).** Packing ontology rules into the prompt without a post-generation output validator still allows undefined terms, out-of-range "healthy" claims, nonexistent handoffs, and out-of-jurisdiction laws (`arXiv:2604.00555`; `bupiAnYlUIw`, 13:05, 16:56).
+- **Inverse parametric knowledge regression.** Injecting a narrow ontology over well-known standards (e.g., PCI-DSS) without RAG or an output check can drop compliance accuracy sharply (`1.00 -> 0.42` in `arXiv:2604.00555`). Always benchmark `none` vs `RAG` vs `ontology` vs `onto+check` and report regressions honestly.
+- **Opaque refusal errors.** Returning bare `false` or HTTP `403` forces agents to guess blindly. Every action or SHACL refusal **MUST** return the exact violated rule name, focus object/path, and plain-English reason so the agent can self-correct (`bupiAnYlUIw`, 06:23, 10:09).
 
 ## Default for a solo dev / small team
 

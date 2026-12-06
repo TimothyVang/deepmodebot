@@ -2283,3 +2283,42 @@ fn test_self_grill_non_waivable_critical_na_and_base_option_injection() {
         ExitCode::from(2)
     );
 }
+
+#[test]
+fn test_autoroute_surfaces_ontology_systems_and_software_architecture() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let prompt = "build an operational ontology system for AI agents with SHACL validation and action gates";
+    let pkt = autoroute::build_menu_packet(prompt, Some(repo_root)).expect("menu packet");
+    let ref_hints = pkt["advisory_prior"]["reference_skill_hints"]
+        .as_array()
+        .expect("reference_skill_hints array");
+    assert!(
+        ref_hints.iter().any(|v| v.as_str() == Some("skill://software-architecture")),
+        "expected skill://software-architecture in reference_skill_hints, got {ref_hints:?}"
+    );
+    let spec_hints = pkt["advisory_prior"]["specialized_hints"]
+        .as_array()
+        .expect("specialized_hints array");
+    assert!(
+        spec_hints.iter().any(|v| v.as_str() == Some("ontology-systems")),
+        "expected ontology-systems in specialized_hints, got {spec_hints:?}"
+    );
+
+    let compact = autoroute::build_compact_menu_packet(prompt, Some(repo_root)).expect("compact packet");
+    let tier2 = compact["tier2_matched_signals"]
+        .as_array()
+        .expect("tier2_matched_signals array");
+    assert!(
+        tier2.iter().any(|v| v["mode"].as_str() == Some("ontology-systems")),
+        "expected ontology-systems in tier2_matched_signals, got {tier2:?}"
+    );
+    assert!(
+        tier2.iter().any(|v| v["mode"].as_str() == Some("skill://software-architecture")),
+        "expected skill://software-architecture in tier2_matched_signals, got {tier2:?}"
+    );
+}

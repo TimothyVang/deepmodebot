@@ -30,6 +30,7 @@ Skip phases the work doesn't need. One PR of settled work starts at phase 5 with
 | A question to answer once | Investigation (`references/playbooks/investigation.md`) |
 | A question whose answer should stay in the repo | **research** (`references/techniques/research.md`) |
 | Words or decisions need recording | **domain-model** (`references/techniques/domain-model.md`) |
+| Building an ontology, knowledge graph, semantic layer, or action-gated agent system | **ontology-systems** (`references/techniques/ontology-systems.md`) + `skill://software-architecture/references/ontology-systems-blueprint.md` |
 | A queue of labeled issues and the `factory` CLI | Work a queue with the factory source (`references/playbooks/work-a-queue.md`) |
 | A multi-day program with many owners | Run a goal at program scale (`references/playbooks/run-a-goal.md`) |
 | Hardening fast local checks and anti-slop guards before unattended loops or queues | **inner-loop** (`references/techniques/inner-loop.md`) |
