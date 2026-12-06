@@ -2322,3 +2322,26 @@ fn test_autoroute_surfaces_ontology_systems_and_software_architecture() {
         "expected skill://software-architecture in tier2_matched_signals, got {tier2:?}"
     );
 }
+
+#[test]
+fn test_autoroute_surfaces_research_for_university_and_peer_reviewed_studies() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    for prompt in [
+        "look up university research and peer-reviewed studies from MIT and Stanford on agent memory",
+        "run a literature review across OpenAlex and PubMed for clinical decision support",
+    ] {
+        let pkt = autoroute::build_menu_packet(prompt, Some(repo_root)).expect("menu packet");
+        let spec_hints = pkt["advisory_prior"]["specialized_hints"]
+            .as_array()
+            .expect("specialized_hints array");
+        assert!(
+            spec_hints.iter().any(|v| v.as_str() == Some("research")),
+            "expected research hint for {prompt:?}, got {spec_hints:?}"
+        );
+    }
+}

@@ -1,6 +1,9 @@
 pub mod fetch_papers;
 pub mod flags;
 pub mod pr_overlap;
+pub mod research_engine;
+pub mod research_parsers;
+pub mod research_sources;
 pub mod trending;
 pub mod webhook;
 
@@ -18,17 +21,44 @@ pub const ALLOWED_API_HOSTS: &[&str] = &[
     "github.com",
     "export.arxiv.org",
     "arxiv.org",
+    "api.openalex.org",
+    "api.ror.org",
+    "api.crossref.org",
     "api.semanticscholar.org",
+    "www.ebi.ac.uk",
+    "eutils.ncbi.nlm.nih.gov",
+    "api2.openreview.net",
+    "api.ies.ed.gov",
+    "clinicaltrials.gov",
+    "api.biorxiv.org",
+    "zenodo.org",
+    "api.archives-ouvertes.fr",
+    "api.datacite.org",
     "huggingface.co",
+    "datatracker.ietf.org",
+    "services.nvd.nist.gov",
+    "api.osv.dev",
+    "www.cisa.gov",
     "registry.npmjs.org",
+    "crates.io",
+    "pypi.org",
+    "api.deps.dev",
+    "www.federalregister.gov",
+    "search.worldbank.org",
+    "hn.algolia.com",
+    "api.stackexchange.com",
+    "en.wikipedia.org",
+    "www.wikidata.org",
 ];
 pub fn print_help() {
     println!(
         "dmb-net {VERSION} — concurrent async Rust network/API engine for deepmodebot\n\
 Usage:\n\
+  dmb-net research --query \"terms\" [--preset academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic] [--sources s1,s2] [--university \"MIT,Stanford\"] [--peer-reviewed] [--since 2024] [--limit 5] [--json]\n\
+  dmb-net sources [--domain DOMAIN] [--query \"terms\"] [--university-only] [--live-only] [--peer-reviewed-only] [--json]\n\
   dmb-net trending [--topics rust,go,deep-learning] [--orgs cloudflare,vercel] [--limit 10] [--json] [--api-base URL]\n\
   dmb-net pr-overlap [--repo owner/name] [--json] [--api-base URL]\n\
-  dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--limit 10] [--json] [--api-base URL]\n\
+  dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--sources ...] [--university ...] [--peer-reviewed] [--since 2024] [--limit 10] [--json] [--api-base URL]\n\
   dmb-net webhook [--addr 127.0.0.1:8787] [--secret-env DMB_WEBHOOK_SECRET]"
     );
 }
@@ -63,6 +93,8 @@ pub async fn run_cli_async(args: &[String]) -> ExitCode {
             println!("dmb-net {VERSION}");
             return ExitCode::SUCCESS;
         }
+        "research" => research_engine::run_research(rest).await,
+        "sources" => research_sources::run_sources(rest).await,
         "trending" => trending::run_trending(rest).await,
         "pr-overlap" => pr_overlap::run_pr_overlap(rest).await,
         "fetch-papers" => fetch_papers::run_fetch_papers(rest).await,

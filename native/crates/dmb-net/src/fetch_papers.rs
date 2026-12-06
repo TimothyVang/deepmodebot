@@ -654,15 +654,25 @@ pub fn format_papers_text(papers: &[Paper]) -> String {
     buf
 }
 
+fn has_multi_source_flag(args: &[String]) -> bool {
+    const FLAGS: &[&str] = &["--sources", "--preset", "--university", "--peer-reviewed", "--since"];
+    args.iter().any(|a| {
+        let key = a.split('=').next().unwrap_or(a);
+        FLAGS.contains(&key)
+    })
+}
+
 pub async fn execute_fetch_papers(args: &[String]) -> Result<String, String> {
+    if has_multi_source_flag(args) {
+        return crate::research_engine::execute_research(args).await;
+    }
     let parsed = parse_flags(args, &["ids", "query", "limit", "api-base"], &["json"])?;
     if parsed.help_requested {
         return Ok(
-            "Usage: dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--limit 10] [--json] [--api-base https://export.arxiv.org/api/query]\n"
+            "Usage: dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--sources openalex,arxiv,...] [--university \"MIT\"] [--peer-reviewed] [--since 2024] [--limit 10] [--json] [--api-base https://export.arxiv.org/api/query]\n"
                 .to_string(),
         );
     }
-
     let ids = parsed.get_str("ids", "");
     let query = parsed.get_str("query", "");
     let limit = parsed.get_usize("limit", 10)?;

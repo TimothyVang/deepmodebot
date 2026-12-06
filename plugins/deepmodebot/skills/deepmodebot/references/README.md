@@ -19,6 +19,7 @@ For vague intent, quantitative milestones and independent two-of-three goal revi
 **Agent collaboration and self-authoring** → `references/techniques/agent-collaboration.md` for actual native messages, recipient identity and bounded handoffs; `references/playbooks/self-authoring.md` for authored-skill proof and three-reviewer promotion.
 **Visual E2E recording and replay** → `references/techniques/visual-e2e.md` for pinned scenarios, per-step screenshots, video samples and three independent image reviewers. Visual majority does not replace runtime acceptance.
 **Editable workflow design** → `references/techniques/open-design-evidence.md` for portable SVG/Mermaid/HTML evidence and a real Penpot import/edit/export proof. Recorded workflow and proposed design remain separate.
+**Primary research sources & university studies** (161 curated sources across 12 domains, 28 flagship university repositories, 34 live zero-key Rust adapters via `dmb research search` and `dmb research sources`, OpenAlex/ROR university lineage filters, peer-reviewed vs preprint tiers, retraction/clinical/OpenReview disconfirmation) → `references/research-sources.md` and `references/techniques/research.md`.
 
 **Credentials and agent authentication** (sharing secrets and `.env` safely, password managers, logins and MFA for agents, credential brokers, protecting MCP servers and agent APIs, OAuth delegation, CI OIDC, secret scanning, leak response) → `skill://secrets-and-auth`. It holds the free-first picks, the rules, and the cited research, checked 2026-11-11.
 
