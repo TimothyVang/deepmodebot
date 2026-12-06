@@ -1,15 +1,15 @@
 {
   "repository": "cursor/plugins",
-  "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
+  "commit": "ab87fbc2134ca71833bfb23e44ac4cb398960053",
   "prefix": "pstack/",
-  "observed_date": "2026-11-25",
-  "tree_sha": "971573532de6714a4ddff8ec39b52d021ebf161a",
+  "observed_date": "2026-12-06",
+  "tree_sha": "defc4895e1ba72b7192d051a9560ee9d0c6ad363",
   "truncated": false,
-  "source_url": "https://api.github.com/repos/cursor/plugins/git/trees/971573532de6714a4ddff8ec39b52d021ebf161a?recursive=1",
+  "source_url": "https://api.github.com/repos/cursor/plugins/git/trees/defc4895e1ba72b7192d051a9560ee9d0c6ad363?recursive=1",
   "files": [
     {
       "path": ".cursor-plugin/plugin.json",
-      "sha": "7f76fb34aeedc3a921951865d4218973514579c2",
+      "sha": "5d0e628fbe7a901cd38ed877c97dd7587e493120",
       "size": 722
     },
     {
@@ -24,8 +24,8 @@
     },
     {
       "path": "README.md",
-      "sha": "e392d0dd9cf7a71359d83b305f6c9b364112222c",
-      "size": 28650
+      "sha": "487a3e1fcf1c1ff41b028d11dd6e94faa31e70e2",
+      "size": 28946
     },
     {
       "path": "agents/comment-sicko.md",
@@ -129,8 +129,8 @@
     },
     {
       "path": "docs/guide/06-verify-and-ship.md",
-      "sha": "8ee5ca6c5b0043244a9f1795d09fb071d5f91908",
-      "size": 13331
+      "sha": "13d05372c84ca815eaedb213527cbeb3fb79342b",
+      "size": 13484
     },
     {
       "path": "docs/guide/07-overnight.md",
@@ -144,8 +144,8 @@
     },
     {
       "path": "docs/guide/09-make-it-yours.md",
-      "sha": "92ed39b6ebf9637e70052de035330a890c0d729a",
-      "size": 7989
+      "sha": "b43de185adc5aa5bcd6f3d1ef04bd1755a7471c8",
+      "size": 8822
     },
     {
       "path": "docs/guide/10-recipes-and-pitfalls.md",
@@ -194,7 +194,7 @@
     },
     {
       "path": "plugin.json",
-      "sha": "8e545265dc982a326e3e0ea9285220205a1ed03b",
+      "sha": "23a5e844c3d9fd940aacb645c79956f2e6885060",
       "size": 619
     },
     {
@@ -308,9 +308,14 @@
       "size": 2668
     },
     {
+      "path": "skills/no-prose/SKILL.md",
+      "sha": "fb8360ac759260d643a7e66bfb97d9ed2b7d07b4",
+      "size": 4332
+    },
+    {
       "path": "skills/poteto-help/SKILL.md",
-      "sha": "11bc4e47429373201c4edd371c4fbcfe428c33ab",
-      "size": 15648
+      "sha": "62d7b73db5306800761025fd969cac52354ac6b6",
+      "size": 15960
     },
     {
       "path": "skills/poteto-help/references/prompting.md",
@@ -319,8 +324,8 @@
     },
     {
       "path": "skills/poteto-help/references/recipes.md",
-      "sha": "cc7a4e6828f5bfc3bcbf5954876358074718f45c",
-      "size": 3661
+      "sha": "e2cebc3e0fb86c4b56c5590421b2398a614a67df",
+      "size": 3860
     },
     {
       "path": "skills/poteto-mode/SKILL.md",
@@ -359,8 +364,8 @@
     },
     {
       "path": "skills/poteto-mode/playbooks/eval.md",
-      "sha": "5e5762500dec34b63219c9002161215fb45ec438",
-      "size": 2695
+      "sha": "89d25f58f342bdb36bff2d5921925463b30c22ae",
+      "size": 4185
     },
     {
       "path": "skills/poteto-mode/playbooks/feature.md",
@@ -689,13 +694,13 @@
     },
     {
       "path": "skills/statechart/SKILL.md",
-      "sha": "18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893",
-      "size": 9311
+      "sha": "700c456cc9d63e5dc29dcf25a9f1dfc4f9bccbd3",
+      "size": 13297
     },
     {
       "path": "skills/statechart/references/render.md",
-      "sha": "5ef0519d6f7ae97ef7befceaf174f94f52dd42f5",
-      "size": 3716
+      "sha": "e7174ac7f68659caa1a0934010e4185d2f8af257",
+      "size": 8525
     },
     {
       "path": "skills/statechart/scripts/backends/cfg.ts",
@@ -778,6 +783,116 @@
       "size": 421
     },
     {
+      "path": "skills/statechart/scripts/lean/Extract.lean",
+      "sha": "50927e7fd6a96a74e28ebca93eca47d37c099e8d",
+      "size": 58389
+    },
+    {
+      "path": "skills/statechart/scripts/lean/backends/lemma-chart.ts",
+      "sha": "119d1b509f36c4a71831c12b1b3f9427bfb70b36",
+      "size": 9134
+    },
+    {
+      "path": "skills/statechart/scripts/lean/backends/mermaid.ts",
+      "sha": "2e1b8cf4378c1957128b2f4e50c2df5e59eac07b",
+      "size": 6277
+    },
+    {
+      "path": "skills/statechart/scripts/lean/backends/proof-chart.ts",
+      "sha": "d29ab5c701fed5f6333929e673773701dfe98396",
+      "size": 17670
+    },
+    {
+      "path": "skills/statechart/scripts/lean/backends/report.ts",
+      "sha": "338bfdd981710126a8c241b28d774451d5e9a1fb",
+      "size": 8016
+    },
+    {
+      "path": "skills/statechart/scripts/lean/frontends/facts.ts",
+      "sha": "bc926dc4df2e532a4612fd13622a5735e6d95541",
+      "size": 8850
+    },
+    {
+      "path": "skills/statechart/scripts/lean/frontends/view.ts",
+      "sha": "3789ad7c181b381ec6726ea12be261ed58e06d61",
+      "size": 7340
+    },
+    {
+      "path": "skills/statechart/scripts/lean/ir.ts",
+      "sha": "8fb9e1c6acbca4dd9e7281e5cdfd4a194633003d",
+      "size": 13983
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/attribute.ts",
+      "sha": "6df20d03cd2c3e676615dd70eaf6c21888e78777",
+      "size": 4921
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/blocks.ts",
+      "sha": "85c29432099ed35b3bef8c041b4f419b782e37ae",
+      "size": 853
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/budget.ts",
+      "sha": "baad0230718c212f33410ea437119ab22838d471",
+      "size": 5038
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/check.ts",
+      "sha": "86c2fa7c05f7964b0d226f8768b3cddd5eb04c1c",
+      "size": 2973
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/contract.ts",
+      "sha": "554ea1cdc59b6063c968f14fdef2ca3623843613",
+      "size": 5008
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/fold.ts",
+      "sha": "9d16bfb38596fb6b941eb590fe0bf7c091e4a74e",
+      "size": 7403
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/inline.ts",
+      "sha": "7abfcb0eb6500e8734ce8b4cc9efb3398e3e2109",
+      "size": 3268
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/mark.ts",
+      "sha": "24fd520fab22c5632877c76b375cd2c0cc8dea4f",
+      "size": 14159
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/reduce.ts",
+      "sha": "760d8ed7e93781a723945191d560485abfddd9e2",
+      "size": 1994
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/trust.ts",
+      "sha": "ebd109de18b7465cfe33b756509378b82d3dbd9b",
+      "size": 3029
+    },
+    {
+      "path": "skills/statechart/scripts/lean/passes/view-lemmas.ts",
+      "sha": "92e0b1d96aaa28395387db32b20e6c57505e9218",
+      "size": 4898
+    },
+    {
+      "path": "skills/statechart/scripts/lean/pipeline.ts",
+      "sha": "ac791a1a0f22cf2634c066b1bed2641d669ef6b3",
+      "size": 4949
+    },
+    {
+      "path": "skills/statechart/scripts/lean/run.ts",
+      "sha": "447ba24ec57571eb7f53fe7f61c46ccdc514fa8a",
+      "size": 12867
+    },
+    {
+      "path": "skills/statechart/scripts/lean/toolchain.ts",
+      "sha": "509cf3e92114417c5012d18efbb92519806aedc9",
+      "size": 2740
+    },
+    {
       "path": "skills/statechart/scripts/package.json",
       "sha": "16bd68507bac879f00d9efb90f6a5df689dbbd3a",
       "size": 233
@@ -839,8 +954,8 @@
     },
     {
       "path": "skills/statechart/scripts/statechart.ts",
-      "sha": "43ee983edfa7b1fa76ddab07e0e99cba897373b9",
-      "size": 6337
+      "sha": "7ca45e769b782fb0022feca4935d59d0a9768826",
+      "size": 8635
     },
     {
       "path": "skills/statechart/scripts/test/ConfigOracle.java",
@@ -2698,14 +2813,344 @@
       "size": 19980
     },
     {
+      "path": "skills/statechart/scripts/test/lean-attribute.test.ts",
+      "sha": "c515862b239757e1d3553bb053874485c0855b16",
+      "size": 13552
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-cli.test.ts",
+      "sha": "f8d801283a3d9bfd49d3a0bcb8c96e3bcd2e8893",
+      "size": 14736
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/BranchFold.lean",
+      "sha": "88c1992bb8abb683986f6db3426c2615fea89d5c",
+      "size": 232
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json",
+      "sha": "2f5eebbf8878871aef8a4d531cb80dc038deb0b2",
+      "size": 9913
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/lemmas.mmd",
+      "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+      "size": 223
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/proof.mmd",
+      "sha": "8a619d8645e3e01e0245abd5efc44d7c3d5d8e8c",
+      "size": 492
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/report.md",
+      "sha": "a657cc3d4c239877c5b4ca4db818c7bed9727738",
+      "size": 800
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/Clean.lean",
+      "sha": "ea034d5c39470c286deb7f8a558f69637d9a9d34",
+      "size": 572
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/facts.json",
+      "sha": "4f44a0ffdb405d06588fd4df45380ace929dc4e7",
+      "size": 18952
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/lemmas.mmd",
+      "sha": "c648087a504c082fe085d65d757fe5d09f0b03e6",
+      "size": 533
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/proof.mmd",
+      "sha": "921e55f950e71288a2b660cca7e6dcfbef4191ff",
+      "size": 742
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Clean/report.md",
+      "sha": "ebac96d2f7c5a4123ecaa6bf29fb0a7345a5ba48",
+      "size": 2180
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/CustomAxiom.lean",
+      "sha": "691f0faa4a8a1af4b8d1b8beda5bbff1712d190e",
+      "size": 172
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/expected.exit",
+      "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json",
+      "sha": "fac5ce376f8c2d8294cd367a1b3a2b85782b86fa",
+      "size": 2553
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/lemmas.mmd",
+      "sha": "9b7c2108590a76b787f4441ae5ac03f881677bb3",
+      "size": 686
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/proof.mmd",
+      "sha": "70e0052829a6483800fb8fe80dff9c9107a56c7c",
+      "size": 454
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md",
+      "sha": "35b3d466800d2e7ef2d010c511877dd9b87e52a1",
+      "size": 665
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/EquationArms.lean",
+      "sha": "15a1933149f128fc5bbd83c55d375c46cbf9384b",
+      "size": 144
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json",
+      "sha": "8a12e3d34d371686b37a5923b9ed47d6ab7b5288",
+      "size": 9796
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/lemmas.mmd",
+      "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+      "size": 223
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/proof.mmd",
+      "sha": "fb4b86eb54ad06ecc7594e8a341dbcf241c0b4ff",
+      "size": 444
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/report.md",
+      "sha": "dbf242d34e0229dcb7da0032f87e7eb1e0b1e457",
+      "size": 1050
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/ErrorTactic.lean",
+      "sha": "52915cf699a2b4db2f96be46f15a7dd307487771",
+      "size": 142
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/expected.exit",
+      "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json",
+      "sha": "deb60bb5f94f4c0ad75c2265771282b50a137fb9",
+      "size": 4717
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/lemmas.mmd",
+      "sha": "e244031e7f3983cfaa2ba14a442d730d6fde776d",
+      "size": 377
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/proof.mmd",
+      "sha": "15f9e55e1b39580fce40e3e87f25475307a8d236",
+      "size": 705
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md",
+      "sha": "f5e0508099b42f886e0e90e4e82d03a146af9b6a",
+      "size": 1110
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/InlineSubproof.lean",
+      "sha": "39a0179688248143ab04cdce73e6ded5949b2114",
+      "size": 143
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json",
+      "sha": "9b230ac1e3aa29b09440218e8ecad3bd623e9ab4",
+      "size": 9901
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/lemmas.mmd",
+      "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+      "size": 223
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/proof.mmd",
+      "sha": "0d946e8e511e958be866b891c88aa1d4b4e3040d",
+      "size": 318
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md",
+      "sha": "fec122e6f7e558b079066f40a0965021a0f81f58",
+      "size": 1008
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/Mutual.lean",
+      "sha": "7001ece9890ac234a2895da5832b395fc302597f",
+      "size": 475
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/facts.json",
+      "sha": "290e8bdd9d9b353a4894715b93be681f7dbdd505",
+      "size": 11932
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/lemmas.mmd",
+      "sha": "7008f9d43d5aca2ffcc250d14e9d3eff41566d87",
+      "size": 547
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/proof.mmd",
+      "sha": "7c13b49c023cc6d6921f52360d23cdd6ab158015",
+      "size": 306
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/Mutual/report.md",
+      "sha": "0d12a0b2bb3f430640dd1735769dc7722593e18a",
+      "size": 1793
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/NativeDecide.lean",
+      "sha": "48939498bc753e02fee07d134c7a53143c8f51fd",
+      "size": 89
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/expected.exit",
+      "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json",
+      "sha": "f276503b71b63e46ada1f1146ebc4c138f3f6169",
+      "size": 2752
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/lemmas.mmd",
+      "sha": "b2197571f84ba8ef67ddadd75418ab4befd76eef",
+      "size": 560
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/proof.mmd",
+      "sha": "cf2e27616325d54a9c68aaa8da244da9b170a96c",
+      "size": 444
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md",
+      "sha": "b06a585025adcbdd101a474370231123d3957e2d",
+      "size": 715
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/TermMode/TermMode.lean",
+      "sha": "993f94d32200c0d02eedce6315f7835b6a90ae8d",
+      "size": 167
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/TermMode/expected.exit",
+      "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/TermMode/facts.json",
+      "sha": "23a4700dc0e7dec185b9c28c22765ae02ed56c14",
+      "size": 1362
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/TermMode/lemmas.mmd",
+      "sha": "048c1146628b298edb4b35fc3322f1cd112d62de",
+      "size": 378
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/TermMode/report.md",
+      "sha": "43d246fc26f2ed2410a1ba6eb40cb623d3adb163",
+      "size": 476
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/WithSorry.lean",
+      "sha": "17e24ee6618ca23651580748531a56dc73cfc122",
+      "size": 249
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/expected.exit",
+      "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+      "size": 2
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json",
+      "sha": "0acc4e0fff6a41b44897b5f22e4562988e5525fd",
+      "size": 5188
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/lemmas.mmd",
+      "sha": "b1e27da331902985b562c3e0fbda132c0c215f22",
+      "size": 617
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/proof.mmd",
+      "sha": "852f22b748dff3a0309f13f3e20c74bb5d7f2fe7",
+      "size": 667
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/report.md",
+      "sha": "a0690e7fae65d4f60a23d5d0c3fadb66b046dade",
+      "size": 975
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-deps.test.ts",
+      "sha": "ff2863fa6227245d3b90f94e0b9f70623b7cf51c",
+      "size": 10778
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-live.test.ts",
+      "sha": "50080c5531131f9bb337076d87109980bb7b7105",
+      "size": 37000
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-render.test.ts",
+      "sha": "a70a5c2336c06f681a88169794e444678f34d3df",
+      "size": 6857
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-steps.test.ts",
+      "sha": "01a0f444f1d520335e6625cd2fc72c605fc951cf",
+      "size": 21453
+    },
+    {
+      "path": "skills/statechart/scripts/test/lean-view.test.ts",
+      "sha": "255c5e77e78867939f3e26bb3135ce25d98178a9",
+      "size": 16521
+    },
+    {
       "path": "skills/statechart/scripts/test/messages.test.ts",
       "sha": "4e0d3c358809a2c3b17a171b3e4601f3f2790992",
       "size": 8468
     },
     {
       "path": "skills/statechart/scripts/test/pipeline.test.ts",
-      "sha": "81a5056a37276e38bb4f68993378a82fb55036f5",
-      "size": 9720
+      "sha": "01a76e3b39c9d29e86198a45bbf370290b523631",
+      "size": 11733
     },
     {
       "path": "skills/statechart/scripts/test/plain-tlc.test.ts",
@@ -2734,8 +3179,8 @@
     },
     {
       "path": "skills/statechart/scripts/worker.ts",
-      "sha": "9559314668f6573e17db7c278d05f5776b235ebc",
-      "size": 1095
+      "sha": "1d5a1a66ae7080f9ebf81b0f84718c654f4b6061",
+      "size": 2061
     },
     {
       "path": "skills/swarm/SKILL.md",

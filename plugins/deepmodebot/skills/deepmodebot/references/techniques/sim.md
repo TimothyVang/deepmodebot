@@ -24,6 +24,29 @@ Tool: `dmb sim <sub>` (check: `dmb gate sim check` or `dmb sim check`).
 
 - `dmb sim transfer --from <source sim.json> --into <arm> --domain <d> --benchmark <b> --policy <model>` carries the full record (`--mode full`, the default). `problem-only` and `none` exist only as ablation controls.
 - Weigh each attempt by how far its context is from the current one: same benchmark and model counts most; both changed counts least. A requirement often carries over while its implementation needs revision (the paper's completion gate kept its execution check and added a feasibility-vs-optimality check).
+- **MUST DO:** Before editing or tightening any inherited harness gate or middleware, read its SIM problem history and rationale via `dmb sim read --role proposer` and verify why the gate exists (`https://www.youtube.com/watch?v=YOsQULgqgNA`, 09:00).
+- **NEVER DO:** Assume an inherited gate is broken when a new failure occurs on a passing execution check (for example, `path is valid but not optimal` while middleware reports no errors), blindly tighten the gate, and chase self-induced deadlocks (`https://www.youtube.com/watch?v=YOsQULgqgNA`, 09:00).
+
+```mermaid
+flowchart TD
+  F["New failure: valid but suboptimal"] --> M["Middleware reports code runs fine"]
+  M --> G["Agent inspects inherited gate without SIM"]
+  G --> T["Assumes gate is broken and tightens checks"]
+  T --> D["Deadlock in task_complete and run_tests"]
+  D --> L["Blames own edits and loops without root cause"]
+```
+
+### Quantitative evidence (arXiv:2611.18856)
+
+Ablation scores reported in the paper figures (`https://www.youtube.com/watch?v=YOsQULgqgNA`, 10:16, 12:46):
+
+| Benchmark / Transfer setting | Without SIM | With SIM | Delta / Notes |
+|---|---|---|---|
+| Coding (evolve + transfer) | `20.61` | `24.85` | `+4.24` (full SIM vs harness-only) |
+| Text classification | `74.12` | `77.92` | `+3.80` |
+| Agentic work | `85.07` | `87.89` | `+2.82` |
+| Engineering design | `42.61` | `46.96` | `+4.35` |
+| Multi-model unified synthesis (Table 2, held-out) | `73.28` seed / `66.84-72.24` S3 transfer | `75.24` unified | Matches separately evolved harnesses (`75.20`); sequential CRSI `74.20` across Grok 4.20 Reasoning, Claude Opus 5.5, Gemini 3.8 Flash |
 
 ## Enforcement
 

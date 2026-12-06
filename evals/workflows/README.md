@@ -4,16 +4,16 @@ This directory separates **inventory coverage** from **observed agent outcomes**
 
 ## Pinned inventories
 
-Observed on 2026-11-25 from the primary GitHub APIs:
+Observed on 2026-12-06 from the primary GitHub APIs:
 
 | Source | Exact revision | Inventory |
 | --- | --- | --- |
-| [cursor/plugins, pstack](https://github.com/cursor/plugins/tree/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack) | `b1fbf4b60ac6813b4583ccc356850dafcf492665` | 62 `SKILL.md` files (59 shipped + 3 Benny), 22 poteto-mode playbooks, 1 `worker.md`, 2 agent wrappers, 1 Benny automation pack (`v0.15.48`) |
-| [mattpocock/skills](https://github.com/mattpocock/skills/tree/6f7f7831a625f040a8e06a0e7954826b87ce775a) | `6f7f7831a625f040a8e06a0e7954826b87ce775a` | 39 skills: 27 plugin-listed, 8 in-progress, 4 unlisted misc |
+| [cursor/plugins, pstack](https://github.com/cursor/plugins/tree/ab87fbc2134ca71833bfb23e44ac4cb398960053/pstack) | `ab87fbc2134ca71833bfb23e44ac4cb398960053` | 63 `SKILL.md` files (60 shipped + 3 Benny), 22 poteto-mode playbooks, 1 `worker.md`, 2 agent wrappers, 1 Benny automation pack |
+| [mattpocock/skills](https://github.com/mattpocock/skills/tree/c31e1691f9d22911b0819d8bf8e4624fdf190a9f) | `c31e1691f9d22911b0819d8bf8e4624fdf190a9f` | 40 skills: 27 plugin-listed, 9 in-progress, 4 unlisted misc |
 
-[Source snapshots](sources/) retain complete file-name/blob-ID/size inventories and the source tree API URLs, not skill prose. [matrix.json](matrix.json) accounts for all 127 named items, each with its upstream link, distribution, local route, scenario links, limits, and evidence state.
-The current map has **117 mapped local routes** (100% of the 84 shipped `pstack` skills, playbooks, `worker.md`, and agents), 4 `not-applicable` dormant Benny entries, and 6 explicit `missing` Matt Pocock in-progress/misc entries; `validate` rejects any unmapped shipped `pstack` workflow.
-These counts are bookkeeping, **not 117 equivalent or successful workflows**. Shared principles, wrappers, dormant automations and full journeys have different units and must not be pooled into a capability score.
+[Source snapshots](sources/) retain complete file-name/blob-ID/size inventories and the source tree API URLs, not skill prose. [matrix.json](matrix.json) accounts for all 129 named items, each with its upstream link, distribution, local route, scenario links, limits, and evidence state.
+The current map has **118 mapped local routes** (100% of the 85 shipped `pstack` skills, playbooks, `worker.md`, and agents), 4 `not-applicable` dormant Benny entries, and 7 explicit `missing` Matt Pocock in-progress/misc entries; `validate` rejects any unmapped shipped `pstack` workflow.
+These counts are bookkeeping, **not 118 equivalent or successful workflows**. Shared principles, wrappers, dormant automations and full journeys have different units and must not be pooled into a capability score.
 
 Scope includes every `SKILL.md` under either pinned source, every pstack poteto-mode playbook, both pstack agents and the Benny pack. Guide chapters, reference pages and source-maintenance GitHub Actions are not additional agent workflows. Generated harness copies outside `pstack/` are not counted twice. Cursor built-ins and companion-plugin integrations mentioned by pstack are dependencies, not skills shipped under that directory.
 

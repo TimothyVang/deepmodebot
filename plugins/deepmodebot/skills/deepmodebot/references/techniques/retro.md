@@ -12,7 +12,8 @@ Agents work in two passes. The implementer carries the most context (exploration
    - **Navigation:** the agent spent many calls finding a file, a command, or a hidden dependency between files. Fix: a one-line pointer in the nearest instruction file, or a README beside the code.
    - **Checks:** the agent made a mistake a lint rule, type, test, or file-layout check would have caught. A repo whose lint, typecheck, and tests run neither in a pre-commit hook nor in CI is a finding on its own; the fix is the **pre-commit** technique (`references/techniques/pre-commit.md`).
    - **Standards:** the reviewer missed something. Mechanical rules (a banned API, an import shape, a file location, a naming pattern) become a check, not prose. Only judgment calls (consistency across files, fit with surrounding style) go in `CODING_STANDARDS.md` at the repo root, which the reviewer reads.
-   - **Instruction bloat:** `AGENTS.md` or `CLAUDE.md` exceeds ~200 lines or carries rules that belong in a check or in `CODING_STANDARDS.md`. Those files load into every agent's context; keep them to pointers.
+   - **Instruction bloat:** `AGENTS.md` or `CLAUDE.md` exceeds its repo line budget (enforce a static CI line-count check on always-on root files so they stay a concise pointer map plus the single local verify command; `https://www.youtube.com/watch?v=Zo4hSRXD1Ww`, 30:18-32:56) or carries rules that belong in a check or `CODING_STANDARDS.md`.
+   - **ADR drift:** **MUST DO:** mark superseded ADRs explicitly (short pointer to the replacement or archive folder) so agents do not follow retired decisions; **NEVER DO:** leave conflicting active ADRs unindexed (`https://www.youtube.com/watch?v=Zo4hSRXD1Ww`, 28:59-29:51).
    - **No-ops:** instruction lines that change nothing the agent would do anyway. Delete them.
    - **Tool economy:** expensive calls (huge outputs, repeated scans, unused or eager MCP servers, Fast/Ultrafast multipliers, or flagship `L` / multi-agent bursts spent on `S`/`M` work) that a script, narrower command, cheap tier, or usage check (`omp usage`, `/usage`, `/status`) would save.
    - **Information access:** facts the agent needed and could not get: dev-server logs, a test database, read-only access to a third-party dashboard, a browser. Fix: tee logs to a known file, a read-only credential the user creates, a pointer to where the data lives.
@@ -22,9 +23,9 @@ Agents work in two passes. The implementer carries the most context (exploration
    Done when every candidate has a rank.
 5. **Act.** Apply each candidate at the highest rung that works (structure, then check, then standards, then pointer), one commit per fix, each new check proven to fail on the mistake that prompted it. Fixes land through the Opening a PR playbook (`references/playbooks/opening-a-pr.md`). Anything too big for this session becomes a tracker issue per the **tracker** technique (`references/techniques/tracker.md`).
    Done when every candidate is applied as a commit (with its failing-check proof for a new check) or filed as an issue.
+**Post-ship friction loop.** **MUST DO:** After shipping a PR, log concrete workflow papercuts (slow/flaky tests, missing seed scripts, unnecessary context loaded, or incidental out-of-scope UI/data bugs with repro, cost, and preliminary investigation) into a tracked friction queue for batched cleanup without derailing the active PR (`https://www.youtube.com/watch?v=Zo4hSRXD1Ww`, 54:32-57:35, 1:00:15-1:01:07). **NEVER DO:** run friction filing on friction-sweep branches (`friction-log/*`), which causes self-triggering cleanup PR loops (`54:42`).
 
 **Hard rules.** Every candidate cites evidence from the session. Prefer deleting instruction text to adding it. Never add a rule that a check could enforce.
-
 **Output:** the ranked list (category, evidence, fix, rung), then what was applied (path or PR) and what was filed (issue link).
 
 **Done when** every ranked candidate shows as applied (path or PR) or filed (issue link).
