@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 18,
+  "next_id": 19,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -1748,6 +1748,42 @@
       ],
       "id": "P17",
       "name": "Remaining P1/P2 audit defects across all 10 Rust crates (version drift 0.12.0 vs 0.11.2, embedded guardrails .py refs, zip-bomb/yaml/comment-stripper/CI failure-masking/Rust ? complexity/non-blocking stdio/Docker/OAuth/stall/quota/self-grill/diff-coverage/pr-thread/off-PATH hook resilience) plus missing auto-resume banner, anti-thrashing circuit breaker, and compact 2-tier autoroute menu",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "live-youtube-relay-scrape",
+          "cause_key": "yt_transcript_relay.js short-circuited on hidden empty PAmodern_transcript_view (returning ok:0:last=undefined), never muted/paused video or closed tabs (causing YouTube autoplay drift), and lacked full-timeline storyboard diagram capture.",
+          "domain": "youtube-multimodal-scrape",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/scrape/yt_transcript_relay.js"
+          ],
+          "fixed": [
+            "yt-empty-transcript",
+            "yt-autoplay-leak",
+            "yt-diagram-capture"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "yt-empty-transcript",
+            "yt-autoplay-leak",
+            "yt-diagram-capture"
+          ],
+          "proposal_sha256": "fc6193d0968f974b707c4a775a742dd0fe82f7b9d7c404912b4c93e224c320db",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Upgrade yt_transcript_relay.js to v5: select populated expanded transcript panel, mute/pause video and block autoplay, scan YouTube storyboard sprite sheets in parallel with CV slide/diagram scoring, and capture 1080p keyframes + labeled contact_sheet.jpg + digest.md."
+        }
+      ],
+      "id": "P18",
+      "name": "yt_transcript_relay.js short-circuited on hidden empty PAmodern_transcript_view (returning ok:0:last=undefined), never muted/paused video or closed tabs (causing YouTube autoplay drift), and lacked full-timeline storyboard diagram capture.",
       "opened_round": 1
     }
   ],
