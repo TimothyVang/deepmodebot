@@ -8,12 +8,12 @@ Regex cannot understand human phrasing, tone, frustration, skepticism, or compou
 
 1. **Stage 1: Build the live disk catalog & repo facts packet (zero regex bias).** Run:
    ```bash
-   python -B "<this installed skill>/assets/autoroute/autoroute.py" menu --root "<project-root>" --stdin --json <<'EOF'
+   dmb autoroute menu --root "<project-root>" --stdin --json <<'EOF'
    <raw user prompt>
    EOF
    ```
-   *(Headless / CLI callers without an active chat LLM can run `autoroute.py route --root "<project-root>" --stdin --harness auto --json` to invoke the user's logged-in subscription LLM `agy`/`claude`/`codex` directly through Stages 1–3, stripping API keys and never spending `omp` tokens.)*
-   `menu` discovers playbooks, techniques, routable references, plugin sibling skills, and project-local skills from disk. It collects live repo facts plus `pre_flight_clarification` (`prompt_tools.py clarify`) and emits `llm_router_prompt` with **no regex mode guess**.
+   *(Headless / CLI callers without an active chat LLM can run `dmb autoroute route --root "<project-root>" --stdin --harness auto --json` to invoke the user's logged-in subscription LLM `agy`/`claude`/`codex` directly through Stages 1–3, stripping API keys and never spending `omp` tokens.)*
+   `menu` discovers playbooks, techniques, routable references, plugin sibling skills, and project-local skills from disk. It collects live repo facts plus `pre_flight_clarification` (`dmb prompt clarify`) and emits `llm_router_prompt` with **no regex mode guess**.
    Use the main skill's Route Step 0 to resolve intent. Treat `pre_flight_clarification` as advisory: inspect available facts before asking and never treat a headless default as authorization.
    Done when the actor, outcome, success evidence, and requested delivery boundary are clear enough to route.
 
@@ -26,7 +26,7 @@ Regex cannot understand human phrasing, tone, frustration, skepticism, or compou
 
 3. **Stage 3: Enforce checks and balances (code gate + bounded critic).** Pipe the LLM's JSON decision into the deterministic verifier:
    ```bash
-   python -B "<this installed skill>/assets/autoroute/autoroute.py" verify --root "<project-root>" --prompt "<raw prompt>" --decision-stdin --strict --json <<'EOF'
+   dmb autoroute verify --root "<project-root>" --prompt "<raw prompt>" --decision-stdin --strict --json <<'EOF'
    <decision JSON>
    EOF
    ```
@@ -43,8 +43,8 @@ Regex cannot understand human phrasing, tone, frustration, skepticism, or compou
 
 Routing is not a one-shot guess. Whenever real code inspection contradicts the initial route (diff grows past S, touches a sensitive path, hits 2 failed attempts sharing a premise, or reveals 2+ competing architectural shapes), run:
 ```bash
-python -B "<this installed skill>/assets/autoroute/autoroute.py" reroute --root "<project-root>" --current-mode "<mode>" --current-size "<size>" --failed-attempts <n> --json
+dmb autoroute reroute --root "<project-root>" --current-mode "<mode>" --current-size "<size>" --failed-attempts <n> --json
 ```
 Apply the recommended escalation (`S -> M/L`, `M -> L`, `architect`, `arena`, `attack-the-premise`, `security-audit`, `self-grill`, `no-comments`) and log one row in the decision trail; add `sme-review` when domain rules are unverified.
 
-**Done when** `autoroute.py verify --strict --json` returns `APPROVED` (exit 0), every `locked_plan.read_targets` entry is loaded, and any mid-flight scope or premise shift triggers `reroute`.
+**Done when** `dmb autoroute verify --strict --json` returns `APPROVED` (exit 0), every `locked_plan.read_targets` entry is loaded, and any mid-flight scope or premise shift triggers `reroute`.

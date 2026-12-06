@@ -4,7 +4,7 @@
 
 A size S PR (the Size S lane in `references/playbooks/opening-a-pr.md`) skips PR-Agent. Its author reviews its own diff against the **pr-review** checklist (`references/techniques/pr-review.md`) without subagents.
 
-`assets/pr-agent/pr_agent_local.py` in this skill does the wiring. It serves an OpenAI-compatible endpoint on `127.0.0.1` that answers each PR-Agent call with `omp -p` on omp's default model (`modelRoles.default`, the one `/provider` and `/model` set) or `--model`, with no tools, MCP servers, plugins, skills or context files.
+`dmb pr-agent` handles the wiring. It serves an OpenAI-compatible endpoint on `127.0.0.1` that answers each PR-Agent call with `omp -p` on omp's default model (`modelRoles.default`, the one `/provider` and `/model` set) or `--model`, with no tools, MCP servers, plugins, skills or context files.
 A `--config` overlay turns off omp's whole discovery registry and foreign user sources, since `--no-tools` alone leaves MCP tools mounted. `@` mentions in the PR text are defanged, because omp would otherwise attach the named local file to the prompt. It passes `gh auth token` to PR-Agent and runs the pinned `pr-agent` through `uvx`.
 
 Only subscription logins should pay, and two checks enforce it. **Before the run** it reads the id, provider, and credential-type columns of omp's auth store (never the credentials). It refuses a model whose provider has an API-key login or none (such as `openrouter` on a key), a bare model id, any models file in omp's agent dir (an override reroutes a provider without changing the login omp reports), and a provider that shares a discovery source's name (`cursor`, `gemini`).
@@ -17,11 +17,10 @@ It also refuses omp's auth-broker mode, or a broker setting it can't read, since
    Done when `gh auth status` succeeds, `uvx` is on PATH, and omp is logged in to a subscription, or the report says omp is missing and pr-review ran in its place.
 2. **Run the three commands** on the PR, in order, from any directory:
    ```bash
-   python -B "<deepmodebot skill dir>/assets/pr-agent/pr_agent_local.py" <pr-url> describe
-   python -B "<deepmodebot skill dir>/assets/pr-agent/pr_agent_local.py" <pr-url> review
-   python -B "<deepmodebot skill dir>/assets/pr-agent/pr_agent_local.py" <pr-url> improve
+   dmb pr-agent <pr-url> describe
+   dmb pr-agent <pr-url> review
+   dmb pr-agent <pr-url> improve
    ```
-   (Use `py -3 -B` on Windows.)
    Each posts to the PR as the user, which needs no ask on the user's own PRs. On someone else's PR, add `--dry-run` to read the output without posting; posting there is a hard stop. `--model` picks the model as `provider/id` (default: omp's `modelRoles.default`). `ask "<question>"` asks about the PR.
 
    Done when all three commands exited 0 on the PR's current head.

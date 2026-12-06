@@ -125,29 +125,47 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.replace('\\', "/").chars().collect();
     let t: Vec<char> = text.replace('\\', "/").chars().collect();
-    fn rec(p: &[char], t: &[char], pi: usize, ti: usize) -> bool {
-        if pi == p.len() {
-            return ti == t.len();
-        }
-        if p[pi] == '*' {
-            let mut npi = pi;
-            while npi < p.len() && p[npi] == '*' {
-                npi += 1;
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            while pi < p.len() && p[pi] == '*' {
+                pi += 1;
             }
-            if npi == p.len() {
-                return true;
-            }
-            for k in ti..=t.len() {
-                if rec(p, t, npi, k) {
-                    return true;
-                }
-            }
+            star_pi = Some(pi);
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            star_ti += 1;
+            ti = star_ti;
+            pi = sp;
+        } else {
             return false;
         }
-        if ti < t.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            return rec(p, t, pi + 1, ti + 1);
-        }
-        false
     }
-    rec(&p, &t, 0, 0)
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_match_linear_without_exponential_backtracking() {
+        assert!(glob_match("src/**/*.rs", "src/a/b/main.rs"));
+        assert!(glob_match("*.rs", "foo.rs"));
+        assert!(glob_match("a?c", "abc"));
+        assert!(!glob_match("a?c", "ac"));
+        // Exponential ReDoS pattern for naive recursion: completes instantly in O(M*N)
+        assert!(!glob_match(
+            "*a*a*a*a*a*a*a*a*a*a*a*a*b",
+            &"a".repeat(60)
+        ));
+    }
 }

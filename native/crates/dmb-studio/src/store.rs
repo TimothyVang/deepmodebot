@@ -1,5 +1,5 @@
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -134,6 +134,7 @@ impl Store {
             r#"CREATE INDEX IF NOT EXISTS idx_runs_trace ON runs(trace_id);"#,
             r#"CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs(thread_id);"#,
             r#"CREATE INDEX IF NOT EXISTS idx_runs_session_time ON runs(session_name, start_time DESC);"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_runs_start_time ON runs(start_time DESC);"#,
             r#"CREATE VIRTUAL TABLE IF NOT EXISTS runs_fts USING fts5(
                 id UNINDEXED,
                 name,
@@ -286,7 +287,9 @@ impl Store {
             r.id = Uuid::new_v4().to_string();
         }
         let mut conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
-        let tx = conn.transaction().map_err(|e| format!("begin tx: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin immediate tx: {e}"))?;
 
         let existing: Option<RunRecord> = tx
             .query_row(
@@ -300,6 +303,7 @@ impl Store {
             .optional()
             .map_err(|e| format!("select run: {e}"))?;
 
+        let is_existing = existing.is_some();
         if let Some(ex) = existing {
             if r.trace_id.is_empty() || r.trace_id == r.id {
                 r.trace_id = ex.trace_id;
@@ -445,11 +449,26 @@ impl Store {
         )
         .map_err(|e| format!("upsert run: {e}"))?;
 
-        tx.execute("DELETE FROM runs_fts WHERE id = ?1", params![r.id])
-            .map_err(|e| format!("delete runs_fts: {e}"))?;
+        let run_rowid: i64 = tx
+            .query_row("SELECT rowid FROM runs WHERE id = ?1", params![r.id], |row| {
+                row.get(0)
+            })
+            .map_err(|e| format!("select run rowid: {e}"))?;
+        if is_existing {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM runs_fts WHERE rowid = (SELECT rowid FROM runs WHERE id = ?1)",
+                    params![r.id],
+                )
+                .map_err(|e| format!("delete runs_fts: {e}"))?;
+            if deleted == 0 {
+                tx.execute("DELETE FROM runs_fts WHERE id = ?1", params![r.id])
+                    .map_err(|e| format!("delete legacy runs_fts: {e}"))?;
+            }
+        }
         tx.execute(
-            "INSERT INTO runs_fts(id, name, inputs_json, outputs_json, error, tags_json) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![r.id, r.name, inputs_str, outputs_str, r.error, tags_str],
+            "INSERT INTO runs_fts(rowid, id, name, inputs_json, outputs_json, error, tags_json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![run_rowid, r.id, r.name, inputs_str, outputs_str, r.error, tags_str],
         )
         .map_err(|e| format!("insert runs_fts: {e}"))?;
 
@@ -1693,6 +1712,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(hits.len(), 1);
+        // Verify repeated updates replace FTS5 entry by rowid without duplicates or stale terms
+        let mut patch = RunRecord {
+            id: "r1".into(),
+            outputs: json!({"result": "updated-needle"}),
+            ..Default::default()
+        };
+        st.upsert_run(&mut patch).unwrap();
+        let updated_hits = st
+            .list_runs(RunFilter {
+                query: "updated-needle".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated_hits.len(), 1);
+        let mut patch2 = RunRecord {
+            id: "r1".into(),
+            outputs: json!({"result": "final-needle"}),
+            ..Default::default()
+        };
+        st.upsert_run(&mut patch2).unwrap();
+        assert_eq!(
+            st.list_runs(RunFilter {
+                query: "updated-needle".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            0
+        );
+        assert_eq!(
+            st.list_runs(RunFilter {
+                query: "final-needle".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
 
         let mut t = ThreadRecord {
             harness: "direct".into(),

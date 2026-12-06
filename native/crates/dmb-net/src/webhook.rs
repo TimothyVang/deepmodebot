@@ -1,6 +1,8 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
+use axum::body::{to_bytes, Body};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -8,13 +10,16 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
 use crate::flags::parse_flags;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 pub const DEFAULT_SECRET_ENV: &str = "DMB_WEBHOOK_SECRET";
 pub const MAX_WEBHOOK_PAYLOAD: usize = 1 << 20;
-
+const DELIVERY_REPLAY_TTL: Duration = Duration::from_secs(600);
+const MAX_SEEN_DELIVERIES: usize = 10_000;
+const MAX_CONCURRENT_CALLBACKS: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookEvent {
     pub event: String,
@@ -31,6 +36,8 @@ pub type EventCallback = Arc<dyn Fn(WebhookEvent, Vec<u8>) + Send + Sync + 'stat
 struct WebhookState {
     secret: Arc<String>,
     on_event: Option<EventCallback>,
+    seen_deliveries: Arc<Mutex<HashMap<String, Instant>>>,
+    callback_sem: Arc<Semaphore>,
 }
 
 /// Validates GitHub's `X-Hub-Signature-256` header (`sha256=<hex>`) using
@@ -45,6 +52,9 @@ pub fn verify_github_signature(secret: &str, sig_header: &str, body: &[u8]) -> b
     let Ok(got_bytes) = hex::decode(got_hex) else {
         return false;
     };
+    if got_bytes.len() != 32 {
+        return false;
+    }
     let expected_hex = dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), body);
     let Ok(expected_bytes) = hex::decode(&expected_hex) else {
         return false;
@@ -52,6 +62,28 @@ pub fn verify_github_signature(secret: &str, sig_header: &str, body: &[u8]) -> b
     dmb_core::crypto::constant_time_eq(&got_bytes, &expected_bytes)
 }
 
+fn record_delivery_if_new(seen: &Mutex<HashMap<String, Instant>>, delivery: &str) -> bool {
+    if delivery.is_empty() {
+        return true;
+    }
+    let now = Instant::now();
+    let mut map = seen.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_REPLAY_TTL);
+    if map.contains_key(delivery) {
+        return false;
+    }
+    if map.len() >= MAX_SEEN_DELIVERIES {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(delivery.to_string(), now);
+    true
+}
 async fn health_handler() -> impl IntoResponse {
     (
         StatusCode::OK,
@@ -62,12 +94,14 @@ async fn health_handler() -> impl IntoResponse {
 async fn webhook_handler(
     State(state): State<WebhookState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> impl IntoResponse {
-    if body.len() > MAX_WEBHOOK_PAYLOAD {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response();
-    }
-
+    let body = match to_bytes(body, MAX_WEBHOOK_PAYLOAD).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response();
+        }
+    };
     let sig_header = headers
         .get("X-Hub-Signature-256")
         .and_then(|v| v.to_str().ok())
@@ -88,7 +122,22 @@ async fn webhook_handler(
         .unwrap_or("")
         .to_string();
 
+    if !record_delivery_if_new(&state.seen_deliveries, &delivery) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "duplicate webhook delivery"})),
+        )
+            .into_response();
+    }
+
     if let Some(cb) = state.on_event.clone() {
+        let Ok(permit) = state.callback_sem.clone().try_acquire_owned() else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "webhook worker queue full"})),
+            )
+                .into_response();
+        };
         let raw = body.to_vec();
         let event = WebhookEvent {
             event: event_name,
@@ -96,7 +145,8 @@ async fn webhook_handler(
             bytes: raw.len(),
             payload: serde_json::from_slice::<Value>(&raw).ok(),
         };
-        tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             cb(event, raw);
         });
     }
@@ -108,6 +158,8 @@ pub fn webhook_router(secret: impl Into<String>, on_event: Option<EventCallback>
     let state = WebhookState {
         secret: Arc::new(secret.into()),
         on_event,
+        seen_deliveries: Arc::new(Mutex::new(HashMap::new())),
+        callback_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLBACKS)),
     };
     Router::new()
         .route("/health", get(health_handler))

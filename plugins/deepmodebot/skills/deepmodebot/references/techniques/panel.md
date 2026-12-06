@@ -5,7 +5,7 @@ Every publication uses exactly three reviewers, including size S changes. All th
 A local S fix lands on no branch, so it needs no panel (`references/playbooks/opening-a-pr.md`, Size S lane).
 
 1. **Freeze the subject.** The task's acceptance criteria (from its issue or card), the exact head SHA, the diff, and the repro/check commands. The author's evidence, receipt, reasoning and confidence stay out of the verifier brief. A new push after this point means a new panel.
-   Done when the criteria, head SHA, diff and commands are frozen and `python <this installed skill>/assets/self-grill/self_grill.py bundle --root <repo> --role verifier --base <merge-base> --head <SHA> --spec-file <criteria file> --check-cmd <cmd>` has written the blind bundle; its leak scan refuses a bundle that still carries author claims.
+   Done when the criteria, head SHA, diff and commands are frozen and `dmb self-grill bundle --root <repo> --role verifier --base <merge-base> --head <SHA> --spec-file <criteria file> --check-cmd <cmd>` has written the blind bundle; its leak scan refuses a bundle that still carries author claims.
 2. **Spawn three verifiers** in one batch on **fast low-tier models** (`Model: "flash"` in Antigravity, `@smol` in omp, `haiku`/`sonnet` in Claude Code, `gpt-6-luna` in Codex — never `inherit` Carbon/Pro/Opus/Fable/`xhigh` unless requested; start each brief with `Read <this installed skill>/worker.md before anything else.`, cap at `2–4` batched turns, and pass only the blind bundle path). Use execution-capable subagents (`self` with `Model: "flash"` in Antigravity), since they run checks; none is the author.
    Cross-family low-tier 3-seat lineup when multi-vendor routing is available: `claude-haiku-5-5-high` (or `claude-sonnet-5-5-medium`), `gpt-6-luna`, and `gemini-4-flash` (or three distinct angles — behavior, edge cases, security/data — on `Model: "flash"` / `@smol` inside single-vendor harnesses; escalate to `claude-fable-5-2-high` / `claude-opus-5-5-high-fast` / `gemini-4-neon-xhigh` only on explicit user request). Each brief says:
    - Be skeptical: the work is not done until you prove it is. You get no author evidence: run every command in the blind bundle yourself, cold, in `2–4` batched tool turns, and report your own exit codes; never accept an exit code or PASS from anywhere else.
@@ -24,7 +24,7 @@ A local S fix lands on no branch, so it needs no panel (`references/playbooks/op
 
 ## Gates
 
-- **Final-head & anti-stacking gate:** Run the 3-seat panel strictly once deterministic tests and `pr-review` have `0` open `P0`/`P1` at the candidate merge SHA (never mid-iteration). Skip `panel` when an outer `/teamwork` verifier wave already gates the PR (`assets/quota-guard/quota_guard.py`).
+- **Final-head & anti-stacking gate:** Run the 3-seat panel strictly once deterministic tests and `pr-review` have `0` open `P0`/`P1` at the candidate merge SHA (never mid-iteration). Skip `panel` when an outer `/teamwork` verifier wave already gates the PR (`dmb quota`).
 - **Delta re-panel on minor fixes:** If an initial 3-seat panel fails and the fix touches `<=50` non-sensitive lines with green CI, re-verify the delta (`git diff <prev_sha>..<SHA>`) + open reproduction with **1** cross-family verifier instead of 3 cold spawns; run a fresh 3-seat panel on larger or sensitive rewrites.
 - Verifiers vote independently: none sees another's verdict before giving its own.
 - A panel covers one head SHA. Merge only that SHA (`gh pr merge --match-head-commit <SHA>`).

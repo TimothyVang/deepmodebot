@@ -27,8 +27,9 @@ pub const AGY_NESTED_REASON: &str = "deepmodebot anti-stacking guard: nested sub
 pub const CLAUDE_NESTED_REASON: &str = AGY_NESTED_REASON;
 pub const OMP_NESTED_REASON: &str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline using file/search/bash tools. NEVER DO: Spawn nested workers.]";
 
-pub const SPEC_ANTI_TAMPER_REASON: &str = "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use dmb spec-rubric init/update/verify/reverify-all instead.";
+pub const SPEC_ANTI_TAMPER_REASON: &str = "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use `dmb spec init|update|verify|reverify-all` (or `dmb start` / `dmb prove` / `dmb checkpoint`) instead.";
 pub const CODE_QUALITY_ANTI_TAMPER_REASON: &str = "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use `dmb gate quality diff` or `dmb gate quality ack` instead.";
+pub const WORKER_SLICE_ANTI_TAMPER_REASON: &str = "deepmodebot slice anti-tamper blocked worker edits to .scratch/slices/: workers may not create, edit, or escalate slice manifests.";
 
 pub const REWARD_HACK_SUFFIX_AGY_CLAUDE: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
 pub const REWARD_HACK_SUFFIX_OMP: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
@@ -274,12 +275,12 @@ struct CommonRegexes {
     any_url: Regex,
     header_tag: Regex,
     edit_tag: Regex,
-    msg_flag: Regex,
     benign_search_line: Regex,
     min_flag_val: Regex,
     reward_hack_bounded: Vec<Regex>,
     reward_hack_unbounded: Vec<Regex>,
-    ship_cmd: Regex,
+    publish_cmd: Regex,
+    commit_cmd: Regex,
     ui_entry_page: Regex,
     ui_exempt_dir: Regex,
     spec_policy_required: Regex,
@@ -293,7 +294,8 @@ struct CommonRegexes {
     loop_re: Regex,
     search_tool: Regex,
     file_scheme: Regex,
-    unc_localhost_drive: Regex,
+    unc_drive_share: Regex,
+    win_globalroot_vol: Regex,
     win_mnt_drive: Regex,
     win_slash_drive: Regex,
     brace_group: Regex,
@@ -324,7 +326,6 @@ fn rx() -> &'static CommonRegexes {
         any_url: Regex::new(r"(?i)^[a-z][a-z0-9+.-]*://").expect("valid regex"),
         header_tag: Regex::new(r"^\[(.+)#[0-9A-Za-z]+\]$").expect("valid regex"),
         edit_tag: Regex::new(r"#[0-9A-Za-z]{4}$").expect("valid regex"),
-        msg_flag: Regex::new(r#"(-m|--message)(=|\s+)("[^"]*"|'[^']*')"#).expect("valid regex"),
         benign_search_line: Regex::new(r"^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$").expect("valid regex"),
         min_flag_val: Regex::new(
             r#"(?i)(?:^|[\s;&|(])(['"]?--(?:(?:gate-)?mi(?:n(?:-([a-z0-9_-]*))?)?|(cov-fail-under))['"]?(?:\s+|=)['"]?\s*([-+]?(?:inf(?:inity)?|nan|(?:\d[\d_]*\.?[\d_]*|\.[\d_]+)(?:e[-+]?[\d_]+)?))\s*['"]?)"#,
@@ -340,7 +341,7 @@ fn rx() -> &'static CommonRegexes {
             )
             .expect("valid regex"),
             Regex::new(
-                r#"(?i)(\b(?:dmb-gate\s+ui|ui_audit\.py)\b[^\n;&|]*\s['"]?--warn-only['"]?)"#,
+                r#"(?i)(\b(?:dmb(?:-gate|\s+gate)\s+ui|ui_audit\.py)\b[^\n;&|]*\s['"]?--warn-only['"]?)"#,
             )
             .expect("valid regex"),
             Regex::new(
@@ -364,10 +365,12 @@ fn rx() -> &'static CommonRegexes {
             )
             .expect("valid regex"),
         ],
-        ship_cmd: Regex::new(
-            r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)",
+        publish_cmd: Regex::new(
+            r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\bpush\b|gh\s+pr\s+(?:create|merge)\b)",
         )
         .expect("valid regex"),
+        commit_cmd: Regex::new(r"(?i)(?:^|[\s;&|(])git\b[^\n;&|]*\bcommit\b")
+            .expect("valid regex"),
         ui_entry_page: Regex::new(
             r"(?i)^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$",
         )
@@ -408,10 +411,8 @@ fn rx() -> &'static CommonRegexes {
         loop_re: Regex::new(r"(?:^|[\s;&|(])(?:for|while|until|read|xargs)").expect("valid regex"),
         search_tool: Regex::new(r"(?i)grep|glob|find|^ls$|list|tree|walk|^dir$|^rg$").expect("valid regex"),
         file_scheme: Regex::new(r"(?i)^file:/{2,3}(?:localhost/)?").expect("valid regex"),
-        unc_localhost_drive: Regex::new(
-            r"(?i)^//(?:localhost|127\.0\.0\.1)/([A-Za-z])\$(/|$)",
-        )
-        .expect("valid regex"),
+        unc_drive_share: Regex::new(r"(?i)^//[^/]+/([A-Za-z])\$(/|$)").expect("valid regex"),
+        win_globalroot_vol: Regex::new(r"(?i)^device/harddiskvolume\d+/").expect("valid regex"),
         win_mnt_drive: Regex::new(r"^/(?:mnt|cygdrive)/([A-Za-z])(/|$)").expect("valid regex"),
         win_slash_drive: Regex::new(r"^/([A-Za-z])/").expect("valid regex"),
         brace_group: Regex::new(r"\{([^{}]*,[^{}]*)\}").expect("valid regex"),
@@ -592,20 +593,39 @@ pub fn relative_to_root(root: &Path, target: &Path) -> Option<String> {
     }
 }
 
+fn normalize_scratch_seg(raw: &str) -> String {
+    let no_ads = raw.split(':').next().unwrap_or("");
+    no_ads
+        .trim_end_matches(|c| c == '.' || c == ' ')
+        .to_ascii_lowercase()
+}
+
+fn has_scratch_subpath(target_path: &str, subdir: &str) -> bool {
+    let norm = target_path.replace('\\', "/");
+    let mut prev_was_scratch = false;
+    for raw in norm.split('/') {
+        let seg = normalize_scratch_seg(raw);
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if prev_was_scratch && seg == subdir {
+            return true;
+        }
+        prev_was_scratch = seg == ".scratch";
+    }
+    false
+}
+
 pub fn is_spec_rubric_path(target_path: &str) -> bool {
-    let norm = target_path.replace('\\', "/").to_ascii_lowercase();
-    norm.contains("/.scratch/spec-rubric/")
-        || norm.starts_with(".scratch/spec-rubric/")
-        || norm.ends_with("/.scratch/spec-rubric")
-        || norm == ".scratch/spec-rubric"
+    has_scratch_subpath(target_path, "spec-rubric")
 }
 
 pub fn is_code_quality_path(target_path: &str) -> bool {
-    let norm = target_path.replace('\\', "/").to_ascii_lowercase();
-    norm.contains("/.scratch/code-quality/")
-        || norm.starts_with(".scratch/code-quality/")
-        || norm.ends_with("/.scratch/code-quality")
-        || norm == ".scratch/code-quality"
+    has_scratch_subpath(target_path, "code-quality")
+}
+
+pub fn is_worker_slices_path(target_path: &str) -> bool {
+    has_scratch_subpath(target_path, "slices")
 }
 
 pub use dmb_gate::code_quality::code_quality_enabled;
@@ -637,6 +657,37 @@ pub fn check_pre_ship_verdict(
     None
 }
 
+pub fn check_pre_ship_verdict_for_cmd(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+    raw_cmd: &str,
+) -> Option<String> {
+    let kind = classify_ship_command(raw_cmd);
+    if kind == ShipCommandKind::None {
+        return None;
+    }
+    let paused = dmb_state::spec_rubric::is_board_paused(root, session_id);
+    if kind == ShipCommandKind::LocalCommit && paused {
+        return None;
+    }
+    if kind == ShipCommandKind::Publish
+        && paused
+        && spec_mode != SpecMode::Off
+        && (spec_enforced || has_session_board(root, session_id))
+    {
+        return Some(
+            "deepmodebot spec-rubric gate blocked push/PR while board is paused: \
+             local WIP/checkpoint commits are allowed while paused, but `git push` / `gh pr create` / `gh pr merge` \
+             require resuming (`dmb spec resume`) and verifying all specs to 100/100 fresh first."
+                .to_string(),
+        );
+    }
+    check_pre_ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo)
+}
+
 pub fn check_stop_verdict(
     root: &Path,
     session_id: &str,
@@ -645,6 +696,9 @@ pub fn check_stop_verdict(
     edited_repo: bool,
     active: bool,
 ) -> Option<String> {
+    if dmb_state::spec_rubric::is_board_paused(root, session_id) {
+        return None;
+    }
     if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
         let res = spec_hook_check(root, "stop", session_id, "", edited_repo, spec_enforced, true);
         if res.block {
@@ -740,24 +794,24 @@ pub fn spec_rubric_directive(session_id: &str, harness: HarnessKind) -> String {
     match harness {
         HarnessKind::Agy => format!(
             "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock every deliverable via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
-             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n\
-             3. Only `verify` can promote a spec to 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n\
-             4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100, and Stop blocks finishing while any spec < 100."
+             1. Before editing repo files, lock every deliverable via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
+             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n\
+             3. Only `dmb spec verify` / `dmb prove` can promote a spec to 100 with real external proof; run `dmb spec reverify-all` after final edits so zero specs are stale or regressed.\n\
+             4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and Stop blocks finishing while any spec < 100 unless paused."
         ),
         HarnessKind::Claude => format!(
             "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock deliverables via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
-             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n\
-             3. Only `verify` reaches 100 with external proof; run `reverify-all` after final edits.\n\
-             4. PreToolUse blocks edits before `init`, blocks shipping under 100, and Stop blocks finishing while any spec < 100."
+             1. Before editing repo files, lock deliverables via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
+             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n\
+             3. Only `dmb spec verify` / `dmb prove` reaches 100 with external proof; run `dmb spec reverify-all` after final edits.\n\
+             4. PreToolUse blocks edits before `init`, blocks shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and Stop blocks finishing while any spec < 100 unless paused."
         ),
         HarnessKind::Omp => format!(
             "deepmodebot Spec-to-100 Rubric Gate (enforced by omp hooks for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock every deliverable via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
-             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n\
-             3. Only `verify` reaches 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n\
-             4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100, and session_stop blocks finishing while any spec < 100."
+             1. Before editing repo files, lock every deliverable via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
+             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n\
+             3. Only `dmb spec verify` / `dmb prove` reaches 100 with real external proof; run `dmb spec reverify-all` after final edits so zero specs are stale or regressed.\n\
+             4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and session_stop blocks finishing while any spec < 100 unless paused."
         ),
     }
 }
@@ -797,6 +851,89 @@ pub fn rule_deny_reason(cwd: &Path, paths: &[String], command: &str) -> Option<S
         Ok(None) => None,
         Err(_) => None,
     }
+}
+
+pub fn eval_rule_deny_reason(cwd: &Path, code: &str) -> Option<String> {
+    if code.trim().is_empty() {
+        return None;
+    }
+    if let Some(reason) = rule_deny_reason(cwd, &[], code) {
+        return Some(reason);
+    }
+    let mut delim = "DMB_EVAL_EOF".to_string();
+    let mut idx = 0usize;
+    while code.contains(&delim) {
+        idx += 1;
+        delim = format!("DMB_EVAL_EOF_{idx}");
+    }
+    let wrapped = format!("python <<'{delim}'\n{code}\n{delim}");
+    if let Some(reason) = rule_deny_reason(cwd, &[], &wrapped) {
+        return Some(reason);
+    }
+    for inner in extract_eval_shell_snippets(code) {
+        if let Some(reason) = rule_deny_reason(cwd, &[], &inner) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn try_read_sh_call(code: &str, i: usize) -> Option<(String, usize)> {
+    let bytes = code.as_bytes();
+    if i > 0
+        && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')
+    {
+        return None;
+    }
+    let rest = &code[i..];
+    if rest.starts_with("sh`") {
+        return read_quoted_literal(code, i + 2, b'`');
+    }
+    if !rest.starts_with("sh(") {
+        return None;
+    }
+    let mut j = i + 3;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    let q = *bytes.get(j)?;
+    if matches!(q, b'"' | b'\'' | b'`') {
+        read_quoted_literal(code, j, q)
+    } else {
+        None
+    }
+}
+
+fn extract_eval_shell_snippets(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((text, next_i)) = try_read_sh_call(code, i) {
+            out.push(text);
+            i = next_i;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn read_quoted_literal(s: &str, start: usize, quote: u8) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' && quote != b'\'' {
+            escaped = true;
+        } else if b == quote {
+            return Some((s[start + 1..i].to_string(), i + 1));
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn rules_watch_notice(cwd: &Path, format: &str) -> Option<String> {
@@ -840,6 +977,12 @@ pub fn slice_deny_reason(root: &Path, target: &str) -> Option<String> {
     if !rx().worker_id.is_match(&worker) {
         return Some("deepmodebot: invalid worker ID".to_string());
     }
+    if !target.is_empty()
+        && (is_worker_slices_path(target)
+            || is_worker_slices_path(&real_path(Path::new(target)).to_string_lossy()))
+    {
+        return Some(WORKER_SLICE_ANTI_TAMPER_REASON.to_string());
+    }
     let resolved_root = real_path(root);
     let manifest = resolved_root
         .join(".scratch")
@@ -855,6 +998,18 @@ pub fn slice_deny_reason(root: &Path, target: &str) -> Option<String> {
             "deepmodebot cannot check the owned slice for {worker}: {err}"
         )),
     }
+}
+
+pub fn worker_slice_shell_deny_reason(cmd: &str) -> Option<String> {
+    let worker = env::var("DEEPMODEBOT_WORKER_ID").ok()?;
+    if worker.is_empty() {
+        return None;
+    }
+    let low = cmd.replace('\\', "/").to_ascii_lowercase();
+    if low.contains(".scratch/slices") {
+        return Some(WORKER_SLICE_ANTI_TAMPER_REASON.to_string());
+    }
+    None
 }
 
 // ============================================================================
@@ -894,7 +1049,7 @@ pub fn design_contract_deny_reason(
     let action = if exists { "rewriting" } else { "creating" };
     Some(format!(
         "deepmodebot frontend-ui taste/art-direction guard: finalize Web (1440x900) + Mobile (390x844) UI/UX \
-         preferences and write TASTE.md (+ UX_RULES.md via taste_init.py) or DESIGN.md before {action} \
+         preferences and write TASTE.md (+ UX_RULES.md via `dmb gate taste-init`) or DESIGN.md before {action} \
          frontend entry page {display_target}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, \
          locked Web+Mobile tokens/nav, loaded font pairing, layout bands, single motion verb, and banned-slop list first."
     ))
@@ -1044,8 +1199,235 @@ fn find_bounded_match(re: &Regex, line: &str) -> Option<String> {
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShipCommandKind {
+    None,
+    LocalCommit,
+    Publish,
+}
+
+#[derive(Default)]
+struct ShellSpanScanner {
+    segs: Vec<Vec<(usize, usize)>>,
+    cur_seg: Vec<(usize, usize)>,
+    word_start: Option<usize>,
+    quote: Option<u8>,
+    escaped: bool,
+}
+
+impl ShellSpanScanner {
+    fn finish_word(&mut self, pos: usize) {
+        if let Some(ws) = self.word_start.take() {
+            self.cur_seg.push((ws, pos));
+        }
+    }
+
+    fn finish_seg(&mut self, pos: usize) {
+        self.finish_word(pos);
+        if !self.cur_seg.is_empty() {
+            self.segs.push(std::mem::take(&mut self.cur_seg));
+        }
+    }
+
+    fn step_unquoted(&mut self, b: u8, i: usize) {
+        if self.escaped {
+            self.escaped = false;
+            self.word_start.get_or_insert(i);
+            return;
+        }
+        match b {
+            b'\\' => {
+                self.escaped = true;
+                self.word_start.get_or_insert(i);
+            }
+            b'\'' | b'"' => {
+                self.quote = Some(b);
+                self.word_start.get_or_insert(i);
+            }
+            b';' | b'&' | b'|' | b'\n' | b'\r' | b'(' | b')' | b'`' => self.finish_seg(i),
+            c if c.is_ascii_whitespace() => self.finish_word(i),
+            _ => {
+                self.word_start.get_or_insert(i);
+            }
+        }
+    }
+
+    fn step_double_quoted(&mut self, b: u8) {
+        if self.escaped {
+            self.escaped = false;
+        } else if b == b'\\' {
+            self.escaped = true;
+        } else if b == b'"' {
+            self.quote = None;
+        }
+    }
+
+    fn feed(&mut self, b: u8, i: usize) {
+        match self.quote {
+            None => self.step_unquoted(b, i),
+            Some(b'\'') if b == b'\'' => self.quote = None,
+            Some(b'"') => self.step_double_quoted(b),
+            Some(_) => {}
+        }
+    }
+}
+
+fn tokenize_shell_spans(s: &str) -> Vec<Vec<(usize, usize)>> {
+    let mut sc = ShellSpanScanner::default();
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        sc.feed(b, i);
+    }
+    sc.finish_seg(s.len());
+    sc.segs
+}
+
+fn is_short_m_flag(tok: &str) -> bool {
+    tok.len() >= 2
+        && tok.starts_with('-')
+        && !tok.starts_with("--")
+        && tok[1..].bytes().all(|b| b.is_ascii_alphabetic())
+        && tok.ends_with('m')
+}
+
+fn is_safe_commit_message_literal(lit: &str) -> bool {
+    let bytes = lit.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    if bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'' {
+        return !lit[1..lit.len() - 1].contains('\'');
+    }
+    if bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
+        let inner = &lit[1..lit.len() - 1];
+        return !inner.contains(['"', '$', '`', '\\', '\r', '\n']);
+    }
+    false
+}
+
+fn git_segment_subcommand<'a>(s: &'a str, seg: &[(usize, usize)]) -> Option<(&'a str, usize)> {
+    let words: Vec<String> = seg.iter().map(|&(a, b)| s[a..b].to_string()).collect();
+    let lead = lead_index(&words);
+    if lead >= seg.len() {
+        return None;
+    }
+    let lead_raw = &s[seg[lead].0..seg[lead].1];
+    let lead_unq = lead_raw.trim_matches(|c| c == '"' || c == '\'');
+    if word_base(lead_unq) != "git" {
+        return None;
+    }
+    let mut k = lead + 1;
+    while k < seg.len() {
+        let tok = &s[seg[k].0..seg[k].1];
+        if !tok.starts_with('-') {
+            return Some((tok, k));
+        }
+        let takes_arg = GIT_GLOBAL_ARG_FLAGS.contains(&tok);
+        k += if takes_arg { 2 } else { 1 };
+    }
+    None
+}
+
+fn git_message_value_spans(s: &str, seg: &[(usize, usize)], sub_idx: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = sub_idx + 1;
+    while i < seg.len() {
+        let (a, b) = seg[i];
+        let tok = &s[a..b];
+        if tok == "--" {
+            break;
+        }
+        if tok == "--message" || is_short_m_flag(tok) {
+            if let Some(&next_span) = seg.get(i + 1) {
+                out.push(next_span);
+                i += 2;
+                continue;
+            }
+        } else if let Some(rest) = tok.strip_prefix("--message=") {
+            let val_start = b - rest.len();
+            out.push((val_start, b));
+        } else if let Some(rest) = tok.strip_prefix("-m=") {
+            let val_start = b - rest.len();
+            out.push((val_start, b));
+        } else if let Some(rest) = tok.strip_prefix("-m") {
+            if rest.starts_with('\'') || rest.starts_with('"') {
+                let val_start = b - rest.len();
+                out.push((val_start, b));
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn collect_safe_commit_msg_spans(raw_cmd: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for seg in tokenize_shell_spans(raw_cmd) {
+        let Some((sub, sub_idx)) = git_segment_subcommand(raw_cmd, &seg) else {
+            continue;
+        };
+        if !sub.eq_ignore_ascii_case("commit") && !sub.eq_ignore_ascii_case("tag") {
+            continue;
+        }
+        for (a, b) in git_message_value_spans(raw_cmd, &seg, sub_idx) {
+            if is_safe_commit_message_literal(&raw_cmd[a..b]) {
+                spans.push((a, b));
+            }
+        }
+    }
+    spans.sort_by_key(|&(a, _)| a);
+    spans
+}
+
 pub fn scrub_commit_messages(raw_cmd: &str) -> String {
-    rx().msg_flag.replace_all(raw_cmd, "$1 \"\"").into_owned()
+    let spans = collect_safe_commit_msg_spans(raw_cmd);
+    let mut out = String::with_capacity(raw_cmd.len());
+    let mut cursor = 0usize;
+    for (a, b) in spans {
+        let start = a.max(cursor);
+        out.push_str(&raw_cmd[cursor..start]);
+        out.push_str("\"\"");
+        cursor = b.max(start);
+    }
+    out.push_str(&raw_cmd[cursor..]);
+    out
+}
+
+fn is_wip_commit_message_text(msg: &str) -> bool {
+    let low = msg.trim().to_ascii_lowercase();
+    low == "wip"
+        || low.starts_with("wip:")
+        || low.starts_with("wip ")
+        || low.starts_with("wip(")
+        || low == "checkpoint"
+        || low.starts_with("checkpoint:")
+        || low.starts_with("checkpoint ")
+        || low.starts_with("checkpoint(")
+        || low.starts_with("test(repro):")
+        || low.starts_with("test(repro) ")
+}
+
+fn is_wip_commit_segment(s: &str, seg: &[(usize, usize)], sub_idx: usize) -> bool {
+    let spans = git_message_value_spans(s, seg, sub_idx);
+    let Some(&(first_a, first_b)) = spans.first() else {
+        return false;
+    };
+    for &(a, b) in &spans {
+        let lit = &s[a..b];
+        let safe_unquoted = !lit.contains(['"', '\'', '$', '`', '\\', '\r', '\n']);
+        if !(is_safe_commit_message_literal(lit) || safe_unquoted) {
+            return false;
+        }
+    }
+    let first = &s[first_a..first_b];
+    let inner = if first.len() >= 2
+        && ((first.starts_with('"') && first.ends_with('"'))
+            || (first.starts_with('\'') && first.ends_with('\'')))
+    {
+        &first[1..first.len() - 1]
+    } else {
+        first
+    };
+    is_wip_commit_message_text(inner)
 }
 
 pub fn find_shell_reward_hack(raw_cmd: &str) -> Option<String> {
@@ -1073,19 +1455,53 @@ pub fn find_shell_reward_hack(raw_cmd: &str) -> Option<String> {
     None
 }
 
-pub fn is_ship_command(raw_cmd: &str) -> bool {
-    let cleaned = scrub_commit_messages(raw_cmd);
-    let joined = cleaned.replace("\\\r\n", " ").replace("\\\n", " ");
-    for raw_line in joined.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || rx().benign_search_line.is_match(line) {
+fn line_has_non_wip_commit(raw_line: &str) -> bool {
+    if raw_line.contains(['$', '`']) {
+        return true;
+    }
+    let mut commit_segs = 0usize;
+    for seg in tokenize_shell_spans(raw_line) {
+        let Some((sub, sub_idx)) = git_segment_subcommand(raw_line, &seg) else {
+            continue;
+        };
+        if !sub.eq_ignore_ascii_case("commit") {
             continue;
         }
-        if rx().ship_cmd.is_match(line) {
+        commit_segs += 1;
+        if !is_wip_commit_segment(raw_line, &seg, sub_idx) {
             return true;
         }
     }
-    false
+    commit_segs == 0
+}
+
+pub fn classify_ship_command(raw_cmd: &str) -> ShipCommandKind {
+    let raw_joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
+    let cleaned = scrub_commit_messages(&raw_joined);
+    let mut saw_local_commit = false;
+
+    for (raw_line, clean_line) in raw_joined.lines().zip(cleaned.lines()) {
+        let clean_trimmed = clean_line.trim();
+        if clean_trimmed.is_empty() || rx().benign_search_line.is_match(clean_trimmed) {
+            continue;
+        }
+        if rx().publish_cmd.is_match(clean_trimmed) {
+            return ShipCommandKind::Publish;
+        }
+        if rx().commit_cmd.is_match(clean_trimmed) && line_has_non_wip_commit(raw_line) {
+            saw_local_commit = true;
+        }
+    }
+
+    if saw_local_commit {
+        ShipCommandKind::LocalCommit
+    } else {
+        ShipCommandKind::None
+    }
+}
+
+pub fn is_ship_command(raw_cmd: &str) -> bool {
+    classify_ship_command(raw_cmd) != ShipCommandKind::None
 }
 
 // ============================================================================
@@ -1140,6 +1556,49 @@ fn current_drive_prefix() -> String {
     "/".to_string()
 }
 
+fn has_win_globalroot(p: &str) -> bool {
+    let low = p.replace('\\', "/").to_ascii_lowercase();
+    low.starts_with("//?/globalroot")
+        || low.starts_with("//./globalroot")
+        || low.contains("/globalroot/")
+}
+
+fn has_holdout_segment(cands: &[Segs]) -> bool {
+    cands.iter().any(|segs| {
+        segs.iter().any(|s| {
+            let clean = normalize_scratch_seg(s);
+            clean == HOLDOUT_DIR || clean == HOLDOUT_FALLBACK
+        })
+    })
+}
+
+fn strip_win_device_namespace(text: &str) -> String {
+    if !(text.starts_with("//?/") || text.starts_with("//./")) {
+        return text.to_string();
+    }
+    let rest = &text[4..];
+    let rest_low = rest.to_ascii_lowercase();
+    if let Some(after_unc) = rest_low.strip_prefix("unc/") {
+        let tail = &rest[rest.len() - after_unc.len()..];
+        return format!("//{tail}");
+    }
+    let Some(after_gr) = rest_low.strip_prefix("globalroot/") else {
+        return rest.to_string();
+    };
+    let gr_tail = &rest[rest.len() - after_gr.len()..];
+    let gr_low = gr_tail.to_ascii_lowercase();
+    if let Some(after_qq_unc) = gr_low.strip_prefix("??/unc/") {
+        let tail = &gr_tail[gr_tail.len() - after_qq_unc.len()..];
+        format!("//{tail}")
+    } else if let Some(after_qq) = gr_low.strip_prefix("??/") {
+        gr_tail[gr_tail.len() - after_qq.len()..].to_string()
+    } else if let Some(m) = rx().win_globalroot_vol.find(gr_tail) {
+        format!("/{}", &gr_tail[m.end()..])
+    } else {
+        format!("/{gr_tail}")
+    }
+}
+
 fn prep_path(p: &str) -> String {
     let mut text = p.replace('\\', "/");
     text = rx().file_scheme.replace(&text, "/").into_owned();
@@ -1151,11 +1610,9 @@ fn prep_path(p: &str) -> String {
     {
         text = text[1..].to_string();
     }
-    if text.starts_with("//?/") || text.starts_with("//./") {
-        text = text[4..].to_string();
-    }
+    text = strip_win_device_namespace(&text);
     text = rx()
-        .unc_localhost_drive
+        .unc_drive_share
         .replace(&text, "$1:$2")
         .into_owned();
     if cfg!(windows) {
@@ -1751,7 +2208,7 @@ fn scan_stage(scan: &mut HoldoutScan, words: Vec<String>, cur: &Segs) -> (Option
         if skips.contains(&i) || token.is_empty() {
             continue;
         }
-        if rx().git_raw.is_match(&token.replace('\\', "/")) {
+        if rx().git_raw.is_match(&token.replace('\\', "/")) || has_win_globalroot(&token) {
             return (Some(token.into_owned()), None);
         }
         if token.starts_with('-') && !token.contains('=') {
@@ -1913,9 +2370,8 @@ fn scan_text(scan: &mut HoldoutScan, source: &str) -> Option<String> {
     }
 }
 
-fn inline_name_hit(text: &str, eval_mode: bool) -> Option<String> {
-    let reduced: String = text
-        .to_ascii_lowercase()
+fn reduce_holdout_text(s: &str) -> String {
+    s.to_ascii_lowercase()
         .chars()
         .filter(|c| {
             !c.is_whitespace()
@@ -1924,22 +2380,140 @@ fn inline_name_hit(text: &str, eval_mode: bool) -> Option<String> {
                     '\'' | '"' | '+' | ',' | '(' | ')' | '[' | ']' | '`' | '\\' | '^' | '$' | '/'
                 )
         })
+        .collect()
+}
+
+fn unquote_outer(tok: &str) -> &str {
+    if tok.len() >= 2
+        && ((tok.starts_with('"') && tok.ends_with('"'))
+            || (tok.starts_with('\'') && tok.ends_with('\'')))
+    {
+        &tok[1..tok.len() - 1]
+    } else {
+        tok
+    }
+}
+
+fn is_safe_holdout_search_query(text: &str) -> bool {
+    if text.contains([';', '&', '|', '(', ')', '`', '<', '>', '\n', '\r']) {
+        return false;
+    }
+    let segs = tokenize_shell_spans(text);
+    if segs.len() != 1 {
+        return false;
+    }
+    let raw_words: Vec<String> = segs[0]
+        .iter()
+        .map(|&(a, b)| unquote_outer(&text[a..b]).to_string())
         .collect();
-    if !reduced.contains("deepmodebot-holdout") {
+    if raw_words
+        .iter()
+        .any(|w| !w.is_empty() && rx().interpreter_re.is_match(&word_base(w)))
+    {
+        return false;
+    }
+    let lead = lead_index(&raw_words);
+    let Some(lead_word) = raw_words.get(lead) else {
+        return false;
+    };
+    let base = word_base(lead_word);
+    if GREP_FAMILY.contains(&base.as_str()) {
+        let skips = grep_skips(&raw_words);
+        return raw_words
+            .iter()
+            .enumerate()
+            .all(|(i, w)| skips.contains(&i) || !reduce_holdout_text(w).contains(HOLDOUT_FALLBACK));
+    }
+    if base == "git" {
+        return is_safe_git_holdout_query(&raw_words[lead + 1..]);
+    }
+    false
+}
+
+fn is_safe_git_holdout_query(args: &[String]) -> bool {
+    let mut k = 0;
+    while k < args.len() && args[k].starts_with('-') {
+        if reduce_holdout_text(&args[k]).contains(HOLDOUT_FALLBACK) {
+            return false;
+        }
+        let takes_arg = GIT_GLOBAL_ARG_FLAGS.contains(&args[k].as_str());
+        if takes_arg {
+            if args
+                .get(k + 1)
+                .is_some_and(|w| reduce_holdout_text(w).contains(HOLDOUT_FALLBACK))
+            {
+                return false;
+            }
+            k += 2;
+        } else {
+            k += 1;
+        }
+    }
+    let sub = args.get(k).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let rest = args.get(k + 1..).unwrap_or(&[]);
+    match sub.as_str() {
+        "grep" => is_safe_git_grep_args(rest),
+        "log" => is_safe_git_log_args(rest),
+        _ => false,
+    }
+}
+
+fn is_safe_git_grep_args(rest: &[String]) -> bool {
+    let mut after_dashdash = false;
+    let mut skip_file_arg = false;
+    for w in rest {
+        if skip_file_arg {
+            skip_file_arg = false;
+            if reduce_holdout_text(w).contains(HOLDOUT_FALLBACK) {
+                return false;
+            }
+            continue;
+        }
+        if w == "--" {
+            after_dashdash = true;
+            continue;
+        }
+        if !after_dashdash && (w == "-f" || w == "--file") {
+            skip_file_arg = true;
+            continue;
+        }
+        if after_dashdash && reduce_holdout_text(w).contains(HOLDOUT_FALLBACK) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_safe_git_log_args(rest: &[String]) -> bool {
+    let mut expect_search_arg = false;
+    for w in rest {
+        if expect_search_arg {
+            expect_search_arg = false;
+            continue;
+        }
+        if matches!(w.as_str(), "-S" | "-G" | "--grep") {
+            expect_search_arg = true;
+            continue;
+        }
+        let is_inline = w.starts_with("-S") || w.starts_with("-G") || w.starts_with("--grep=");
+        if !is_inline && reduce_holdout_text(w).contains(HOLDOUT_FALLBACK) {
+            return false;
+        }
+    }
+    true
+}
+
+fn inline_name_hit(text: &str, eval_mode: bool) -> Option<String> {
+    if !reduce_holdout_text(text).contains(HOLDOUT_FALLBACK) {
         return None;
     }
     if eval_mode {
         return Some(HOLDOUT_DIR.to_string());
     }
-    let interpreted = text
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '\'' | '"' | '`')
-        })
-        .any(|w| !w.is_empty() && rx().interpreter_re.is_match(&word_base(w)));
-    if interpreted {
-        Some(HOLDOUT_DIR.to_string())
-    } else {
+    if is_safe_holdout_search_query(text) {
         None
+    } else {
+        Some(HOLDOUT_DIR.to_string())
     }
 }
 
@@ -1996,13 +2570,87 @@ fn tool_strings(value: &Value) -> Vec<String> {
         _ => Vec::new(),
     }
 }
-
-pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<String> {
-    let Some(map) = input.as_object() else {
+fn parse_mv_destination(rest: &str) -> Option<String> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
         return None;
-    };
-    let search = rx().search_tool.is_match(tool_name);
-    let pattern_ok = search && !tool_name.to_ascii_lowercase().contains("grep");
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[0] == b'"' || bytes[0] == b'\'' {
+        let q = bytes[0];
+        if let Some((inner, _)) = read_quoted_literal(trimmed, 0, q) {
+            let clean = inner.trim();
+            return if clean.is_empty() {
+                None
+            } else {
+                Some(clean.to_string())
+            };
+        }
+        let fallback = trimmed[1..].trim();
+        return if fallback.is_empty() {
+            None
+        } else {
+            Some(fallback.to_string())
+        };
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// Parse `[PATH#TAG]` file headers and `MV <DEST>` rename targets (including quoted paths)
+/// from an `omp` hashline `edit` payload string, ignoring `+`-prefixed body lines.
+fn parse_omp_edit_line(line: &str, allow_mv: bool) -> Option<(String, bool)> {
+    if line.starts_with('+') {
+        return None;
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(m) = rx().header_tag.captures(trimmed).and_then(|c| c.get(1)) {
+        let path = unquote_outer(m.as_str().trim()).trim();
+        return (!path.is_empty()).then(|| (path.to_string(), true));
+    }
+    let b = trimmed.as_bytes();
+    let is_mv = allow_mv
+        && b.len() >= 3
+        && b[..2].eq_ignore_ascii_case(b"mv")
+        && b[2].is_ascii_whitespace();
+    if is_mv {
+        return parse_mv_destination(&trimmed[2..]).map(|dest| (dest, false));
+    }
+    None
+}
+
+/// Parse `[PATH#TAG]` file headers and `MV <DEST>` rename targets (including quoted paths)
+/// from an `omp` hashline `edit` payload string, ignoring `+`-prefixed body lines.
+pub fn extract_omp_edit_targets(raw: &str, allow_bare_mv: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen_header = false;
+    for line in raw.lines() {
+        if let Some((path, is_header)) = parse_omp_edit_line(line, seen_header || allow_bare_mv) {
+            if is_header {
+                seen_header = true;
+            }
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+fn extract_tool_paths_and_patterns(
+    tool_name: &str,
+    map: &serde_json::Map<String, Value>,
+    search: bool,
+) -> (Vec<String>, Vec<String>) {
+    let lower_tool = tool_name.to_ascii_lowercase();
+    let pattern_ok = search && !lower_tool.contains("grep");
+    let is_edit_tool = lower_tool == "edit" || lower_tool.ends_with("_edit");
     let mut bases = Vec::new();
     let mut patterns = Vec::new();
     for (key, value) in map {
@@ -2018,6 +2666,16 @@ pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<St
             bases.extend(tool_strings(value));
         }
     }
+    if let Some(raw_input) = map.get("input").and_then(Value::as_str) {
+        bases.extend(extract_omp_edit_targets(raw_input, is_edit_tool));
+    }
+    (bases, patterns)
+}
+
+pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<String> {
+    let map = input.as_object()?;
+    let search = rx().search_tool.is_match(tool_name);
+    let (bases, patterns) = extract_tool_paths_and_patterns(tool_name, map, search);
     if !search && bases.is_empty() && patterns.is_empty() {
         return None;
     }
@@ -2043,7 +2701,9 @@ pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<St
         for variant in tool_variants(text.trim()) {
             let cands = scan.candidates(&variant, &cwd_segs);
             if rx().git_raw.is_match(&variant.replace('\\', "/"))
+                || has_win_globalroot(&variant)
                 || scan.reaches(&cands)
+                || has_holdout_segment(&cands)
                 || (search && scan.above(&cands, true))
             {
                 return Some(variant);

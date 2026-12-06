@@ -4,7 +4,7 @@
 
 Tests prove behavior, not maintainability. Agents pass tests while quietly accumulating nested branches, stringly-typed flags, and monolithic functions. Turning subjective "vibes" into fast, directional complexity feedback lets the agent spot and simplify weak code on its own while context is fresh.
 
-Tool: `dmb gate quality` (`py -3 -B` on Windows), or `deepmodebot gate quality` (alias `codequality`). Standalone and zero-dependency across Python, TS/JS, Rust, Go, Java, C/C++, C#, BAML, Swift, Kotlin, and Zig. `scan` and `diff` exit `0` and record a fresh tree-bound receipt under `.scratch/code-quality/receipt.json`; `verdict` / `hook-check` / `dmb gate slop` enforce the fail-closed backpressure contract below without blind numeric caps.
+Tool: `dmb gate quality` (aliases `dmb quality`, `dmb codequality`, `deepmodebot gate quality`). Standalone native Rust across Python, TS/JS, Rust, Go, Java, C/C++, C#, BAML, Swift, Kotlin, and Zig. `scan` and `diff` exit `0` and record a fresh tree-bound receipt under `.scratch/code-quality/receipt.json` (also refreshed automatically by `dmb prove`); `verdict` / `hook-check` / `dmb gate slop` enforce the fail-closed backpressure contract below without blind numeric caps.
 
 ## Fail-closed enforcement (no blind numeric caps)
 

@@ -927,25 +927,8 @@ pub fn resolve_safe_path(work_dir: &str, target: &str) -> Result<PathBuf, String
     if work_dir.is_empty() {
         return Err("no workspace directory attached".to_string());
     }
-    let root_path = Path::new(work_dir);
-    let root_abs = dmb_core::paths::real_path(root_path);
-    let full = if Path::new(target).is_absolute() {
-        PathBuf::from(target)
-    } else {
-        root_abs.join(target)
-    };
-    let full_lex = dmb_core::paths::lexically_normalize(&full);
-    if !dmb_core::paths::inside(&full_lex, &root_abs) {
-        return Err(format!(
-            "path \"{target}\" escapes workspace \"{}\"",
-            root_abs.display()
-        ));
-    }
-    let resolved = dmb_core::paths::real_path(&full_lex);
-    if !dmb_core::paths::inside(&resolved, &root_abs) {
-        return Err(format!("path \"{target}\" escapes workspace via symlink"));
-    }
-    Ok(resolved)
+    crate::config::resolve_contained_fs_path(Path::new(work_dir), Path::new(target))
+        .map_err(|e| format!("path \"{target}\" rejected: {e}"))
 }
 
 async fn exec_workspace_tool(
@@ -1090,6 +1073,22 @@ async fn exec_workspace_tool(
                 c.args(["-c", &cmdline]);
                 c
             };
+            cmd.kill_on_drop(true);
+            for secret_var in [
+                "DMB_STUDIO_TOKEN",
+                "DMB_WEBHOOK_SECRET",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "OPENROUTER_API_KEY",
+                "GITHUB_TOKEN",
+                "GH_TOKEN",
+            ] {
+                cmd.env_remove(secret_var);
+            }
             if !work_dir.is_empty() {
                 cmd.current_dir(work_dir);
             }

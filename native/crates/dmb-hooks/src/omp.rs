@@ -1,14 +1,16 @@
 use crate::common::{
-    allow_nested_subagents, check_pre_ship_verdict, check_stop_verdict, containment_deny_reason,
-    design_contract_deny_reason, extra_write_roots_for, find_shell_reward_hack, has_session_board,
+    allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
+    containment_deny_reason, design_contract_deny_reason, eval_rule_deny_reason,
+    extra_write_roots_for, extract_omp_edit_targets, find_shell_reward_hack, has_session_board,
     holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_any_url,
     is_code_quality_path, is_nested_env, is_non_scratch_repo_write, is_overhead_agent,
-    is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any, prune_old_files,
-    resolve_project_roots, rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason,
-    sanitize_id, slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode,
-    strip_omp_target_wrappers, HarnessKind, SpecMode, CODE_QUALITY_ANTI_TAMPER_REASON,
+    is_session_url, is_ship_command, is_spec_rubric_path, is_worker_slices_path, path_inside_any,
+    prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
+    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
+    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
+    worker_slice_shell_deny_reason, HarnessKind, SpecMode, CODE_QUALITY_ANTI_TAMPER_REASON,
     MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP,
-    SPEC_ANTI_TAMPER_REASON,
+    SPEC_ANTI_TAMPER_REASON, WORKER_SLICE_ANTI_TAMPER_REASON,
 };
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
@@ -160,24 +162,37 @@ fn allowed_roots_omp(roots: &[PathBuf]) -> Vec<PathBuf> {
     allowed.into_iter().map(|p| real_path(&p)).collect()
 }
 
-fn omp_targets(input: &Value) -> Vec<String> {
+fn collect_raw_omp_targets(tool_name: &str, input: &Value) -> Vec<String> {
+    let Some(obj) = input.as_object() else {
+        return Vec::new();
+    };
     let mut raw = Vec::new();
-    if let Some(obj) = input.as_object() {
-        if let Some(p) = obj.get("path").and_then(Value::as_str) {
-            raw.push(p.to_string());
-        }
-        if let Some(arr) = obj.get("paths").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(p) = item.as_str() {
-                    raw.push(p.to_string());
-                }
-            }
+    if let Some(p) = obj.get("path").and_then(Value::as_str) {
+        raw.push(p.to_string());
+    }
+    if let Some(arr) = obj.get("paths").and_then(Value::as_array) {
+        raw.extend(arr.iter().filter_map(Value::as_str).map(String::from));
+    }
+    if let Some(edit_body) = obj.get("input").and_then(Value::as_str) {
+        raw.extend(extract_omp_edit_targets(edit_body, tool_name == "edit"));
+    }
+    raw
+}
+
+fn omp_targets(tool_name: &str, input: &Value) -> (Vec<String>, usize) {
+    let mut cleaned = Vec::new();
+    for p in collect_raw_omp_targets(tool_name, input) {
+        let stripped = strip_omp_target_wrappers(&p);
+        if !stripped.is_empty() && !cleaned.contains(&stripped) {
+            cleaned.push(stripped);
         }
     }
-    raw.into_iter()
-        .map(|p| strip_omp_target_wrappers(&p))
-        .filter(|p| !p.is_empty() && !is_session_url(p))
-        .collect()
+    let raw_count = cleaned.len();
+    let files = cleaned
+        .into_iter()
+        .filter(|p| !is_session_url(p))
+        .collect();
+    (files, raw_count)
 }
 
 fn written_line_count(tool_name: &str, input: &Value) -> usize {
@@ -206,22 +221,30 @@ fn written_line_count(tool_name: &str, input: &Value) -> usize {
     }
 }
 
+fn any_target_is_worker_slice(files: &[String], cwd: &Path) -> bool {
+    files.iter().filter(|t| !is_any_url(t)).any(|target| {
+        let abs = absolute(target, cwd);
+        let resolved = real_path(&abs);
+        is_worker_slices_path(target)
+            || is_worker_slices_path(&abs.to_string_lossy())
+            || is_worker_slices_path(&resolved.to_string_lossy())
+    })
+}
+
 fn omp_slice_write_block(root: &Path, cwd: &Path, files: &[String]) -> Option<Value> {
     let worker = env::var("DEEPMODEBOT_WORKER_ID").ok()?;
     if worker.is_empty() {
         return None;
     }
-    let resolved_root = real_path(root);
-    let manifest = resolved_root
+    if any_target_is_worker_slice(files, cwd) {
+        return Some(json!({ "block": true, "reason": WORKER_SLICE_ANTI_TAMPER_REASON }));
+    }
+    let manifest = real_path(root)
         .join(".scratch")
         .join("slices")
         .join(format!("{worker}.json"));
     if !manifest.exists() {
-        // Still reject invalid worker IDs if set.
-        if let Some(err) = slice_deny_reason(root, "") {
-            return Some(json!({ "block": true, "reason": err }));
-        }
-        return None;
+        return slice_deny_reason(root, "").map(|err| json!({ "block": true, "reason": err }));
     }
     for target in files {
         if is_any_url(target) {
@@ -373,6 +396,71 @@ fn handle_before_subagent_spawn(ev: &Value) -> Value {
     json!({})
 }
 
+fn handle_shell_or_eval_tool(
+    tool_name: &str,
+    input: &Value,
+    cwd: &Path,
+    sid: &str,
+    state: &OmpSessionState,
+) -> Value {
+    let raw_cmd = if tool_name == "bash" {
+        input.get("command").and_then(Value::as_str).unwrap_or("")
+    } else {
+        input.get("code").and_then(Value::as_str).unwrap_or("")
+    };
+    let normalized_cmd = if tool_name == "eval" {
+        raw_cmd.replace(['`', '}', ']'], " ")
+    } else {
+        raw_cmd.to_string()
+    };
+    if let Some(hit) = find_shell_reward_hack(&normalized_cmd) {
+        return json!({
+            "block": true,
+            "reason": format!(
+                "deepmodebot anti-reward-hacking guard blocked \"{hit}\": {REWARD_HACK_SUFFIX_OMP}"
+            ),
+        });
+    }
+    let run_dir = input
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|c| absolute(c.trim(), cwd))
+        .unwrap_or_else(|| cwd.to_path_buf());
+    if let Some(holdout) = holdout_command_hit(&normalized_cmd, &run_dir, tool_name == "eval") {
+        return json!({ "block": true, "reason": holdout_reason_quoted(&holdout) });
+    }
+    if let Some(reason) = worker_slice_shell_deny_reason(&normalized_cmd) {
+        return json!({ "block": true, "reason": reason });
+    }
+    if is_ship_command(&normalized_cmd) {
+        let ship_roots = resolve_project_roots(&run_dir);
+        let ship_root = &ship_roots[0];
+        let spec_mode = spec_rubric_mode(ship_root);
+        let enforced =
+            spec_mode != SpecMode::Off && (state.spec_turn_armed || spec_mode == SpecMode::Always);
+        if let Some(reason) = check_pre_ship_verdict_for_cmd(
+            ship_root,
+            sid,
+            spec_mode,
+            enforced,
+            state.has_edited_repo,
+            &normalized_cmd,
+        ) {
+            return json!({ "block": true, "reason": reason });
+        }
+    }
+    let rule_reason = if tool_name == "eval" {
+        eval_rule_deny_reason(&run_dir, raw_cmd)
+    } else {
+        rule_deny_reason(&run_dir, &[], raw_cmd)
+    };
+    if let Some(reason) = rule_reason {
+        return json!({ "block": true, "reason": reason });
+    }
+    json!({})
+}
+
 fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     let cwd = resolve_cwd(ctx, payload);
     let sid = resolve_omp_session_id(ev, ctx, payload);
@@ -415,61 +503,7 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     }
 
     if tool_name == "bash" || tool_name == "eval" {
-        let raw_cmd = if tool_name == "bash" {
-            input.get("command").and_then(Value::as_str).unwrap_or("")
-        } else {
-            input.get("code").and_then(Value::as_str).unwrap_or("")
-        };
-        let normalized_cmd = if tool_name == "eval" {
-            raw_cmd.replace(['`', '}', ']'], " ")
-        } else {
-            raw_cmd.to_string()
-        };
-        if let Some(hit) = find_shell_reward_hack(&normalized_cmd) {
-            return json!({
-                "block": true,
-                "reason": format!(
-                    "deepmodebot anti-reward-hacking guard blocked \"{hit}\": {REWARD_HACK_SUFFIX_OMP}"
-                ),
-            });
-        }
-        let run_dir = input
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|c| absolute(c.trim(), &cwd))
-            .unwrap_or_else(|| cwd.clone());
-        if let Some(holdout) =
-            holdout_command_hit(&normalized_cmd, &run_dir, tool_name == "eval")
-        {
-            return json!({
-                "block": true,
-                "reason": holdout_reason_quoted(&holdout),
-            });
-        }
-        let ship_roots = resolve_project_roots(&run_dir);
-        let ship_root = &ship_roots[0];
-        let spec_mode = spec_rubric_mode(ship_root);
-        let enforced = spec_mode != SpecMode::Off
-            && (state.spec_turn_armed || spec_mode == SpecMode::Always);
-        if is_ship_command(&normalized_cmd) {
-            if let Some(reason) = check_pre_ship_verdict(
-                ship_root,
-                &sid,
-                spec_mode,
-                enforced,
-                state.has_edited_repo,
-            ) {
-                return json!({ "block": true, "reason": reason });
-            }
-        }
-        if tool_name == "eval" {
-            return json!({});
-        }
-        if let Some(reason) = rule_deny_reason(&run_dir, &[], raw_cmd) {
-            return json!({ "block": true, "reason": reason });
-        }
-        return json!({});
+        return handle_shell_or_eval_tool(tool_name, input, &cwd, &sid, &state);
     }
 
     if let Some(holdout_tool) = holdout_tool_hit(tool_name, input, &cwd) {
@@ -485,7 +519,19 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
 
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
-    let files = omp_targets(input);
+    let (files, raw_target_count) = omp_targets(tool_name, input);
+    if tool_name == "edit"
+        && input
+            .get("input")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        && raw_target_count == 0
+    {
+        return json!({
+            "block": true,
+            "reason": "deepmodebot: omp edit payload had non-empty input with no parseable [PATH#TAG] or MV targets; blocking fail-closed.",
+        });
+    }
 
     if let Some(slice_block) = omp_slice_write_block(root, &cwd, &files) {
         return slice_block;
@@ -532,13 +578,20 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
             continue;
         }
         let abs = absolute(target, &cwd);
-        if is_spec_rubric_path(target) || is_spec_rubric_path(&abs.to_string_lossy()) {
+        let resolved = real_path(&abs);
+        if is_spec_rubric_path(target)
+            || is_spec_rubric_path(&abs.to_string_lossy())
+            || is_spec_rubric_path(&resolved.to_string_lossy())
+        {
             return json!({
                 "block": true,
                 "reason": SPEC_ANTI_TAMPER_REASON,
             });
         }
-        if is_code_quality_path(target) || is_code_quality_path(&abs.to_string_lossy()) {
+        if is_code_quality_path(target)
+            || is_code_quality_path(&abs.to_string_lossy())
+            || is_code_quality_path(&resolved.to_string_lossy())
+        {
             return json!({
                 "block": true,
                 "reason": CODE_QUALITY_ANTI_TAMPER_REASON,

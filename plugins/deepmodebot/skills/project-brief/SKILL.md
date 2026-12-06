@@ -1,6 +1,6 @@
 ---
 name: project-brief
-description: "Publish docs/PROJECT_BRIEF.md, claimable task board, overlap/roadmap scripts, and CONTRIBUTING.md for contributors (re-run to refresh and release expired claims)."
+description: "Publish docs/PROJECT_BRIEF.md, claimable task board, overlap/roadmap tooling, and CONTRIBUTING.md for contributors (re-run to refresh and release expired claims)."
 disable-model-invocation: true
 ---
 
@@ -8,26 +8,24 @@ disable-model-invocation: true
 
 Run this once per project as the maintainer, then again whenever the project drifts. It publishes three things a contributor's agent needs before it touches code: a newcomer brief, a claimable task board, and guardrails that stop two people from building the same thing. Contributors then run `/deepmodebot:contribute` (see `CONTRIBUTING.md` once installed).
 
-Paths below are relative to this skill (`skill://project-brief/...`). In omp bash, `skill://project-brief` resolves directly; in Claude Code use the loaded base directory (`ask` → `AskUserQuestion`, `task` → `Agent`, `todo` → `TaskCreate`/`TaskUpdate`); in Antigravity (`agy`) use `~/.gemini/config/plugins/deepmodebot/skills/project-brief/` (`task` → `invoke_subagent`, `ask` → `ask_question`); in Codex use `spawn_agent`. Run Python with `-B` (`py -3 -B` on Windows). Details: `skill://agent-harnesses`.
+Paths below are relative to this skill (`skill://project-brief/...`). In omp bash, `skill://project-brief` resolves directly; in Claude Code use the loaded base directory (`ask` → `AskUserQuestion`, `task` → `Agent`, `todo` → `TaskCreate`/`TaskUpdate`); in Antigravity (`agy`) use `~/.gemini/config/plugins/deepmodebot/skills/project-brief/` (`task` → `invoke_subagent`, `ask` → `ask_question`); in Codex use `spawn_agent`. Details: `skill://agent-harnesses`.
 
 Deepmodebot rules apply throughout (`skill://deepmodebot`): restate first, answer observable questions by running them, prove claims with evidence, and follow its Autonomy section for shared-state actions. In the user's own repo, labels, issues, comments, and the PR need no ask: publish, then report what you did and how to undo it. Ask first, once, only when the user asked to be consulted or the repo is someone else's.
 
 ## Assets
 
-Copy these into the target repo. Never overwrite a file that already exists; merge it instead (step 4). Nothing here installs GitHub Actions: the maintainer's agent runs the overlap and roadmap scripts (steps 6 and 8).
+Copy these into the target repo. Never overwrite a file that already exists; merge it instead (step 4). Nothing here installs GitHub Actions: the maintainer's agent runs `dmb pr-overlap` and `dmb sync-roadmap` (steps 6 and 8).
 
 | Asset (relative to this skill) | Destination in the target repo |
 |---|---|
 | `assets/PROJECT_BRIEF.template.md` | `docs/PROJECT_BRIEF.md` (filled in, step 2) |
-| `assets/pr-overlap.py` | `scripts/pr-overlap.py` |
-| `assets/sync-roadmap.py` | `scripts/sync-roadmap.py` |
 | `assets/PULL_REQUEST_TEMPLATE.md` | `.github/PULL_REQUEST_TEMPLATE.md` |
 | `assets/ISSUE_TEMPLATE/task.yml` | `.github/ISSUE_TEMPLATE/task.yml` |
 | `assets/CONTRIBUTING.template.md` | `CONTRIBUTING.md` (filled in, step 4) |
 
 ## Shared contract
 
-Read `references/claim-contract.md` before posting or parsing claims, labels (`help wanted`, `good first issue`, `claimed`), overlap rules, or `pr-overlap.py` commands. Never invent variants; `skill://contribute`, `scripts/pr-overlap.py`, and `scripts/sync-roadmap.py` share that exact contract.
+Read `references/claim-contract.md` before posting or parsing claims, labels (`help wanted`, `good first issue`, `claimed`), overlap rules, or `dmb pr-overlap` commands. Never invent variants; `skill://contribute`, `dmb pr-overlap`, and `dmb sync-roadmap` share that exact contract.
 ## Pass
 
 Detect the mode first: if `docs/PROJECT_BRIEF.md` exists, this is a re-run; jump to step 8 after step 1.
@@ -49,7 +47,7 @@ Detect the mode first: if `docs/PROJECT_BRIEF.md` exists, this is a re-run; jump
 4. **Install the assets** per the table above, into the working tree only.
    - Missing file → copy it. Existing identical file → leave it. Existing different file → show the diff and merge by hand: keep the maintainer's content, add only missing sections. Never overwrite.
    - `CONTRIBUTING.md`: fill `{{...}}` placeholders from the brief (repo, run and verify commands, constraints). If one exists, merge the deepmodebot sections (install, claim rules, overlap check, PR requirements, review flow) into it.
-   - A repo that already carries the old `.github/workflows/pr-overlap.yml` or `roadmap.yml` from an earlier run: delete them in the step 7 PR and say so. Deepmodebot replaces GitHub Actions; the agent runs both scripts instead.
+   - A repo that already carries the old `.github/workflows/pr-overlap.yml` or `roadmap.yml` from an earlier run: delete them in the step 7 PR and say so. Deepmodebot replaces GitHub Actions; the agent runs `dmb pr-overlap` and `dmb sync-roadmap` instead.
    - Optional: add `.github/CODEOWNERS` lines from the brief's architecture map when the repo has more than one maintainer. It goes in the step 7 PR and under "Decisions I made".
 
 5. **Ensure labels.** As part of step 7, create or update the labels before creating issues. `--force` updates an existing label instead of failing:
@@ -62,7 +60,7 @@ Detect the mode first: if `docs/PROJECT_BRIEF.md` exists, this is a re-run; jump
 
    Labels are shared state: name each one you created or changed in the report.
 
-6. **Write the roadmap** after the issues exist (step 7). `python -B scripts/sync-roadmap.py --repo OWNER/REPO --out ROADMAP.md` (on Windows, `py -3 -B`). Read the result back and check every created issue appears under `## Open to claim`. Then run `python -B scripts/pr-overlap.py claims --repo OWNER/REPO` to prove the overlap script works against this repo; paste its output in your report.
+6. **Write the roadmap** after the issues exist (step 7). `dmb sync-roadmap --repo OWNER/REPO --out ROADMAP.md`. Read the result back and check every created issue appears under `## Open to claim`. Then run `dmb pr-overlap claims --repo OWNER/REPO` to prove the overlap command works against this repo; paste its output in your report.
 
 7. **Publish, then report.** In the user's own repo this needs no ask (deepmodebot Autonomy). Ensure the labels (step 5), create or edit the issues with `gh issue create --repo OWNER/REPO --title ... --body-file "$f" --label "help wanted"`, write the roadmap (step 6), and ship the files through `skill://deepmodebot/references/playbooks/opening-a-pr.md`: a branch and a PR, never a push to the default branch.
    In the report, list the task list, the labels, and every file you wrote or merged with a one-line reason, under "Decisions I made", each with how to undo it (close the issue, delete the label, revert the PR). When the user asked to be consulted, or the repo isn't theirs, show the same list in one question first and publish only what they approve.
@@ -70,14 +68,14 @@ Detect the mode first: if `docs/PROJECT_BRIEF.md` exists, this is a re-run; jump
 8. **Re-run mode.** When the brief already exists:
    - **Refresh the brief.** `git log --since=<brief's last commit date> --stat` plus a re-read of changed areas. Update only sections that drifted; re-run the Run & verify commands and update their recorded results.
    - **Release expired claims.** Fetch comments: `gh issue list --repo OWNER/REPO --state open --label "help wanted" --limit 200 --json number,title,assignees,labels,comments`. Find each author's newest claim comment that has an `Expires` date before today and no later unclaim from that author. Comment on each: `Claim by @<login> expired on <date>. This issue is open to claim again; comment here if you're still on it.` Remove the `claimed` label if set (`gh issue edit N --remove-label claimed`), and list the released claims in the report.
-     `python -B scripts/pr-overlap.py claims --repo OWNER/REPO` still lists the issue under someone else → name that holder in the comment instead of calling the issue open, and keep the label.
-     Never unassign anyone without the user's yes. The issue is open again either way: both scripts skip an assignee whose own claim comment lapsed.
+    `dmb pr-overlap claims --repo OWNER/REPO` still lists the issue under someone else → name that holder in the comment instead of calling the issue open, and keep the label.
+    Never unassign anyone without the user's yes. The issue is open again either way: `dmb pr-overlap` and `dmb sync-roadmap` skip an assignee whose own claim comment lapsed.
    - **Assets.** Diff each installed asset against this skill's copy; propose updates as in step 4.
    - **New tasks.** Repeat step 3 for gaps since the last run.
-   - **Overlap comments.** For each open PR: `python -B scripts/pr-overlap.py comment --repo OWNER/REPO --pr N`. It posts or updates one comment per PR (marker `<!-- deepmodebot:overlap -->`).
+   - **Overlap comments.** For each open PR: `dmb pr-overlap comment --repo OWNER/REPO --pr N` (or `dmb net pr-overlap --repo OWNER/REPO` for a fast pairwise scan). It posts or updates one comment per PR (marker `<!-- deepmodebot:overlap -->`).
    - **Roadmap.** Re-run step 6 and include a changed `ROADMAP.md` in what step 7 ships.
    - Then step 7, which publishes and runs steps 5 and 6.
 
 ## Report
 
-Restate the goal, then: brief sections written (and which are `unverified`), issues created or edited (numbers and links), assets installed or merged, labels ensured, `ROADMAP.md` result, `pr-overlap.py claims` output, and what you shipped or left uncommitted. Name anything blocked and why.
+Restate the goal, then: brief sections written (and which are `unverified`), issues created or edited (numbers and links), assets installed or merged, labels ensured, `ROADMAP.md` result, `dmb pr-overlap claims` output, and what you shipped or left uncommitted. Name anything blocked and why.

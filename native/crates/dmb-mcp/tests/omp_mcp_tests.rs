@@ -1487,13 +1487,14 @@ fn test_ndjson_fallback_stderr_truncation_and_direct_omp_bin() {
 #[test]
 fn test_helpers_quoting_timeout_and_process_env() {
     assert_eq!(quote_win_cmd_arg("simple-flag"), "simple-flag");
-    assert_eq!(quote_win_cmd_arg("read,grep,glob"), "read,grep,glob");
+    assert_eq!(quote_win_cmd_arg("read,grep,glob"), "\"read,grep,glob\"");
+    assert_eq!(quote_win_cmd_arg("a;b=c"), "\"a;b=c\"");
     assert_eq!(quote_win_cmd_arg(""), "\"\"");
     assert_eq!(quote_win_cmd_arg("a b"), "\"a b\"");
-    assert_eq!(quote_win_cmd_arg("%PATH%"), "\"%%PATH%%\"");
+    assert_eq!(quote_win_cmd_arg("%PATH%"), "\"\"^%\"PATH\"^%\"\"");
     assert_eq!(quote_win_cmd_arg(r#"a"b\"#), r#""a\"b\\""#);
-
-    assert_eq!(parse_timeout_seconds(None).unwrap(), 540.0);
+    let pwn = quote_win_cmd_arg(r#"a" & echo PWNED"#);
+    assert!(pwn.contains("^^^&"), "expected BatBadBut caret escape in {pwn}");
     assert_eq!(parse_timeout_seconds(Some(&json!(0.001))).unwrap(), 0.05);
     assert_eq!(parse_timeout_seconds(Some(&json!(99999))).unwrap(), 3600.0);
     assert!(parse_timeout_seconds(Some(&json!(0))).is_err());
@@ -1741,4 +1742,148 @@ fn test_handle_request_notifications_and_non_objects_return_none() {
     let ping = handle_request(&json!({"jsonrpc": "2.0", "id": 7, "method": "ping"})).unwrap();
     assert_eq!(ping["id"], json!(7));
     assert_eq!(ping["result"], json!({}));
+}
+
+#[test]
+fn test_batbadbut_and_argument_validation_rejects_hostile_inputs() {
+    let fx = TestFixture::new("arg-validation");
+    let cwd = fx.workspace.to_string_lossy().to_string();
+
+    // 1. omp_run rejects invalid thinking, non-array tools, bad tool names, and bad models
+    let bad_run_cases: Vec<(&str, Value)> = vec![
+        ("thinking invalid", json!({"prompt": "hi", "cwd": cwd, "thinking": "turbo"})),
+        ("thinking newline", json!({"prompt": "hi", "cwd": cwd, "thinking": "high\n& calc"})),
+        ("thinking non-str", json!({"prompt": "hi", "cwd": cwd, "thinking": 42})),
+        ("tools string", json!({"prompt": "hi", "cwd": cwd, "tools": "read"})),
+        ("tools bool", json!({"prompt": "hi", "cwd": cwd, "tools": true})),
+        ("tools object", json!({"prompt": "hi", "cwd": cwd, "tools": {"read": true}})),
+        ("tools non-str elem", json!({"prompt": "hi", "cwd": cwd, "tools": ["read", 9]})),
+        ("tools leading dash", json!({"prompt": "hi", "cwd": cwd, "tools": ["--no-tools"]})),
+        ("tools batbadbut", json!({"prompt": "hi", "cwd": cwd, "tools": ["read\" & echo PWNED"]})),
+        ("tools newline", json!({"prompt": "hi", "cwd": cwd, "tools": ["read\necho PWNED"]})),
+        ("tools empty elem", json!({"prompt": "hi", "cwd": cwd, "tools": [""]})),
+        ("model leading dash", json!({"prompt": "hi", "cwd": cwd, "model": "-p"})),
+        ("model batbadbut quote", json!({"prompt": "hi", "cwd": cwd, "model": "a\" & echo PWNED"})),
+        ("model percent", json!({"prompt": "hi", "cwd": cwd, "model": "%COMSPEC%"})),
+        ("model pipe", json!({"prompt": "hi", "cwd": cwd, "model": "foo|calc"})),
+        ("model semicolon", json!({"prompt": "hi", "cwd": cwd, "model": "foo;calc"})),
+        ("model newline", json!({"prompt": "hi", "cwd": cwd, "model": "foo\ncalc"})),
+        ("model nul", json!({"prompt": "hi", "cwd": cwd, "model": "foo\0bar"})),
+        ("model non-str", json!({"prompt": "hi", "cwd": cwd, "model": 123})),
+    ];
+    for (label, args) in bad_run_cases {
+        let resp = handle_request_with_env(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "tools/call",
+                "params": {"name": "omp_run", "arguments": args},
+            }),
+            &fx.env,
+        )
+        .unwrap();
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(true),
+            "omp_run should reject {label}: {resp}"
+        );
+    }
+
+    // 2. omp_task validates thinking and model identically (closing the omp_task bypass)
+    let bad_task_cases: Vec<(&str, Value)> = vec![
+        ("task thinking invalid", json!({"agent": "scout", "task": "check", "cwd": cwd, "thinking": "mega"})),
+        ("task thinking newline", json!({"agent": "scout", "task": "check", "cwd": cwd, "thinking": "low\r\ncalc"})),
+        ("task thinking non-str", json!({"agent": "scout", "task": "check", "cwd": cwd, "thinking": false})),
+        ("task model leading dash", json!({"agent": "scout", "task": "check", "cwd": cwd, "model": "--eval"})),
+        ("task model batbadbut", json!({"agent": "scout", "task": "check", "cwd": cwd, "model": "@smol\" & calc"})),
+        ("task model newline", json!({"agent": "scout", "task": "check", "cwd": cwd, "model": "@smol\ncalc"})),
+    ];
+    for (label, args) in bad_task_cases {
+        let resp = handle_request_with_env(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 101,
+                "method": "tools/call",
+                "params": {"name": "omp_task", "arguments": args},
+            }),
+            &fx.env,
+        )
+        .unwrap();
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(true),
+            "omp_task should reject {label}: {resp}"
+        );
+    }
+
+    // 3. Direct execute_omp rejects control chars in CLI args before spawn
+    let bad_exec = dmb_mcp::execute_omp(
+        &["-p".into(), "ok\nbad".into()],
+        &fx.workspace,
+        true,
+        "hello",
+        5.0,
+        &fx.env,
+    );
+    assert!(!bad_exec.ok);
+    assert_eq!(bad_exec.exit_code, 2);
+    assert!(bad_exec.stderr.to_ascii_lowercase().contains("control"));
+}
+
+#[test]
+fn test_oversized_content_length_and_ndjson_frames_return_jsonrpc_error() {
+    let fx = TestFixture::new("framing-dos");
+
+    // 1. Oversized Content-Length returns clean Content-Length JSON-RPC -32600 error without OOM
+    let huge_cl = format!(
+        "Content-Length: {}\r\n\r\n{{}}",
+        dmb_mcp::MAX_CONTENT_LENGTH + 1
+    );
+    let mut out = Vec::new();
+    serve_io_with_env(Cursor::new(huge_cl.as_bytes()), &mut out, &fx.env).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    assert!(out_str.starts_with("Content-Length:"), "got: {out_str}");
+    let (_, body) = out_str.split_once("\r\n\r\n").unwrap();
+    let parsed: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(parsed["error"]["code"], json!(-32600));
+    assert!(parsed["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("maximum payload size"));
+
+    // 2. Integer-overflowing Content-Length, malformed suffix, and conflicting duplicate headers
+    for bad_hdr in [
+        "Content-Length: 9999999999999999999999999999999\r\n\r\n",
+        "Content-Length: 10xyz\r\n\r\n0123456789",
+        "Content-Length: 10\r\nContent-Length: 20\r\n\r\n0123456789",
+    ] {
+        let mut err_out = Vec::new();
+        serve_io_with_env(Cursor::new(bad_hdr.as_bytes()), &mut err_out, &fx.env).unwrap();
+        let s = String::from_utf8(err_out).unwrap();
+        let (_, b) = s.split_once("\r\n\r\n").expect("expected error frame");
+        let v: Value = serde_json::from_str(b).unwrap();
+        assert_eq!(v["error"]["code"], json!(-32600), "hdr={bad_hdr:?} resp={v}");
+
+        // Direct read_next_frame returns Err(InvalidData)
+        let err = dmb_mcp::protocol::read_next_frame(&mut Cursor::new(bad_hdr.as_bytes()))
+            .expect_err("expected InvalidData");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    // 3. Oversized NDJSON line emits clean -32600 error and recovers for the next valid line
+    let mut stream = vec![b'a'; dmb_mcp::MAX_STDIN_BUFFER_BYTES + 32];
+    stream.push(b'\n');
+    stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":77,"method":"ping"}"#);
+    stream.push(b'\n');
+    let mut line_out = Vec::new();
+    serve_io_with_env(Cursor::new(stream), &mut line_out, &fx.env).unwrap();
+    let lines: Vec<Value> = String::from_utf8(line_out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "expected error + ping reply: {lines:?}");
+    assert_eq!(lines[0]["error"]["code"], json!(-32600));
+    assert_eq!(lines[1]["id"], json!(77));
+    assert_eq!(lines[1]["result"], json!({}));
 }

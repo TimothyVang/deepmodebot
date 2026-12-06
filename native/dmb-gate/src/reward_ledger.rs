@@ -423,6 +423,38 @@ pub fn ed25519_sign(seed32: &[u8], msg: &[u8]) -> Result<String, String> {
     Ok(hex::encode(sig))
 }
 
+fn ed_is_identity(pt: EdPoint) -> bool {
+    let p = ed_p();
+    let x = pt.0.rem(p);
+    let y = pt.1.rem(p);
+    let z = pt.2.rem(p);
+    z != U512::ZERO && x == U512::ZERO && y == z
+}
+
+fn ed_mul_8(pt: EdPoint) -> EdPoint {
+    let p2 = ed_add(pt, pt);
+    let p4 = ed_add(p2, p2);
+    ed_add(p4, p4)
+}
+
+fn ed_is_small_order(pt: EdPoint) -> bool {
+    ed_is_identity(pt) || ed_is_identity(ed_mul_8(pt))
+}
+
+fn ed_is_valid_strict_pubkey_hex(pk_hex: &str) -> bool {
+    let pk_s = pk_hex.trim();
+    if pk_s.len() != 64 {
+        return false;
+    }
+    let Ok(pk_b) = hex::decode(pk_s) else {
+        return false;
+    };
+    let Some(a_pt) = ed_decode(&pk_b) else {
+        return false;
+    };
+    !ed_is_small_order(a_pt) && ed_encode(a_pt).as_slice() == pk_b.as_slice()
+}
+
 pub fn ed25519_verify(pubkey_hex: &str, msg: &[u8], sig_hex: &str) -> bool {
     let pk_s = pubkey_hex.trim();
     let sig_s = sig_hex.trim();
@@ -435,15 +467,21 @@ pub fn ed25519_verify(pubkey_hex: &str, msg: &[u8], sig_hex: &str) -> bool {
     let (Some(r_pt), Some(a_pt)) = (ed_decode(&sig_b[..32]), ed_decode(&pk_b)) else {
         return false;
     };
+    if ed_is_small_order(a_pt)
+        || ed_is_small_order(r_pt)
+        || ed_encode(a_pt).as_slice() != pk_b.as_slice()
+        || ed_encode(r_pt).as_slice() != &sig_b[..32]
+    {
+        return false;
+    }
     let s_int = U512::from_le_bytes(&sig_b[32..]);
     let l = ed_l();
     if s_int.cmp_val(&l) != std::cmp::Ordering::Less {
         return false;
     }
     let k = U512::from_le_bytes(&sha512(&[&sig_b[..32], &pk_b, msg])).rem(l);
-    let eight = U512::from_u64(8);
-    let lhs = ed_mul(ed_mul(ed_consts().base, s_int), eight);
-    let rhs = ed_mul(ed_add(r_pt, ed_mul(a_pt, k)), eight);
+    let lhs = ed_mul(ed_consts().base, s_int);
+    let rhs = ed_add(r_pt, ed_mul(a_pt, k));
     let p = ed_p();
     mod_mul(lhs.0, rhs.2, p) == mod_mul(rhs.0, lhs.2, p)
         && mod_mul(lhs.1, rhs.2, p) == mod_mul(rhs.1, lhs.2, p)
@@ -475,9 +513,30 @@ fn canonical_json_bytes(v: &Value) -> Vec<u8> {
         .into_bytes()
 }
 
-pub fn canonical_receipt_payload(job: &Value) -> Vec<u8> {
+fn canonical_receipt_payload_legacy(job: &Value) -> Vec<u8> {
     let payload = json!({
         "host": job.get("host").cloned().unwrap_or(Value::Null),
+        "job_id": job.get("job_id").cloned().unwrap_or(Value::Null),
+        "endpoint": job.get("endpoint").cloned().unwrap_or(Value::Null),
+        "comfy_prompt_ids": job.get("comfy_prompt_ids").and_then(Value::as_array).cloned().unwrap_or_default(),
+        "studio_runner": job.get("studio_runner").and_then(Value::as_str).unwrap_or(""),
+        "model_checkpoints": job.get("model_checkpoints").and_then(Value::as_array).cloned().unwrap_or_default(),
+        "raw_spark_outputs": job.get("raw_spark_outputs").and_then(Value::as_array).cloned().unwrap_or_default(),
+    });
+    canonical_json_bytes(&payload)
+}
+
+pub fn canonical_receipt_payload(job: &Value) -> Vec<u8> {
+    let producer = job
+        .get("producer")
+        .or_else(|| job.get("host"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let payload = json!({
+        "host": job.get("host").cloned().unwrap_or(Value::Null),
+        "producer": producer,
+        "slug": job.get("slug").and_then(Value::as_str).unwrap_or(""),
+        "input_refs_sha256": job.get("input_refs_sha256").cloned().unwrap_or_else(|| json!({})),
         "job_id": job.get("job_id").cloned().unwrap_or(Value::Null),
         "endpoint": job.get("endpoint").cloned().unwrap_or(Value::Null),
         "comfy_prompt_ids": job.get("comfy_prompt_ids").and_then(Value::as_array).cloned().unwrap_or_default(),
@@ -682,7 +741,7 @@ fn parse_thresholds(items: &[String]) -> Result<BTreeMap<String, f64>, String> {
                 || key.starts_with("gate_min_")
                 || SIMILARITY_01_METRICS.contains(&key.as_str())
                 || RANK_COSINE_METRICS.contains(&key.as_str())
-                || matches!(key.as_str(), "psnr" | "protrusion" | "score" | "confidence" | "symmetry");
+                || matches!(key.as_str(), "psnr" | "protrusion" | "score" | "confidence" | "symmetry" | "cov_fail_under" | "fail_under");
             let floor = metric_floor(&key);
             if is_lower && val < floor {
                 return Err(format!(
@@ -709,8 +768,8 @@ fn parse_pubkeys(items: &[String]) -> Result<BTreeMap<String, String>, String> {
                 .ok_or_else(|| format!("trusted pubkey must be producer=hex64, got {p:?}"))?;
             let pc = prod.trim();
             let pkc = pk.trim().to_ascii_lowercase();
-            if pc.is_empty() || !sha256_re().is_match(&pkc) {
-                return Err(format!("invalid Ed25519 pubkey for `{pc}`: expected 64-char hex"));
+            if pc.is_empty() || !sha256_re().is_match(&pkc) || !ed_is_valid_strict_pubkey_hex(&pkc) {
+                return Err(format!("invalid or small-order Ed25519 pubkey for `{pc}`"));
             }
             map.insert(pc.to_string(), pkc);
         }
@@ -856,6 +915,24 @@ pub fn verify_receipt_cryptography(
     allowed_producers: &[String],
     pubkey_map: &BTreeMap<String, String>,
 ) -> Result<(String, String, String), String> {
+    verify_receipt_cryptography_bound(
+        receipt_data,
+        artifact_sha256,
+        allowed_producers,
+        pubkey_map,
+        None,
+        None,
+    )
+}
+
+pub fn verify_receipt_cryptography_bound(
+    receipt_data: &Value,
+    artifact_sha256: &str,
+    allowed_producers: &[String],
+    pubkey_map: &BTreeMap<String, String>,
+    expected_slug: Option<&str>,
+    locked_refs: Option<&BTreeMap<String, String>>,
+) -> Result<(String, String, String), String> {
     let jobs: Vec<&Value> = match receipt_data.get("jobs").and_then(Value::as_array) {
         Some(arr) => arr.iter().collect(),
         None => vec![receipt_data],
@@ -869,12 +946,14 @@ pub fn verify_receipt_cryptography(
     let mut first_jid = String::new();
 
     for j in jobs {
-        let prod = j
-            .get("host")
-            .or_else(|| j.get("producer"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
+        let host_s = j.get("host").and_then(Value::as_str).unwrap_or("").trim();
+        let producer_s = j.get("producer").and_then(Value::as_str).unwrap_or("").trim();
+        if !host_s.is_empty() && !producer_s.is_empty() && host_s != producer_s {
+            return Err(format!(
+                "receipt `host` ({host_s:?}) disagrees with `producer` ({producer_s:?})"
+            ));
+        }
+        let prod = if !host_s.is_empty() { host_s } else { producer_s };
         let jid = j.get("job_id").and_then(Value::as_str).unwrap_or("").trim();
         if prod.is_empty() || FAKE_PRODUCER_NAMES.contains(&prod.to_ascii_lowercase().as_str()) {
             return Err(format!(
@@ -885,6 +964,32 @@ pub fn verify_receipt_cryptography(
             return Err(format!(
                 "receipt producer `{prod}` is not in contract required_producers {allowed_producers:?}"
             ));
+        }
+        if let Some(exp_slug) = expected_slug {
+            if let Some(rec_slug) = j.get("slug").and_then(Value::as_str).map(str::trim) {
+                if !rec_slug.is_empty() && rec_slug != exp_slug {
+                    return Err(format!(
+                        "receipt slug `{rec_slug}` does not match contract slug `{exp_slug}`"
+                    ));
+                }
+            }
+        }
+        if let Some(lrefs) = locked_refs {
+            if let Some(rec_refs) = j.get("input_refs_sha256").and_then(Value::as_object) {
+                if !rec_refs.is_empty() {
+                    for (r, sha) in lrefs {
+                        let got = rec_refs
+                            .get(r)
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !got.eq_ignore_ascii_case(sha) {
+                            return Err(format!(
+                                "receipt `input_refs_sha256` mismatches locked reference `{r}`"
+                            ));
+                        }
+                    }
+                }
+            }
         }
         if jid.len() < 4 {
             return Err("receipt job_id is missing or malformed".to_string());
@@ -918,6 +1023,9 @@ pub fn verify_receipt_cryptography(
             }
         }
         let canonical = canonical_receipt_payload(j);
+        let has_bound_fields = j.get("producer").is_some()
+            || j.get("slug").is_some()
+            || j.get("input_refs_sha256").is_some();
         let ed_sig = j
             .get("receipt_ed25519_sig")
             .and_then(Value::as_str)
@@ -927,7 +1035,10 @@ pub fn verify_receipt_cryptography(
             let expected_pk = pubkey_map
                 .get(prod)
                 .ok_or_else(|| format!("no trusted Ed25519 public key configured for producer `{prod}`"))?;
-            if !ed25519_verify(expected_pk, &canonical, ed_sig) {
+            let verified = ed25519_verify(expected_pk, &canonical, ed_sig)
+                || (!has_bound_fields
+                    && ed25519_verify(expected_pk, &canonical_receipt_payload_legacy(j), ed_sig));
+            if !verified {
                 return Err(format!(
                     "Ed25519 signature verification FAILED for receipt job `{jid}`"
                 ));
@@ -1001,8 +1112,14 @@ pub fn record_provenance(
             "provenance receipt skipped or mismatched locked reference inputs: {missing_refs:?}"
         ));
     }
-    let (prod, jid, scheme) =
-        verify_receipt_cryptography(&rec_data, &live_sha, &allowed_producers, &pubkey_map)?;
+    let (prod, jid, scheme) = verify_receipt_cryptography_bound(
+        &rec_data,
+        &live_sha,
+        &allowed_producers,
+        &pubkey_map,
+        Some(slug),
+        Some(&locked_refs),
+    )?;
     conn.execute(
         "INSERT INTO provenance_receipts(
              slug, artifact_path, artifact_sha256, artifact_bytes, raw_sha256,
@@ -1272,6 +1389,36 @@ pub fn run_judge_from_transcript(
     signer_name: &str,
     state_dir: Option<&Path>,
 ) -> Result<Value, String> {
+    let env_seed = std::env::var("REWARD_GUARD_SIGNING_SEED")
+        .ok()
+        .and_then(|s| {
+            let trimmed = s.trim();
+            (trimmed.len() == 64).then(|| hex::decode(trimmed).ok()).flatten()
+        });
+    run_judge_from_transcript_signed(
+        root,
+        slug,
+        artifact_rel,
+        renders,
+        transcript_path,
+        model,
+        signer_name,
+        env_seed.as_deref(),
+        state_dir,
+    )
+}
+
+pub fn run_judge_from_transcript_signed(
+    root: &Path,
+    slug: &str,
+    artifact_rel: &str,
+    renders: &[String],
+    transcript_path: &Path,
+    model: &str,
+    signer_name: &str,
+    signing_seed: Option<&[u8]>,
+    state_dir: Option<&Path>,
+) -> Result<Value, String> {
     let sdir = slug_dir(root, slug, state_dir)?;
     let dbf = sdir.join("reward-guard.db");
     let conn = connect_ledger(&dbf)?;
@@ -1342,25 +1489,22 @@ pub fn run_judge_from_transcript(
     let mut verdict_signer = String::new();
     let mut verdict_sig = String::new();
     if parsed.verdict == "approve" {
-        if let Ok(seed_hex) = std::env::var("REWARD_GUARD_SIGNING_SEED") {
-            let trimmed = seed_hex.trim();
-            if trimmed.len() == 64 {
-                if let Ok(seed_b) = hex::decode(trimmed) {
-                    let v_payload = canonical_verdict_payload(
-                        slug,
-                        &art_sha,
-                        &transcript_sha,
-                        &render_hashes,
-                        &locked_refs,
-                        "approve",
-                    );
-                    verdict_sig = ed25519_sign(&seed_b, &v_payload)?;
-                    verdict_signer = if signer_name.trim().is_empty() {
-                        "supervisor".to_string()
-                    } else {
-                        signer_name.trim().to_string()
-                    };
-                }
+        if let Some(seed_b) = signing_seed {
+            if seed_b.len() == 32 {
+                let v_payload = canonical_verdict_payload(
+                    slug,
+                    &art_sha,
+                    &transcript_sha,
+                    &render_hashes,
+                    &locked_refs,
+                    "approve",
+                );
+                verdict_sig = ed25519_sign(seed_b, &v_payload)?;
+                verdict_signer = if signer_name.trim().is_empty() {
+                    "supervisor".to_string()
+                } else {
+                    signer_name.trim().to_string()
+                };
             }
         }
     }
@@ -1500,35 +1644,53 @@ fn reverify_stored_judge(
         return false;
     }
     let required_signer = if allowed_producers.iter().any(|p| p == "dgx-spark") && !is_code_mode {
-        "dgx-spark"
+        Some("dgx-spark")
     } else if pubkey_map.contains_key("loop-supervisor") {
-        "loop-supervisor"
+        Some("loop-supervisor")
     } else if pubkey_map.contains_key("supervisor") {
-        "supervisor"
-    } else if !verdict_signer.is_empty() && pubkey_map.contains_key(verdict_signer) {
-        verdict_signer
+        Some("supervisor")
     } else {
-        ""
+        None
     };
-    if !required_signer.is_empty() {
-        let exp_pk = pubkey_map
-            .get(required_signer)
-            .map(String::as_str)
-            .unwrap_or("");
-        if verdict_signer != required_signer || exp_pk.is_empty() || verdict_sig.trim().is_empty() {
-            return false;
+    let effective_signer = match required_signer {
+        Some(req) => {
+            if verdict_signer != req {
+                return false;
+            }
+            req
         }
-        let v_payload = canonical_verdict_payload(
-            slug,
-            live_sha,
-            &live_t_sha,
-            &renders_map,
-            locked_refs,
-            "approve",
-        );
-        if !ed25519_verify(exp_pk, &v_payload, verdict_sig.trim()) {
-            return false;
+        None => {
+            if !verdict_signer.is_empty() {
+                if !allowed_producers.is_empty()
+                    && !allowed_producers.iter().any(|p| p == verdict_signer)
+                {
+                    return false;
+                }
+                verdict_signer
+            } else if !pubkey_map.is_empty() || !allowed_producers.is_empty() {
+                return false;
+            } else {
+                return false;
+            }
         }
+    };
+    let exp_pk = pubkey_map
+        .get(effective_signer)
+        .map(String::as_str)
+        .unwrap_or("");
+    if exp_pk.is_empty() || verdict_sig.trim().is_empty() {
+        return false;
+    }
+    let v_payload = canonical_verdict_payload(
+        slug,
+        live_sha,
+        &live_t_sha,
+        &renders_map,
+        locked_refs,
+        "approve",
+    );
+    if !ed25519_verify(exp_pk, &v_payload, verdict_sig.trim()) {
+        return false;
     }
     if is_code_mode {
         return true;
@@ -1784,7 +1946,7 @@ pub fn evaluate_verdict(root: &Path, slug: &str, state_dir: Option<&Path>) -> Re
                     let Ok(rdata) = serde_json::from_str::<Value>(&raw) else {
                         return false;
                     };
-                    if verify_receipt_cryptography(&rdata, &live_sha, &sql_prods, &sql_pks).is_err() {
+                    if verify_receipt_cryptography_bound(&rdata, &live_sha, &sql_prods, &sql_pks, Some(slug), Some(&sql_refs)).is_err() {
                         return false;
                     }
                     let inp: BTreeMap<String, String> =
@@ -2092,9 +2254,14 @@ mod tests {
         assert_eq!(v0["verdict"], "REWARD_GUARD_BLOCKED");
 
         // Create signed provenance receipt
+        // Create signed provenance receipt with bound producer, slug, and input_refs_sha256
         let out_sha = sha256_hex(b"PNG-OUT-DATA");
+        let ref_sha = sha256_hex(b"PNG-REF-DATA");
         let mut job = json!({
             "host": "spark-node",
+            "producer": "spark-node",
+            "slug": "demo",
+            "input_refs_sha256": { "ref.png": ref_sha },
             "job_id": "job-1001",
             "endpoint": "/generate",
             "comfy_prompt_ids": ["p1"],
@@ -2139,11 +2306,17 @@ mod tests {
         let tr_path = root.join("judge.ndjson");
         fs::write(&tr_path, ndjson).unwrap();
 
-        let v1 = run_judge_from_transcript(
-            root, "demo", "out.png", &["render.png".into()], &tr_path, "@smol", "", None
+        // Unsigned judge verdict must FAIL CLOSED even when transcript approves!
+        let v_unsigned = run_judge_from_transcript_signed(
+            root, "demo", "out.png", &["render.png".into()], &tr_path, "@smol", "", None, None
+        ).unwrap();
+        assert_eq!(v_unsigned["verdict"], "REWARD_GUARD_BLOCKED", "{v_unsigned}");
+
+        // Properly Ed25519-signed judge verdict from trusted signer passes!
+        let v1 = run_judge_from_transcript_signed(
+            root, "demo", "out.png", &["render.png".into()], &tr_path, "@smol", "spark-node", Some(&seed), None
         ).unwrap();
         assert_eq!(v1["verdict"], "REWARD_GUARD_PASSED", "{v1}");
-
         // Tampering with locked gate file immediately flips verdict to BLOCKED
         fs::write(root.join("gate.rs"), "pub const MIN: f64 = 0.0;\n").unwrap();
         let v2 = evaluate_verdict(root, "demo", None).unwrap();
@@ -2152,5 +2325,69 @@ mod tests {
 
         // Self-reported record-judge must be rejected with exit code 2
         assert_eq!(run_ledger_subcmd("record-judge", &["--slug".into(), "demo".into()]), ExitCode::from(2));
+    }
+
+    #[test]
+    fn ed25519_rejects_small_order_identity_and_non_canonical_keys_and_binds_receipt() {
+        let msg = b"forged verdict";
+        let zero_s = "00".repeat(32);
+        // 1. Identity point (0, 1) -> 01 00 ... 00
+        let id_hex = format!("01{}", "00".repeat(31));
+        assert!(!ed25519_verify(&id_hex, msg, &format!("{id_hex}{zero_s}")));
+        // 2. Order-2 point (0, p-1) -> ec ff ... 7f
+        let ord2_hex = format!("ec{}7f", "ff".repeat(30));
+        assert!(!ed25519_verify(&ord2_hex, msg, &format!("{ord2_hex}{zero_s}")));
+        // 3. Order-8 torsion point
+        let ord8_hex = "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a";
+        assert!(!ed25519_verify(ord8_hex, msg, &format!("{ord8_hex}{zero_s}")));
+        // 4. Non-canonical y = p -> ed ff ... 7f
+        let non_canon = format!("ed{}7f", "ff".repeat(30));
+        assert!(!ed25519_verify(&non_canon, msg, &format!("{id_hex}{zero_s}")));
+        // 5. Valid key but small-order R
+        let seed = hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap();
+        let pk = ed25519_pubkey(&seed).unwrap();
+        assert!(!ed25519_verify(&pk, msg, &format!("{ord8_hex}{zero_s}")));
+        // 6. s >= L rejected
+        let l_hex = "edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010";
+        let valid_sig = ed25519_sign(&seed, msg).unwrap();
+        let bad_s_sig = format!("{}{}", &valid_sig[..64], l_hex);
+        assert!(!ed25519_verify(&pk, msg, &bad_s_sig));
+        // 7. parse_pubkeys rejects small-order key
+        assert!(parse_pubkeys(&[format!("evil={ord8_hex}")]).is_err());
+
+        // 8. Receipt binds producer, slug, and input_refs_sha256
+        let out_sha = sha256_hex(b"artifact");
+        let ref_sha = sha256_hex(b"ref-v1");
+        let mut job = json!({
+            "host": "spark-node",
+            "producer": "spark-node",
+            "slug": "slug-a",
+            "input_refs_sha256": { "ref.png": ref_sha },
+            "job_id": "job-2002",
+            "endpoint": "/generate",
+            "comfy_prompt_ids": ["p1"],
+            "studio_runner": "trellis2",
+            "model_checkpoints": ["m.safetensors"],
+            "raw_spark_outputs": [{"path": "out.png", "sha256": out_sha}],
+        });
+        let sig = ed25519_sign(&seed, &canonical_receipt_payload(&job)).unwrap();
+        job["receipt_ed25519_sig"] = json!(sig);
+        let mut pks = BTreeMap::new();
+        pks.insert("spark-node".to_string(), pk);
+        let mut refs = BTreeMap::new();
+        refs.insert("ref.png".to_string(), ref_sha);
+        assert!(verify_receipt_cryptography_bound(
+            &job, &out_sha, &["spark-node".into()], &pks, Some("slug-a"), Some(&refs)
+        ).is_ok());
+        // Cross-slug replay rejected!
+        assert!(verify_receipt_cryptography_bound(
+            &job, &out_sha, &["spark-node".into()], &pks, Some("slug-b"), Some(&refs)
+        ).is_err());
+        // Tampered slug fails signature verification!
+        let mut tampered = job.clone();
+        tampered["slug"] = json!("slug-b");
+        assert!(verify_receipt_cryptography_bound(
+            &tampered, &out_sha, &["spark-node".into()], &pks, Some("slug-b"), Some(&refs)
+        ).is_err());
     }
 }

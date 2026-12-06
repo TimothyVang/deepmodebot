@@ -4,10 +4,10 @@ Use when: something is slow or heavy and needs a one-off fix tied to a measureme
 
 ## Steps
 1. Capture a baseline trace and static hot-path audit on the matching surface:
-   - Run `python -B "<this skill>/assets/perf-audit/perf_audit.py" --path "<root>" --json` and check `domain-rules/references/high-scale-server-optimization.md` and `domain-rules/references/data-structures-and-cache-optimization.md`.
-   - Measure via the repo's `verify-<app>` skill (in `.omp/skills/`, `.claude/skills/`, or `.agents/skills/`), `python -B "<this skill>/assets/perf-audit/bench_harness.py"` (`http` or `cmd`), DB `EXPLAIN (ANALYZE, BUFFERS)` + query-count assertions, CPU/alloc profilers, omp `eval` `browser`, Playwright/CDP, or bash.
+   - Run `dmb gate perf --root "<root>" --json` and check `domain-rules/references/high-scale-server-optimization.md` and `domain-rules/references/data-structures-and-cache-optimization.md`.
+   - Measure via the repo's `verify-<app>` skill (in `.omp/skills/`, `.claude/skills/`, or `.agents/skills/`), `dmb gate bench` (`http` or `cmd`), DB `EXPLAIN (ANALYZE, BUFFERS)` + query-count assertions, CPU/alloc profilers, omp `eval` `browser`, Playwright/CDP, or bash.
    - Vet it, and every later number, with **benchmark-checklist** (`references/techniques/benchmark-checklist.md`).
-   Done when `perf_audit.py` has run and a saved baseline artifact passes every benchmark-checklist item.
+   Done when `dmb gate perf` has run and a saved baseline artifact passes every benchmark-checklist item.
 2. Ground hypotheses with the **how** technique (`references/techniques/how.md`). Try the performance mantras in order, cheapest first; stop at the first that meets the target:
    1. Don't do it (drop unused fields/serialization, skip gzip before DB waits, cut dead queries).
    2. Do it, but don't do it again (prepared statements, module-level pools, `singleflight` + jittered cache-aside).

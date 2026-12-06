@@ -6,6 +6,39 @@ use std::process::ExitCode;
 
 const MAX_SKILL_BYTES: usize = 24_000;
 
+fn is_placeholder_ref(tok: &str) -> bool {
+    tok.contains('<')
+        || tok.contains('>')
+        || tok.contains('*')
+        || tok.contains('{')
+        || tok.contains('}')
+        || tok.contains('[')
+        || tok.contains(']')
+        || tok.contains("...")
+}
+
+fn push_clean_ref(out: &mut Vec<String>, raw: &str) {
+    let mut tok = raw
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';' | ':'))
+        .trim_end_matches('.');
+    if let Some(stripped) = tok.strip_prefix("./") {
+        tok = stripped;
+    }
+    if let Some(idx) = tok.find(">/") {
+        tok = &tok[idx + 2..];
+    }
+    if tok.is_empty() || is_placeholder_ref(tok) {
+        return;
+    }
+    if tok.starts_with("references/")
+        || tok.starts_with("scripts/")
+        || tok.starts_with("assets/")
+        || tok.starts_with("skill://")
+    {
+        out.push(tok.to_string());
+    }
+}
+
 fn extract_backtick_refs(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -18,15 +51,13 @@ fn extract_backtick_refs(text: &str) -> Vec<String> {
                 end += 1;
             }
             if end < bytes.len() && bytes[end] == b'`' && end > start {
-                let tok = &text[start..end];
-                if !tok.contains(' ')
-                    && !tok.contains('<')
-                    && !tok.contains('*')
-                    && (tok.starts_with("references/")
-                        || tok.starts_with("scripts/")
-                        || tok.starts_with("skill://"))
-                {
-                    out.push(tok.to_string());
+                let span = &text[start..end];
+                if !span.contains(' ') {
+                    push_clean_ref(&mut out, span);
+                } else {
+                    for part in span.split_whitespace() {
+                        push_clean_ref(&mut out, part);
+                    }
                 }
             }
             i = end + 1;
@@ -35,6 +66,85 @@ fn extract_backtick_refs(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+fn collect_reference_md_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_reference_md_files(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
+            out.push(p);
+        }
+    }
+}
+
+fn is_checked_ref_ext(tok: &str) -> bool {
+    tok.ends_with(".md")
+        || tok.ends_with(".py")
+        || tok.ends_with(".sh")
+        || tok.ends_with(".json")
+        || tok.ends_with(".mjs")
+        || tok.ends_with(".ts")
+        || tok.ends_with(".js")
+}
+
+fn check_refs_in_markdown(
+    skill_dir: &Path,
+    name: &str,
+    source_label: &str,
+    text: &str,
+    siblings: &HashSet<String>,
+    problems: &mut Vec<String>,
+) {
+    let mut seen: HashSet<String> = HashSet::new();
+    for tok in extract_backtick_refs(text) {
+        if !seen.insert(tok.clone()) {
+            continue;
+        }
+        if let Some(target) = tok.strip_prefix("skill://") {
+            let mut parts = target.splitn(2, '/');
+            let target_skill = parts.next().unwrap_or("");
+            let sub = parts.next();
+            if siblings.contains(target_skill) {
+                if let Some(sub_path) = sub {
+                    let mut found = false;
+                    if let Some(parent) = skill_dir.parent() {
+                        if parent.join(target_skill).join(sub_path).exists() {
+                            found = true;
+                        }
+                        if !found {
+                            if let Some(plugin_root) = parent.parent().and_then(|p| p.parent()) {
+                                if plugin_root
+                                    .join("skills")
+                                    .join(target_skill)
+                                    .join(sub_path)
+                                    .exists()
+                                {
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
+                        problems.push(format!(
+                            "{} ({}): missing sibling target `{}`",
+                            name, source_label, tok
+                        ));
+                    }
+                }
+            }
+        } else if is_checked_ref_ext(&tok) && !skill_dir.join(&tok).exists() {
+            problems.push(format!(
+                "{} ({}): missing referenced file `{}`",
+                name, source_label, tok
+            ));
+        }
+    }
 }
 
 pub fn check_one_skill(skill_dir: &Path, siblings: &HashSet<String>) -> Vec<String> {
@@ -75,42 +185,18 @@ pub fn check_one_skill(skill_dir: &Path, siblings: &HashSet<String>) -> Vec<Stri
             problems.push(format!("{}: unclosed YAML frontmatter", name));
         }
     }
-    for tok in extract_backtick_refs(&text) {
-        if let Some(target) = tok.strip_prefix("skill://") {
-            let mut parts = target.splitn(2, '/');
-            let target_skill = parts.next().unwrap_or("");
-            let sub = parts.next();
-            if siblings.contains(target_skill) {
-                if let Some(sub_path) = sub {
-                    let mut found = false;
-                    if let Some(parent) = skill_dir.parent() {
-                        if parent.join(target_skill).join(sub_path).exists() {
-                            found = true;
-                        }
-                        if !found {
-                            if let Some(plugin_root) = parent.parent().and_then(|p| p.parent()) {
-                                if plugin_root.join("skills").join(target_skill).join(sub_path).exists() {
-                                    found = true;
-                                }
-                            }
-                        }
-                    }
-                    if !found {
-                        problems.push(format!("{}: missing sibling target `{}`", name, tok));
-                    }
-                }
-            }
-        } else if tok.ends_with(".md")
-            || tok.ends_with(".py")
-            || tok.ends_with(".sh")
-            || tok.ends_with(".json")
-            || tok.ends_with(".mjs")
-        {
-            if tok.starts_with("scripts/") && !skill_dir.join("scripts").is_dir() {
-                continue;
-            }
-            if !skill_dir.join(&tok).exists() {
-                problems.push(format!("{}: missing referenced file `{}`", name, tok));
+    check_refs_in_markdown(skill_dir, &name, "SKILL.md", &text, siblings, &mut problems);
+    let refs_dir = skill_dir.join("references");
+    if refs_dir.is_dir() {
+        let mut ref_files = Vec::new();
+        collect_reference_md_files(&refs_dir, &mut ref_files);
+        for rf in ref_files {
+            if let Ok(ref_text) = fs::read_to_string(&rf) {
+                let rel = rf
+                    .strip_prefix(skill_dir)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| rf.display().to_string());
+                check_refs_in_markdown(skill_dir, &name, &rel, &ref_text, siblings, &mut problems);
             }
         }
     }
@@ -177,5 +263,49 @@ pub fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_missing_scripts_and_assets_even_without_scripts_dir() {
+        let base = std::env::temp_dir().join(format!("dmb-skill-check-{}", std::process::id()));
+        let skill_dir = base.join("demo-skill");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(skill_dir.join("references")).expect("mkdir refs");
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: test\n---\nRun `scripts/missing.py` and `python -B \"<this skill>/assets/gap-audit/gap_audit.py\"`.\n",
+        )
+        .expect("write SKILL.md");
+        fs::write(
+            skill_dir.join("references/guide.md"),
+            "Legacy guard `scripts/antigravity-guard.mjs`.\n",
+        )
+        .expect("write guide.md");
+
+        let siblings = HashSet::from(["demo-skill".to_string()]);
+        let problems = check_one_skill(&skill_dir, &siblings);
+        assert!(
+            problems.iter().any(|p| p.contains("scripts/missing.py")),
+            "expected missing scripts/missing.py, got: {problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("assets/gap-audit/gap_audit.py")),
+            "expected missing assets/gap-audit/gap_audit.py, got: {problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("scripts/antigravity-guard.mjs")),
+            "expected missing scripts/antigravity-guard.mjs in references/guide.md, got: {problems:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

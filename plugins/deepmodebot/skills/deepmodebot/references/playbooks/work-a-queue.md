@@ -65,7 +65,7 @@ A queue of PRs is built and verified with full autonomy, one owner per PR. In mo
 2. Apply the operator's gates first. The grant covers only the queue's items. Items the operator names as theirs and PRs outside the queue stop at merge-ready. A request to state the plan is not a go.
    Done when the trail lists the queue's items and every item that stops at merge-ready.
 3. Spawn one owner per PR with `task`, each in its own `git worktree` with exclusive file ownership (shared-`.git` rules in Run a goal, Program scale step 3, `references/playbooks/run-a-goal.md`). Select each owner's model tier and effort per `skill://agent-harnesses/references/delegation-efficiency.md` (small/mid for routine or oracle-backed PRs; `L` for hard design, security, and final review).
-   Cap concurrent active owners at **1-2** per wave (never 4-5 in parallel, which triggers `429` cold-respawn storms), reuse owners across fix rounds, and save `.scratch/quota-guard/<slug>-checkpoint.json` (`assets/quota-guard/quota_guard.py`) before any rate-limit pause.
+   Cap concurrent active owners at **1-2** per wave (never 4-5 in parallel, which triggers `429` cold-respawn storms), reuse owners across fix rounds, and save `.scratch/quota-guard/<slug>-checkpoint.json` (`dmb quota`) before any rate-limit pause.
    The request authorizes branches and PRs; merging only in `merge` mode.
    For complex or uncertain domains, clear the PR spec with **sme-review** (`references/techniques/sme-review.md`) before writing hidden tests or spawning owners.
    Each owner builds, opens its PR early (per `references/playbooks/opening-a-pr.md`) so CI and bots run alongside, proves the change on the real artifact, and babysits to green per `references/playbooks/babysit.md`.

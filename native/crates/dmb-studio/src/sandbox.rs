@@ -1,3 +1,4 @@
+use crate::config::RuntimeConfig;
 use crate::harness::look_path;
 use axum::body::{to_bytes, Body};
 use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
@@ -10,7 +11,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use url::Url;
@@ -90,6 +92,8 @@ struct LiveSandbox {
 
 pub struct Manager {
     pub worktrees_dir: String,
+    cfg: Option<Arc<RwLock<RuntimeConfig>>>,
+    allow_ssh_override: AtomicBool,
     boxes: Mutex<HashMap<String, LiveSandbox>>,
 }
 
@@ -97,10 +101,40 @@ impl Manager {
     pub fn new(worktrees_dir: &str) -> Self {
         Self {
             worktrees_dir: worktrees_dir.to_string(),
+            cfg: None,
+            allow_ssh_override: AtomicBool::new(false),
             boxes: Mutex::new(HashMap::new()),
         }
     }
 
+    pub fn with_config(worktrees_dir: &str, cfg: Arc<RwLock<RuntimeConfig>>) -> Self {
+        Self {
+            worktrees_dir: worktrees_dir.to_string(),
+            cfg: Some(cfg),
+            allow_ssh_override: AtomicBool::new(false),
+            boxes: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_allow_ssh(&self, allow: bool) {
+        self.allow_ssh_override.store(allow, Ordering::Relaxed);
+    }
+
+    pub fn is_ssh_allowed(&self) -> bool {
+        if self.allow_ssh_override.load(Ordering::Relaxed) {
+            return true;
+        }
+        if let Some(ref cfg_lock) = self.cfg {
+            if cfg_lock.read().unwrap_or_else(|e| e.into_inner()).allow_ssh_sandbox {
+                return true;
+            }
+        }
+        if let Ok(v) = std::env::var("DEEPMODE_STUDIO_ALLOW_SSH") {
+            let t = v.trim();
+            return t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes");
+        }
+        false
+    }
     pub fn list(&self) -> Vec<Sandbox> {
         self.boxes
             .lock()
@@ -137,10 +171,42 @@ impl Manager {
         } else {
             tier_in
         };
-        if repo_root.trim().starts_with('-') && tier != "ssh" {
-            return Err(format!("invalid repo_root \"{repo_root}\""));
+        if !matches!(tier, "worktree" | "local" | "docker" | "ssh") {
+            return Err(format!("unsupported sandbox tier \"{tier}\""));
         }
+        let effective_repo_root = if tier == "ssh" {
+            if !self.is_ssh_allowed() {
+                return Err(
+                    "ssh sandbox tier is disabled; set DEEPMODE_STUDIO_ALLOW_SSH=1 or allow_ssh_sandbox=true to opt in"
+                        .to_string(),
+                );
+            }
+            repo_root.trim().to_string()
+        } else {
+            if repo_root.trim().starts_with('-') {
+                return Err(format!("invalid repo_root \"{repo_root}\""));
+            }
+            if let Some(ref cfg_lock) = self.cfg {
+                let base_root = cfg_lock
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .repo_root
+                    .clone();
+                crate::config::resolve_contained_repo_root(&base_root, repo_root)?
+            } else {
+                repo_root.trim().to_string()
+            }
+        };
         if let Some(existing) = self.get(&name) {
+            if existing.tier != tier
+                || (!effective_repo_root.is_empty()
+                    && !existing.repo_root.is_empty()
+                    && existing.repo_root != effective_repo_root)
+            {
+                return Err(format!(
+                    "sandbox \"{name}\" already exists with different configuration"
+                ));
+            }
             return Ok(existing);
         }
 
@@ -149,12 +215,13 @@ impl Manager {
             name: name.clone(),
             tier: tier.to_string(),
             thread_id: thread_id.to_string(),
-            repo_root: repo_root.to_string(),
+            repo_root: effective_repo_root.clone(),
             status: "running".to_string(),
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             ..Default::default()
         };
         let mut proxy_shutdown: Option<oneshot::Sender<()>> = None;
+        let repo_root = effective_repo_root.as_str();
 
         match tier {
             "worktree" => {
@@ -166,7 +233,9 @@ impl Manager {
                     }
                     sb.base_commit = git_head(repo_root);
                     if !wt_dir.exists() {
-                        let out = tokio::process::Command::new("git")
+                        let mut git_cmd = tokio::process::Command::new("git");
+                        git_cmd.kill_on_drop(true);
+                        let out = git_cmd
                             .args([
                                 "-C",
                                 repo_root,
@@ -275,14 +344,22 @@ impl Manager {
                 }
                 sb.ssh_host = host.clone();
                 sb.root_path = remote_dir.clone();
+                let mut ssh_cmd = tokio::process::Command::new("ssh");
+                ssh_cmd.kill_on_drop(true);
                 let _ = tokio::time::timeout(
                     Duration::from_secs(3),
-                    tokio::process::Command::new("ssh")
+                    ssh_cmd
                         .args([
                             "-o",
                             "BatchMode=yes",
                             "-o",
                             "ConnectTimeout=2",
+                            "-o",
+                            "StrictHostKeyChecking=yes",
+                            "-o",
+                            "ForwardAgent=no",
+                            "-o",
+                            "ClearAllForwardings=yes",
                             "--",
                             &host,
                             &format!("mkdir -p {}", shell_quote(&remote_dir)),
@@ -291,7 +368,7 @@ impl Manager {
                 )
                 .await;
             }
-            _ => {
+            "local" => {
                 if !repo_root.is_empty() {
                     sb.root_path = repo_root.to_string();
                     sb.base_commit = git_head(repo_root);
@@ -300,6 +377,9 @@ impl Manager {
                     let _ = std::fs::create_dir_all(&dir);
                     sb.root_path = dir.to_string_lossy().to_string();
                 }
+            }
+            other => {
+                return Err(format!("unsupported sandbox tier \"{other}\""));
             }
         }
 
@@ -330,6 +410,13 @@ impl Manager {
         command: &str,
         timeout: Duration,
     ) -> Result<ExecResult, String> {
+        let verdict = crate::guard::check_command(command);
+        if !verdict.allowed {
+            return Err(format!(
+                "command blocked by guard: {}",
+                verdict.reasons.join("; ")
+            ));
+        }
         let sb = self
             .get(name)
             .ok_or_else(|| format!("sandbox \"{name}\" not found"))?;
@@ -340,6 +427,9 @@ impl Manager {
         };
 
         let mut cmd = if sb.tier == "ssh" && !sb.ssh_host.is_empty() {
+            if !self.is_ssh_allowed() {
+                return Err("ssh sandbox tier is disabled".to_string());
+            }
             validate_ssh_host(&sb.ssh_host)?;
             let remote_cmd = format!(
                 "mkdir -p {} && cd {} && sh -c {}",
@@ -353,6 +443,12 @@ impl Manager {
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=10",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ForwardAgent=no",
+                "-o",
+                "ClearAllForwardings=yes",
                 "--",
                 &sb.ssh_host,
                 &remote_cmd,
@@ -381,6 +477,7 @@ impl Manager {
             c
         };
 
+        cmd.kill_on_drop(true);
         if sb.proxy_port > 0 {
             cmd.env(
                 "DMB_SECRET_PROXY",
@@ -388,7 +485,6 @@ impl Manager {
             );
             cmd.env("DMB_SECRET_PROXY_TOKEN", &sb.proxy_token);
         }
-
         match tokio::time::timeout(dur, cmd.output()).await {
             Ok(Ok(out)) => {
                 let code = out.status.code().unwrap_or(1);
@@ -498,25 +594,33 @@ impl Manager {
 pub fn is_blocked_proxy_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
+            let is_benchmark = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_multicast()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || is_cgnat
+                || is_benchmark
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_blocked_proxy_ip(IpAddr::V4(v4));
             }
-            let seg0 = v6.segments()[0];
+            let segs = v6.segments();
+            let seg0 = segs[0];
             let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_nat64 = seg0 == 0x0064 && segs[1] == 0xff9b;
             v6.is_loopback()
                 || v6.is_multicast()
                 || v6.is_unspecified()
                 || is_unique_local
                 || is_link_local
+                || is_nat64
         }
     }
 }

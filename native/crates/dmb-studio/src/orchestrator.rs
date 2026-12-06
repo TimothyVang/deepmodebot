@@ -161,27 +161,36 @@ impl Engine {
         } else {
             harness_id
         };
-        let repo_root = if repo_root.is_empty() {
-            cfg.repo_root.as_str()
-        } else {
-            repo_root
-        };
         let sandbox_tier = if sandbox_tier.is_empty() {
             cfg.default_sandbox.as_str()
         } else {
             sandbox_tier
         };
+        if !matches!(sandbox_tier, "none" | "worktree" | "local" | "docker" | "ssh") {
+            return Err(format!("unsupported sandbox tier \"{sandbox_tier}\""));
+        }
+        let resolved_repo_root = if sandbox_tier == "ssh" {
+            if !self.sandbox.is_ssh_allowed() {
+                return Err(
+                    "ssh sandbox tier is disabled; set DEEPMODE_STUDIO_ALLOW_SSH=1 or allow_ssh_sandbox=true to opt in"
+                        .to_string(),
+                );
+            }
+            repo_root.trim().to_string()
+        } else {
+            crate::config::resolve_contained_repo_root(&cfg.repo_root, repo_root)?
+        };
 
         let tid = Uuid::new_v4().to_string();
-        let mut wt_path = repo_root.to_string();
+        let mut wt_path = resolved_repo_root.clone();
         let mut base_commit = String::new();
-        if sandbox_tier != "none" && !repo_root.is_empty() {
+        if sandbox_tier != "none" && (!resolved_repo_root.is_empty() || sandbox_tier == "ssh") {
             let sb = self
                 .sandbox
                 .create(
                     &format!("th-{}", &tid[..8]),
                     sandbox_tier,
-                    repo_root,
+                    &resolved_repo_root,
                     &tid,
                     None,
                 )
@@ -196,7 +205,7 @@ impl Engine {
             status: "idle".to_string(),
             harness: harness_id.to_string(),
             model: model.to_string(),
-            repo_root: repo_root.to_string(),
+            repo_root: resolved_repo_root,
             worktree_path: wt_path,
             base_commit,
             native_session_id: String::new(),

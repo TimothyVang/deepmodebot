@@ -2,10 +2,10 @@
 
 Read before spawning subagents or running multi-seat reviews/panels.
 
-- **Brief contract:** Start with `Read <this installed skill>/worker.md before anything else.` Give the goal, absolute root, exclusive `owned_files`, acceptance check, and applicable principles. omp drops `AGENTS.md` for subagents; generate sticky `.omp/RULES.md` with `agents_md.py build`. Inspect every delegate's diff.
-- **Fence and receipt:** Before dispatch, run `assets/worker-gate/worker_gate.py init-slice --root <repo> --worker <id> --owned '<glob1>,<glob2>'`. Set `DEEPMODEBOT_WORKER_ID` in that worker's environment. File-tool hooks enforce the fence; shell writes still rely on the brief and receipt review.
-- Run `worker_gate.py verify-receipt --root <repo> --worker <id> --from-text <transcript> --strict` on the slice checkout. It compares the checkout's whole delta to the receipt; isolate parallel slices when you need independent receipts. Only a non-build-owner can defer its checks to the build owner.
-- **Anti-stacking & quota cap (`assets/quota-guard/quota_guard.py plan`):** Never stack `/teamwork` or `/swarm` on top of multi-seat review/panel waves; if already inside an outer orchestrator or child subagent, run deterministic scripts and 4-lens review inline in 1 pass (`max_subagents=0`).
+- **Brief contract:** Start with `Read <this installed skill>/worker.md before anything else.` Give the goal, absolute root, exclusive `owned_files`, acceptance check, and applicable principles. omp drops `AGENTS.md` for subagents; generate sticky `.omp/RULES.md` with `dmb gate agents build`. Inspect every delegate's diff.
+- **Fence and receipt:** Before dispatch, run `dmb gate worker init-slice --root <repo> --worker <id> --owned '<glob1>,<glob2>'`. Set `DEEPMODEBOT_WORKER_ID` in that worker's environment. File-tool hooks enforce the fence; shell writes still rely on the brief and receipt review.
+- Run `dmb gate worker verify-receipt --root <repo> --worker <id> --from-text <transcript> --strict` on the slice checkout. It compares the checkout's whole delta to the receipt; isolate parallel slices when you need independent receipts. Only a non-build-owner can defer its checks to the build owner.
+- **Anti-stacking & quota cap (`dmb quota plan`):** Never stack `/teamwork` or `/swarm` on top of multi-seat review/panel waves; if already inside an outer orchestrator or child subagent, run deterministic scripts and 4-lens review inline in 1 pass (`max_subagents=0`).
 - An explicitly authorized omp worker needs `ALLOW_NESTED_SUBAGENTS=1` in its environment: a context hint passes `task` preflight but does not override `before_subagent_spawn`.
 - **Model & effort tiers (Opus-first, cap `xhigh`; `skill://agent-harnesses/references/delegation-efficiency.md`):**
   - `S` (`low`/`medium`): search, mechanical work, local S.

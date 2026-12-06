@@ -30,9 +30,9 @@ Explore the project first (`package.json`, existing components, tokens), then lo
 - **Specialists & Agent UI:** `Sonner`, `Vaul`, `cmdk`, `NumberFlow`, `input-otp`, `Virtuoso`, `dnd kit`, `motion`, `recharts`, `zustand`, `cva + clsx`, `next-themes`. For agent chat: `MessageScroller`, `Message` + `Bubble`, one `TraceLine` per action inside `Trace`, state-matched verbs (`Running` -> `Ran` / `Failed to run`), risk-tiered approval prompts outside the trace, persistent `Stop` beside live steering `Send`, `Streamdown`.
 - **Copy & quality floor:** Specific domain copy (zero AI buzzwords like `"elevate"`, `"revolutionize"`, `"seamless"`), sentence case, result-naming CTAs, actionable errors. Responsive `1440` & `390 px` (`0` overflow), `:focus-visible`, WCAG AA, non-circular checkboxes, labeled icon buttons (zero `<div onClick>` without role/tabIndex), `tabular-nums` on metrics, `44 px` touch targets, `prefers-reduced-motion` leaves `0` hidden text.
 - **Fail-closed 2-round gate (never ship round 1):**
-  1. Run `dmb-gate ui <target> --fail-on-p1` (or `python -B <this skill>/scripts/ui_audit.py <target> --json`) -> must exit `0`.
-  2. Run `python -B <this skill>/scripts/visual_gate.py <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` -> verifies `1440×900`, `390×844`, `prefers-reduced-motion`, loaded fonts, scale ratio, live hover probes, contrast, overflow, Tab focus, LoAF/CLS/non-passive listeners, and emits `contact-sheet.png` + content-hashed `ui-gate-receipt.json` (exit `0`).
-  3. Pass *only* `TASTE.md` (or `DESIGN.md`), `contact-sheet.png`, and `ui-gate-receipt.json` to a blind clean-context critic scoring `02-review-rubric.md` (Awwwards 40/30/20/10 bar `>= 8.0/10` on Persuade). Fix all top findings and re-run `visual_gate.py`.
+  1. Run `dmb gate ui <target> --fail-on-p1` -> must exit `0`.
+  2. Run `dmb gate visual-gate <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` -> verifies `1440×900`, `390×844`, `prefers-reduced-motion`, loaded fonts, scale ratio, live hover probes, contrast, overflow, Tab focus, LoAF/CLS/non-passive listeners, and emits `contact-sheet.png` + content-hashed `ui-gate-receipt.json` (exit `0`).
+  3. Pass *only* `TASTE.md` (or `DESIGN.md`), `contact-sheet.png`, and `ui-gate-receipt.json` to a blind clean-context critic scoring `02-review-rubric.md` (Awwwards 40/30/20/10 bar `>= 8.0/10` on Persuade). Fix all top findings and re-run `dmb gate visual-gate`.
 
 ## Route by task
 

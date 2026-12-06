@@ -492,7 +492,10 @@ impl Manager {
             .unwrap_or(bin.clone());
 
         let mut cmd = Command::new(&resolved_bin);
-        cmd.args(&args)
+        #[cfg(windows)]
+        cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        cmd.kill_on_drop(true)
+            .args(&args)
             .env_clear()
             .envs(self.build_child_env())
             .stdin(if use_stdin {
@@ -510,31 +513,62 @@ impl Manager {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("start {bin}: {e}"))?;
+        let job_guard = match dmb_core::windows_job::JobGuard::new_kill_on_close() {
+            Ok(job) => {
+                if let Some(pid) = child.id() {
+                    let _ = job.assign_pid(pid);
+                }
+                Some(job)
+            }
+            Err(_) => None,
+        };
 
-        if use_stdin {
-            if let Some(mut stdin) = child.stdin.take() {
+        struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+        impl<T> Drop for AbortOnDrop<T> {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+            }
+        }
+
+        let _stdin_task = if use_stdin {
+            child.stdin.take().map(|mut stdin| {
                 let full_prompt = if req.system_prompt.is_empty() {
                     req.prompt.clone()
                 } else {
                     format!("{}\n\n{}", req.system_prompt, req.prompt)
                 };
-                tokio::spawn(async move {
+                AbortOnDrop(Some(tokio::spawn(async move {
                     let _ = stdin.write_all(full_prompt.as_bytes()).await;
                     let _ = stdin.shutdown().await;
-                });
-            }
-        }
+                })))
+            })
+        } else {
+            None
+        };
 
         let stdout = child.stdout.take().ok_or("missing stdout")?;
         let mut stderr = child.stderr.take().ok_or("missing stderr")?;
 
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let mut limited = (&mut stderr).take(1 << 20);
-            let _ = limited.read_to_end(&mut buf).await;
-            String::from_utf8_lossy(&buf).to_string()
-        });
-
+        let mut stderr_guard = AbortOnDrop(Some(tokio::spawn(async move {
+            const MAX_RETAIN: usize = 1 << 20;
+            let mut retained = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if retained.len() < MAX_RETAIN {
+                            let keep = (MAX_RETAIN - retained.len()).min(n);
+                            retained.extend_from_slice(&chunk[..keep]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&retained).to_string()
+        })));
         let mut res = RunResult {
             harness: req.harness.clone(),
             model: req.model.clone(),
@@ -580,13 +614,28 @@ impl Manager {
             }
             Err(_) => {
                 timed_out = true;
+                if let Some(ref job) = job_guard {
+                    job.terminate(124);
+                }
                 let _ = child.kill().await;
-                let _ = child.wait().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 None
             }
         };
 
-        let stderr_text = stderr_task.await.unwrap_or_default();
+        let stderr_text = if let Some(mut handle) = stderr_guard.0.take() {
+            match tokio::time::timeout(Duration::from_secs(2), &mut handle).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => String::new(),
+                Err(_) => {
+                    handle.abort();
+                    String::new()
+                }
+            }
+        } else {
+            String::new()
+        };
+        drop(job_guard);
         res.duration_ms = start.elapsed().as_millis() as i64;
         res.total_tokens = res.prompt_tokens + res.completion_tokens;
         res.final_text = text_parts.join("\n").trim().to_string();

@@ -1022,13 +1022,66 @@ pub fn render_items(
     }))
 }
 
-fn http_get_once(url: &str, cookie: Option<&str>) -> Result<(u16, String), ScrapeError> {
-    let client = reqwest::blocking::Client::builder()
+pub fn validate_scrape_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw).map_err(|e| format!("invalid scrape URL {raw:?}: {e}"))?;
+    let allow_local = std::env::var("DMB_ALLOW_LOCAL_API_BASE").as_deref() == Ok("1");
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("scrape URL missing host: {raw:?}"))?
+        .to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let is_allowed_host = matches!(
+        host.as_str(),
+        "www.youtube.com" | "youtube.com" | "m.youtube.com" | "i.ytimg.com"
+    );
+    match parsed.scheme() {
+        "https" if is_allowed_host || (allow_local && is_loopback) => Ok(parsed),
+        "http" if allow_local && is_loopback => Ok(parsed),
+        scheme => Err(format!(
+            "refusing scrape request to disallowed URL scheme/host ({scheme}://{host}); require https://www.youtube.com (or set DMB_ALLOW_LOCAL_API_BASE=1 for loopback)"
+        )),
+    }
+}
+
+fn build_scrape_client(validated: &url::Url) -> Result<reqwest::blocking::Client, ScrapeError> {
+    let initial_host = validated.host_str().unwrap_or("").to_ascii_lowercase();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        match validate_scrape_url(attempt.url().as_str()) {
+            Ok(parsed) if parsed.host_str().unwrap_or("").eq_ignore_ascii_case(&initial_host) => {
+                attempt.follow()
+            }
+            Ok(_) => attempt.error("refusing cross-host redirect during scrape"),
+            Err(reason) => attempt.error(reason),
+        }
+    });
+    reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(25))
+        .redirect(redirect_policy)
         .build()
-        .map_err(|e| ScrapeError::Other(format!("http client error: {e}")))?;
+        .map_err(|e| ScrapeError::Other(format!("http client error: {e}")))
+}
+
+fn fetch_channel_feed(cid: &str) -> Result<Value, ScrapeError> {
+    if cid.is_empty()
+        || cid.len() > 64
+        || !cid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(ScrapeError::Other(format!("invalid channel_id: {cid:?}")));
+    }
+    let url = format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}");
+    http_get_once(&url, None).map(|(_, xml)| parse_atom_feed(&xml))
+}
+
+fn http_get_once(url: &str, cookie: Option<&str>) -> Result<(u16, String), ScrapeError> {
+    let validated = validate_scrape_url(url).map_err(ScrapeError::Other)?;
+    let client = build_scrape_client(&validated)?;
     let mut req = client
-        .get(url)
+        .get(validated.as_str())
         .header("User-Agent", USER_AGENT)
         .header("Accept-Language", "en-US,en;q=0.9");
     if let Some(c) = cookie {
@@ -1060,12 +1113,18 @@ fn http_get_once(url: &str, cookie: Option<&str>) -> Result<(u16, String), Scrap
 }
 
 pub fn fetch_watch_metadata(vid: &str) -> Result<Value, ScrapeError> {
+    if !spats().video_id.is_match(vid) {
+        return Err(ScrapeError::Other(format!("invalid YouTube video id: {vid:?}")));
+    }
     let url = format!("https://www.youtube.com/watch?v={vid}&hl=en");
     let (_, html) = http_get_once(&url, Some("SOCS=CAI"))?;
     parse_watch_html(vid, &html)
 }
 
 pub fn fetch_oembed(vid: &str) -> Result<Value, ScrapeError> {
+    if !spats().video_id.is_match(vid) {
+        return Err(ScrapeError::Other(format!("invalid YouTube video id: {vid:?}")));
+    }
     let watch = format!("https://www.youtube.com/watch?v={vid}");
     let encoded: String = url::form_urlencoded::byte_serialize(watch.as_bytes()).collect();
     let url = format!("https://www.youtube.com/oembed?url={encoded}&format=json");
@@ -1299,8 +1358,7 @@ pub fn run_yt_enrich(args: &[String]) -> ExitCode {
             let Some(cid) = sub_args.first() else {
                 return ExitCode::from(2);
             };
-            let url = format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}");
-            http_get_once(&url, None).map(|(_, xml)| parse_atom_feed(&xml))
+            fetch_channel_feed(cid)
         }
         "links" => {
             let mut texts = Vec::new();

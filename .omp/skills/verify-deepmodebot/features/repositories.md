@@ -1,20 +1,20 @@
 # Repository discovery
 
-Run the verification skill's `control.py doctor` first. Keep output under `.scratch/evidence/repositories/`. Never execute a candidate repository merely because it appears in a catalog.
+Run `dmb verify-control doctor` first. Keep output under `.scratch/evidence/repositories/`. Never execute a candidate repository merely because it appears in a catalog.
 
 ## Live CLI
 
-From the worktree root, use the real skill script, not a substitute implementation:
+From the worktree root, use the real native Rust CLI, not a substitute implementation:
 
 ```bash
-python plugins/deepmodebot/skills/deepmodebot/scripts/trending.py update --out .scratch/evidence/repositories/catalog
-python plugins/deepmodebot/skills/deepmodebot/scripts/trending.py find doctor admin --out .scratch/evidence/repositories/catalog --no-refresh
-python plugins/deepmodebot/skills/deepmodebot/scripts/trending.py find translation --out .scratch/evidence/repositories/catalog --no-refresh
+dmb trending update --out .scratch/evidence/repositories/catalog
+dmb trending find doctor admin --out .scratch/evidence/repositories/catalog --no-refresh
+dmb trending find translation --out .scratch/evidence/repositories/catalog --no-refresh
 ```
 
 Capture stdout/stderr, the generated catalog and its reference revision. Inspect actual matching identities, dated analyst topics and complete cautions. Confirm OpenMausBot is a nonclinical synthetic-data prototype lead, not a clinically validated product; its enterprise terms are separate from the core license. A root license badge is not permission for all bundled components or a hosting/resale agreement.
 
-The deterministic regressions cover same-day published data, alias/history preservation, and collector/enrichment failures retaining searchable cautions without false freshness.
+The deterministic regressions (`cargo test --manifest-path native/Cargo.toml -p dmb-tools -p dmb-net`) cover same-day published data, alias/history preservation, and collector/enrichment failures retaining searchable cautions without false freshness.
 Saved reference choices survive a failed refresh beyond the ordinary 120-day observation window, without changing their last-seen date; unrelated expired observations still disappear. An explicit private observation instead removes its matching cached ID/name, including an ID-less historical row identified by its reviewed reference ID.
 Archived/forked curated aliases retain canonical metadata and cautions with explicit reference-only liveness labels; unrelated inactive inputs remain excluded.
 Repository IDs preserve the original observation and star baseline across consecutive renames, including a cache first created without IDs.

@@ -7,14 +7,14 @@ Every frontend project gets its **own** `TASTE.md` + `UX_RULES.md` in the projec
 Do **not** invent a generic theme silently and start dumping JSX/HTML. Follow this 3-step lock flow:
 
 1. **Present concrete Web (`1440×900`) + Mobile (`390×844`) choices first:**
-   - Run `python -B <frontend-ui skill>/scripts/taste_init.py --list-presets` to inspect the built-in curated presets, or propose 2–3 tailored directions:
+   - Run `dmb gate taste-init --list-presets` to inspect the built-in curated presets, or propose 2–3 tailored directions:
      - **Web (`1440×900`) visual direction:** `hardware` (Opal Tadpole / Dieter Rams carbon + single gold/orange accent), `topo` (Lando Norris alabaster paper + olive band + acid lime accent), `swiss` (Pangram Pangram / Lusion warm bone + jet ink + electric cobalt), `monograph` (Awwwards editorial serif/grotesk high-contrast bands), `brutalist` (Igloo / KPR exposed 12-col CAD grid + vermilion), or `atmospheric` (Lusion / Prometheus deep obsidian + sculptural lighting).
      - **Mobile (`390×844`) UX & navigation pattern:** `bottom-tabs` (3–5 thumb-zone tabs + bottom sheet actions for daily apps/Operate), `sheet-drawer` (compact `<= 54px` header + full-height nav sheet + stacked editorial rhythm for Persuade/landings), or `thumb-rail` (sticky compact header + swipeable view pills + floating bottom thumb CTA for dense consoles/tools).
 2. **Wait for the user to finalize their preferred Web AND Mobile UI/UX design:**
    - Record their chosen mode (`operate` or `persuade`), Web preset, Mobile pattern, single signature accent, and 1-sentence visual POV.
 3. **Lock `TASTE.md` + `UX_RULES.md` and wire `AGENTS.md`:**
-   - Run `python -B <frontend-ui skill>/scripts/taste_init.py --root . --project "<Name>" --mode <operate|persuade> --web-preset <preset> --mobile-pattern <pattern> --pov "<1-sentence POV>"` (copies `UX_RULES.md` automatically unless `--no-ux-rules` is passed).
-   - Run `python -B <deepmodebot skill>/assets/agents-md/agents_md.py build .` so `AGENTS.md`, `CLAUDE.md`, and `.omp/RULES.md` immediately enforce the project's locked `TASTE.md` and `UX_RULES.md` across every future session and worker.
+   - Run `dmb gate taste-init --root . --project "<Name>" --mode <operate|persuade> --web-preset <preset> --mobile-pattern <pattern> --pov "<1-sentence POV>"` (copies `UX_RULES.md` automatically unless `--no-ux-rules` is passed).
+   - Run `dmb gate agents build .` so `AGENTS.md`, `CLAUDE.md`, and `.omp/RULES.md` immediately enforce the project's locked `TASTE.md` and `UX_RULES.md` across every future session and worker.
 
 ---
 
@@ -99,4 +99,4 @@ Synthesized from **Financial Times Visual Vocabulary**, **Edward Tufte**, **NYT 
 3. **Typography contrast:** Hero display `>= 3.5×` body on Persuade (`>= 1.5×` Operate); every numeral/timestamp/table column uses `font-variant-numeric: tabular-nums`.
 4. **Zero AI cliché copy or icons:** Kill generic buzzwords, emoji badges, and decorative Sparkle/Shield icons. Name real objects, real metrics, and result-naming CTAs.
 5. **Web (`1440×900`) + Mobile (`390×844`) + A11y safety:** WCAG AA contrast, `:focus-visible`, `>= 44×44px` coarse touch targets, `100dvh` + `env(safe-area-inset-*)`, zero horizontal overflow, full `prefers-reduced-motion` support.
-6. **Fail-closed static + visual verification:** Pass `dmb-gate ui --fail-on-p1` (`0 P0/P1`), run `scripts/visual_gate.py` (`contact-sheet.png` + fresh content-hashed `.scratch/ui-gate/ui-gate-receipt.json`), and complete a blind Round 2 critique before shipping.
+6. **Fail-closed static + visual verification:** Pass `dmb gate ui --fail-on-p1` (`0 P0/P1`), run `dmb gate visual-gate` (`contact-sheet.png` + fresh content-hashed `.scratch/ui-gate/ui-gate-receipt.json`), and complete a blind Round 2 critique before shipping.

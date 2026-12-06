@@ -10,7 +10,7 @@ Users naturally type fast shorthand. Never take a sloppy prompt literally into a
    Done when the real files and checks touched by the user's request are identified.
 2. **Compile the full-scope Deepmode prompt.** Pipe the raw prompt through the deterministic upgrader:
    ```bash
-   python -B "<this installed skill>/assets/prompt-tools/prompt_tools.py" upgrade --stdin --root "<project-root>" --json <<'EOF'
+   dmb prompt upgrade --stdin --root "<project-root>" --json <<'EOF'
    <raw user prompt>
    EOF
    ```
@@ -19,7 +19,7 @@ Users naturally type fast shorthand. Never take a sloppy prompt literally into a
   - **Decoded intent & numbered full-scope deliverables:** every explicit and implied part numbered; never shrink or drop compound clauses ("X also Y also Z").
   - **Repo grounding & containment:** exact files/surfaces to inspect first; root-only writes (`references/contain.md`).
   - **Gap & overclaim check:** verify every claim, count, and "works/passes" statement against current files or fresh runs; hunt for missing edge cases, unbacked docs/claims, and silent gaps.
-  - **Real-artifact verification & self-grill gate:** exact failing-without-fix test or real-app run after final edits, `self_grill.py check-diff` (including `hardcore-craft-depth` anti-toy check), and `no-comments` cleanup.
+  - **Real-artifact verification & self-grill gate:** exact failing-without-fix test or real-app run after final edits, `dmb self-grill check-diff` (including `hardcore-craft-depth` anti-toy check), and `no-comments` cleanup.
   - **Reversible assumptions vs hard stops:** resolve reversible ambiguity from repo evidence and state assumptions; pause only on real hard stops or irreversible forks.
    Done when the full-scope prompt covers every deliverable, names its verification oracle, and includes the gap and overclaim check.
 3. **Execute or return.**

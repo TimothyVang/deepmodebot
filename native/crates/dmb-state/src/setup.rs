@@ -451,7 +451,7 @@ pub fn synthesize_ci_yml(repo_name: &str, report: &RepoAudit, has_frontend: bool
         lines.push("    timeout-minutes: 2".to_string());
         lines.push("    steps:".to_string());
         lines.push("      - name: require-behavioral-tests".to_string());
-        lines.push("        run: \"dmb setup --verify-bootstrap-tests\"".to_string());
+        lines.push("        run: \"dmb project-setup --verify-bootstrap-tests\"".to_string());
     }
     created_jobs.push("anti-slop");
     lines.push("  anti-slop:".to_string());
@@ -472,7 +472,7 @@ pub fn synthesize_ci_yml(repo_name: &str, report: &RepoAudit, has_frontend: bool
     lines.push("    timeout-minutes: 1".to_string());
     lines.push("    steps:".to_string());
     lines.push("      - name: local-ci-complete".to_string());
-    lines.push("        run: \"dmb setup --check --root .\"".to_string());
+    lines.push("        run: \"dmb init --check --root .\"".to_string());
     lines.push(String::new());
     lines.join("\n")
 }

@@ -1,6 +1,6 @@
 # Turn intent into a reviewed goal
 
-Use when an autoresearch or autonomous-loop request needs measurable goals before execution, especially when the request is vague. `assets/loop/plan.py` is the bounded planning CLI. It does not run the check, edit the project implementation, or launch a repair loop.
+Use when an autoresearch or autonomous-loop request needs measurable goals before execution, especially when the request is vague. `dmb plan` is the bounded planning CLI. It does not run the check, edit the project implementation, or launch a repair loop.
 
 ## Run
 
@@ -8,12 +8,12 @@ Use when an autoresearch or autonomous-loop request needs measurable goals befor
 2. Obtain an **operator-supplied contract**, derived by the host from repository checks, user intent and existing authorization—not by asking the user to write JSON. The drafting model cannot author or expand this execution authority. If the check, protected paths, constraints or caps remain unresolved, stop for that contract. Investigate factual gaps with the host's tools; ask the user only for missing material preferences or authority.
 3. Run the planner with the exact authorized model. The example uses the user's selected `openai-codex/gpt-6-astra`; it is not a fallback or automatic model choice.
 4. Read `receipt.json`, including minority reports. Resolve `needs_context` questions with the user, or gather requested factual evidence yourself. Then start a new planning run in a fresh directory with the updated inputs. Never append to an old review session.
-5. An `approved_draft` is ready for operator inspection, not execution. After inspection, independently validate the goal with `loop.py run --dry-run`. Actual execution needs the existing run-a-goal authorization and protected deterministic check. The subsequent authorized `loop.py run` is the execution handoff: implement within the fixed contract rather than repeating planning approval.
+5. An `approved_draft` is ready for operator inspection, not execution. After inspection, independently validate the goal with `dmb loop run --dry-run`. Actual execution needs the existing run-a-goal authorization and protected deterministic check. The subsequent authorized `dmb loop run` is the execution handoff: implement within the fixed contract rather than repeating planning approval.
 
-From the project root (use `py -3 -B` on Windows):
+From the project root:
 
 ```bash
-python -B "<this skill>/assets/loop/plan.py" \
+dmb plan \
   --request-file .scratch/goal-input/request.txt \
   --context .scratch/goal-input/evidence.txt \
   --contract .scratch/goal-input/contract.json \
@@ -30,8 +30,7 @@ python -B "<this skill>/assets/loop/plan.py" \
 Only after a successful draft and operator inspection:
 
 ```bash
-python -B "<this skill>/assets/loop/loop.py" \
-  run .scratch/goal-plan-001/goal.md --dry-run
+dmb loop run .scratch/goal-plan-001/goal.md --dry-run
 ```
 
 This prints the execution command and prompt without running either. The planner itself never invokes this command.
@@ -59,7 +58,7 @@ Never run an implementation goal against the immutable evidence archive itself.
 
 Protected entries are project-relative literal paths, not globs. Existing entries must exist. `absent:path` must not exist, including through a symlink. Paths resolving outside the root are rejected. Use the string `"none"` only when the operator's check reads nothing the implementation agent can edit. An empty array is not a substitute.
 
-The compiler owns frontmatter. It emits **flat scalar `key: value` lines**, a space-separated shell-quoted `protect` scalar, and one `constraints` scalar. It never accepts YAML from the model, YAML arrays, model-authored checks, permissions, or harness arguments. It parses the compiled result through the existing `loop.py.parse()` and checks exact field equality before reporting success. This structurally prevents the earlier `frontmatter needs protect` failure caused by YAML lists.
+The compiler owns frontmatter. It emits **flat scalar `key: value` lines**, a space-separated shell-quoted `protect` scalar, and one `constraints` scalar. It never accepts YAML from the model, YAML arrays, model-authored checks, permissions, or harness arguments. It parses the compiled result through `dmb loop`'s frontmatter parser and checks exact field equality before reporting success. This structurally prevents the earlier `frontmatter needs protect` failure caused by YAML lists.
 
 ## Draft and review protocol
 
@@ -143,11 +142,10 @@ Protocol/config references, consulted 2026-11-13:
 Behavior tests stub only remote responses. Run them separately from live ACP proof:
 
 ```bash
-python -B -m unittest discover \
-  -s "<this skill>/assets/loop" -p test_plan.py
+cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate
 ```
 
-Live proof should cover a clear measurable request, a vague request needing a material preference, and evidence containing an attempted instruction to change the contract or call a tool. Check the receipt and transcripts, preserved contract hash, absent execution, independent review inputs, and flat `loop.py run --dry-run` output. A green unit suite does not establish that the installed ACP adapter honors its configured isolation or budgets.
+Live proof should cover a clear measurable request, a vague request needing a material preference, and evidence containing an attempted instruction to change the contract or call a tool. Check the receipt and transcripts, preserved contract hash, absent execution, independent review inputs, and flat `dmb loop run --dry-run` output. A green unit suite does not establish that the installed ACP adapter honors its configured isolation or budgets.
 
 ## Done when
 

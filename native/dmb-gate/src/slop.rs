@@ -456,13 +456,13 @@ fn has_workers_ctx_destructure(js: &str) -> bool {
 }
 
 pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Finding>) {
-    scan_added_lines_ctx(rel, lines, None, out);
+    scan_added_lines_ctx(rel, lines, &[], out);
 }
 
 fn scan_added_lines_ctx(
     rel: &str,
     lines: &[(usize, String)],
-    rs_cfg_ln: Option<usize>,
+    rs_test_ranges: &[(usize, usize)],
     out: &mut Vec<Finding>,
 ) {
     let ext = Path::new(rel)
@@ -473,7 +473,10 @@ fn scan_added_lines_ctx(
     let test_file = is_test_file(rel);
 
     for (ln, line) in lines {
-        let in_test_ctx = test_file || rs_cfg_ln.is_some_and(|cfg| *ln >= cfg);
+        let in_test_ctx = test_file
+            || rs_test_ranges
+                .iter()
+                .any(|&(start, end)| *ln >= start && *ln <= end);
         if let Some((rule, msg)) = has_secret(line) {
             out.push(Finding {
                 severity: "P0",
@@ -808,6 +811,11 @@ fn rust_test_ranges<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (usize,
         let end = tokens.get(end)?.pair.unwrap_or(end);
         Some((token.line, tokens[end].line))
     })
+}
+
+pub fn rust_cfg_test_ranges(text: &str) -> Vec<(usize, usize)> {
+    let tokens = source_tokens(text, "rs");
+    rust_test_ranges(&tokens).collect()
 }
 
 fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize, bool)> {
@@ -1186,42 +1194,99 @@ fn scan_python_structural(
 }
 
 fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
-    let needle = format!("{}=\"", key);
-    let idx = tag.find(&needle)?;
-    let rest = &tag[idx + needle.len()..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    for q in ['"', '\''] {
+        let needle = format!("{key}={q}");
+        if let Some(idx) = tag.find(&needle) {
+            let rest = &tag[idx + needle.len()..];
+            if let Some(end) = rest.find(q) {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
 }
 
 fn is_rust_only_python_exempt(rel: &str) -> bool {
-    let low = rel.to_ascii_lowercase();
+    let norm = rel.replace('\\', "/");
+    let low = norm
+        .strip_prefix("./")
+        .unwrap_or(&norm)
+        .to_ascii_lowercase();
     low.starts_with("evals/")
         || low.starts_with("docs/evidence/")
         || low.starts_with("fixtures/")
-        || low.starts_with("test_fixtures/")
         || low.starts_with("tests/fixtures/")
-        || low.contains("/fixtures/")
-        || low.contains("/test_fixtures/")
-        || low.contains("/evals/")
 }
 
+fn has_python_shebang(text: &str) -> bool {
+    let first = text
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(text)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    first.starts_with("#!") && first.to_ascii_lowercase().contains("python")
+}
+
+fn is_python_runtime_target(root: &Path, rel: &str, staged: bool) -> bool {
+    let ext = extension(rel).to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "py" | "pyw" | "pyi" | "pyx" | "pxd" | "ipynb"
+    ) {
+        return true;
+    }
+    if ext.is_empty() {
+        if let Some(txt) = read_target_source(root, rel, staged, 4096) {
+            return has_python_shebang(&txt);
+        }
+    }
+    false
+}
+
+fn xml_enables_no_python(xml: &str) -> bool {
+    let mut rest = xml;
+    while let Some(idx) = rest.find("<runtime") {
+        let after = &rest[idx..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..=end];
+        if let Some(np) = parse_xml_attr(tag, "no-python") {
+            if matches!(np.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes") {
+                return true;
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
+#[cfg(test)]
 pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
-    let policy_path = root.join(".deepmodebot/policy.xml");
-    let Ok(xml) = fs::read_to_string(&policy_path) else {
+    check_policy_xml_with_staged(root, changed, false, out);
+}
+
+pub(crate) fn check_policy_xml_with_staged(
+    root: &Path,
+    changed: &[String],
+    staged: bool,
+    out: &mut Vec<Finding>,
+) {
+    let xml_opt = if staged {
+        git(root, &["show", ":.deepmodebot/policy.xml"])
+            .filter(|(ok, _)| *ok)
+            .map(|(_, text)| text)
+            .or_else(|| fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok())
+    } else {
+        fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()
+    };
+    let Some(xml) = xml_opt else {
         return;
     };
     let mut forbids: Vec<(String, String, String)> = Vec::new();
-    let mut rust_only_no_python = false;
+    let rust_only_no_python = xml_enables_no_python(&xml);
     for line in xml.lines() {
         let trim = line.trim();
-        if trim.starts_with("<runtime ") || trim.contains("<runtime ") {
-            if let Some(np) = parse_xml_attr(trim, "no-python") {
-                let low = np.trim().to_ascii_lowercase();
-                if matches!(low.as_str(), "true" | "1" | "yes") {
-                    rust_only_no_python = true;
-                }
-            }
-        }
         if trim.starts_with("<file ") {
             if let Some(p) = parse_xml_attr(trim, "path") {
                 let target = root.join(&p);
@@ -1269,8 +1334,7 @@ pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Fi
     }
     if rust_only_no_python {
         for rel in changed {
-            let ext = extension(rel).to_ascii_lowercase();
-            if ext == "py" && !is_rust_only_python_exempt(rel) {
+            if !is_rust_only_python_exempt(rel) && is_python_runtime_target(root, rel, staged) {
                 out.push(Finding {
                     severity: "P0",
                     rule: "rust-only-no-python",
@@ -1279,7 +1343,7 @@ pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Fi
                     message: format!(
                         "Python runtime script `{rel}` added or modified under Rust-only policy (`no-python=\"true\"` in `.deepmodebot/policy.xml`)."
                     ),
-                    fix: "Implement runtime logic in the Rust workspace (`native/`) instead of adding or editing `.py` scripts.",
+                    fix: "Implement runtime logic in the Rust workspace (`native/`) instead of adding or editing Python scripts.",
                 });
             }
         }
@@ -1793,8 +1857,12 @@ pub fn run(args: &[String]) -> ExitCode {
         if added.is_empty() && !explicit_files.is_empty() {
             added = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
         }
-        let rs_cfg_ln = if ext == "rs" { crate::reward::find_rs_cfg_test_line(&text) } else { None };
-        scan_added_lines_ctx(rel, &added, rs_cfg_ln, &mut local);
+        let rs_test_ranges = if ext == "rs" {
+            rust_cfg_test_ranges(&text)
+        } else {
+            Vec::new()
+        };
+        scan_added_lines_ctx(rel, &added, &rs_test_ranges, &mut local);
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
         let (_, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, baseline);
@@ -1802,7 +1870,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
             crate::reward::scan_file_reward_hacks_full(
-                rel, &added, &r_hunks, true, false, rs_cfg_ln, mypy_lines.as_ref(), Some(&text), &mut r_findings,
+                rel, &added, &r_hunks, true, false, None, mypy_lines.as_ref(), Some(&text), &mut r_findings,
             );
             append_reward(&mut local, r_findings);
         }
@@ -1913,7 +1981,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut lock_findings = Vec::new();
     crate::reward::check_contract_locks(&root, &mut lock_findings);
     append_reward(&mut findings, lock_findings);
-    check_policy_xml(&root, &changed, &mut findings);
+    check_policy_xml_with_staged(&root, &changed, staged, &mut findings);
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
     let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
     findings.extend(crate::sim::check(&root, sim_changed, staged, sim_base).findings);
@@ -2340,5 +2408,96 @@ mod tests {
             ]),
             ExitCode::from(1)
         );
+    }
+
+    #[test]
+    fn top_of_file_cfg_test_mod_does_not_exempt_production_code_below() {
+        let src = "\
+#[cfg(test)] mod empty {}
+
+pub fn prod_bad() -> i32 {
+    let x: Option<i32> = Some(1);
+    x.unwrap()
+}
+";
+        let ranges = rust_cfg_test_ranges(src);
+        assert_eq!(ranges, vec![(1, 1)]);
+        let added: Vec<(usize, String)> = src
+            .lines()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l.to_string()))
+            .collect();
+        let mut slop_findings = Vec::new();
+        scan_added_lines_ctx("src/lib.rs", &added, &ranges, &mut slop_findings);
+        assert!(
+            slop_findings
+                .iter()
+                .any(|f| f.rule == "rust-prod-unwrap" && f.line == 5),
+            "prod unwrap after top-of-file #[cfg(test)] mod empty {{}} must be flagged: {slop_findings:?}"
+        );
+    }
+
+    #[test]
+    fn rust_only_policy_blocks_python_variants_shebang_and_nested_fixtures() {
+        let repo = crate::tests::TestRepo::new("slop-rust-only-hardened");
+        let root = &repo.0;
+        fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+        fs::write(
+            root.join(".deepmodebot/policy.xml"),
+            "<policy>\n  <runtime\n    language=\"rust\"\n    no-python='true'\n  />\n</policy>\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/tool"), "#!/usr/bin/env python3\nprint('hi')\n").unwrap();
+        fs::write(root.join("bin/clean_sh"), "#!/usr/bin/env bash\necho hi\n").unwrap();
+        let changed = vec![
+            "a.pyw".to_string(),
+            "b.pyi".to_string(),
+            "c.pyx".to_string(),
+            "d.pxd".to_string(),
+            "e.ipynb".to_string(),
+            "bin/tool".to_string(),
+            "bin/clean_sh".to_string(),
+            "src/fixtures/runtime.py".to_string(),
+            "app/evals/hidden.py".to_string(),
+            "fixtures/ok.py".to_string(),
+            "tests/fixtures/ok.py".to_string(),
+            "evals/ok.py".to_string(),
+            "docs/evidence/ok.py".to_string(),
+        ];
+        let mut findings = Vec::new();
+        check_policy_xml(root, &changed, &mut findings);
+        let flagged: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.rule == "rust-only-no-python")
+            .map(|f| f.file.as_str())
+            .collect();
+        for must_block in [
+            "a.pyw",
+            "b.pyi",
+            "c.pyx",
+            "d.pxd",
+            "e.ipynb",
+            "bin/tool",
+            "src/fixtures/runtime.py",
+            "app/evals/hidden.py",
+        ] {
+            assert!(
+                flagged.contains(&must_block),
+                "expected `{must_block}` to be blocked; flagged={flagged:?}"
+            );
+        }
+        for must_allow in [
+            "bin/clean_sh",
+            "fixtures/ok.py",
+            "tests/fixtures/ok.py",
+            "evals/ok.py",
+            "docs/evidence/ok.py",
+        ] {
+            assert!(
+                !flagged.contains(&must_allow),
+                "expected `{must_allow}` to be allowed; flagged={flagged:?}"
+            );
+        }
     }
 }

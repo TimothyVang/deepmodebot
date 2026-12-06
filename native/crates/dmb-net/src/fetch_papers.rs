@@ -135,11 +135,15 @@ fn parse_attributes(raw: &str) -> Result<Vec<(String, String)>, String> {
     let mut i = 0;
 
     while i < bytes.len() {
+        let iter_start = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() {
             break;
+        }
+        if bytes[i] == b'/' {
+            return Err("unexpected '/' in XML attribute list".to_string());
         }
         let name_start = i;
         while i < bytes.len()
@@ -149,6 +153,9 @@ fn parse_attributes(raw: &str) -> Result<Vec<(String, String)>, String> {
         {
             i += 1;
         }
+        if i < bytes.len() && bytes[i] == b'/' {
+            return Err("unexpected '/' in XML attribute list".to_string());
+        }
         let attr_name = local_name(&raw[name_start..i]);
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -156,6 +163,9 @@ fn parse_attributes(raw: &str) -> Result<Vec<(String, String)>, String> {
         if i >= bytes.len() || bytes[i] != b'=' {
             if !attr_name.is_empty() {
                 attrs.push((attr_name, String::new()));
+            }
+            if i == iter_start {
+                return Err("malformed XML attribute list".to_string());
             }
             continue;
         }
@@ -501,6 +511,7 @@ async fn fetch_arxiv_endpoint(
     search_query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Paper>, String> {
+    crate::validate_egress_url(api_base)?;
     let qs = {
         let mut serializer = form_urlencoded::Serializer::new(String::new());
         if let Some(ids) = id_list.filter(|s| !s.is_empty()) {
@@ -539,6 +550,7 @@ pub async fn fetch_papers(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Paper>, String> {
+    crate::validate_egress_url(api_base)?;
     let ids = split_csv(ids_csv);
     let query_trimmed = query.trim();
     if ids.is_empty() && query_trimmed.is_empty() {
@@ -562,14 +574,18 @@ pub async fn fetch_papers(
 
     if specs.len() == 1 {
         let (_, id_list, search_query) = &specs[0];
-        return fetch_arxiv_endpoint(
-            client,
-            api_base,
-            id_list.as_deref(),
-            search_query.as_deref(),
-            limit,
+        return tokio::time::timeout(
+            Duration::from_secs(20),
+            fetch_arxiv_endpoint(
+                client,
+                api_base,
+                id_list.as_deref(),
+                search_query.as_deref(),
+                limit,
+            ),
         )
-        .await;
+        .await
+        .map_err(|_| "arxiv fetch timed out after 20s".to_string())?;
     }
 
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
@@ -660,10 +676,8 @@ pub async fn execute_fetch_papers(args: &[String]) -> Result<String, String> {
         return Err("provide --ids or --query".to_string());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(18))
-        .build()
-        .map_err(|e| format!("failed to construct HTTP client: {e}"))?;
+    crate::validate_egress_url(api_base)?;
+    let client = crate::build_http_client(Duration::from_secs(18))?;
 
     let papers = fetch_papers(&client, api_base, ids, query, limit).await?;
     if as_json {

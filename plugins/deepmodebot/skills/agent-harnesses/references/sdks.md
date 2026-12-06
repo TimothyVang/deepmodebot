@@ -29,7 +29,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 bun install --frozen-lockfile
 .\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe check_antigravity.py
+dmb check-agy
 bun check.ts
 ```
 
@@ -37,7 +37,7 @@ On macOS/Linux, first run `mkdir -p .scratch` and `cp -R plugins/deepmodebot/ski
 
 Keep `.venv/` and `node_modules/` local. Do not install into the shared Python user environment. On the checked Windows host, a user-wide Antigravity install upgraded protobuf to 7.x, conflicting with existing `opentelemetry-proto` and `pywidevine` requirements for protobuf below 7. The isolated workspace avoids that conflict; it does not repair the shared environment.
 
-`check_antigravity.py` and `check.ts` exercise installed SDK APIs without sending a model prompt. A passing check proves local package usability only, not provider authentication, inference, or agent tool permissions during a model turn.
+`dmb check-agy` and `check.ts` exercise installed Antigravity/JS SDK setup without sending a model prompt. A passing check proves local installation and package usability only, not provider authentication, inference, or agent tool permissions during a model turn.
 
 For another app, install dependencies in that app's own environment. JavaScript modules are resolved from the importing file's project, not from a global installation. Copy the reviewed manifest/lock and examples as needed; do not import from a machine-specific worktree path.
 

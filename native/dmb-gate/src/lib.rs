@@ -40,7 +40,7 @@ pub fn print_help() {
            dmb-gate bench <http|cmd> [--url URL] [--runs N] [--json]\n\
            dmb-gate ui [PATH] [--fail-on-p1] [--browser-snippet] [--json]\n\
            dmb-gate taste-init [init|check] [--root DIR] [--web-preset P] [--mobile-pattern M] [--list-presets] [--json]\n\
-           dmb-gate visual-gate <URL_OR_PATH> [--mode operate|persuade] [--out-dir DIR] [--verify-receipt FILE] [--json]\n\
+           dmb-gate visual-gate <URL_OR_PATH> --metrics-json FILE [--mode operate|persuade] [--out-dir DIR] [--verify-receipt FILE] [--json]\n\
            dmb-gate motion-diff <REF> <CAND> [--fps 25] [--mode motion|pixel] [--json]\n\
            dmb-gate seo [PATH] [--root DIR] [--strict] [--json]\n\
            dmb-gate docs <PATH> [--root DIR] [--strict] [--json]\n\
@@ -50,7 +50,7 @@ pub fn print_help() {
            dmb-gate skill-check [DIR ...] [--json]\n\
            dmb-gate map [--root DIR] [--out FILE] [--json]\n\
            dmb-gate guard [--root DIR] [--path TARGET]\n\
-           dmb-gate gap [scan] [--root DIR] [--advisory] [--json]\n\
+           dmb-gate gap <scan|init-research|record-claim|record-gap|verify-research> [--root DIR] [--advisory] [--json]\n\
            dmb-gate worker <init-slice|check-write|verify-receipt> --root DIR --worker ID ...\n\
            dmb-gate f2p <verify|freeze> --root DIR ...\n\
            dmb-gate mutate [run] --root DIR --base REF [--test-cmd CMD] [--max-mutants N] [--json]\n\

@@ -69,6 +69,7 @@ pub async fn fetch_topic_repos_with_token(
     limit: usize,
     github_token: Option<&str>,
 ) -> Result<Vec<RepoItem>, String> {
+    let validated = crate::validate_egress_url(base_url)?;
     let query = format!("topic:{topic} stars:>100");
     let encoded_q: String = form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let req_url = format!(
@@ -82,7 +83,7 @@ pub async fn fetch_topic_repos_with_token(
         .get(&req_url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", format!("deepmodebot-dmb-net/{VERSION}"));
-    if let Some(tok) = github_token.filter(|t| !t.is_empty()) {
+    if let Some(tok) = crate::github_token_for_url(&validated, github_token) {
         req = req.header("Authorization", format!("Bearer {tok}"));
     }
 
@@ -121,6 +122,7 @@ pub async fn fetch_org_repos_with_token(
     limit: usize,
     github_token: Option<&str>,
 ) -> Result<Vec<RepoItem>, String> {
+    let validated = crate::validate_egress_url(base_url)?;
     let clean_org = clean_org_name(org);
     if clean_org.is_empty() {
         return Err("empty org name".to_string());
@@ -138,7 +140,7 @@ pub async fn fetch_org_repos_with_token(
         .get(&req_url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", format!("deepmodebot-dmb-net/{VERSION}"));
-    if let Some(tok) = github_token.filter(|t| !t.is_empty()) {
+    if let Some(tok) = crate::github_token_for_url(&validated, github_token) {
         req = req.header("Authorization", format!("Bearer {tok}"));
     }
 
@@ -169,6 +171,19 @@ pub async fn fetch_trending(
     limit: usize,
     github_token: Option<String>,
 ) -> TrendingOutput {
+    let validated = match crate::validate_egress_url(api_base) {
+        Ok(u) => u,
+        Err(err) => {
+            return TrendingOutput {
+                engine: "rust-tokio".to_string(),
+                count: 0,
+                errors: vec![err],
+                repos: Vec::new(),
+            };
+        }
+    };
+    let safe_token = crate::github_token_for_url(&validated, github_token.as_deref())
+        .map(str::to_string);
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
     let mut tasks: JoinSet<Result<Vec<RepoItem>, String>> = JoinSet::new();
 
@@ -177,7 +192,7 @@ pub async fn fetch_trending(
         let api_base = api_base.to_string();
         let topic = topic.clone();
         let sem = Arc::clone(&sem);
-        let token = github_token.clone();
+        let token = safe_token.clone();
         tasks.spawn(async move {
             let _permit = sem
                 .acquire_owned()
@@ -192,7 +207,7 @@ pub async fn fetch_trending(
         let api_base = api_base.to_string();
         let org = org.clone();
         let sem = Arc::clone(&sem);
-        let token = github_token.clone();
+        let token = safe_token.clone();
         tasks.spawn(async move {
             let _permit = sem
                 .acquire_owned()
@@ -290,11 +305,13 @@ pub async fn execute_trending(args: &[String]) -> Result<String, String> {
         topics.clear();
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("failed to construct HTTP client: {e}"))?;
-    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+    let validated = crate::validate_egress_url(api_base)?;
+    let client = crate::build_http_client(Duration::from_secs(15))?;
+    let token = if crate::is_github_api_url(&validated) {
+        std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+    } else {
+        None
+    };
 
     let out = fetch_trending(&client, api_base, &topics, &orgs, limit, token).await;
     if as_json {

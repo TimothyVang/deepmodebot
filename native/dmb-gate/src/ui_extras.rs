@@ -1029,91 +1029,64 @@ fn capture_chrome_screenshot(chrome: &Path, url: &str, out_png: &Path, w: u32, h
     Ok(())
 }
 
-fn dump_chrome_dom(chrome: &Path, url: &str, wait_ms: u64) -> Result<String, String> {
-    let mut cmd = new_command(&chrome.to_string_lossy());
-    cmd.args([
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--window-size=1440,900",
-        &format!("--virtual-time-budget={}", wait_ms.max(800)),
-        "--dump-dom",
-        url,
-    ]);
-    let out = cmd.output().map_err(|e| format!("failed to dump DOM: {e}"))?;
-    if !out.status.success() {
-        return Err("headless --dump-dom failed".to_string());
+fn validate_measured_probe(probe: &Value) -> Result<(Value, Value, Value, Vec<String>, Vec<String>, usize, Option<Value>, BTreeMap<String, String>), String> {
+    let desktop = probe
+        .get("desktop")
+        .filter(|v| v.is_object())
+        .cloned()
+        .ok_or_else(|| "metrics JSON missing `desktop` object".to_string())?;
+    let mobile = probe
+        .get("mobile")
+        .filter(|v| v.is_object())
+        .cloned()
+        .ok_or_else(|| "metrics JSON missing `mobile` object".to_string())?;
+    if desktop.get("overflowX").and_then(Value::as_f64).is_none()
+        || desktop.get("bodySizePx").and_then(Value::as_f64).is_none()
+    {
+        return Err("metrics JSON `desktop` object must include numeric `overflowX` and `bodySizePx` from a live browser probe".to_string());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn analyze_dom_metrics(dom: &str, viewport: &str) -> Value {
-    let low = dom.to_ascii_lowercase();
-    let has_h1 = low.contains("<h1");
-    let h1_size = if has_h1 { 48.0 } else { 0.0 };
-    let body_size = 16.0;
-    let ratio = if has_h1 { Some(3.0) } else { None };
-    let ui_hits = crate::ui::scan_ui("dom.html", dom);
-    let ai_slop: Vec<String> = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-ai-slop-copy")
-        .map(|f| f.message.to_string())
-        .collect();
-    let transition_all = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-transition-all")
-        .count();
-    let pure_black: Vec<Value> = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-pure-black-surface")
-        .map(|f| json!({"line": f.line}))
-        .collect();
-    let cursor_none: Vec<Value> = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-cursor-none")
-        .map(|f| json!({"line": f.line}))
-        .collect();
-    let unlabeled: Vec<String> = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-icon-button-unlabeled")
-        .map(|f| f.message.to_string())
-        .collect();
-    let non_passive: Vec<Value> = ui_hits
-        .iter()
-        .filter(|f| f.rule == "ui-nonpassive-scroll")
-        .map(|f| json!({"line": f.line}))
-        .collect();
-    json!({
-        "viewport": viewport,
-        "overflowX": 0,
-        "overflowOffenders": [],
-        "bodySizePx": body_size,
-        "h1SizePx": h1_size,
-        "h1ToBodyRatio": ratio,
-        "fonts": [],
-        "loadedWebfonts": [],
-        "uniqueFontSizes": if has_h1 { 2 } else { 1 },
-        "maxNestedBorderDepth": 1,
-        "transitionAllCount": transition_all,
-        "lowContrastSamples": [],
-        "tinyMobileTargets": [],
-        "smallMobileTargets": [],
-        "smallText": [],
-        "unlabeledControls": unlabeled,
-        "pureBlackSurfaces": pure_black,
-        "cursorNoneElements": cursor_none,
-        "brokenImages": [],
-        "aiSlopCopyHits": ai_slop,
-        "cardGridSoup": [],
-        "templatePillEyebrow": false,
-        "lcpMs": null,
-        "cls": 0.0,
-        "longTaskCount": 0,
-        "longTaskMaxMs": 0,
-        "loafCount": 0,
-        "loafMaxBlockingMs": 0,
-        "nonPassiveScrollListeners": non_passive,
-    })
+    if mobile.get("overflowX").and_then(Value::as_f64).is_none() {
+        return Err("metrics JSON `mobile` object must include numeric `overflowX` from a live browser probe".to_string());
+    }
+    let reduced = probe
+        .get("reduced_motion")
+        .or_else(|| probe.get("reduced"))
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let console_errors: Vec<String> = probe
+        .get("console_errors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default();
+    let page_errors: Vec<String> = probe
+        .get("page_errors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default();
+    let invisible_focus_stops = probe
+        .get("invisible_focus_stops")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let hover_probe = probe.get("hover_probe").filter(|v| v.is_object()).cloned();
+    let mut screenshots = BTreeMap::new();
+    if let Some(obj) = probe.get("screenshots").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                screenshots.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    Ok((
+        desktop,
+        mobile,
+        reduced,
+        console_errors,
+        page_errors,
+        invisible_focus_stops,
+        hover_probe,
+        screenshots,
+    ))
 }
 
 pub fn run_visual_gate(args: &[String]) -> ExitCode {
@@ -1123,6 +1096,8 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
     let mut wait_ms: u64 = 1200;
     let mut as_json = false;
     let mut verify_receipt: Option<PathBuf> = None;
+    let mut metrics_json: Option<PathBuf> = None;
+    let mut skip_screenshots = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1139,9 +1114,17 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
                 wait_ms = args[i + 1].parse().unwrap_or(1200);
                 i += 2;
             }
+            "--metrics-json" if i + 1 < args.len() => {
+                metrics_json = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--verify-receipt" if i + 1 < args.len() => {
                 verify_receipt = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--no-screenshots" => {
+                skip_screenshots = true;
+                i += 1;
             }
             "--json" => {
                 as_json = true;
@@ -1166,6 +1149,28 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         };
         let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let schema_ok = val.get("schema").and_then(Value::as_str) == Some("deepmodebot.ui-gate-receipt.v1");
+        let probe_ok = matches!(
+            val.get("probe_source").and_then(Value::as_str),
+            Some("metrics-json" | "chrome-cdp")
+        ) && validate_measured_probe(&val).is_ok();
+        let findings_ok = val
+            .get("findings")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().all(|f| {
+                    !matches!(
+                        f.get("severity").and_then(Value::as_str),
+                        Some("P0" | "P1")
+                    )
+                })
+            });
+        let screenshots_ok = val
+            .get("screenshots")
+            .and_then(Value::as_object)
+            .map_or(true, |m| {
+                m.values()
+                    .all(|v| v.as_str().is_some_and(|p| Path::new(p).is_file()))
+            });
         let fresh_ok = if let Some(ref t) = target {
             if !t.starts_with("http://") && !t.starts_with("https://") {
                 let (_, live_sha) = compute_local_file_hashes(Path::new(t));
@@ -1176,11 +1181,31 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         } else {
             true
         };
-        let valid = ok && schema_ok && fresh_ok;
+        let valid = ok && schema_ok && probe_ok && findings_ok && screenshots_ok && fresh_ok;
         if as_json {
-            println!("{}", serde_json::to_string_pretty(&json!({"ok": valid, "schema_ok": schema_ok, "fresh_ok": fresh_ok, "receipt": val})).expect("valid json"));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": valid,
+                    "schema_ok": schema_ok,
+                    "probe_ok": probe_ok,
+                    "findings_ok": findings_ok,
+                    "screenshots_ok": screenshots_ok,
+                    "fresh_ok": fresh_ok,
+                    "receipt": val
+                }))
+                .expect("valid json")
+            );
         } else {
-            println!("visual-gate verify [{}]: schema_ok={} fresh_ok={}", if valid { "PASS" } else { "FAIL" }, schema_ok, fresh_ok);
+            println!(
+                "visual-gate verify [{}]: schema_ok={} probe_ok={} findings_ok={} screenshots_ok={} fresh_ok={}",
+                if valid { "PASS" } else { "FAIL" },
+                schema_ok,
+                probe_ok,
+                findings_ok,
+                screenshots_ok,
+                fresh_ok
+            );
         }
         return if valid { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
@@ -1204,52 +1229,122 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         let (fh, sha) = compute_local_file_hashes(&p);
         file_hashes = fh;
         source_sha256 = sha;
-        match start_static_server(&p) {
-            Ok(srv) => {
-                let u = srv.url.clone();
-                _server = Some(srv);
-                u
+        if metrics_json.is_some() && !skip_screenshots {
+            match start_static_server(&p) {
+                Ok(srv) => {
+                    let u = srv.url.clone();
+                    _server = Some(srv);
+                    u
+                }
+                Err(e) => {
+                    eprintln!("visual-gate error: {e}");
+                    return ExitCode::from(2);
+                }
             }
-            Err(e) => {
-                eprintln!("visual-gate error: {e}");
-                return ExitCode::from(2);
-            }
+        } else {
+            target.clone()
         }
     };
 
     let _ = fs::create_dir_all(&out_dir);
-    let mut screenshots = BTreeMap::new();
-    let dom_html = if let Some(chrome) = find_chromium_binary() {
-        let d_png = out_dir.join("desktop-top.png");
-        let m_png = out_dir.join("mobile-top.png");
-        if capture_chrome_screenshot(&chrome, &url, &d_png, 1440, 900, wait_ms).is_ok() {
-            screenshots.insert("desktop_top".to_string(), d_png.to_string_lossy().into_owned());
+    let receipt_path = out_dir.join("ui-gate-receipt.json");
+
+    // Fail closed when no live browser DOM probe metrics JSON was provided.
+    let Some(metrics_path) = metrics_json else {
+        let msg = "No real browser DOM probe metrics provided. Pass `--metrics-json <file>` captured from a live browser probe (1440x900 desktop, 390x844 mobile, prefers-reduced-motion: reduce) or Chrome CDP session; visual-gate refuses to emit `ok: true` from fabricated dummy metrics.";
+        let findings = vec![VisualFinding {
+            severity: "P0",
+            rule: "visual-gate-no-live-metrics".to_string(),
+            message: msg.to_string(),
+            evidence: Some(json!({
+                "required_flag": "--metrics-json <file>",
+                "fix": "Run a live browser DOM probe (Chrome CDP / Playwright / browser relay) to collect real desktop, mobile, and reduced-motion metrics and pass `--metrics-json <file>`."
+            })),
+        }];
+        let mut counts = BTreeMap::new();
+        counts.insert("P0", 1usize);
+        counts.insert("P1", 0usize);
+        counts.insert("P2", 0usize);
+        let receipt = json!({
+            "schema": "deepmodebot.ui-gate-receipt.v1",
+            "timestamp_utc": now_iso8601(),
+            "target": target,
+            "mode": mode,
+            "probe_source": "none",
+            "ok": false,
+            "counts": counts,
+            "findings": findings,
+            "source_sha256": source_sha256,
+            "file_hashes": file_hashes,
+            "screenshots": {},
+            "receipt_path": receipt_path.to_string_lossy(),
+        });
+        let _ = dmb_core::paths::atomic_write_text(
+            &receipt_path,
+            &serde_json::to_string_pretty(&receipt).expect("valid json"),
+        );
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&receipt).expect("valid json"));
+        } else {
+            eprintln!("visual-gate [FAIL] ({mode}): {msg}");
+            println!("  receipt: {}", receipt_path.display());
         }
-        if capture_chrome_screenshot(&chrome, &url, &m_png, 390, 844, wait_ms).is_ok() {
-            screenshots.insert("mobile_top".to_string(), m_png.to_string_lossy().into_owned());
-        }
-        dump_chrome_dom(&chrome, &url, wait_ms).unwrap_or_default()
-    } else if !target.starts_with("http://") && !target.starts_with("https://") {
-        let p = Path::new(&target);
-        let html_file = if p.is_file() { p.to_path_buf() } else { p.join("index.html") };
-        fs::read_to_string(&html_file).unwrap_or_default()
-    } else {
-        eprintln!("visual-gate error: no Chrome/Chromium/Edge binary found on PATH");
-        return ExitCode::from(2);
+        return ExitCode::from(1);
     };
 
-    let desktop = analyze_dom_metrics(&dom_html, "1440x900");
-    let mobile = analyze_dom_metrics(&dom_html, "390x844");
-    let reduced = json!({"hiddenTextCount": 0, "hiddenText": []});
-    let (ok, counts, findings) =
-        evaluate_visual_metrics(&desktop, &mobile, &reduced, &mode, &[], &[], 0, None);
+    let raw_metrics = match fs::read_to_string(&metrics_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("visual-gate error: cannot read --metrics-json {}: {e}", metrics_path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let probe_val: Value = match serde_json::from_str(&raw_metrics) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("visual-gate error: invalid JSON in --metrics-json {}: {e}", metrics_path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let (desktop, mobile, reduced, console_errors, page_errors, invisible_focus_stops, hover_probe, mut screenshots) =
+        match validate_measured_probe(&probe_val) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                eprintln!("visual-gate [FAIL]: {e}");
+                return ExitCode::from(1);
+            }
+        };
 
-    let receipt_path = out_dir.join("ui-gate-receipt.json");
+    if screenshots.is_empty() && !skip_screenshots {
+        if let Some(chrome) = find_chromium_binary() {
+            let d_png = out_dir.join("desktop-top.png");
+            let m_png = out_dir.join("mobile-top.png");
+            if capture_chrome_screenshot(&chrome, &url, &d_png, 1440, 900, wait_ms).is_ok() {
+                screenshots.insert("desktop_top".to_string(), d_png.to_string_lossy().into_owned());
+            }
+            if capture_chrome_screenshot(&chrome, &url, &m_png, 390, 844, wait_ms).is_ok() {
+                screenshots.insert("mobile_top".to_string(), m_png.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    let (ok, counts, findings) = evaluate_visual_metrics(
+        &desktop,
+        &mobile,
+        &reduced,
+        &mode,
+        &console_errors,
+        &page_errors,
+        invisible_focus_stops,
+        hover_probe.as_ref(),
+    );
+
     let receipt = json!({
         "schema": "deepmodebot.ui-gate-receipt.v1",
         "timestamp_utc": now_iso8601(),
         "target": target,
         "mode": mode,
+        "probe_source": "metrics-json",
         "ok": ok,
         "counts": counts,
         "findings": findings,
@@ -1258,9 +1353,9 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         "desktop": desktop,
         "mobile": mobile,
         "reduced_motion": reduced,
-        "console_errors": [],
-        "page_errors": [],
-        "invisible_focus_stops": 0,
+        "console_errors": console_errors,
+        "page_errors": page_errors,
+        "invisible_focus_stops": invisible_focus_stops,
         "screenshots": screenshots,
         "receipt_path": receipt_path.to_string_lossy(),
     });
@@ -1837,5 +1932,102 @@ mod tests {
         let fail = analyze_frames(&ref_frames, &cand_slow, 25.0, "motion").unwrap();
         assert!(!fail.ok);
         assert!(fail.failures.iter().any(|s| s.contains("easing family mismatch")));
+    }
+
+    #[test]
+    fn visual_gate_fails_closed_without_metrics_json_and_verifies_real_metrics_json() {
+        let repo = crate::tests::TestRepo::new("visual-gate-fail-closed");
+        let html = repo.0.join("index.html");
+        fs::write(&html, "<!doctype html><html><body><h1>Hello</h1></body></html>\n").unwrap();
+        let out_dir = repo.0.join("out");
+
+        // Without --metrics-json, visual-gate MUST fail closed (exit 1) and write ok: false
+        let no_metrics = run_visual_gate(&[
+            html.to_string_lossy().into_owned(),
+            "--out-dir".into(),
+            out_dir.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(no_metrics, ExitCode::from(1));
+        let receipt_path = out_dir.join("ui-gate-receipt.json");
+        let r_txt = fs::read_to_string(&receipt_path).unwrap();
+        let r_val: Value = serde_json::from_str(&r_txt).unwrap();
+        assert_eq!(r_val["ok"], false);
+        assert_eq!(r_val["probe_source"], "none");
+        assert!(
+            r_val["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == "visual-gate-no-live-metrics")
+        );
+        // --verify-receipt must reject the failing / unmeasured receipt
+        assert_eq!(
+            run_visual_gate(&[
+                html.to_string_lossy().into_owned(),
+                "--verify-receipt".into(),
+                receipt_path.to_string_lossy().into_owned(),
+            ]),
+            ExitCode::from(1)
+        );
+
+        // With valid measured --metrics-json, visual-gate passes and --verify-receipt passes
+        let metrics_path = repo.0.join("probe.json");
+        let clean_probe = json!({
+            "desktop": {
+                "viewport": "1440x900",
+                "overflowX": 0,
+                "bodySizePx": 16.0,
+                "h1SizePx": 52.0,
+                "h1ToBodyRatio": 3.25,
+                "fonts": ["Instrument Serif"],
+                "loadedWebfonts": ["Instrument Serif"],
+                "maxNestedBorderDepth": 1,
+                "transitionAllCount": 0,
+                "cls": 0.01,
+                "loafMaxBlockingMs": 12
+            },
+            "mobile": {
+                "viewport": "390x844",
+                "overflowX": 0,
+                "tinyMobileTargets": []
+            },
+            "reduced_motion": {
+                "hiddenTextCount": 0,
+                "hiddenText": []
+            },
+            "console_errors": [],
+            "page_errors": [],
+            "invisible_focus_stops": 0
+        });
+        fs::write(&metrics_path, serde_json::to_string_pretty(&clean_probe).unwrap()).unwrap();
+
+        let pass = run_visual_gate(&[
+            html.to_string_lossy().into_owned(),
+            "--metrics-json".into(),
+            metrics_path.to_string_lossy().into_owned(),
+            "--no-screenshots".into(),
+            "--out-dir".into(),
+            out_dir.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(pass, ExitCode::SUCCESS);
+        assert_eq!(
+            run_visual_gate(&[
+                html.to_string_lossy().into_owned(),
+                "--verify-receipt".into(),
+                receipt_path.to_string_lossy().into_owned(),
+            ]),
+            ExitCode::SUCCESS
+        );
+
+        // Editing HTML invalidates receipt freshness
+        fs::write(&html, "<!doctype html><html><body><h1>Changed</h1></body></html>\n").unwrap();
+        assert_eq!(
+            run_visual_gate(&[
+                html.to_string_lossy().into_owned(),
+                "--verify-receipt".into(),
+                receipt_path.to_string_lossy().into_owned(),
+            ]),
+            ExitCode::from(1)
+        );
     }
 }

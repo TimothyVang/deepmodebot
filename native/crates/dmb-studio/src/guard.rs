@@ -3,7 +3,7 @@ use crate::providers::{ChatMessage, CompletionRequest, Pool, ToolFenceFn};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -67,6 +67,7 @@ pub const ALWAYS_PROTECTED_GLOBS: &[&str] = &[
     ".deepmodebot/rules/**",
     ".deepmodebot/ci.yml",
     ".deepmodebot/policy.xml",
+    ".deepmodebot/studio.db*",
     ".scratch/slices/**",
     "AGENTS.md",
     "CLAUDE.md",
@@ -109,18 +110,18 @@ pub fn check_path(target_path: &str, repo_root: &str, frozen_globs: &[String]) -
     let mut rel = target_path.replace('\\', "/");
     if !repo_root.is_empty() {
         let root_real = dmb_core::paths::real_path(Path::new(repo_root));
-        let full = if Path::new(target_path).is_absolute() {
-            PathBuf::from(target_path)
-        } else {
-            root_real.join(target_path)
+        let resolved = match crate::config::resolve_contained_fs_path(
+            &root_real,
+            Path::new(target_path),
+        ) {
+            Ok(p) => p,
+            Err(reason) => {
+                return Verdict {
+                    allowed: false,
+                    reasons: vec![reason],
+                };
+            }
         };
-        let resolved = dmb_core::paths::real_path(&full);
-        if !dmb_core::paths::inside(&resolved, &root_real) {
-            return Verdict {
-                allowed: false,
-                reasons: vec!["path escapes workspace root".to_string()],
-            };
-        }
         let r = dmb_core::paths::normalize_rel(&root_real, &resolved);
         // On Windows handle case-insensitive prefix stripping if strip_prefix failed due to casing
         let root_key = dmb_core::paths::norm_compare_key(&root_real);
@@ -128,12 +129,11 @@ pub fn check_path(target_path: &str, repo_root: &str, frozen_globs: &[String]) -
         if res_key == root_key {
             rel = String::new();
         } else if let Some(stripped) = res_key.strip_prefix(&(root_key.clone() + "/")) {
-            // Preserve original casing from resolved where possible
             let orig = resolved.to_string_lossy().replace('\\', "/");
-            if orig.len() >= stripped.len() {
+            if orig.len() >= stripped.len() && orig.is_char_boundary(orig.len() - stripped.len()) {
                 rel = orig[orig.len() - stripped.len()..].to_string();
             } else {
-                rel = r;
+                rel = stripped.to_string();
             }
         } else {
             rel = r;
@@ -196,14 +196,53 @@ pub fn is_mutating_tool(name: &str) -> bool {
 }
 
 pub fn match_glob(rel: &str, pattern: &str) -> bool {
+    let rel_norm = rel.replace('\\', "/");
+    let rel_trimmed = rel_norm.trim_start_matches('/');
     let pat_norm = pattern.replace('\\', "/");
-    let pat = pat_norm.trim_start_matches('/');
-    if let Some(prefix) = pat.strip_suffix("/**") {
-        return rel == prefix || rel.starts_with(&format!("{prefix}/"));
+    let pat_trimmed = pat_norm.trim_start_matches('/');
+    if dmb_core::paths::CASELESS {
+        match_glob_exact(
+            &rel_trimmed.to_ascii_lowercase(),
+            &pat_trimmed.to_ascii_lowercase(),
+        )
+    } else {
+        match_glob_exact(rel_trimmed, pat_trimmed)
     }
-    wildcard_match(pat, rel)
 }
 
+fn match_glob_exact(rel: &str, pat: &str) -> bool {
+    if let Some(prefix) = pat.strip_suffix("/**") {
+        if rel == prefix || rel.starts_with(&format!("{prefix}/")) {
+            return true;
+        }
+    }
+    if !pat.contains("**") {
+        return wildcard_match(pat, rel);
+    }
+    let pat_segs: Vec<&str> = pat.split('/').collect();
+    let rel_segs: Vec<&str> = if rel.is_empty() {
+        Vec::new()
+    } else {
+        rel.split('/').collect()
+    };
+    let m = pat_segs.len();
+    let n = rel_segs.len();
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+    for i in 1..=m {
+        if pat_segs[i - 1] == "**" {
+            dp[i][0] = dp[i - 1][0];
+        }
+        for j in 1..=n {
+            if pat_segs[i - 1] == "**" {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if dp[i - 1][j - 1] && wildcard_match(pat_segs[i - 1], rel_segs[j - 1]) {
+                dp[i][j] = true;
+            }
+        }
+    }
+    dp[m][n]
+}
 fn wildcard_match(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
     let t: Vec<char> = text.chars().collect();
@@ -808,5 +847,19 @@ mod tests {
         assert!(!check_path(".github/workflows/ci.yml", "", &[]).allowed);
         assert!(!check_path("AGENTS.md", "", &[]).allowed);
         assert!(check_path("src/main.rs", "", &[]).allowed);
+    }
+
+    #[test]
+    fn glob_and_path_case_insensitivity_and_double_star() {
+        assert!(match_glob("src/a/b/secret.rs", "src/**/secret.rs"));
+        assert!(match_glob("src/secret.rs", "src/**/secret.rs"));
+        assert!(!match_glob("other/secret.rs", "src/**/secret.rs"));
+        assert!(!check_path(".deepmodebot/studio.db-wal", "", &[]).allowed);
+        if dmb_core::paths::CASELESS {
+            assert!(!check_path("agents.md", "", &[]).allowed);
+            assert!(!check_path("AgEnTs.Md", "", &[]).allowed);
+            assert!(!check_path(".GIT/HOOKS/pre-commit", "", &[]).allowed);
+            assert!(match_glob(".GitHub/Workflows/CI.YML", ".github/workflows/**"));
+        }
     }
 }

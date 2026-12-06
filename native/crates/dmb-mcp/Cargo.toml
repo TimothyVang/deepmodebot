@@ -9,4 +9,3 @@ description = "Native low-RAM stdio JSON-RPC 2.0 MCP server for deepmodebot-omp 
 dmb-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-regex = { workspace = true }

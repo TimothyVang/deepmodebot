@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +45,8 @@ pub struct RuntimeConfig {
     pub repo_root: String,
     #[serde(default = "default_true")]
     pub enable_omp_read_sync: bool,
+    #[serde(default)]
+    pub allow_ssh_sandbox: bool,
 }
 
 fn default_bind_addr() -> String {
@@ -121,6 +125,7 @@ struct PartialRuntimeConfig {
     deepmode_root: Option<String>,
     repo_root: Option<String>,
     enable_omp_read_sync: Option<bool>,
+    allow_ssh_sandbox: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -164,6 +169,7 @@ impl RuntimeConfig {
             deepmode_root: String::new(),
             repo_root: repo_root.to_string(),
             enable_omp_read_sync: true,
+            allow_ssh_sandbox: false,
         }
     }
 
@@ -194,6 +200,12 @@ impl RuntimeConfig {
                 cfg.deepmode_root = v;
             }
         }
+        if let Ok(v) = std::env::var("DEEPMODE_STUDIO_ALLOW_SSH") {
+            let t = v.trim();
+            if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") {
+                cfg.allow_ssh_sandbox = true;
+            }
+        }
         if cfg.ca_bundle.is_empty() {
             cfg.ca_bundle = detect_ca_bundle();
         }
@@ -214,8 +226,10 @@ impl RuntimeConfig {
             timeout
         };
         let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
             .timeout(dur)
-            .min_tls_version(reqwest::tls::Version::TLS_1_2);
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
+            .redirect(reqwest::redirect::Policy::none());
         if !self.ca_bundle.is_empty() {
             if let Ok(pem_bytes) = std::fs::read(&self.ca_bundle) {
                 for cert in parse_pem_certs(&pem_bytes) {
@@ -315,6 +329,9 @@ fn merge_json_file(path: &Path, cfg: &mut RuntimeConfig) {
     if let Some(v) = p.enable_omp_read_sync {
         cfg.enable_omp_read_sync = v;
     }
+    if let Some(v) = p.allow_ssh_sandbox {
+        cfg.allow_ssh_sandbox = v;
+    }
 }
 
 fn merge_repo_config(path: &Path, cfg: &mut RuntimeConfig) {
@@ -369,6 +386,190 @@ pub fn save_user_config(cfg: &RuntimeConfig) -> Result<(), String> {
     Ok(())
 }
 
+pub fn split_host_port(hostport: &str) -> (String, Option<u16>) {
+    let s = hostport.trim();
+    if s.is_empty() {
+        return (String::new(), None);
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let host = rest[..end].trim().to_ascii_lowercase();
+            let port = rest[end + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok());
+            return (host, port);
+        }
+    }
+    if let Some((h, p)) = s.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return (h.trim().to_ascii_lowercase(), Some(port));
+            }
+        }
+    }
+    (
+        s.trim_matches(|c| c == '[' || c == ']')
+            .to_ascii_lowercase(),
+        None,
+    )
+}
+
+pub fn split_host_only(hostport: &str) -> String {
+    split_host_port(hostport).0
+}
+
+pub fn is_loopback_bind_addr(addr: &str) -> bool {
+    let host = split_host_only(addr);
+    if host.is_empty() {
+        return false;
+    }
+    if host == "localhost" {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+pub fn validate_bind_auth(bind_addr: &str, auth_token: &str) -> Result<(), String> {
+    if !is_loopback_bind_addr(bind_addr) && auth_token.trim().is_empty() {
+        return Err(format!(
+            "refusing to bind non-loopback address \"{bind_addr}\" without auth_token; set DMB_STUDIO_TOKEN or auth_token in ~/.deepmodebot/runtime.json"
+        ));
+    }
+    Ok(())
+}
+
+fn comp_eq(a: &Component<'_>, b: &Component<'_>) -> bool {
+    if dmb_core::paths::CASELESS {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    } else {
+        a.as_os_str() == b.as_os_str()
+    }
+}
+
+fn strip_prefix_components(full: &Path, prefix: &Path) -> Option<Vec<OsString>> {
+    let full_comps: Vec<Component<'_>> = full.components().collect();
+    let pref_comps: Vec<Component<'_>> = prefix.components().collect();
+    if full_comps.len() < pref_comps.len() {
+        return None;
+    }
+    for (a, b) in full_comps.iter().zip(pref_comps.iter()) {
+        if !comp_eq(a, b) {
+            return None;
+        }
+    }
+    Some(
+        full_comps[pref_comps.len()..]
+            .iter()
+            .map(|c| c.as_os_str().to_os_string())
+            .collect(),
+    )
+}
+
+fn is_symlink_entry(path: &Path, meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || std::fs::read_link(path).is_ok()
+}
+
+/// Resolve `target` (relative or absolute) strictly within `root`, rejecting
+/// traversal, symlink escapes, and dangling symlinks (leaf or intermediate).
+pub fn resolve_contained_fs_path(root: &Path, target: &Path) -> Result<PathBuf, String> {
+    let root_real = dmb_core::paths::real_path(root);
+    let root_lex = dmb_core::paths::lexically_normalize(root);
+    let full = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        root_real.join(target)
+    };
+    let full_lex = dmb_core::paths::lexically_normalize(&full);
+
+    let rel_comps = if let Some(rel) = strip_prefix_components(&full_lex, &root_real) {
+        rel
+    } else if let Some(rel) = strip_prefix_components(&full_lex, &root_lex) {
+        rel
+    } else {
+        // Handle alternate spellings (e.g. Windows 8.3 short paths) only if not a dangling symlink.
+        if let Ok(meta) = std::fs::symlink_metadata(&full_lex) {
+            if is_symlink_entry(&full_lex, &meta) && std::fs::canonicalize(&full_lex).is_err() {
+                return Err("dangling symlink rejected".to_string());
+            }
+        }
+        let rp = dmb_core::paths::real_path(&full_lex);
+        if let Some(rel) = strip_prefix_components(&rp, &root_real) {
+            rel
+        } else {
+            return Err("path escapes workspace root".to_string());
+        }
+    };
+
+    let mut cur = root_real.clone();
+    let mut symlink_hops: usize = 0;
+    for comp in rel_comps {
+        let next = cur.join(&comp);
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) => {
+                if is_symlink_entry(&next, &meta) {
+                    symlink_hops += 1;
+                    if symlink_hops > 32 {
+                        return Err("too many symlink hops".to_string());
+                    }
+                    let canon = std::fs::canonicalize(&next)
+                        .map_err(|_| "dangling symlink rejected".to_string())?;
+                    let target_real = dmb_core::paths::strip_win_namespace(&canon);
+                    if !dmb_core::paths::inside(&target_real, &root_real) {
+                        return Err("path escapes workspace via symlink".to_string());
+                    }
+                    cur = target_real;
+                } else {
+                    cur = next;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cur = next;
+            }
+            Err(e) => {
+                return Err(format!("cannot inspect path component: {e}"));
+            }
+        }
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+        if is_symlink_entry(&cur, &meta) {
+            let canon = std::fs::canonicalize(&cur)
+                .map_err(|_| "dangling symlink rejected".to_string())?;
+            let target_real = dmb_core::paths::strip_win_namespace(&canon);
+            if !dmb_core::paths::inside(&target_real, &root_real) {
+                return Err("path escapes workspace via symlink".to_string());
+            }
+            return Ok(target_real);
+        }
+    }
+
+    if !dmb_core::paths::inside(&cur, &root_real) {
+        return Err("path escapes workspace root".to_string());
+    }
+    Ok(cur)
+}
+
+pub fn resolve_contained_repo_root(base_root: &str, requested: &str) -> Result<String, String> {
+    let base = base_root.trim();
+    let req = requested.trim();
+    if req.is_empty() {
+        return Ok(base.to_string());
+    }
+    if req.starts_with('-') {
+        return Err("invalid repo path".to_string());
+    }
+    if base.is_empty() {
+        return Err("no repo_root configured on server".to_string());
+    }
+    let resolved = resolve_contained_fs_path(Path::new(base), Path::new(req))
+        .map_err(|e| format!("repo path outside configured workspace root ({e})"))?;
+    Ok(resolved.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +584,18 @@ mod tests {
         cfg.allowed_harnesses = vec!["direct".into()];
         assert!(cfg.is_harness_allowed("direct"));
         assert!(!cfg.is_harness_allowed("claude"));
+    }
+
+    #[test]
+    fn non_loopback_bind_requires_auth_token() {
+        assert!(validate_bind_auth("127.0.0.1:8765", "").is_ok());
+        assert!(validate_bind_auth("localhost:8765", "").is_ok());
+        assert!(validate_bind_auth("[::1]:8765", "").is_ok());
+        assert!(validate_bind_auth("0.0.0.0:8765", "").is_err());
+        assert!(validate_bind_auth("[::]:8765", "").is_err());
+        assert!(validate_bind_auth("192.168.1.10:8765", "").is_err());
+        assert!(validate_bind_auth("example.com:8765", "").is_err());
+        assert!(validate_bind_auth("0.0.0.0:8765", "strong-secret-token").is_ok());
+        assert!(validate_bind_auth("192.168.1.10:8765", "strong-secret-token").is_ok());
     }
 }

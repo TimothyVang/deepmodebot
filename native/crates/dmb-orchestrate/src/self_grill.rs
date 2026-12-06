@@ -996,7 +996,7 @@ pub fn build_questions(
                 "skill-and-link-validation",
                 "critical",
                 "skills",
-                "Did check_skill.py (and repo structural checks, byte budgets, and routing tests) pass after the final skill or prompt edit?".into(),
+                "Did `dmb gate skill-check` (and repo structural checks, byte budgets, and routing tests) pass after the final skill or prompt edit?".into(),
                 "skills-touched",
             );
         }
@@ -1032,7 +1032,7 @@ pub fn build_questions(
                 "critical",
                 "frontend-ui",
                 format!(
-                    "Frontend files changed ({}):{find_note} Does TASTE.md (or DESIGN.md) lock user-approved Web (1440x900) + Mobile (390x844) tokens, POV, font pairing, layout map, and banned-slop list, do changes pass the 150 UX_RULES.md checks, and did dmb-gate ui / ui_audit.py pass with 0 P0/P1 findings?",
+                    "Frontend files changed ({}):{find_note} Does TASTE.md (or DESIGN.md) lock user-approved Web (1440x900) + Mobile (390x844) tokens, POV, font pairing, layout map, and banned-slop list, do changes pass the 150 UX_RULES.md checks, and did `dmb gate ui` pass with 0 P0/P1 findings?",
                     up.join(", ")
                 ),
                 "ui-touched",
@@ -1047,7 +1047,7 @@ pub fn build_questions(
                 "critical",
                 "frontend-ui",
                 format!(
-                    "Did visual_gate.py pass at 1440x900 and 390x844 plus prefers-reduced-motion with zero console errors, zero overflow, loaded intended webfonts, live hover response, WCAG AA contrast, and a fresh contact-sheet + .scratch/ui-gate/ui-gate-receipt.json?{receipt_note}"
+                    "Did `dmb gate visual-gate` pass at 1440x900 and 390x844 plus prefers-reduced-motion with zero console errors, zero overflow, loaded intended webfonts, live hover response, WCAG AA contrast, and a fresh contact-sheet + .scratch/ui-gate/ui-gate-receipt.json?{receipt_note}"
                 ),
                 "ui-touched",
             );
@@ -1198,7 +1198,7 @@ pub fn build_questions(
                 "critical",
                 "formal",
                 format!(
-                    "Formal & mathematical proof soundness ({p_list}):{esc_note} Verify zero sorry/admit/custom axiom/native_decide escapes via verify_proof.py audit-static, check NL-to-formal statement alignment (quantifier order forall-exists vs exists-forall, n=0/1 boundaries, strict vs weak inequalities), prove checks are able-to-fail (--mutate), and run two independent line-by-line audits on any non-kernel-certified step."
+                    "Formal & mathematical proof soundness ({p_list}):{esc_note} Verify zero sorry/admit/custom axiom/native_decide escapes via `dmb verify-proof audit-static`, check NL-to-formal statement alignment (quantifier order forall-exists vs exists-forall, n=0/1 boundaries, strict vs weak inequalities), prove checks are able-to-fail (--mutate), and run two independent line-by-line audits on any non-kernel-certified step."
                 ),
                 "proof-touched",
             );
@@ -1253,7 +1253,7 @@ pub fn build_questions(
                 "critical",
                 "integrity",
                 format!(
-                    "Goodhart / Anti-Reward-Hacking violation: diff triggers {} reward-hack signal(s) ({}). Restore strict tests/types/thresholds/snapshots, remove prod test-env or TLS/FK bypasses, run real backends/generators instead of stubs/primitives, and verify via reward_guard.py.",
+                    "Goodhart / Anti-Reward-Hacking violation: diff triggers {} reward-hack signal(s) ({}). Restore strict tests/types/thresholds/snapshots, remove prod test-env or TLS/FK bypasses, run real backends/generators instead of stubs/primitives, and verify via `dmb gate reward`.",
                     reward_hacks.len(),
                     locs.join(", ")
                 ),

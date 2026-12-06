@@ -420,7 +420,6 @@ name = "dmb-mcp"
 version = "0.12.0"
 dependencies = [
  "dmb-core",
- "regex",
  "serde",
  "serde_json",
 ]

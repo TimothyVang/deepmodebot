@@ -20,8 +20,8 @@ for d in "$ROOT/.scratch" "$MAIN/.worktrees"; do [ -f "$d/.gitignore" ] || print
 ## deepmodebot's own outside writes
 
 - **deepmodebot's own outside writes are the only others.**
-  - Transient isolated run dirs created and deleted within one run by `assets/pr-agent/pr_agent_local.py` and `assets/security-audit/audit-pr.sh` (so the target repo's own agent config cannot load).
-  - Cross-repo `workspace_map.py --global` index at `~/.cache/deepmodebot/workspace-map.db`.
+  - Transient isolated run dirs created and deleted within one run by `dmb pr-agent` and `assets/security-audit/audit-pr.sh` (so the target repo's own agent config cannot load).
+  - Cross-repo `dmb map --global` index at `~/.cache/deepmodebot/workspace-map.db`.
   - Guard session-activation marks (`CLAUDE_PLUGIN_DATA`, `PLUGIN_DATA`, or Antigravity's fallback `~/.gemini/antigravity/deepmodebot-guard/active-sessions/`) plus Antigravity's `brain/` and `artifactDirectoryPath` state.
   - The optional GitHub App bot the user installed (`~/.config/deepmodebot/` config and `~/.cache/deepmodebot/` clones).
 
@@ -29,7 +29,7 @@ for d in "$ROOT/.scratch" "$MAIN/.worktrees"; do [ -f "$d/.gitignore" ] || print
 
 - **Containment guards back file-edit tools; none covers shell commands.**
   - Claude Code: the plugin's `hooks/hooks.json` and `SKILL.md` frontmatter hook deny `Write`, `Edit`, and `NotebookEdit` outside the root.
-  - Antigravity: `hooks.json` + `scripts/antigravity-guard.mjs` deny file-edit tools outside the workspace roots (with `brain/` and `artifactDirectoryPath` allowed); combine with `--sandbox` and `allowNonWorkspaceAccess: false` when supported.
+  - Antigravity: `hooks.json` + `dmb hook agy` deny file-edit tools outside the workspace roots (with `brain/` and `artifactDirectoryPath` allowed); combine with `--sandbox` and `allowNonWorkspaceAccess: false` when supported.
   - omp: `assets/contain/omp-contain.ts`, once installed, denies `write`, `edit`, and `ast_edit` outside the root.
   - Codex: its `workspace-write` sandbox (note: allows `/tmp` and `$TMPDIR` by default unless `exclude_slash_tmp = true` and `exclude_tmpdir_env_var = true` are set).
   - The rule still binds shell commands. A denial means move the file into the root; never route around the guard. Setup per harness: `skill://agent-harnesses`.

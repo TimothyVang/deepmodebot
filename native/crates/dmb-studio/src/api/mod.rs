@@ -111,15 +111,15 @@ impl Server {
             .route("/threads/:id", any(langgraph::handle_thread_by_id))
             .route("/threads/:id/state", any(langgraph::handle_thread_state))
             .route("/threads/:id/history", any(langgraph::handle_thread_history))
-            .route("/threads/:id/copy", any(langgraph::handle_thread_copy))
+            .route("/threads/:id/copy", post(langgraph::handle_thread_copy))
             .route("/threads/:id/runs", any(langgraph::handle_thread_runs))
             .route("/threads/:id/runs/wait", post(langgraph::handle_thread_runs_wait))
             .route("/threads/:id/runs/stream", post(langgraph::handle_thread_runs_stream))
             .route(
                 "/threads/:id/runs/:run_id/cancel",
-                any(langgraph::handle_thread_run_cancel),
+                post(langgraph::handle_thread_run_cancel),
             )
-            .route("/threads/:id/steer", any(memory_rules::handle_thread_steer))
+            .route("/threads/:id/steer", post(memory_rules::handle_thread_steer))
             .route("/store/items", any(langgraph::handle_store_items))
             .route("/store", any(langgraph::handle_store_items))
             .route("/crons", any(langgraph::handle_crons))
@@ -248,7 +248,7 @@ impl Server {
             .route("/api/studio/events", get(sandbox_mcp::handle_studio_global_sse))
             .route(
                 "/webhooks/:source",
-                any(memory_rules::handle_channel_webhook),
+                post(memory_rules::handle_channel_webhook),
             )
             // 7. Embedded Deepmode Studio Web UI
             .route("/", get(handle_index_html))
@@ -259,23 +259,14 @@ impl Server {
     }
 
     pub fn resolve_repo_root(&self, requested: &str) -> Result<String, String> {
-        let base = self.cfg.read().unwrap_or_else(|e| e.into_inner()).repo_root.trim().to_string();
-        let req = requested.trim();
-        if req.is_empty() {
-            return Ok(base);
-        }
-        if req.starts_with('-') {
-            return Err("invalid repo path".to_string());
-        }
-        if base.is_empty() {
-            return Err("no repo_root configured on server".to_string());
-        }
-        let base_real = dmb_core::paths::real_path(Path::new(&base));
-        let req_real = dmb_core::paths::real_path(Path::new(req));
-        if !dmb_core::paths::inside(&req_real, &base_real) {
-            return Err("repo path outside configured workspace root".to_string());
-        }
-        Ok(req_real.to_string_lossy().to_string())
+        let base = self
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .repo_root
+            .trim()
+            .to_string();
+        crate::config::resolve_contained_repo_root(&base, requested)
     }
 }
 
@@ -290,18 +281,15 @@ pub fn resolve_contained_path(root_dir: &str, rel_path: &str) -> Result<PathBuf,
     {
         return Err("relative path required".to_string());
     }
-    let root_real = dmb_core::paths::real_path(Path::new(root_dir));
-    let full_lex = dmb_core::paths::lexically_normalize(&root_real.join(rel_path));
-    if !dmb_core::paths::inside(&full_lex, &root_real) {
-        return Err("path escapes workspace root".to_string());
-    }
-    let resolved = std::fs::canonicalize(&full_lex)
+    let resolved = crate::config::resolve_contained_fs_path(Path::new(root_dir), Path::new(rel_path))?;
+    let canon = std::fs::canonicalize(&resolved)
         .map(|p| dmb_core::paths::strip_win_namespace(&p))
         .map_err(|e| format!("resolve path: {e}"))?;
-    if !dmb_core::paths::inside(&resolved, &root_real) {
+    let root_real = dmb_core::paths::real_path(Path::new(root_dir));
+    if !dmb_core::paths::inside(&canon, &root_real) {
         return Err("path escapes workspace root via symlink".to_string());
     }
-    Ok(resolved)
+    Ok(canon)
 }
 
 pub fn json_resp(status: StatusCode, payload: Value) -> Response<Body> {
@@ -337,30 +325,10 @@ async fn handle_index_html() -> Response<Body> {
         .expect("valid http response")
 }
 
-fn split_host_only(hostport: &str) -> String {
-    let s = hostport.trim();
-    if let Some(rest) = s.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return rest[..end].to_lowercase();
-        }
-    }
-    if let Some((h, _)) = s.rsplit_once(':') {
-        if !h.contains(':') {
-            return h.trim().to_lowercase();
-        }
-    }
-    s.trim_matches(|c| c == '[' || c == ']').to_lowercase()
-}
+use crate::config::split_host_only;
+pub use crate::config::is_loopback_bind_addr as is_loopback_host;
 
-fn is_loopback_host(hostport: &str) -> bool {
-    if hostport.is_empty() {
-        return true;
-    }
-    let h = split_host_only(hostport);
-    h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "example.com"
-}
-
-fn is_allowed_origin(origin: &str) -> bool {
+pub fn is_allowed_origin(origin: &str, bind_addr: &str) -> bool {
     if origin.is_empty() {
         return false;
     }
@@ -374,8 +342,17 @@ fn is_allowed_origin(origin: &str) -> bool {
         .host_str()
         .unwrap_or("")
         .trim_matches(|c| c == '[' || c == ']')
-        .to_lowercase();
-    h == "127.0.0.1" || h == "localhost" || h == "::1"
+        .to_ascii_lowercase();
+    if !is_loopback_host(&h) {
+        return false;
+    }
+    let (_, bound_port) = crate::config::split_host_port(bind_addr);
+    if let Some(expected_port) = bound_port.filter(|&p| p != 0) {
+        if u.port_or_known_default() != Some(expected_port) {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_public_route(path: &str) -> bool {
@@ -398,13 +375,47 @@ async fn cors_and_auth_middleware(
         (cfg.bind_addr.clone(), cfg.auth_token.clone())
     };
 
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let is_mutating = method != Method::GET && method != Method::HEAD && method != Method::OPTIONS;
+
     // 1. DNS rebinding protection via Host header
-    if let Some(host_hdr) = req.headers().get("host").and_then(|v| v.to_str().ok()) {
-        if !host_hdr.is_empty() && !is_loopback_host(host_hdr) {
-            let allowed_bind = split_host_only(&bind_addr);
-            let req_host = split_host_only(host_hdr);
-            if allowed_bind.is_empty() || req_host != allowed_bind {
-                return json_resp(StatusCode::FORBIDDEN, json!({"error": "forbidden host header"}));
+    match req.headers().get("host") {
+        Some(raw_hv) => {
+            let Ok(host_hdr) = raw_hv.to_str() else {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json!({"error": "invalid host header"}),
+                );
+            };
+            let trimmed = host_hdr.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json!({"error": "invalid host header"}),
+                );
+            }
+            if !is_loopback_host(trimmed) {
+                let allowed_bind = split_host_only(&bind_addr);
+                let req_host = split_host_only(trimmed);
+                let wildcard_with_auth =
+                    (allowed_bind == "0.0.0.0" || allowed_bind == "::") && !auth_token.is_empty();
+                if !wildcard_with_auth && (allowed_bind.is_empty() || req_host != allowed_bind) {
+                    return json_resp(
+                        StatusCode::FORBIDDEN,
+                        json!({"error": "forbidden host header"}),
+                    );
+                }
+            }
+        }
+        None => {
+            if is_mutating || !is_public_route(&path) {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json!({"error": "missing host header"}),
+                );
             }
         }
     }
@@ -416,18 +427,11 @@ async fn cors_and_auth_middleware(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    let method = req.method().clone();
-    let path = req.uri().path().to_string();
 
-    let allowed_origin = if !origin.is_empty() && is_allowed_origin(&origin) {
+    let allowed_origin = if !origin.is_empty() && is_allowed_origin(&origin, &bind_addr) {
         Some(origin.clone())
     } else {
-        if !origin.is_empty()
-            && method != Method::GET
-            && method != Method::HEAD
-            && method != Method::OPTIONS
-            && !path.starts_with("/webhooks/")
-        {
+        if !origin.is_empty() && is_mutating && !path.starts_with("/webhooks/") {
             return json_resp(
                 StatusCode::FORBIDDEN,
                 json!({"error": "cross-origin mutating request blocked"}),
@@ -435,7 +439,6 @@ async fn cors_and_auth_middleware(
         }
         None
     };
-
     if method == Method::OPTIONS {
         if !origin.is_empty() && allowed_origin.is_none() {
             return Response::builder()
@@ -500,4 +503,30 @@ fn apply_cors_headers(headers: &mut axum::http::HeaderMap, origin: &str) {
         HeaderName::from_static("access-control-allow-headers"),
         HeaderValue::from_static("Content-Type, Authorization, X-API-Key, x-api-key, x-tenant-id"),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_rejects_example_com_and_empty() {
+        assert!(is_loopback_host("127.0.0.1:8765"));
+        assert!(is_loopback_host("localhost:8765"));
+        assert!(is_loopback_host("[::1]:8765"));
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("example.com"));
+        assert!(!is_loopback_host("example.com:8765"));
+        assert!(!is_loopback_host("0.0.0.0:8765"));
+        assert!(!is_loopback_host("evil.attacker.com:8765"));
+    }
+
+    #[test]
+    fn allowed_origin_matches_bound_port_and_loopback() {
+        assert!(is_allowed_origin("http://127.0.0.1:8765", "127.0.0.1:8765"));
+        assert!(is_allowed_origin("http://localhost:8765", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("http://127.0.0.1:3000", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("https://example.com:8765", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("https://evil.example", "127.0.0.1:8765"));
+    }
 }

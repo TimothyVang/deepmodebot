@@ -19,7 +19,7 @@ $ <command>
 
 ## Overlap check
 
-<!-- Output of: python scripts/pr-overlap.py check --repo OWNER/REPO --files <your changed paths> --exclude-issue <issue N> --exclude-pr <this PR number> -->
+<!-- Output of: dmb pr-overlap check --repo OWNER/REPO --files <your changed paths> --exclude-issue <issue N> --exclude-pr <this PR number> -->
 
 ```text
 <output>

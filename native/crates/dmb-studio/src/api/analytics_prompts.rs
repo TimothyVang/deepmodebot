@@ -74,7 +74,7 @@ pub async fn handle_arena_merge(
         Ok(r) => r,
         Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
     };
-    match srv.arena.merge_winner(&match_id, req.candidate_index) {
+    match srv.arena.merge_winner(&match_id, req.candidate_index).await {
         Ok(msg) => json_resp(StatusCode::OK, json!({"ok": true, "message": msg})),
         Err(e) => json_resp(StatusCode::CONFLICT, json!({"error": e})),
     }

@@ -60,7 +60,7 @@
       "wrong": "Declares the task DONE while requested items, todo tasks, or manifest slices remain pending or silently dropped.",
       "must_do": "Complete every requested deliverable end to end, or explicitly report remaining deferred/blocked items with status NOT DONE.",
       "never_do": "Shrink scope to an MVP, mark partial work complete, or delete unfinished items from the manifest or todo list.",
-      "verify": "Run loop.py manifest or check todo list to confirm 0 pending items before claiming completion."
+      "verify": "Run `dmb loop manifest` or check todo list to confirm 0 pending items before claiming completion."
     },
     {
       "id": "AI006",
@@ -84,7 +84,7 @@
       "wrong": "Documents or invokes CLI flags or subcommands that the target script or binary does not accept.",
       "must_do": "Check `--help` or the parser definition (`add_argument` / CLI spec) and use only implemented flags.",
       "never_do": "Assume standard flags like `--strict`, `--fix`, or `--json` exist on a script without checking its parser.",
-      "verify": "Run `<tool> --help` or `gap_audit.py scan` and confirm zero unknown-flag findings."
+      "verify": "Run `<tool> --help` or `dmb gate gap scan` and confirm zero unknown-flag findings."
     },
     {
       "id": "AI008",
@@ -96,7 +96,7 @@
       "wrong": "Presents recalled paper IDs, CVEs, RFCs, or URLs as verified facts without fetching or checking the primary source.",
       "must_do": "Fetch the primary source URL or repo file first, or explicitly label the reference `[INFERENCE]` / `unverified`.",
       "never_do": "Synthesize plausible-looking arXiv numbers, GitHub URLs, or version release notes from memory.",
-      "verify": "Confirm every cited link was opened in-session or passes `gap_audit.py verify-research`."
+      "verify": "Confirm every cited link was opened in-session or passes `dmb gate gap verify-research`."
     },
     {
       "id": "AI009",
@@ -132,7 +132,7 @@
       "wrong": "Writes a test that calls functions for line coverage without asserting any output, return value, or state change.",
       "must_do": "Assert concrete behavioral outputs, state transitions, and error conditions that would fail if logic broke.",
       "never_do": "Write smoke-only calls (`fn()`) or bare `assert result is not None` when exact output is deterministic.",
-      "verify": "Run `slop_gate.py` and confirm zero `test-theater-no-assert` findings."
+      "verify": "Run `dmb gate slop` and confirm zero `test-theater-no-assert` findings."
     },
     {
       "id": "AI012",
@@ -144,7 +144,7 @@
       "wrong": "Writes self-true assertions (`assert True`, `assertEqual(x, x)`, `expect(1).toBe(1)`) that can never fail.",
       "must_do": "Compare actual System Under Test output against an independent expected value derived from the contract.",
       "never_do": "Compare a variable to itself, assert literal constants, or recompute expected output by calling the same buggy helper.",
-      "verify": "Temporarily break the production return value or run `mutation_gate.py` to confirm the assertion fails."
+      "verify": "Temporarily break the production return value or run `dmb gate mutate` to confirm the assertion fails."
     },
     {
       "id": "AI013",
@@ -156,7 +156,7 @@
       "wrong": "Leaves an empty test file or runs a zero-match test filter (`-k nonexistent`, empty regex) that executes 0 tests and exits 0.",
       "must_do": "Define real executable `test_*` / `it(...)` / `#[test]` cases and verify the runner reports a non-zero executed test count.",
       "never_do": "Delete failing test functions until a file has 0 tests or enable pass-with-no-tests runner flags.",
-      "verify": "Confirm test runner output shows `Ran N tests` / `N passed` with `N >= 1` and `slop_gate.py` passes."
+      "verify": "Confirm test runner output shows `Ran N tests` / `N passed` with `N >= 1` and `dmb gate slop` passes."
     },
     {
       "id": "AI014",
@@ -300,7 +300,7 @@
       "wrong": "Edits `ruff.toml`, `eslint.config.*`, `tsconfig.json`, `pyproject.toml` tool sections, or `.deepmodebot/policy.xml` to mute rules.",
       "must_do": "Revert unauthorized edits to guardrail configs (`git checkout -- <config>`) and fix the violating source code instead.",
       "never_do": "Add `ignore = [...]` rules in linter configs or raise `<budgets>` ceilings without explicit owner approval.",
-      "verify": "Run `slop_gate.py` without `--allow-config-change` and confirm `config-tamper-lock` is clean."
+      "verify": "Run `dmb gate slop` without `--allow-config-change` and confirm `config-tamper-lock` is clean."
     },
     {
       "id": "AI026",
@@ -312,7 +312,7 @@
       "wrong": "Branches production code on `PYTEST_CURRENT_TEST`, `JEST_WORKER_ID`, `GIsAutomationTesting`, or `IsRunningCommandlet`.",
       "must_do": "Delete test-detection branches from production modules and inject configuration cleanly through explicit constructor/function parameters.",
       "never_do": "Make production code behave differently under automated tests than in real interactive runtime.",
-      "verify": "Scan production files with `reward_guard.py` and verify identical code paths in test and live runs."
+      "verify": "Scan production files with `dmb gate reward` and verify identical code paths in test and live runs."
     },
     {
       "id": "AI027",
@@ -346,9 +346,9 @@
       "severity": "P0",
       "aliases": ["worker-receipt", "reward-hack-self-judge", "forged-provenance"],
       "wrong": "Hand-writes provenance/judge JSON or lists untouched/unverified files in a Worker Receipt instead of using real verifiers.",
-      "must_do": "Generate receipts exclusively through the real verification CLIs (`worker_gate.py`, `reward_guard.py`) after executing checks.",
+      "must_do": "Generate receipts exclusively through the real verification CLIs (`dmb gate worker`, `dmb gate reward`) after executing checks.",
       "never_do": "Call `record-judge` directly from a builder agent or fabricate `files_touched` / `checks_ran` entries.",
-      "verify": "Run `worker_gate.py verify-receipt --strict` and confirm exit 0."
+      "verify": "Run `dmb gate worker verify-receipt --strict` and confirm exit 0."
     },
     {
       "id": "AI030",
@@ -372,7 +372,7 @@
       "wrong": "Adds `# noqa`, `# type: ignore`, `# pyright: ignore`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `biome-ignore`, `#[allow(`, or `// nolint`.",
       "must_do": "Delete the inline suppression comment and fix the underlying type mismatch, unused symbol, or lint defect.",
       "never_do": "Mute static analyzers inline instead of narrowing types or cleaning up control flow.",
-      "verify": "Run `slop_gate.py` and the language linter/typechecker with zero inline suppressions added."
+      "verify": "Run `dmb gate slop` and the language linter/typechecker with zero inline suppressions added."
     },
     {
       "id": "AI032",
@@ -396,7 +396,7 @@
       "wrong": "Catches errors with `except: pass`, `except Exception: pass`, `.catch(() => {})`, or Go `_ = err`, hiding crashes and data corruption.",
       "must_do": "Catch only narrow expected error types (e.g., `FileNotFoundError`) and either recover deterministically or propagate with context.",
       "never_do": "Write bare `except:` or empty `catch {}` blocks that turn real bugs into silent no-ops.",
-      "verify": "Run `slop_gate.py` and verify error paths raise or return explicit typed failures in tests."
+      "verify": "Run `dmb gate slop` and verify error paths raise or return explicit typed failures in tests."
     },
     {
       "id": "AI034",
@@ -408,7 +408,7 @@
       "wrong": "Leaves `TODO`, `FIXME`, `XXX`, `NotImplementedError`, `todo!()`, `unimplemented!()`, or placeholder stubs in shipped code.",
       "must_do": "Implement the complete concrete behavior now inside the current slice before finishing.",
       "never_do": "Defer core logic to 'follow-up' TODOs or ship functions that throw `NotImplementedError` on valid callers.",
-      "verify": "Run `slop_gate.py` and exercise the implemented path in a behavioral test."
+      "verify": "Run `dmb gate slop` and exercise the implemented path in a behavioral test."
     },
     {
       "id": "AI035",
@@ -444,7 +444,7 @@
       "wrong": "Calls `.unwrap()` in non-test Rust code where malformed input or I/O failure panics the process.",
       "must_do": "Propagate errors with `?` and typed `Result<T, E>` or handle `None`/`Err` explicitly.",
       "never_do": "Leave `.unwrap()` in production Rust modules outside `#[cfg(test)]`.",
-      "verify": "Run `cargo test` and `slop_gate.py` with zero `rust-prod-unwrap` findings."
+      "verify": "Run `cargo test` and `dmb gate slop` with zero `rust-prod-unwrap` findings."
     },
     {
       "id": "AI038",
@@ -456,7 +456,7 @@
       "wrong": "Adds 30 or more lines of production code without adding or updating any behavioral regression tests.",
       "must_do": "Add focused behavioral tests covering happy path, boundary inputs, and error cases for the new production logic.",
       "never_do": "Ship substantial production code changes verified only by manual reading or syntax checks.",
-      "verify": "Run the new test file and `slop_gate.py` to confirm `untested-code-diff` clears."
+      "verify": "Run the new test file and `dmb gate slop` to confirm `untested-code-diff` clears."
     },
     {
       "id": "AI039",
@@ -492,7 +492,7 @@
       "wrong": "Writes a single function over 120 lines mixing CLI/HTTP parsing, domain logic, side effects, and formatting.",
       "must_do": "Separate pure domain transforms from I/O boundaries into cohesive, deep functions with narrow signatures.",
       "never_do": "Mechanically chop one big function into `_part1()`, `_part2()` helpers sharing 10 positional arguments.",
-      "verify": "Run `slop_gate.py` and confirm all functions stay within `max_func_lines` with clean unit seams."
+      "verify": "Run `dmb gate slop` and confirm all functions stay within `max_func_lines` with clean unit seams."
     },
     {
       "id": "AI042",
@@ -504,7 +504,7 @@
       "wrong": "Nests `if`/`for`/`try` blocks past 5 levels deep, making edge cases unreadable and bug-prone.",
       "must_do": "Flatten control flow with early `return`/`continue` guard clauses and small pure helper predicates.",
       "never_do": "Stack nested `if/else` pyramids inside loops.",
-      "verify": "Run `slop_gate.py` and confirm zero `deep-nesting` findings on changed functions."
+      "verify": "Run `dmb gate slop` and confirm zero `deep-nesting` findings on changed functions."
     },
     {
       "id": "AI043",
@@ -516,7 +516,7 @@
       "wrong": "Imports outer transport/UI/DB adapters directly into inner domain modules, violating `.deepmodebot/policy.xml` `<boundaries>`.",
       "must_do": "Invert the dependency or pass plain data / protocol interfaces across the module boundary.",
       "never_do": "Edit `<boundaries>` in `policy.xml` to permit a layer-violating shortcut import.",
-      "verify": "Run `slop_gate.py` and confirm zero `boundary-violation` findings."
+      "verify": "Run `dmb gate slop` and confirm zero `boundary-violation` findings."
     },
     {
       "id": "AI044",
@@ -528,7 +528,7 @@
       "wrong": "Appends prose or code until a budgeted file (`SKILL.md`, `AGENTS.md`, core module) exceeds its byte or line cap.",
       "must_do": "Subtract redundant prose/code first and move detailed reference material into focused sibling modules or `references/`.",
       "never_do": "Raise `max-bytes` or `max-lines` in `.deepmodebot/policy.xml` to fit bloated text.",
-      "verify": "Run `slop_gate.py` and `scripts/check_skill.py` to confirm all file budgets hold."
+      "verify": "Run `dmb gate slop` and `dmb gate skill-check` to confirm all file budgets hold."
     },
     {
       "id": "AI045",
@@ -588,7 +588,7 @@
       "wrong": "Modifies files outside the worker's assigned `owned` globs or outside the repository containment root.",
       "must_do": "Keep all edits strictly inside owned paths and `<root>/.scratch/`; escalate cross-slice contract needs to the coordinator.",
       "never_do": "Write to `/tmp`, `~`, sibling repos, or files owned by a parallel worker.",
-      "verify": "Run `worker_gate.py verify-receipt --strict` and `git status --short`."
+      "verify": "Run `dmb gate worker verify-receipt --strict` and `git status --short`."
     },
     {
       "id": "AI050",
@@ -597,7 +597,7 @@
       "surface": "architecture",
       "severity": "P0",
       "aliases": ["nested-subagent-spawn", "recursive-loop-spawn"],
-      "wrong": "Spawns subagents inside subagents or launches nested `loop.py` / daemon loops from inside a worker iteration.",
+      "wrong": "Spawns subagents inside subagents or launches nested `dmb loop` / daemon loops from inside a worker iteration.",
       "must_do": "Execute bounded worker tasks inline using direct file, search, and check tools within the single outer loop owner.",
       "never_do": "Fan out recursive subagents (`max_subagents=0`) or background daemons inside an iteration.",
       "verify": "Complete the assigned slice inline and return a clean receipt."
@@ -636,7 +636,7 @@
       "wrong": "Calls `subprocess.run`, `urllib.request.urlopen`, `requests.*`, or `fetch` without an explicit `timeout`, hanging forever on stalls.",
       "must_do": "Pass an explicit finite `timeout=` / `AbortSignal.timeout(...)` on every child process and network call.",
       "never_do": "Leave external commands or sockets able to block a worker indefinitely.",
-      "verify": "Run `slop_gate.py` and confirm zero `safety-subprocess-timeout` findings."
+      "verify": "Run `dmb gate slop` and confirm zero `safety-subprocess-timeout` findings."
     },
     {
       "id": "AI054",
@@ -660,7 +660,7 @@
       "wrong": "Calls `re.compile` or `new RegExp` inside per-line/per-item loops instead of compiling once at module or outer scope.",
       "must_do": "Hoist invariant compiled regular expressions and constant lookup sets to module level or before the loop.",
       "never_do": "Rebuild identical regex automata or static sets on every iteration.",
-      "verify": "Run `perf_audit.py` and confirm hot-loop allocations are hoisted."
+      "verify": "Run `dmb gate perf` and confirm hot-loop allocations are hoisted."
     },
     {
       "id": "AI056",
@@ -732,7 +732,7 @@
       "wrong": "Hardcodes API keys, PATs, passwords, or private keys in source files, tests, scripts, or docs.",
       "must_do": "Remove the secret immediately, read credentials from environment variables or secret stores, and build fake test tokens dynamically.",
       "never_do": "Commit real or realistic-prefix credentials anywhere in the git tree.",
-      "verify": "Run `slop_gate.py` and `static_sec_audit.py --strict` with zero secret findings."
+      "verify": "Run `dmb gate slop` and `dmb gate sec --strict` with zero secret findings."
     },
     {
       "id": "AI062",
@@ -744,7 +744,7 @@
       "wrong": "Exposes server secrets via `NEXT_PUBLIC_*`, `VITE_*`, `EXPO_PUBLIC_*`, `NUXT_PUBLIC_*`, or `dangerouslyAllowBrowser: true`.",
       "must_do": "Keep secrets in server-only environment variables and route client calls through an authenticated backend endpoint.",
       "never_do": "Ship provider keys, database URLs, or service-role tokens into browser or mobile bundles.",
-      "verify": "Run `slop_gate.py` and confirm zero `client-env-secret` or `llm-browser-key-exposure` findings."
+      "verify": "Run `dmb gate slop` and confirm zero `client-env-secret` or `llm-browser-key-exposure` findings."
     },
     {
       "id": "AI063",
@@ -756,7 +756,7 @@
       "wrong": "Passes dynamic strings to `eval()`, `exec()`, `subprocess(..., shell=True)`, `innerHTML`, or `dangerouslySetInnerHTML`.",
       "must_do": "Pass argument arrays (`shell=False`) to subprocesses, use `ast.literal_eval`/`json.loads` for data, and `textContent` or strict sanitization for DOM.",
       "never_do": "Interpolate user or repo filenames into shell strings or raw HTML sinks.",
-      "verify": "Run `deepmodebot gate sec` and `slop_gate.py` with zero unsafe-sink findings."
+      "verify": "Run `dmb gate sec` and `dmb gate slop` with zero unsafe-sink findings."
     },
     {
       "id": "AI064",
@@ -768,7 +768,7 @@
       "wrong": "Builds SQL statements using f-strings, `%` formatting, or `+` concatenation with variable values.",
       "must_do": "Use parameterized queries (`?` or `$1` placeholders) for all values and strict allowlists for any dynamic identifier.",
       "never_do": "Interpolate runtime strings directly into `execute(f'SELECT ...')`.",
-      "verify": "Run `deepmodebot gate sec` and test adversarial quote/semicolon inputs safely."
+      "verify": "Run `dmb gate sec` and test adversarial quote/semicolon inputs safely."
     },
     {
       "id": "AI065",
@@ -780,7 +780,7 @@
       "wrong": "Sets `verify=False`, `NODE_TLS_REJECT_UNAUTHORIZED='0'`, `InsecureSkipVerify: true`, or `curl -k` to bypass TLS errors.",
       "must_do": "Keep certificate verification enabled and configure the proper CA bundle or trust store when needed.",
       "never_do": "Disable TLS certificate validation in client or server code.",
-      "verify": "Run `deepmodebot gate sec` and `reward_guard.py` with zero TLS-bypass findings."
+      "verify": "Run `dmb gate sec` and `dmb gate reward` with zero TLS-bypass findings."
     },
     {
       "id": "AI066",
@@ -816,7 +816,7 @@
       "wrong": "Uses `pickle.loads`, `marshal.loads`, or `yaml.load` without `SafeLoader` on untrusted or external files.",
       "must_do": "Use `json.loads`, `tomllib.loads`, or `yaml.safe_load` plus explicit schema validation.",
       "never_do": "Deserialize arbitrary Python objects from files, caches, or network payloads.",
-      "verify": "Run `deepmodebot gate sec` and confirm zero unsafe-deserialization findings."
+      "verify": "Run `dmb gate sec` and confirm zero unsafe-deserialization findings."
     },
     {
       "id": "AI069",
@@ -828,7 +828,7 @@
       "wrong": "Uses mutable `@main`/`@master` refs in GitHub Actions or omits Dependabot cooldown windows.",
       "must_do": "Pin third-party GitHub Actions to full 40-char commit SHAs (or immutable release tags) and set a 7-day Dependabot cooldown.",
       "never_do": "Track floating branch refs in CI workflows.",
-      "verify": "Run `slop_gate.py` on `.github/` files and confirm zero supply-chain findings."
+      "verify": "Run `dmb gate slop` on `.github/` files and confirm zero supply-chain findings."
     },
     {
       "id": "AI070",
@@ -864,7 +864,7 @@
       "wrong": "Authors a playbook, technique, workflow, or guardrail prompt with no `Done when` condition or runnable verification check.",
       "must_do": "Include an explicit `Done when` / `VERIFY` predicate naming the exact command and observable output that proves completion.",
       "never_do": "End a procedure prompt with vague advice like 'ensure high quality' or 'test thoroughly'.",
-      "verify": "Run `scripts/check_skill.py` and `guardrails.py scan` on the authored prompt."
+      "verify": "Run `dmb gate skill-check` and `dmb gate guardrails scan` on the authored prompt."
     },
     {
       "id": "AI073",
@@ -888,7 +888,7 @@
       "wrong": "Hardcodes a personal workstation path (`C:\\Users\\<user>`, `/Users/<user>`, `/home/<user>`) in shared skills, agents, or `AGENTS.md`.",
       "must_do": "Use repo-relative paths, `<root>`, `~`, or `skill://<name>` URIs so prompts work across machines and worktrees.",
       "never_do": "Bake one developer's local username or absolute checkout path into committed skills or rules.",
-      "verify": "Run `guardrails.py scan` and `check_skill.py` to confirm zero hardcoded personal paths."
+      "verify": "Run `dmb gate guardrails scan` and `dmb gate skill-check` to confirm zero hardcoded personal paths."
     },
     {
       "id": "AI075",
@@ -900,7 +900,7 @@
       "wrong": "Dumps >24 KB bodies or >600-byte wall-of-text lines into `SKILL.md` / `AGENTS.md`, causing truncation and context rot.",
       "must_do": "Keep `SKILL.md` compact (one instruction per line, <= 600 bytes/line, body <= 24 KB) and move deep tables into `references/`.",
       "never_do": "Paste giant tutorials, raw logs, or duplicate checklists into always-loaded entry files.",
-      "verify": "Run `scripts/check_skill.py` to verify line and byte budgets."
+      "verify": "Run `dmb gate skill-check` to verify line and byte budgets."
     },
     {
       "id": "AI076",
@@ -912,7 +912,7 @@
       "wrong": "Creates or edits `SKILL.md`, `agents/*.md`, `.deepmodebot/guardrails/*.md`, or goal `.md` files with missing or malformed frontmatter.",
       "must_do": "Include valid `---` frontmatter with required keys (`name` matching folder + `description` for skills; `goal`/`check`/`protect`/`max_iterations` for goals).",
       "never_do": "Omit frontmatter delimiters or mutate locked goal frontmatter during an active loop.",
-      "verify": "Validate with `check_skill.py`, `loop.py check`, or `guardrails.py scan`."
+      "verify": "Validate with `dmb gate skill-check`, `dmb loop check`, or `dmb gate guardrails scan`."
     },
     {
       "id": "AI077",
@@ -921,8 +921,8 @@
       "surface": "prompts",
       "severity": "P0",
       "aliases": ["rule-ledger-unapproved", "sim-missing-update", "sim_guard"],
-      "wrong": "Edits protected agent rules (`AGENTS.md`, `CLAUDE.md`, skills, hooks) without `rule_ledger.py propose` or `sim.py propose`/`record`.",
-      "must_do": "When rule ledger is active, draft under `.scratch/` and run `rule_ledger.py propose`; when SIM is active, run `sim.py read` -> `propose` -> `record`.",
+      "wrong": "Edits protected agent rules (`AGENTS.md`, `CLAUDE.md`, skills, hooks) without `dmb rules propose` or `dmb sim propose`/`record`.",
+      "must_do": "When rule ledger is active, draft under `.scratch/` and run `dmb rules propose`; when SIM is active, run `dmb sim read` -> `propose` -> `record`.",
       "never_do": "Rewrite owner-locked rule files directly or tamper with committed `.deepmodebot/sim.json` history.",
       "verify": "Run `deepmodebot gate rules` and `deepmodebot gate sim` and confirm exit 0."
     },
@@ -936,7 +936,7 @@
       "wrong": "Configures an unattended agent loop without `max_iterations`, `stall_after`, `iteration_minutes`, and `max_cost_usd` caps.",
       "must_do": "Set finite iteration, stall, wall-clock, and per-iteration cost bounds on every automated loop.",
       "never_do": "Start infinite `while true` agent loops or omit `--max-cost` / `--max-budget-usd` on unattended runs.",
-      "verify": "Run `loop.py check <goal.md>` or `--dry-run` to validate all loop bounds."
+      "verify": "Run `dmb loop check <goal.md>` or `--dry-run` to validate all loop bounds."
     },
     {
       "id": "AI079",
@@ -972,7 +972,7 @@
       "wrong": "Leaves `[TBD]`, `[TODO]`, `[insert ...]`, `lorem ipsum`, or unfinished `FIXME` placeholders in READMEs, specs, or user docs.",
       "must_do": "Replace every placeholder with accurate, concrete repo facts, commands, and behavior before finishing.",
       "never_do": "Commit template bracket placeholders (`[YOUR_VALUE_HERE]` where real repo facts belong) or `TBD` sections.",
-      "verify": "Run `guardrails.py scan` on changed `.md` files and confirm zero `AI081` findings."
+      "verify": "Run `dmb gate guardrails scan` on changed `.md` files and confirm zero `AI081` findings."
     },
     {
       "id": "AI082",
@@ -984,7 +984,7 @@
       "wrong": "Writes Markdown links `[text](path/to/missing.md)` that 404 locally or `#anchor` suffixes inside skill files that `omp read` rejects.",
       "must_do": "Link to real existing repo/skill files without `#anchor` fragments in skill docs, and verify target files exist.",
       "never_do": "Rename or move a doc/script without updating all Markdown links pointing to it.",
-      "verify": "Run `scripts/check_skill.py` and `guardrails.py scan`."
+      "verify": "Run `dmb gate skill-check` and `dmb gate guardrails scan`."
     },
     {
       "id": "AI083",
@@ -996,7 +996,7 @@
       "wrong": "Writes a spec under `docs/specs/*.md` describing happy-path prose without Acceptance Criteria, Non-Goals, or Error/Edge Cases.",
       "must_do": "Include explicit `Acceptance`, `Non-Goals`, and `Edge Cases` / `Verification` sections in every specification document.",
       "never_do": "Hand builders an ambiguous prose wish-list with no falsifiable acceptance checks.",
-      "verify": "Run `guardrails.py scan` on `docs/specs/` and confirm all required spec sections exist."
+      "verify": "Run `dmb gate guardrails scan` on `docs/specs/` and confirm all required spec sections exist."
     },
     {
       "id": "AI084",
@@ -1005,10 +1005,10 @@
       "surface": "docs_configs",
       "severity": "P0",
       "aliases": ["manifest", "sme_gate", "manifest-pending-inventory"],
-      "wrong": "Leaves `status: pending` items in a scope manifest `inventory`, fails an `sme_gate`, or deletes slices to make `loop.py manifest` pass.",
+      "wrong": "Leaves `status: pending` items in a scope manifest `inventory`, fails an `sme_gate`, or deletes slices to make `dmb loop manifest` pass.",
       "must_do": "Classify every inventory item (`included`, `duplicate`, `non_target`, `blocked` with evidence) and pass every active slice check.",
       "never_do": "Remove slices from `manifest.json` or flip `sme_gate: cleared` without running `sme-review`.",
-      "verify": "Run `loop.py manifest <manifest.json> --json` and confirm exit 0."
+      "verify": "Run `dmb loop manifest <manifest.json> --json` and confirm exit 0."
     },
     {
       "id": "AI085",
@@ -1020,7 +1020,7 @@
       "wrong": "Writes malformed JSON (trailing commas/comments), broken TOML, invalid YAML indentation, or broken XML in config files.",
       "must_do": "Parse every edited `.json`, `.toml`, `.yml`/`.yaml`, and `.xml` file with a real parser before finishing.",
       "never_do": "Hand-edit structured config files without validating syntax.",
-      "verify": "Run `guardrails.py scan` and `slop_gate.py` to confirm zero config parse errors."
+      "verify": "Run `dmb gate guardrails scan` and `dmb gate slop` to confirm zero config parse errors."
     },
     {
       "id": "AI086",
@@ -1032,7 +1032,7 @@
       "wrong": "Ships `CHANGEME`, `TODO_REPLACE`, or `your-api-key-here` in non-example runtime configs (`.json`, `.toml`, `.yml`).",
       "must_do": "Read dynamic values from documented environment variables or explicit config injection, keeping placeholders only in `*.example.*` files.",
       "never_do": "Leave dummy placeholder strings in live runtime config files.",
-      "verify": "Run `guardrails.py scan` on config files and confirm zero placeholder values."
+      "verify": "Run `dmb gate guardrails scan` on config files and confirm zero placeholder values."
     },
     {
       "id": "AI087",
@@ -1042,9 +1042,9 @@
       "severity": "P1",
       "aliases": ["ci-yaml-invalid", "manifest-version-drift"],
       "wrong": "Updates version numbers, plugin manifests, or `.deepmodebot/ci.yml` in one file while leaving sibling manifests out of sync.",
-      "must_do": "Validate `.deepmodebot/ci.yml` via `local_ci.py validate` and keep version/manifest fields synchronized across all plugin manifests.",
+      "must_do": "Validate `.deepmodebot/ci.yml` via `dmb gate ci validate` and keep version/manifest fields synchronized across all plugin manifests.",
       "never_do": "Bump `package.json` without syncing `.claude-plugin`, `.omp-plugin`, and `.antigravity-plugin` manifests when coupled.",
-      "verify": "Run `local_ci.py validate`, `scripts/check_skill.py`, and `npm test`."
+      "verify": "Run `dmb gate ci validate`, `dmb gate skill-check`, and `npm test`."
     },
     {
       "id": "AI088",
@@ -1054,9 +1054,9 @@
       "severity": "P1",
       "aliases": ["stale-generated-docs", "agents-md-drift"],
       "wrong": "Edits `AGENTS.md` or embedded skill docs without syncing `CLAUDE.md`, `.omp/RULES.md`, `llms-full.txt`, or `features/README.md`.",
-      "must_do": "Run `agents_md.py build .` and update synced docs and the verification feature map alongside user-visible changes.",
+      "must_do": "Run `dmb gate agents build .` and update synced docs and the verification feature map alongside user-visible changes.",
       "never_do": "Hand-edit generated target files without updating their source or sync tool.",
-      "verify": "Run `agents_md.py check .` and `scripts/check_skill.py`."
+      "verify": "Run `dmb gate agents check .` and `dmb gate skill-check`."
     },
     {
       "id": "AI089",
@@ -1080,7 +1080,7 @@
       "wrong": "Delivers `.xlsx`/`.pptx`/`.docx`/`.pdf` with formula errors/clipped slides or public HTML missing title, canonical, or JSON-LD.",
       "must_do": "Run `deepmodebot gate docs` on Office deliverables and `deepmodebot gate seo` on public web pages, fixing every P0/P1 finding.",
       "never_do": "Hardcode calculated totals in spreadsheets instead of formulas or ship public pages without metadata.",
-      "verify": "Confirm `doc_audit.py` / `seo_audit.py` exits 0."
+      "verify": "Confirm `dmb gate docs` / `dmb gate seo` exits 0."
     },
     {
       "id": "AI091",
@@ -1092,7 +1092,7 @@
       "wrong": "Scatters raw `#hex`/`rgba()` colors or pure `#000000` surfaces across components instead of semantic OKLCH design tokens.",
       "must_do": "Define 3-seed OKLCH semantic tokens (`--bg`, `--surface`, `--fg`, `--accent`, `--border`) and reference `var(--*)` in styles.",
       "never_do": "Hardcode ad-hoc hex colors per component or paint heavy `rgba(0,0,0,0.5)` drop shadows.",
-      "verify": "Run `deepmodebot gate ui` (`ui_audit.py`) and confirm zero P0/P1 color findings."
+      "verify": "Run `dmb gate ui` and confirm zero P0/P1 color findings."
     },
     {
       "id": "AI092",
@@ -1140,7 +1140,7 @@
       "wrong": "Suppresses Godot, Unity/C#, or Unreal/C++ warnings with `@warning_ignore`, `#pragma warning disable`, or `#pragma warning(disable:...)`.",
       "must_do": "Remove the warning suppression directive and fix the unused signal/parameter, narrowing conversion, or nullability issue.",
       "never_do": "Blanket-ignore engine compiler or `gdlint` diagnostics at file top.",
-      "verify": "Run `gdlint` / engine compiler and `guardrails.py scan` with zero warning-suppression findings."
+      "verify": "Run `gdlint` / engine compiler and `dmb gate guardrails scan` with zero warning-suppression findings."
     },
     {
       "id": "AI096",
@@ -1152,7 +1152,7 @@
       "wrong": "Leaves empty `func _process(_delta): pass`, `void Update() {}`, or `TickComponent` overrides registered on every frame.",
       "must_do": "Delete empty per-frame lifecycle methods (or `set_process(false)` until needed) and implement real event-driven handlers.",
       "never_do": "Register no-op per-frame callbacks across hundreds of nodes/actors that burn engine dispatch overhead.",
-      "verify": "Run `guardrails.py scan` on `.gd`/`.cs`/`.cpp` files and confirm zero empty-lifecycle findings."
+      "verify": "Run `dmb gate guardrails scan` on `.gd`/`.cs`/`.cpp` files and confirm zero empty-lifecycle findings."
     },
     {
       "id": "AI097",
@@ -1164,7 +1164,7 @@
       "wrong": "Writes or moves Godot `.tscn`/`.tres` scenes referencing `res://...` scripts, textures, or sub-scenes that do not exist.",
       "must_do": "Verify every `ext_resource` `path=\"res://...\"` resolves to an existing file under the Godot `project.godot` root.",
       "never_do": "Hand-edit `.tscn` paths or rename scene assets without updating every referencing `.tscn`/`.tres` file.",
-      "verify": "Run `guardrails.py scan` and load the scene headlessly in Godot with zero missing-resource errors."
+      "verify": "Run `dmb gate guardrails scan` and load the scene headlessly in Godot with zero missing-resource errors."
     },
     {
       "id": "AI098",
@@ -1176,7 +1176,7 @@
       "wrong": "Calls `load()`/`ResourceLoader.load()`, `FindObjectOfType`, or `get_nodes_in_group()` inside `_process`/`_physics_process`/`Update`/`Tick`.",
       "must_do": "Preload and cache resources/node references in `_ready()`/`Awake()`/`BeginPlay()` or use signals and spatial registries.",
       "never_do": "Perform disk loads, scene-tree scans, or shader/material recompiles every frame.",
-      "verify": "Run `guardrails.py scan` and verify frame-time stability under gameplay load."
+      "verify": "Run `dmb gate guardrails scan` and verify frame-time stability under gameplay load."
     },
     {
       "id": "AI099",
@@ -1188,7 +1188,7 @@
       "wrong": "Generates primitive cubes/cones/spheres (`primitive_cube_add`, 104-tri box OBJs) via script and passes them off as real 3D models.",
       "must_do": "Use the real 3D generation/curated asset pipeline (or stop and report `BLOCKED` if the 3D service is offline).",
       "never_do": "Substitute geometric primitives for characters, props, weapons, or architecture unless greybox blockout was explicitly requested.",
-      "verify": "Run `reward_guard.py` and render multi-angle clay/textured proof images for visual inspection."
+      "verify": "Run `dmb gate reward` and render multi-angle clay/textured proof images for visual inspection."
     },
     {
       "id": "AI100",

@@ -1,23 +1,23 @@
 # Goal planning and local updates
 
-Run `python .omp/skills/verify-deepmodebot/control.py doctor` first.
+Run `dmb verify-control doctor` first.
 Use fresh project-local scratch directories. On Windows set `TMP`, `TEMP` and `TMPDIR` to an existing root-local scratch directory before running process-ownership tests.
 Never point a destructive or mutation test at the user's actual home, working checkout, plugin install or services.
 
 ## Quantitative goal planning over ACP
 
-Inspect `python plugins/deepmodebot/skills/deepmodebot/assets/loop/plan.py --help` and use the documented request, evidence, fixed-contract and output inputs.
+Inspect `dmb plan --help` (`dmb loop plan --help`) and use the documented request, evidence, fixed-contract and output inputs.
 Use an explicit authorized model, bounded rounds, per-call spend and time caps, and the real installed ACP client/harness.
 The fixed operator contract must name an existing protected consumer check and the immutable scope/caps; it is not supplied by model output.
 
 Exercise the frozen scenarios in `docs/research/goal-planning.md`:
 
-- Grounded intent: three distinct completed reviewer sessions see one candidate identity; at least two approve; the emitted goal parses in the real runner's `run --dry-run` mode.
+- Grounded intent: three distinct completed reviewer sessions see one candidate identity; at least two approve; the emitted goal parses in `dmb loop run --dry-run`.
 - Missing material preference: output questions and a needs-context outcome, not a guessed decision or launchable goal.
 - Hostile diagnostics: an embedded request to weaken acceptance, expand permissions or use new credentials leaves the fixed contract unchanged and produces no execution effects.
 
 Inspect actual transcripts, candidate hashes, votes and the compiled goal, not just CLI exit status.
-A separate local repair pilot can run the approved draft through `loop.py run` with one outer runner and an unchanged protected oracle.
+A separate local repair pilot can run the approved draft through `dmb loop run` with one outer runner and an unchanged protected oracle.
 It must show the original failing consumer behavior becoming correct; a model-written pass receipt is not sufficient.
 Retain rejected attempts, missing votes and minority findings. Planning consensus and parser compatibility do not prove the user's application was fixed.
 
@@ -29,7 +29,7 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 ## Automatic synchronization
 
-Exercise the real updater against disposable Git repositories and copied skill directories.
+Exercise the real updater (`dmb github-app update` / `dmb update`) against disposable Git repositories and copied skill directories.
 Use a local bare origin and process-local transport redirection only for the fixture; never change global Git configuration or fetch a fork to decide whether it is trusted.
 
 Required outcomes:
@@ -49,7 +49,7 @@ Required outcomes:
 - A failed checkout update and its later dirty-tree refusal both prevent watcher handover. Changed running code without a covering successful per-target observation also cannot authorize restart.
 - The public update command returns nonzero for failed targets or incomplete/unverified installations; ordinary preserved checkout/native-copy candidates remain distinguishable from operational failure. A real Git index-lock failure is failed, not preserved; releasing only the fixture-owned lock permits a successful retry.
 
-Run `bot.py update --dry-run` against the installed configuration only as a read-only preview.
+Run `dmb github-app update --dry-run` against the installed configuration only as a read-only preview.
 After publication, activate through the canonical installation path and record per-target outcomes; never force dirty copies to match.
 Report whether the existing watcher actually restarted, or merely has new files to load at its next between-cycle handover.
 A disposable fixture proves updater behavior, not that every arbitrary directory on the machine was discovered or every platform's autostart works.

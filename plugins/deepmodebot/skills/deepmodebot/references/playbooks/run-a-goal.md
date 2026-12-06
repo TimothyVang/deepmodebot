@@ -10,11 +10,11 @@ One ambitious run needing a bespoke workflow is the **figure-it-out** technique 
 | One task, driven to a completion predicate in this session | Session scale |
 | A standing project or long-running goal (multi-day, many stacked PRs, dozens to hundreds of subagents, few human turns) | Program scale |
 | Work one agent could finish inside the session's budget | Session scale. It is not a program. |
-| A goal to run headless or overnight with no session open | `assets/loop/loop.py` (Session scale step 3) |
+| A goal to run headless or overnight with no session open | `dmb loop` (Session scale step 3) |
 | PRs and issues handled with no session at all | The GitHub App bot |
 
 Headless engines this playbook may use:
-- `assets/loop/loop.py` runs a goal file under headless omp, Claude Code, or Codex until its check passes. Details are in the Self-authoring playbook (`references/playbooks/self-authoring.md`).
+- `dmb loop` runs a goal file under headless omp, Claude Code, or Codex until its check passes. Details are in the Self-authoring playbook (`references/playbooks/self-authoring.md`).
 - The GitHub App bot (`references/techniques/github-app.md`) polls the user's repos and runs pr-conversation and issue-conversation with no session open.
 
 **Inner-loop-first & signal grouping:** Harden local verification and deterministic checks before scaling outer-loop automation (automating a sloppy inner loop multiplies slop). Group related incoming bug reports or signals in the coordinator before fanning out workers so shared root causes are solved once instead of duplicated.
@@ -23,35 +23,35 @@ Headless engines this playbook may use:
 
 One task, one session, one completion predicate.
 
-1. State the exit condition as a checkable predicate before the first iteration (tests green, repro fixed, all N PRs merged, pixel-diff zero). Write down the command or check that evaluates it.
-   Audit the repo's inner loop first (`python -B "<deepmodebot skill>/assets/loop/loop.py" audit .` or `references/techniques/inner-loop.md`) so the predicate pairs fast static checks with behavioral proof and cannot pass via inline suppressions, swallowed errors, or weakened configs.
+1. Start the Deepwork ledger (`dmb start`) and state the exit condition as a checkable predicate before the first iteration (tests green, repro fixed, all N PRs merged, pixel-diff zero). Write down the command or check that evaluates it.
+   Audit the repo's inner loop first (`dmb loop audit .` or `references/techniques/inner-loop.md`) so the predicate pairs fast static checks with behavioral proof and cannot pass via inline suppressions, swallowed errors, or weakened configs.
    If the goal enters a complex domain or depends on an unverified customer spec, run **sme-review** (`references/techniques/sme-review.md`) before looping; send a **questionnaire** (`references/techniques/questionnaire.md`) for unresolved P0/P1 domain questions instead of optimizing against a flawed spec.
-   For multi-slice or "all / every" goals, keep total scope in one `manifest` JSON (`python -B "<deepmodebot skill>/assets/loop/loop.py" manifest <file> [--sprint N]`, `py -3 -B` on Windows), classify every candidate in `inventory` (`included`, `duplicate`, `non_target`, `blocked`; any `pending` item fails the gate), and set `sme_gate: "required"` until SME-cleared.
-   Done when the predicate, its inner-loop checks, and its command are written down, one run shows the current state, and any complex-domain spec is SME-cleared.
-2. Start a decision trail per the **show-me-your-work** technique (`references/techniques/show-me-your-work.md`).
+   For multi-slice or "all / every" goals, keep total scope in one `manifest` JSON (`dmb loop manifest <file> [--sprint N]`), classify every candidate in `inventory` (`included`, `duplicate`, `non_target`, `blocked`; any `pending` item fails the gate), and set `sme_gate: "required"` until SME-cleared.
+   Done when `dmb start` is initialized, the predicate, its inner-loop checks, and its command are written down, one run shows the current state, and any complex-domain spec is SME-cleared.
+2. Start a decision trail per the **show-me-your-work** technique (`references/techniques/show-me-your-work.md`), and log active hypotheses, probes, and pivots with `dmb note`.
    Done when the trail file exists and its absolute path is printed.
 3. Pick the wake mechanism:
    - An event to watch (CI, a merge, a ref advancing) → a background shell job that blocks on it (`gh pr checks <pr> --watch`, `gh run watch <id>`, with `timeout: 0` in omp or background command/task in other harnesses); its result auto-delivers. Add a time-based heartbeat fallback via the harness's scheduler (Antigravity `schedule`, Claude Code `/loop`) or a background sleep (`sleep 3300` on POSIX, `Start-Sleep -Seconds 3300` in PowerShell).
    - No event → a fixed-interval heartbeat using the harness's scheduler (Antigravity `schedule`, Claude Code `/loop`) or a background sleep (`bash` `sleep` with `timeout: 0` / `timeout: 3600` in omp; PowerShell `Start-Sleep` on Windows), sized to when the result is worth re-checking.
    - Unattended across sessions, from a script or CI, or in another harness → select the smallest benchmark-proven model tier (`skill://agent-harnesses/references/delegation-efficiency.md`) and pin it in `harness_args` before iteration 1.
      Add optional `escalate_after` + `escalate_harness_args` to promote to a stronger model after repeated failures, `fallback_harness_args` to switch to configured fallback args on quota or persistent 429s (cross-family in `omp`; sibling model in `claude`/`codex`), and `checkpoint_every` as an iteration cadence checkpoint (exit 6 after N failed iterations; passing Sprint 1 with deferred slices exits `0` with `scope_complete: false`).
-     Run `python -B "<deepmodebot skill>/assets/loop/loop.py" run <goal.md> [--sprint N]` (`loop.py run` targets `omp|claude|codex`; `manifest`/`audit`/`check`/`status` are harness-agnostic) with `max_cost_usd`, `cooldown_seconds`, and `rate_limit_retries`. Use `loop.py status <goal.md> [--json]` to inspect sprint progress, deferred slices, SME gates, and the exact resume command from `latest-summary.json`.
+     Run `dmb loop run <goal.md> [--sprint N]` (`dmb loop run` targets `omp|claude|codex`; `manifest`/`audit`/`check`/`status` are harness-agnostic) with `max_cost_usd`, `cooldown_seconds`, and `rate_limit_retries`. Use `dmb loop status <goal.md> [--json]` (or `dmb resume` when picking up a Deepwork session) to inspect sprint progress, deferred slices, SME gates, and the exact resume command from `latest-summary.json`.
    - Interactive in one session → the harness's native `/goal` with the predicate's command named in it. Details: `references/playbooks/self-authoring.md`.
-   - Done when the wake job, `loop.py` run, or `/goal` is armed and its id or command is in the trail.
-4. Each iteration: make the smallest change the evidence justifies, run fast static checks first, and evaluate the predicate without adding inline suppressions or symptom guards.
-   Done when the inner-loop checks and the predicate's command have run on the changed code.
+   - Done when the wake job, `dmb loop` run, or `/goal` is armed and its id or command is in the trail.
+4. Each iteration: make the smallest change the evidence justifies, run fast static checks first, and evaluate the predicate via `dmb prove` without adding inline suppressions or symptom guards.
+   Done when the inner-loop checks and `dmb prove` / the predicate's command have run on the changed code.
 5. Advanced → keep it and commit it. Didn't help → discard it. "Might help" belt-and-suspenders gets reverted, not left to ride.
    Done when the iteration's change is either committed or reverted, and `git status --porcelain` shows nothing left from it.
 6. Sequence the work into verifiable units, verifying each before the next instead of batching checks at the end (`references/principles/sequence-verifiable-units.md`).
-   For multi-capability or customer-facing goals, keep 100% of total scope in one manifest with per-slice `sprint` numbers and run Sprint 1 via `active_sprint: 1` or `--sprint 1` (`python -B "<deepmodebot skill>/assets/loop/loop.py" check|run|manifest --sprint N`, `py -3 -B` on Windows) so Sprint 2+ stay explicitly `deferred` (never dropped or falsely marked done).
-   Use `sme_gate: "required"` on the manifest or later-sprint slices (`manifest` exits `1`; `check` prints status and exits `0`; `run` pauses with exit `6` before launching the harness) or `checkpoint_every` (iteration cadence pause, exit `6`) so `latest-summary.json` records scope telemetry until **sme-review** (`references/techniques/sme-review.md`) clears the gate (`sme_gate: "cleared"`).
-   Done when every unit kept so far had its check pass before the next unit started, and any Sprint 1 feedback gate is cleared before Sprint 2+ begins.
+   For multi-capability or customer-facing goals, keep 100% of total scope in one manifest with per-slice `sprint` numbers and run Sprint 1 via `active_sprint: 1` or `--sprint 1` (`dmb loop check|run|manifest --sprint N`) so Sprint 2+ stay explicitly `deferred` (never dropped or falsely marked done).
+   Use `sme_gate: "required"` on the manifest or later-sprint slices (`manifest` exits `1`; `check` prints status and exits `0`; `run` pauses with exit `6` before launching the harness) or `checkpoint_every` (iteration cadence pause, exit `6`) so `latest-summary.json` records scope telemetry until **sme-review** (`references/techniques/sme-review.md`) clears the gate (`sme_gate: "cleared"`). When pausing explicitly at a sprint or quota checkpoint, run `dmb checkpoint --pause` and resume later with `dmb resume`.
+   Done when every unit kept so far had its `dmb prove` check pass before the next unit started, and any Sprint 1 feedback gate is cleared before Sprint 2+ begins.
 7. Own mid-run discoveries that support the goal: broken skills, related bugs, flaky verifiers, review noise, tooling failures, orphaned follow-ups, fixable drift. Fix them yourself, out-of-band fixes kept separate from the main change (on their own branch and PR). Return to the predicate after each side fix.
    Done when each discovery has its own branch and PR, and the next iteration is back on the predicate.
 8. Checkpoint every iteration in the trail: one row for what changed and whether the predicate moved.
    Done when the trail has one row per iteration run.
-9. Plateau → pivot the approach and keep going; a plateau is not a stop.
-   Done when the trail records the pivot and the next iteration tries a different approach.
+9. Plateau → log the pivot with `dmb note --pivot`, change approach, and keep going; a plateau is not a stop.
+   Done when the trail and `dmb note` record the pivot and the next iteration tries a different approach.
 
 ## Program scale
 

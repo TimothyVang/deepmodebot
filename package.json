@@ -22,7 +22,11 @@
     "rust"
   ],
   "bin": {
-    "deepmodebot": "bin/deepmodebot.mjs"
+    "deepmodebot": "bin/deepmodebot.mjs",
+    "dmb": "bin/deepmodebot.mjs",
+    "dmb-gate": "bin/deepmodebot.mjs",
+    "dmb-net": "bin/deepmodebot.mjs",
+    "dmb-studio": "bin/deepmodebot.mjs"
   },
   "files": [
     "bin",

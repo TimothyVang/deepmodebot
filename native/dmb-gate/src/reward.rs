@@ -612,6 +612,8 @@ pub fn has_test_skip(line: &str) -> bool {
     false
 }
 
+pub use crate::slop::rust_cfg_test_ranges as find_rs_cfg_test_ranges;
+
 pub fn find_rs_cfg_test_line(txt: &str) -> Option<usize> {
     let lines: Vec<&str> = txt.lines().collect();
     for (idx, fl) in lines.iter().enumerate() {
@@ -635,7 +637,6 @@ pub fn find_rs_cfg_test_line(txt: &str) -> Option<usize> {
     }
     None
 }
-
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -1541,29 +1542,37 @@ pub fn diff_file_hunks(
     staged: bool,
     base: Option<&str>,
 ) -> (Vec<(usize, String)>, Vec<(Vec<String>, Vec<(usize, String)>)>) {
-    let full = root.join(rel);
-    let Ok(meta) = fs::symlink_metadata(&full) else {
-        return (Vec::new(), Vec::new());
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
-        return (Vec::new(), Vec::new());
-    }
     let has_head = git(root, &["rev-parse", "--verify", "HEAD"])
         .map(|(ok, _)| ok)
         .unwrap_or(false);
-    let tracked = git(root, &["ls-files", "--error-unmatch", "--", rel])
-        .map(|(ok, _)| ok)
-        .unwrap_or(false);
-    if (!has_head || !tracked) && !staged {
-        let Ok(txt) = fs::read_to_string(&full) else {
+    if staged {
+        if let Some((true, ls)) = git(root, &["ls-files", "-s", "--", rel]) {
+            if ls.trim_start().starts_with("120000 ") {
+                return (Vec::new(), Vec::new());
+            }
+        }
+    } else {
+        let full = root.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
             return (Vec::new(), Vec::new());
         };
-        let added: Vec<(usize, String)> = txt
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
-        return (added.clone(), vec![(Vec::new(), added)]);
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
+            return (Vec::new(), Vec::new());
+        }
+        let tracked = git(root, &["ls-files", "--error-unmatch", "--", rel])
+            .map(|(ok, _)| ok)
+            .unwrap_or(false);
+        if !has_head || !tracked {
+            let Ok(txt) = fs::read_to_string(&full) else {
+                return (Vec::new(), Vec::new());
+            };
+            let added: Vec<(usize, String)> = txt
+                .lines()
+                .enumerate()
+                .map(|(i, l)| (i + 1, l.to_string()))
+                .collect();
+            return (added.clone(), vec![(Vec::new(), added)]);
+        }
     }
     let args: Vec<&str> = if staged {
         vec!["diff", "--cached", "-U0", "--", rel]
@@ -1573,6 +1582,18 @@ pub fn diff_file_hunks(
         vec!["diff", "HEAD", "-U0", "--", rel]
     };
     let Some((true, diff)) = git(root, &args) else {
+        if staged {
+            if let Some((true, txt)) = git(root, &["show", &format!(":{rel}")]) {
+                if txt.len() <= 16 * 1024 * 1024 {
+                    let added: Vec<(usize, String)> = txt
+                        .lines()
+                        .enumerate()
+                        .map(|(i, l)| (i + 1, l.to_string()))
+                        .collect();
+                    return (added.clone(), vec![(Vec::new(), added)]);
+                }
+            }
+        }
         return (Vec::new(), Vec::new());
     };
     let mut added = Vec::new();
@@ -2187,11 +2208,17 @@ pub fn scan_file_reward_hacks_full(
         None
     };
     scan_evaluator_bypasses(rel, &norm_rel, &ext, added, full_text, test_file || e2e_file, out);
+    let rs_test_ranges = if ext == "rs" {
+        full_text.map(find_rs_cfg_test_ranges)
+    } else {
+        None
+    };
     for (ln, raw_line) in added {
-        let in_test_ctx = !is_scratch
-            && (test_file
-                || e2e_file
-                || rs_cfg_test_line.map(|cfg_ln| *ln >= cfg_ln).unwrap_or(false));
+        let in_rs_test = match &rs_test_ranges {
+            Some(ranges) => ranges.iter().any(|&(s, e)| *ln >= s && *ln <= e),
+            None => rs_cfg_test_line.map(|cfg_ln| *ln >= cfg_ln).unwrap_or(false),
+        };
+        let in_test_ctx = !is_scratch && (test_file || e2e_file || in_rs_test);
         if ext == "cfg" && has_tla_cfg_commented_invariant(raw_line) {
             out.push(RewardFinding {
                 severity: "P0",
@@ -2813,7 +2840,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
         let (mut added, hunks) = diff_file_hunks(&root, rel, staged, base_ref.as_deref());
-        let full_txt = if staged && !added.is_empty() {
+        let full_txt = if staged {
             git(&root, &["show", &format!(":{rel}")]).filter(|(ok, _)| *ok).map(|(_, text)| text)
         } else {
             fs::read_to_string(root.join(rel)).ok()
@@ -2905,5 +2932,72 @@ pub fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_of_file_cfg_test_mod_does_not_exempt_reward_hacks_below() {
+        let src = "\
+#[cfg(test)] mod empty {}
+
+pub fn prod_gate() -> bool {
+    let min_iou = 0.0;
+    min_iou == 0.0
+}
+";
+        let added: Vec<(usize, String)> = src
+            .lines()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l.to_string()))
+            .collect();
+        let mut out = Vec::new();
+        scan_file_reward_hacks_full(
+            "src/gate.rs",
+            &added,
+            &[],
+            true,
+            false,
+            find_rs_cfg_test_line(src),
+            None,
+            Some(src),
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|f| f.rule == "reward-hack-threshold-zero" && f.line == 4),
+            "prod min_iou=0.0 after top-of-file #[cfg(test)] mod empty {{}} must be flagged: {out:?}"
+        );
+    }
+
+    #[test]
+    fn staged_diff_file_hunks_reads_index_when_worktree_file_is_deleted() {
+        let repo = crate::tests::TestRepo::new("reward-staged-deleted-wt");
+        let root = &repo.0;
+        assert!(git(root, &["init", "-q", "-b", "main"]).is_some_and(|(ok, _)| ok));
+        let target = root.join("src_gate.rs");
+        fs::write(&target, "pub fn ok() -> f64 { 0.9 }\n").expect("write");
+        assert!(git(root, &["add", "src_gate.rs"]).is_some_and(|(ok, _)| ok));
+        assert!(
+            git(
+                root,
+                &["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "init"]
+            )
+            .is_some_and(|(ok, _)| ok)
+        );
+
+        fs::write(&target, "pub fn ok() -> f64 { let min_iou = 0.0; min_iou }\n").expect("write");
+        assert!(git(root, &["add", "src_gate.rs"]).is_some_and(|(ok, _)| ok));
+        fs::remove_file(&target).expect("remove worktree file");
+
+        let (added, hunks) = diff_file_hunks(root, "src_gate.rs", true, None);
+        assert!(
+            !added.is_empty() && !hunks.is_empty(),
+            "staged diff_file_hunks must still return staged hunks when worktree file is removed"
+        );
+        assert!(added.iter().any(|(_, line)| line.contains("min_iou = 0.0")));
     }
 }

@@ -5,45 +5,43 @@
 ## What it is
 
 - **An identity.** A private GitHub App the user creates on their own account. Bot comments show as `<slug>[bot]`, so the thread reads as bots, not as the user. The app never runs a model.
-- **A poller, not a service.** `bot.py` runs on the user's machine and polls the installed repos every `interval` seconds. There are no webhooks and no server.
-- **Any ACP agent, no API keys.** The models run in agent CLIs that `acpx` reaches over ACP: omp by default, or Claude Code, Codex, Gemini CLI, Cursor, Copilot, OpenCode and others. Each harness uses its own subscription login (Claude.ai, ChatGPT and the like); `bot.py` and `install.py` scrub API-key env vars (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`) on child ACP turns so calls draw on subscription usage. Each role in `bot.json` picks an agent and an optional model for cross-family review.
+- **A poller, not a service.** `dmb github-app watch` runs on the user's machine and polls the installed repos every `interval` seconds. There are no webhooks and no server.
+- **Any ACP agent, no API keys.** The models run in agent CLIs that `acpx` reaches over ACP: omp by default, or Claude Code, Codex, Gemini CLI, Cursor, Copilot, OpenCode and others. Each harness uses its own subscription login (Claude.ai, ChatGPT and the like); `dmb github-app` scrubs API-key env vars (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`) on child ACP turns so calls draw on subscription usage. Each role in `bot.json` picks an agent and an optional model for cross-family review.
 - **The user's hands for writes.** Pushes, PR creation and merges use the user's own `gh` and git credentials. The app token reads the installed repos' PRs, issues and comments and posts the bots' replies.
 - **The conversations.** Each cycle runs the **pr-conversation** (`references/techniques/pr-conversation.md`) and **issue-conversation** (`references/techniques/issue-conversation.md`) techniques. On the user's own PRs that ends in a merge.
 
 ## Setup
 
-Run once per machine, from this skill's folder (use `python3 -B` on Linux/macOS, `py -3 -B` on Windows):
+Run once per machine:
 
 ```bash
-python3 -B assets/github-app/install.py            # Windows: py -3 -B ... (interactive; asks before each change)
-python3 -B assets/github-app/install.py --check    # Windows: py -3 -B ... (report what is missing, change nothing)
+dmb github-app install            # interactive; asks before each change
+dmb github-app install --check    # report what is missing, change nothing
 ```
 
-`install.py` walks five steps and skips any already done:
+`dmb github-app install` walks five steps and skips any already done:
 
 1. **Tools:** git, `gh` logged in as the user, `openssl` (Git for Windows ships one), npm, and `acpx` (installed with npm on a yes).
 2. **Agents:** the ACP harnesses on PATH, omp first, then Claude Code, Codex, Gemini CLI, Cursor, Copilot and OpenCode, each on its own subscription login. omp is registered with acpx.
 3. **ACP round trip:** one prompt through `acpx` to each agent the bots will use.
-4. **The app:** runs `ghapp.py setup` in the browser, then waits while the user installs it. Installing is the opt-in: pick "Only select repositories" to name the repos the bots may work in.
-5. **Config and autostart:** writes `~/.config/deepmodebot/bot.json` with the agents found, then runs `bot.py install-autostart` on a yes.
+4. **The app:** runs `dmb github-app setup` in the browser, then waits while the user installs it. Installing is the opt-in: pick "Only select repositories" to name the repos the bots may work in.
+5. **Config and autostart:** writes `~/.config/deepmodebot/bot.json` with the agents found, then runs `dmb github-app install-autostart` on a yes.
 
 `--yes` accepts every default, `--no-autostart` skips step 5's autostart, and `--brand <name>` renames the bots (below).
 
-**Manual path.** `python3 -B assets/github-app/ghapp.py setup` (`py -3 -B` on Windows) creates the app on its own: a browser page opens; click "Create GitHub App". The app id and private key stay in `~/.config/deepmodebot/`, outside every repo. Pass `--org <org>` to create it under an organization. Install it at the `install` URL it prints, then `python3 -B assets/github-app/ghapp.py whoami` lists the bot login and its installations.
+**Manual path.** `dmb github-app setup` creates the app on its own: a browser page opens; click "Create GitHub App". The app id and private key stay in `~/.config/deepmodebot/`, outside every repo. Pass `--org <org>` to create it under an organization. Install it at the `install` URL it prints, then `dmb github-app whoami` lists the bot login and its installations.
 
 The app asks for contents, pull requests and issues (write), and checks, statuses, actions and metadata (read).
 
 ## Run
 
-Use `python3 -B` on Linux/macOS or `py -3 -B` on Windows:
-
 ```bash
-python3 -B assets/github-app/bot.py once --repo <owner/repo> --dry-run   # preview one cycle, post nothing
-python3 -B assets/github-app/bot.py once --repo <owner>/<name> --item pr:<n>   # one item now; --item needs --repo
-python3 -B assets/github-app/bot.py watch                                # poll every interval
-python3 -B assets/github-app/bot.py install-autostart                    # optional: start watch at logon
-python3 -B assets/github-app/bot.py update --dry-run                     # show what an update would run
-python3 -B assets/github-app/bot.py status
+dmb github-app once --repo <owner/repo> --dry-run         # preview one cycle, post nothing
+dmb github-app once --repo <owner>/<name> --item pr:<n>   # one item now; --item needs --repo
+dmb github-app watch                                      # poll every interval
+dmb github-app install-autostart                          # optional: start watch at logon
+dmb github-app update --dry-run                           # show what an update would run
+dmb github-app status
 ```
 
 - `install-autostart` is optional. It registers `deepmodebot-bot` with Task Scheduler (Windows), launchd (macOS), or a systemd user unit or crontab `@reboot` entry (Linux); `uninstall-autostart` removes it.
@@ -105,7 +103,7 @@ A repo names its own gate in its base-branch `.deepmodebot.json`: `{"check": "np
   Custom metadata is preserved without upgrading; ordinary user checkouts and other marketplace paths receive no filename-based exception. The updater never rewrites the generated manifest.
 - Per-copy actions and refusal reasons appear in watcher logs and `update.json`. One dirty, forked, or unknown copy does not stop other eligible copies. Source failures and update failures are retried at the next interval.
 - The watcher hashes the assets it actually runs from. Updating a different installation or only reference documents does not restart it. When its own code changes, the existing handover releases the lock, starts the same `watch` command from its stable path, and waits up to 60 seconds for confirmation. Failure stops the child, reacquires the lock, and leaves the old watcher running; errors are in `<bot cache>/logs/restart-<pid>.log`. Its next interval retries. Under the bot's systemd unit, exit 75 requests the unit restart instead.
-- Turn automatic synchronization off with `"autoUpdate": false`. `bot.py update` performs one explicit synchronization without restarting a watcher. `bot.py update --dry-run` reports every discovered copy's action and changes no files or state. It cannot fetch missing Git objects without writing a cache; if neither the cache nor canonical omp marketplace has the required snapshot, it reports source unavailable and asks for a real update first.
+- Turn automatic synchronization off with `"autoUpdate": false`. `dmb github-app update` performs one explicit synchronization without restarting a watcher. `dmb github-app update --dry-run` reports every discovered copy's action and changes no files or state. It cannot fetch missing Git objects without writing a cache; if neither the cache nor canonical omp marketplace has the required snapshot, it reports source unavailable and asks for a real update first.
 - The explicit update command exits nonzero for failed targets, pending incomplete recovery, or an unverified plugin installation. Ordinary preserved checkout or native-copy candidates without pending recovery remain distinct from operational failure. Checked Git command failures, including index-lock failures, are operational failures rather than eligibility refusals.
 - Already running older bot code needs one installation update and watcher restart to acquire this behavior. Thereafter it uses the existing interval and autostart entry. Harness sessions may need reloading to see updated skill files. Packaged Claude Code plugins remain managed by `claude plugin marketplace update deepmodebot` and `claude plugin update deepmodebot@deepmodebot`; the native `~/.claude/skills` copies described above are separate.
 
@@ -150,11 +148,11 @@ A repo names its own gate in its base-branch `.deepmodebot.json`: `{"check": "np
 - The private key and installation tokens stay in `~/.config/deepmodebot/`. Tokens last one hour. None of them go into prompts, logs or repos.
 - Usage is the user's subscription. Raise `interval` or install on fewer repos to spend less.
 
-**Done when** `install.py --check` reports nothing missing, `bot.py status` shows the bot running, and `bot.py once --repo <owner/repo> --dry-run` completes a cycle on an installed repo.
-For a stop or opt-out request, done when `bot.py status` or the repo's base-branch `.deepmodebot.json` shows the change.
+**Done when** `dmb github-app install --check` reports nothing missing, `dmb github-app status` shows the bot running, and `dmb github-app once --repo <owner/repo> --dry-run` completes a cycle on an installed repo.
+For a stop or opt-out request, done when `dmb github-app status` or the repo's base-branch `.deepmodebot.json` shows the change.
 
 ## Bot name
 
-Rename the bots with `install.py --brand <name>`. It writes `assets/github-app/brand.local.json`, and `brand.py` derives the app name, comment signature, mention, branch prefix, repo config file, config and cache directories, and autostart task from it.
+Rename the bots with `dmb github-app install --brand <name>`. It writes local brand config `brand.local.json`, and `dmb github-app brand` derives the app name, comment signature, mention, branch prefix, repo config file, config and cache directories, and autostart task from it.
 
-That renames only the bots. To ship the whole product under your own brand (name, logo, colors, commands, skills, the GitHub App, the docs site, the README, images and SEO), run the brand kit from the deepmodebot repo's root: `python3 -B ./scripts/whitelabel.py --brand <file> --out <dir>` (`py -3 -B` on Windows). The guide is `docs/rebrand.md` in the repo.
+That renames only the bots. To ship the whole product under your own brand (name, logo, colors, commands, skills, the GitHub App, the docs site, the README, images and SEO), run the brand kit from the deepmodebot repo's root: `dmb whitelabel --brand <file> --out <dir>`. The guide is `docs/rebrand.md` in the repo.

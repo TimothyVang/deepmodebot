@@ -7,11 +7,11 @@
    Done when constraints, license floor, and disqualifiers are explicit.
 
 2. **Sweep across parallel discovery channels** (`researcher` or `scout` low-tier subagents across harnesses; `2-3` max). Always pair popular incumbents with recent breakouts:
-   - **Curated + trending catalog:** run `python -B "<this skill>/scripts/trending.py" find <terms> --json` (`py -3 -B` on Windows) against the 340+ repo catalog and [dated reference library](../../assets/repo-references.json).
-   - **Organization-wide SOTA sweep:** when mining engineering orgs (e.g. `cloudflare`, `vercel`, `astral-sh`), run `python -B "<this skill>/scripts/trending.py" org <org-or-url> --json` (or `deepmodebot net trending --orgs <orgs> --json`) to surface both flagship and newly pushed repos.
+   - **Curated + trending catalog:** run `dmb trending find <terms> --json` against the 340+ repo catalog and [dated reference library](../../assets/repo-references.json).
+   - **Organization-wide SOTA sweep:** when mining engineering orgs (e.g. `cloudflare`, `vercel`, `astral-sh`), run `dmb trending org <org-or-url> --json` (or `dmb net trending --orgs <orgs> --json`) to surface both flagship and newly pushed repos.
    - **GitHub search & code:** `gh search repos "<terms>" --sort stars --limit 20` plus `--created ">=<90-days-ago>"`, and `gh search code "<symbol>" --limit 30`. For agent/PR orchestration, check `references/factory-landscape.md`.
-   - **Papers, registries & bundled docs:** `deepmodebot net fetch-papers --query "<terms>" --json` (extracts linked GitHub `code_urls`), npm/PyPI/crates.io/pkg.go.dev, `node_modules/<pkg>/docs`, and `npx opensrc <package>`.
-   - **The active repo itself:** check existing helpers, dependencies, and `gap_audit.py scan --root .` first so you never build a duplicate seam.
+   - **Papers, registries & bundled docs:** `dmb net fetch-papers --query "<terms>" --json` (extracts linked GitHub `code_urls`), npm/PyPI/crates.io/pkg.go.dev, `node_modules/<pkg>/docs`, and `npx opensrc <package>`.
+   - **The active repo itself:** check existing helpers, dependencies, and `dmb gate gap scan --root .` first so you never build a duplicate seam.
    Done when every relevant channel returned candidates or an explicit null result.
 
 3. **Verify license, code truth, and adversarial failure modes** (never judge by stars or README badges):
@@ -24,7 +24,7 @@
    - **Depend** on a maintained package when runtime/weight/license fit cleanly.
    - **Copy or adapt** a focused module under permissive terms, preserving copyright/attribution in `NOTICE.md`.
    - **Fork/clone** when most of the project fits, recording upstream URL and exact commit SHA.
-   - **Distill invariants & mechanical gates** even when building native code: extract edge-case test vectors, anti-patterns, and static rules into your repo's linters/gates (`gap_audit.py record-gap`) so the codebase permanently learns what upstream solved.
+   - **Distill invariants & mechanical gates** even when building native code: extract edge-case test vectors, anti-patterns, and static rules into your repo's linters/gates (`dmb gate gap record-gap`) so the codebase permanently learns what upstream solved.
    Done when each component has a reuse mode, attribution plan, and Differential Gap Matrix entry when upgrading an existing repo.
 
 5. **Log the decision trail** (`show-me-your-work`): candidates evaluated, exact license verified, disconfirmations caught, winner chosen, and why alternatives lost.

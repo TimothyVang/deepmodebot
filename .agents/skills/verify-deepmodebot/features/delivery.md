@@ -12,14 +12,14 @@ A developer requests a feature in a local project and receives working changes i
 
 ## How to get to it (user POV)
 
-Install the plugin and invoke `/deep` in a local project, or reproduce a controlled task with `evals/outcome/run.py`.
+Install the plugin and invoke `/deep` in a local project, or reproduce a controlled task via `dmb verify-control run` against the `outcome` suite (`evals/outcome/README.md`).
 
-## Driving it with control-deepmodebot
+## Driving it with dmb verify-control
 
-Preconditions: doctor passes; the selected model has a subscription login; the candidate and comparison commits exist.
+Preconditions: `dmb verify-control doctor` passes; the selected model has a subscription login; the candidate and comparison commits exist.
 
-Run `python .agents/skills/verify-deepmodebot/control.py run --id delivery-prepare outcome setup --task kitty --run-id delivery --ref <candidate-commit> --compare-ref <previous-commit> --per-variant 5`.
-Run the printed workspaces with `control.py run --id delivery-agents outcome run --task kitty --run-id delivery --model <authorized-model> --max-cost 4 --max-time 20m`, then `control.py run --id delivery-results outcome collect --task kitty --run-id delivery` using the full helper path above.
+Run `dmb verify-control run --id delivery-prepare outcome setup --task kitty --run-id delivery --ref <candidate-commit> --compare-ref <previous-commit> --per-variant 5`.
+Run the printed workspaces with `dmb verify-control run --id delivery-agents outcome run --task kitty --run-id delivery --model <authorized-model> --max-cost 4 --max-time 20m`, then `dmb verify-control run --id delivery-results outcome collect --task kitty --run-id delivery`.
 Inspect every completed tree, final reply, hidden-check result, exit and contamination hit. A successful result passes the requested behavior and leaves it in the starting tree. Compare revisions and plain agent only under the same settings. The judge command requires two explicit `--judge-model` options.
 
 ## Gotchas

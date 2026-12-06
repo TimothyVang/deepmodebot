@@ -22,6 +22,105 @@ fn tool_text_error(msg: impl Into<String>) -> Value {
     })
 }
 
+fn has_control_char(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+}
+
+fn validate_thinking_arg(raw: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let repr = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
+    let Some(s) = val.as_str() else {
+        return Err(format!("Invalid `thinking` {repr}."));
+    };
+    if has_control_char(s) {
+        return Err(format!("Invalid `thinking` {repr}."));
+    }
+    let trimmed = s.trim();
+    if VALID_THINKING.contains(&trimmed) {
+        Ok(Some(trimmed.to_string()))
+    } else {
+        Err(format!("Invalid `thinking` {repr}."))
+    }
+}
+
+fn validate_model_arg(raw: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let repr = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
+    let Some(s) = val.as_str() else {
+        return Err(format!("Invalid `model` {repr}: must be a string."));
+    };
+    if has_control_char(s) {
+        return Err("Invalid `model`: control characters are not allowed.".to_string());
+    }
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Invalid `model` {repr}: must not start with `-`."));
+    }
+    let allowed = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '/' | '.' | '_' | '-' | ':' | '+'));
+    if !allowed {
+        return Err(format!(
+            "Invalid `model` {repr}: contains disallowed shell or control characters."
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_tools_arg(raw: Option<&Value>) -> Result<Option<Vec<String>>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = val.as_array() else {
+        let repr = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
+        return Err(format!("Invalid `tools` {repr}: must be an array of tool names."));
+    };
+    let mut names = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err("Invalid `tools`: every entry must be a string.".to_string());
+        };
+        if has_control_char(s) {
+            return Err("Invalid `tools`: control characters are not allowed.".to_string());
+        }
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err("Invalid `tools`: tool names must not be empty.".to_string());
+        }
+        if trimmed.starts_with('-') {
+            return Err(format!(
+                "Invalid `tools` entry {trimmed:?}: must not start with `-`."
+            ));
+        }
+        let allowed = trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'));
+        if !allowed {
+            return Err(format!(
+                "Invalid `tools` entry {trimmed:?}: contains disallowed shell or control characters."
+            ));
+        }
+        names.push(trimmed.to_string());
+    }
+    Ok(Some(names))
+}
+
 pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
     let prompt = raw_args
         .get("prompt")
@@ -53,19 +152,18 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
         }
     }
 
-    if let Some(raw_thinking) = raw_args.get("thinking") {
-        if !raw_thinking.is_null() {
-            let valid = raw_thinking
-                .as_str()
-                .map(|t| VALID_THINKING.contains(&t.trim()))
-                .unwrap_or(false);
-            if !valid {
-                let repr =
-                    serde_json::to_string(raw_thinking).unwrap_or_else(|_| "null".to_string());
-                return tool_text_error(format!("Invalid `thinking` {repr}."));
-            }
-        }
-    }
+    let validated_thinking = match validate_thinking_arg(raw_args.get("thinking")) {
+        Ok(v) => v,
+        Err(msg) => return tool_text_error(msg),
+    };
+    let validated_model = match validate_model_arg(raw_args.get("model")) {
+        Ok(v) => v,
+        Err(msg) => return tool_text_error(msg),
+    };
+    let validated_tools = match validate_tools_arg(raw_args.get("tools")) {
+        Ok(v) => v,
+        Err(msg) => return tool_text_error(msg),
+    };
 
     let mut cli_args = vec![
         "-p".to_string(),
@@ -74,14 +172,9 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
         "--no-session".to_string(),
     ];
 
-    if let Some(model) = raw_args
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(model) = validated_model {
         cli_args.push("--model".to_string());
-        cli_args.push(model.to_string());
+        cli_args.push(model);
     } else if let Some(role) = raw_args.get("role").and_then(Value::as_str) {
         if matches!(role, "smol" | "slow" | "plan") {
             cli_args.push("--model".to_string());
@@ -89,23 +182,12 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
         }
     }
 
-    if let Some(thinking) = raw_args
-        .get("thinking")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(thinking) = validated_thinking {
         cli_args.push("--thinking".to_string());
-        cli_args.push(thinking.to_string());
+        cli_args.push(thinking);
     }
 
-    if let Some(tools) = raw_args.get("tools").and_then(Value::as_array) {
-        let names: Vec<&str> = tools
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
+    if let Some(names) = validated_tools {
         if names.is_empty() {
             cli_args.push("--no-tools".to_string());
         } else {
@@ -159,6 +241,37 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
     })
 }
 
+fn build_omp_task_cli_args(
+    raw_args: &Map<String, Value>,
+    preset: &crate::protocol::AgentPreset,
+) -> Result<(f64, Vec<String>), String> {
+    let timeout_seconds = parse_timeout_seconds(raw_args.get("timeoutSeconds"))?;
+    let validated_model = validate_model_arg(raw_args.get("model"))?;
+    let validated_thinking = validate_thinking_arg(raw_args.get("thinking"))?;
+
+    let mut cli_args = vec![
+        "-p".to_string(),
+        "--mode".to_string(),
+        "json".to_string(),
+        "--no-session".to_string(),
+        "--append-system-prompt".to_string(),
+        preset.prompt.to_string(),
+    ];
+    if let Some(tools) = preset.tools {
+        cli_args.push("--tools".to_string());
+        cli_args.push(tools.join(","));
+    }
+    if let Some(model) = validated_model.or_else(|| preset.model.map(String::from)) {
+        cli_args.push("--model".to_string());
+        cli_args.push(model);
+    }
+    if let Some(thinking) = validated_thinking.or_else(|| preset.thinking.map(String::from)) {
+        cli_args.push("--thinking".to_string());
+        cli_args.push(thinking);
+    }
+    Ok((timeout_seconds, cli_args))
+}
+
 pub fn handle_omp_task(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
     let agent_name = raw_args
         .get("agent")
@@ -184,11 +297,10 @@ pub fn handle_omp_task(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value 
         return tool_text_error("`task` and `cwd` are required.");
     }
 
-    let timeout_seconds = match parse_timeout_seconds(raw_args.get("timeoutSeconds")) {
+    let (timeout_seconds, cli_args) = match build_omp_task_cli_args(raw_args, preset) {
         Ok(v) => v,
         Err(msg) => return tool_text_error(msg),
     };
-
     let context_text = raw_args
         .get("context")
         .and_then(Value::as_str)
@@ -199,43 +311,6 @@ pub fn handle_omp_task(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value 
     } else {
         task_text.to_string()
     };
-
-    let mut cli_args = vec![
-        "-p".to_string(),
-        "--mode".to_string(),
-        "json".to_string(),
-        "--no-session".to_string(),
-        "--append-system-prompt".to_string(),
-        preset.prompt.to_string(),
-    ];
-
-    if let Some(tools) = preset.tools {
-        cli_args.push("--tools".to_string());
-        cli_args.push(tools.join(","));
-    }
-
-    let effective_model = raw_args
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(preset.model);
-    if let Some(model) = effective_model {
-        cli_args.push("--model".to_string());
-        cli_args.push(model.to_string());
-    }
-
-    let effective_thinking = raw_args
-        .get("thinking")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(preset.thinking);
-    if let Some(thinking) = effective_thinking {
-        cli_args.push("--thinking".to_string());
-        cli_args.push(thinking.to_string());
-    }
-
     let use_subscription = raw_args.get("useSubscription") != Some(&Value::Bool(false));
     let resolved_cwd = resolve_path_from_str(cwd);
     let result = execute_omp(

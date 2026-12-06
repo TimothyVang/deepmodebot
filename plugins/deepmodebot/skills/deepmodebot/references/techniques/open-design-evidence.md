@@ -9,10 +9,9 @@ Keep **recorded workflow** and **prospective design** separate. A diagram of rec
 2. Choose a NEW output directory outside the bundle. From the repository root:
 
    ```bash
-   python -B "<this skill>/assets/e2e/design.py" \
+   dmb e2e design \
      --bundle .scratch/evidence/journey --out .scratch/evidence/journey-design
    ```
-   (Use `py -3 -B` on Windows.)
 
 3. Open `journey-design/index.html`. It indexes every recorded step, its full observations, screenshot and textual snapshot, recorded video, and sampled frames.
    `workflow.svg` has editable step groups, text, rectangles and paths, plus local evidence links. Each step PNG is embedded in the SVG as a thumbnail, not loaded from an external thumbnail file. `workflow.mmd` is editable Mermaid source.

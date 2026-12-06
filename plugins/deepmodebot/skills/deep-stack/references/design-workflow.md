@@ -4,7 +4,7 @@ Run this ordered workflow when designing or restyling a UI with an agent. Each s
 
 ## Choose the design surface
 
-- **Default (works in every coding session): Code-first tokens + real browser.** Commit to an Art Direction Brief (`skill://frontend-ui/references/playbook/00-art-direction.md`), build a live design-system route or token sheet in code first, audit with `ui_audit.py`, and iterate visually on `1440×900` + `390×844` browser screenshots.
+- **Default (works in every coding session): Code-first tokens + real browser.** Commit to an Art Direction Brief (`skill://frontend-ui/references/playbook/00-art-direction.md`), build a live design-system route or token sheet in code first, audit with `dmb gate ui`, and iterate visually on `1440×900` + `390×844` browser screenshots.
 - **Optional visual canvas (when installed):** **Paper + MCP**, **Claude Design + MCP**, or **Google AI Studio Build** for exploring design systems before code export. Skip cleanly when unavailable; never block on external design tools.
 - **Agent-driven dynamic UI surfaces: Google A2UI `1.0`** (`a2ui.org`): emit declarative A2UI JSON (`catalog.json` + `updateComponents` + `@path` `updateDataModel` + `action` events), never model-authored HTML/JS (`skill://deepmodebot/references/techniques/gen-ui.md`).
 
@@ -32,7 +32,7 @@ Run this ordered workflow when designing or restyling a UI with an agent. Each s
 - **Done when:** the anchor view renders with real content and zero placeholder boxes or stock lorem ipsum.
 
 ### Step 4: Mechanical audit + visual critique + Round 2 polish
-1. Run `python -B <frontend-ui skill>/scripts/ui_audit.py <target>` (static gate) and its browser computed-style audit snippet at `1440×900` and `390×844`.
+1. Run `dmb gate ui <target> --fail-on-p1` (static gate) and `dmb gate visual-gate` at `1440×900` and `390×844`.
 2. Inspect both screenshots skeptically against `skill://frontend-ui/references/playbook/02-review-rubric.md`: check 1-second focal hierarchy, border count, typographic contrast, surface depth, mobile overflow, and chip/badge clutter.
 3. Strip non-essential chrome, sharpen hierarchy/elevation, flow token fixes back into the shared design system, and re-capture screenshots.
 - **Done when:** zero mechanical audit failures, zero console errors, clean `1440 px` + `390 px` screenshots, and Round 2 fixes visibly verified.

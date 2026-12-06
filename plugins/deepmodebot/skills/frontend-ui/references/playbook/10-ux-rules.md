@@ -1,6 +1,6 @@
 ## 10. Enforceable UX Rules (150 Binary Pass/Fail Laws)
 
-> **How to use this file:** Every rule below is binary (pass/fail). Run it as a design, implementation, and PR review checklist across web (`1440×900`) and mobile (`390×844`) surfaces. Pair with your project's locked `TASTE.md` (`00a-taste-constitution.md`) for visual tokens, typography, and motion. Copy `assets/templates/UX_RULES.md` (or run `scripts/taste_init.py`) into the project root so `AGENTS.md` enforces it directly.
+> **How to use this file:** Every rule below is binary (pass/fail). Run it as a design, implementation, and PR review checklist across web (`1440×900`) and mobile (`390×844`) surfaces. Pair with your project's locked `TASTE.md` (`00a-taste-constitution.md`) for visual tokens, typography, and motion. Copy `assets/templates/UX_RULES.md` (or run `dmb gate taste-init`) into the project root so `AGENTS.md` enforces it directly.
 
 ---
 

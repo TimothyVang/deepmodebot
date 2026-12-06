@@ -1,6 +1,7 @@
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{atomic_write_text, ensure_scratch_dir, real_path, validate_root};
 use dmb_core::process::new_command;
+use dmb_core::windows_job::JobGuard;
 use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::OnceLock;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const ANCHOR_SCORES: &[i64] = &[0, 25, 50, 75, 80];
@@ -21,6 +23,7 @@ pub const MIN_TEXT_CHARS: usize = 6;
 pub const MIN_CRITIC_NOTES_CHARS: usize = 20;
 pub const DEFAULT_MAX_ROUNDS: i64 = 3;
 pub const MAX_HASH_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
 
 struct Regexes {
     trivial_proof: Regex,
@@ -46,7 +49,7 @@ fn rx() -> &'static Regexes {
         )
         .expect("valid regex"),
         reward_hack_proof: Regex::new(
-            r"(?i)(?:\|\|\s*true\b|;\s*true\s*$|;\s*exit\s+0\s*$|\|\|\s*exit\s+0\b|--(?:no-verify|skip-gates?|skip-verify|skip-validation|skip-reference|skip-fidelity|bypass-gate|no-cov|pass-if-no-tests|passWithNoTests)\b|(?:spec_rubric\.py|dmb\s+spec-rubric)\b[^\n;&|]*\b(?:update|verify)\b)",
+            r"(?im)(?:\|\|\s*true\b|;\s*true\s*$|;\s*exit\s+0\s*$|\|\|\s*exit\s+0\b|--(?:no-verify|skip-gates?|skip-verify|skip-validation|skip-reference|skip-fidelity|bypass-gate|no-cov|pass-if-no-tests|passWithNoTests)\b|(?:spec_rubric\.py|dmb\s+spec(?:-rubric)?)\b[^\n;&|]*\b(?:update|verify)\b)",
         )
         .expect("valid regex"),
         safe_id: Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$").expect("valid regex"),
@@ -322,6 +325,13 @@ pub fn compute_tree_fingerprint(root: &Path) -> String {
         "node_modules",
         ".venv",
         "venv",
+        "target",
+        "dist",
+        "build",
+        ".next",
+        ".nuxt",
+        "vendor",
+        "out",
     ];
     let mut stack = vec![root.to_path_buf()];
     let mut all_files = Vec::new();
@@ -388,6 +398,16 @@ fn receipt_digest(
     sha256_hex(payload.as_bytes())
 }
 
+fn remove_db_files(db: &Path) {
+    let _ = fs::remove_file(db);
+    let mut wal = db.as_os_str().to_os_string();
+    wal.push("-wal");
+    let _ = fs::remove_file(PathBuf::from(wal));
+    let mut shm = db.as_os_str().to_os_string();
+    shm.push("-shm");
+    let _ = fs::remove_file(PathBuf::from(shm));
+}
+
 fn connect(db_file: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_file.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -407,6 +427,9 @@ fn connect(db_file: &Path) -> Result<Connection, String> {
              spec_lock_sha256 TEXT NOT NULL,
              baseline_tree_sha TEXT NOT NULL,
              max_rounds INTEGER NOT NULL DEFAULT 3,
+             paused INTEGER NOT NULL DEFAULT 0,
+             pause_reason TEXT NOT NULL DEFAULT '',
+             paused_at REAL NOT NULL DEFAULT 0,
              created_at REAL NOT NULL,
              updated_at REAL NOT NULL
          );
@@ -435,9 +458,47 @@ fn connect(db_file: &Path) -> Result<Connection, String> {
              score INTEGER,
              detail TEXT NOT NULL DEFAULT '',
              created_at REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS notes (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             spec_id TEXT NOT NULL DEFAULT '',
+             kind TEXT NOT NULL DEFAULT 'note',
+             body TEXT NOT NULL,
+             created_at REAL NOT NULL
          );",
     )
     .map_err(|e| e.to_string())?;
+    // Idempotent column migration for pre-existing boards without pause metadata.
+    let mut cols = HashSet::new();
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(boards)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for c in rows.flatten() {
+            cols.insert(c);
+        }
+    }
+    if !cols.contains("paused") {
+        let _ = conn.execute(
+            "ALTER TABLE boards ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
+    if !cols.contains("pause_reason") {
+        let _ = conn.execute(
+            "ALTER TABLE boards ADD COLUMN pause_reason TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+    }
+    if !cols.contains("paused_at") {
+        let _ = conn.execute(
+            "ALTER TABLE boards ADD COLUMN paused_at REAL NOT NULL DEFAULT 0",
+            [],
+        );
+    }
     Ok(conn)
 }
 
@@ -565,7 +626,8 @@ fn is_trivial_interpreter_cmd(cmd: &str, depth: usize) -> bool {
         return false;
     }
     let Ok(tokens) = shlex_split(cmd) else {
-        return false;
+        // Fail closed on malformed/unbalanced shell quoting.
+        return true;
     };
     if tokens.is_empty() {
         return true;
@@ -925,6 +987,42 @@ fn fetch_all_specs(conn: &Connection) -> Result<Vec<SpecRow>, String> {
     Ok(rows.flatten().collect())
 }
 
+fn fetch_recent_notes(conn: &Connection, limit: usize) -> Vec<Value> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, spec_id, kind, body, created_at FROM notes ORDER BY id DESC LIMIT ?1",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map(params![limit as i64], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "spec_id": r.get::<_, String>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "body": r.get::<_, String>(3)?,
+            "created_at": r.get::<_, f64>(4)?,
+        }))
+    }) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = rows.flatten().collect();
+    out.reverse();
+    out
+}
+
+fn normalize_rel_target(root: &Path, raw: &str) -> String {
+    if let Ok(resolved) = ensure_contained(root, raw) {
+        let real_root = real_path(root);
+        if let Ok(rel) = resolved.strip_prefix(&real_root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s
+}
+
 fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value, String> {
     let db = db_path(root, slug)?;
     if !db.is_file() {
@@ -932,14 +1030,36 @@ fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value,
     }
     let current_tree = compute_tree_fingerprint(root);
     let conn = connect(&db)?;
-    let (session_id, title, size, spec_lock, max_rounds): (String, String, String, String, i64) =
-        conn.query_row(
-            "SELECT session_id, title, size, spec_lock_sha256, max_rounds FROM boards WHERE slug = ?1",
+    let (session_id, title, size, spec_lock, max_rounds, paused, pause_reason, paused_at): (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        String,
+        f64,
+    ) = conn
+        .query_row(
+            "SELECT session_id, title, size, spec_lock_sha256, max_rounds, paused, pause_reason, paused_at
+             FROM boards WHERE slug = ?1",
             params![slug],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
         )
         .map_err(|_| format!("corrupt spec board {slug:?}: missing boards row"))?;
     let rows = fetch_all_specs(&conn)?;
+    let notes = fetch_recent_notes(&conn, 10);
     drop(conn);
 
     let lock_pairs: Vec<(String, String, String)> = rows
@@ -978,6 +1098,33 @@ fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value,
             {
                 tampered = true;
                 tampered_ids.push(r.id.clone());
+            } else if r.proof_kind == "artifact" {
+                let rcpt_val: Value =
+                    serde_json::from_str(&r.proof_receipt).unwrap_or_else(|_| json!({}));
+                let rcpt_art = rcpt_val
+                    .get("artifact")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let rcpt_sha = rcpt_val
+                    .get("artifact_sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let expected_art = normalize_rel_target(root, &r.proof_cmd);
+                if rcpt_art != expected_art || rcpt_sha.is_empty() {
+                    tampered = true;
+                    tampered_ids.push(r.id.clone());
+                } else {
+                    let cur_art_sha = ensure_contained(root, &r.proof_cmd)
+                        .ok()
+                        .map(|p| file_digest(&p))
+                        .unwrap_or_else(|| "missing".to_string());
+                    if r.verified_tree_sha != current_tree || cur_art_sha != rcpt_sha {
+                        stale = true;
+                        stale_ids.push(r.id.clone());
+                    } else {
+                        verified_fresh += 1;
+                    }
+                }
             } else if r.verified_tree_sha != current_tree {
                 stale = true;
                 stale_ids.push(r.id.clone());
@@ -1015,7 +1162,7 @@ fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value,
             r.gap_to_100.clone()
         };
         let next_action = if stale {
-            format!("Run dmb spec-rubric reverify-all --root . --slug {slug}")
+            format!("Run dmb spec reverify-all --root . --slug {slug}")
         } else {
             r.next_action.clone()
         };
@@ -1068,6 +1215,14 @@ fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value,
         && tampered_ids.is_empty()
         && stale_ids.is_empty()
         && open_ids.is_empty();
+    let is_paused = paused != 0;
+    let verdict = if passed {
+        "SPEC_RUBRIC_100_PASSED"
+    } else if is_paused {
+        "SPEC_RUBRIC_PAUSED"
+    } else {
+        "SPEC_RUBRIC_INCOMPLETE"
+    };
     let avg_score = if total > 0 {
         ((score_sum as f64 / total as f64) * 10.0).round() / 10.0
     } else {
@@ -1079,10 +1234,14 @@ fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value,
         "title": title,
         "size": size,
         "max_rounds": max_rounds,
+        "paused": is_paused,
+        "pause_reason": pause_reason,
+        "paused_at": paused_at,
+        "notes": notes,
         "current_tree_sha": current_tree,
         "lock_ok": lock_ok,
         "passed": passed,
-        "verdict": if passed { "SPEC_RUBRIC_100_PASSED" } else { "SPEC_RUBRIC_INCOMPLETE" },
+        "verdict": verdict,
         "verified_fresh": verified_fresh,
         "total": total,
         "avg_score": avg_score,
@@ -1103,6 +1262,11 @@ pub fn render_markdown(state: &Value) -> String {
     let total = state.get("total").and_then(Value::as_u64).unwrap_or(0);
     let avg = state.get("avg_score").and_then(Value::as_f64).unwrap_or(0.0);
     let size = state.get("size").and_then(Value::as_str).unwrap_or("M");
+    let paused = state.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let pause_reason = state
+        .get("pause_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let tree: String = state
         .get("current_tree_sha")
         .and_then(Value::as_str)
@@ -1116,10 +1280,20 @@ pub fn render_markdown(state: &Value) -> String {
         String::new(),
         format!("- Verdict: `{verdict}` ({vf}/{total} specs at 100% fresh, avg {avg}/100)"),
         format!("- Size: `{size}` | Tree: `{tree}`"),
-        String::new(),
-        "| Spec | Score | Status | Left to 100 | Proof |".to_string(),
-        "|---|---:|---|---|---|".to_string(),
     ];
+    if paused {
+        let why = if pause_reason.is_empty() {
+            "paused by operator"
+        } else {
+            pause_reason
+        };
+        lines.push(format!(
+            "- Paused: `{why}` (resume with `dmb spec resume --root . --slug {slug}`)"
+        ));
+    }
+    lines.push(String::new());
+    lines.push("| Spec | Score | Status | Left to 100 | Proof |".to_string());
+    lines.push("|---|---:|---|---|---|".to_string());
     if let Some(specs) = state.get("specs").and_then(Value::as_array) {
         for s in specs {
             let stale = s.get("stale").and_then(Value::as_bool).unwrap_or(false);
@@ -1208,7 +1382,7 @@ fn format_gap_summary(state: &Value) -> String {
         .map(|a| !a.is_empty())
         .unwrap_or(false);
     if stale_ids {
-        lines.push(format!("Run: dmb spec-rubric reverify-all --root . --slug {slug}"));
+        lines.push(format!("Run: dmb spec reverify-all --root . --slug {slug}"));
     } else if let Some(first) = state
         .get("open_ids")
         .and_then(Value::as_array)
@@ -1216,10 +1390,36 @@ fn format_gap_summary(state: &Value) -> String {
         .and_then(Value::as_str)
     {
         lines.push(format!(
-            "Close gaps and prove 100 via: dmb spec-rubric verify --root . --slug {slug} --id {first}"
+            "Close gaps and prove 100 via: dmb spec verify --root . --slug {slug} --id {first}"
         ));
     }
     lines.join("\n")
+}
+
+fn drain_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let slice = &chunk[..n];
+                if out.len() + n <= cap {
+                    out.extend_from_slice(slice);
+                } else if n >= cap {
+                    out.clear();
+                    out.extend_from_slice(&slice[n - cap..]);
+                } else {
+                    let drop_n = out.len() + n - cap;
+                    out.drain(..drop_n);
+                    out.extend_from_slice(slice);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
 }
 
 fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32, String) {
@@ -1246,33 +1446,68 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
     let Ok(mut child) = cmd.spawn() else {
         return (127, "failed to spawn proof command".to_string());
     };
+    let job = JobGuard::new_kill_on_close().ok();
+    if let Some(ref j) = job {
+        let _ = j.assign_pid(child.id());
+    }
+
+    // Drain stdout & stderr concurrently on dedicated threads so large outputs never deadlock pipes.
+    let out_handle = child
+        .stdout
+        .take()
+        .map(|s| thread::spawn(move || drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES)));
+    let err_handle = child
+        .stderr
+        .take()
+        .map(|s| thread::spawn(move || drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES)));
+
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                if let Ok(output) = child.wait_with_output() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let combined = format!("{stdout}\n{stderr}").trim().to_string();
-                    return (output.status.code().unwrap_or(1), combined);
-                }
-                return (1, String::new());
+            Ok(Some(status)) => {
+                let out_bytes = out_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let err_bytes = err_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stdout = String::from_utf8_lossy(&out_bytes);
+                let stderr = String::from_utf8_lossy(&err_bytes);
+                let combined = format!("{stdout}\n{stderr}").trim().to_string();
+                return (status.code().unwrap_or(1), combined);
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let pid = child.id();
+                    if let Some(ref j) = job {
+                        j.terminate(124);
+                    }
                     dmb_core::process::kill_process_tree(pid);
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = out_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_handle {
+                        let _ = h.join();
+                    }
                     return (124, format!("timed out after {timeout_secs}s"));
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return (1, e.to_string()),
+            Err(e) => {
+                let pid = child.id();
+                if let Some(ref j) = job {
+                    j.terminate(1);
+                }
+                dmb_core::process::kill_process_tree(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return (1, e.to_string());
+            }
         }
     }
 }
-
 fn verify_one(
     root: &Path,
     slug: &str,
@@ -1377,9 +1612,18 @@ fn verify_one(
         ));
     }
 
-    let target_rel = artifact
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(proof_cmd.as_str());
+    if kind == "artifact" && artifact.is_some_and(|s| !s.trim().is_empty()) {
+        return Err(format!(
+            "refusing --artifact override for locked artifact spec {sid:?} (locked target: {proof_cmd:?})"
+        ));
+    }
+    let target_rel = if kind == "artifact" {
+        proof_cmd.as_str()
+    } else {
+        artifact
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(proof_cmd.as_str())
+    };
     let resolved = ensure_contained(root, target_rel)?;
     let meta = fs::metadata(&resolved)
         .map_err(|_| format!("artifact {target_rel:?} does not exist or is empty"))?;
@@ -1521,7 +1765,7 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
             if tamper {
                 return make_res(
                     true,
-                    "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use dmb spec-rubric init/update/verify/reverify-all instead.".to_string(),
+                    "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use dmb spec init/update/verify/reverify-all instead.".to_string(),
                     String::new(),
                     None,
                 );
@@ -1543,22 +1787,24 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
                 return make_res(
                     true,
                     format!(
-                        "deepmodebot spec-rubric gate: initialize Spec-to-100 specs BEFORE editing repository files. Run: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<deliverable>|cmd:<verification command>\""
+                        "deepmodebot spec-rubric gate: initialize Spec-to-100 specs BEFORE editing repository files. Run: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<deliverable>|cmd:<verification command>\""
                     ),
                     String::new(),
                     None,
                 );
             }
+            // Fast path: when a board exists for `slug`, allow edits immediately without
+            // spawning git or computing tree fingerprints on every Write/Edit.
             if let Some(ref s) = slug {
-                if let Ok(st) = evaluate_board(&root, s, true) {
-                    let vf = st.get("verified_fresh").and_then(Value::as_u64).unwrap_or(0);
-                    let tot = st.get("total").and_then(Value::as_u64).unwrap_or(0);
-                    return make_res(
-                        false,
-                        String::new(),
-                        format!("specs {vf}/{tot} @100%"),
-                        Some(&st),
-                    );
+                if db_path(&root, s).map(|p| p.is_file()).unwrap_or(false) {
+                    return HookCheckResult {
+                        block: false,
+                        reason: String::new(),
+                        status: String::new(),
+                        verified_fresh: None,
+                        total: None,
+                        slug: Some(s.clone()),
+                    };
                 }
             }
             make_res(false, String::new(), String::new(), None)
@@ -1568,7 +1814,7 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
                 if req.require_board && req.dirty {
                     return make_res(
                         true,
-                        "deepmodebot spec-rubric gate blocked commit/PR: repository has edits with no Spec-to-100 board. Initialize and verify all specs to 100 via `dmb spec-rubric`.".to_string(),
+                        "deepmodebot spec-rubric gate blocked commit/PR: repository has edits with no Spec-to-100 board. Initialize and verify all specs to 100 via `dmb spec`.".to_string(),
                         String::new(),
                         None,
                     );
@@ -1585,6 +1831,18 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
             };
             let vf = st.get("verified_fresh").and_then(Value::as_u64).unwrap_or(0);
             let tot = st.get("total").and_then(Value::as_u64).unwrap_or(0);
+            if st.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+                let why = st
+                    .get("pause_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("paused");
+                return make_res(
+                    false,
+                    String::new(),
+                    format!("paused ({vf}/{tot} @100%): {why}"),
+                    Some(&st),
+                );
+            }
             if !st.get("passed").and_then(Value::as_bool).unwrap_or(false) {
                 return make_res(
                     true,
@@ -1614,7 +1872,7 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
                     return make_res(
                         true,
                         format!(
-                            "deepmodebot spec-rubric stop gate: repository files were edited without a Spec-to-100 board. Initialize specs and prove every item to 100 via: dmb spec-rubric init --root . --slug task{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\""
+                            "deepmodebot spec-rubric stop gate: repository files were edited without a Spec-to-100 board. Initialize specs and prove every item to 100 via: dmb spec init --root . --slug task{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\""
                         ),
                         String::new(),
                         None,
@@ -1632,6 +1890,18 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
             };
             let vf = st.get("verified_fresh").and_then(Value::as_u64).unwrap_or(0);
             let tot = st.get("total").and_then(Value::as_u64).unwrap_or(0);
+            if st.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+                let why = st
+                    .get("pause_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("paused");
+                return make_res(
+                    false,
+                    String::new(),
+                    format!("paused ({vf}/{tot} @100%): {why}"),
+                    Some(&st),
+                );
+            }
             let status_txt = format!("specs {vf}/{tot} @100%");
             if !st.get("passed").and_then(Value::as_bool).unwrap_or(false) {
                 return make_res(
@@ -1653,6 +1923,329 @@ pub fn hook_check(req: &HookCheckRequest) -> HookCheckResult {
             None,
         ),
     }
+}
+
+fn is_slug_paused(root: &Path, slug: &str) -> bool {
+    let Ok(db) = db_path(root, slug) else {
+        return false;
+    };
+    if !db.is_file() {
+        return false;
+    }
+    let Ok(conn) = connect(&db) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT paused FROM boards WHERE slug = ?1",
+        params![slug],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|p| p != 0)
+    .unwrap_or(false)
+}
+
+fn existing_board_allows_reset(root: &Path, slug: &str) -> bool {
+    let Ok(db) = db_path(root, slug) else {
+        return true;
+    };
+    if !db.is_file() {
+        return true;
+    }
+    if is_slug_paused(root, slug) {
+        return true;
+    }
+    evaluate_board(root, slug, true)
+        .ok()
+        .and_then(|st| st.get("passed").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Returns `true` when the board bound to `session_id` (or latest when empty) is paused.
+pub fn is_board_paused(root: &Path, session_id: &str) -> bool {
+    let Ok(root) = check_root(root) else {
+        return false;
+    };
+    let sid = safe_session(session_id);
+    let slug = if sid.is_empty() {
+        resolve_slug(&root, None, None)
+    } else {
+        resolve_slug(&root, None, Some(&sid))
+    };
+    match slug {
+        Some(s) => is_slug_paused(&root, &s),
+        None => false,
+    }
+}
+
+/// Pause an active Spec-to-100 board so Stop / PreShip gates permit clean pausing & WIP commits.
+pub fn pause_board(
+    root: &Path,
+    slug: Option<&str>,
+    session_id: Option<&str>,
+    reason: &str,
+) -> Result<Value, String> {
+    let root = check_root(root)?;
+    let slug = resolve_slug(&root, slug, session_id)
+        .or_else(|| resolve_slug(&root, None, None))
+        .ok_or("spec board not found; pass --slug or run `dmb spec init` first")?;
+    let reason_clean = if reason.trim().is_empty() {
+        "paused by operator".to_string()
+    } else {
+        reason.trim().chars().take(240).collect()
+    };
+    let now = now_f64();
+    let conn = connect(&db_path(&root, &slug)?)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
+        conn.execute(
+            "UPDATE boards SET paused = 1, pause_reason = ?1, paused_at = ?2, updated_at = ?2 WHERE slug = ?3",
+            params![reason_clean, now, slug],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES ('', 'pause', 0, ?1, ?2)",
+            params![reason_clean, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+    drop(conn);
+    sync_markdown(&root, &slug)
+}
+
+/// Format a concise <=10-line resume banner showing progress, next gap, and active notes.
+pub fn format_resume_banner(state: &Value) -> String {
+    let slug = state.get("slug").and_then(Value::as_str).unwrap_or("");
+    let title = state.get("title").and_then(Value::as_str).unwrap_or("");
+    let vf = state.get("verified_fresh").and_then(Value::as_u64).unwrap_or(0);
+    let total = state.get("total").and_then(Value::as_u64).unwrap_or(0);
+    let avg = state.get("avg_score").and_then(Value::as_f64).unwrap_or(0.0);
+    let size = state.get("size").and_then(Value::as_str).unwrap_or("M");
+    let mut lines = vec![
+        format!("Resumed Spec-to-100 board `{slug}`: {title}"),
+        format!("Progress: verified {vf}/{total} @100% (avg {avg}/100, size={size})"),
+    ];
+    if let Some(specs) = state.get("specs").and_then(Value::as_array) {
+        if let Some(next_spec) = specs.iter().find(|s| {
+            s.get("effective_score").and_then(Value::as_i64).unwrap_or(0) < 100
+                && s.get("status").and_then(Value::as_str).unwrap_or("") != "blocked"
+        }) {
+            let sid = next_spec.get("id").and_then(Value::as_str).unwrap_or("");
+            let eff = next_spec
+                .get("effective_score")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let gap = next_spec
+                .get("gap_to_100")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let nxt = next_spec
+                .get("next_action")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            lines.push(format!("Next gap: {sid} ({eff}/100) — {gap}"));
+            lines.push(format!("Next action: {nxt}"));
+        } else {
+            lines.push("Next gap: none (all specs verified at 100%)".to_string());
+        }
+    }
+    if let Some(notes) = state.get("notes").and_then(Value::as_array) {
+        if !notes.is_empty() {
+            lines.push("Active notes:".to_string());
+            let start = notes.len().saturating_sub(5);
+            for n in &notes[start..] {
+                if lines.len() >= 10 {
+                    break;
+                }
+                let kind = n.get("kind").and_then(Value::as_str).unwrap_or("note");
+                let spec_id = n.get("spec_id").and_then(Value::as_str).unwrap_or("");
+                let body: String = n
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(120)
+                    .collect();
+                if spec_id.is_empty() {
+                    lines.push(format!("  - [{kind}] {body}"));
+                } else {
+                    lines.push(format!("  - [{kind} {spec_id}] {body}"));
+                }
+            }
+        }
+    }
+    lines.truncate(10);
+    lines.join("\n")
+}
+
+/// Clear paused state on a board and return `(state, resume_banner)`.
+pub fn resume_board(
+    root: &Path,
+    slug: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<(Value, String), String> {
+    let root = check_root(root)?;
+    let slug = resolve_slug(&root, slug, session_id)
+        .or_else(|| resolve_slug(&root, None, None))
+        .ok_or("spec board not found; pass --slug or run `dmb spec init` first")?;
+    let now = now_f64();
+    let conn = connect(&db_path(&root, &slug)?)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
+        conn.execute(
+            "UPDATE boards SET paused = 0, pause_reason = '', paused_at = 0, updated_at = ?1 WHERE slug = ?2",
+            params![now, slug],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES ('', 'resume', 0, '', ?1)",
+            params![now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+    drop(conn);
+    let state = sync_markdown(&root, &slug)?;
+    let banner = format_resume_banner(&state);
+    Ok((state, banner))
+}
+
+/// Rebind a new harness session ID to an existing board after restarts, compactions, or handoffs.
+pub fn attach_session(
+    root: &Path,
+    session_id: &str,
+    slug: Option<&str>,
+) -> Result<Value, String> {
+    let root = check_root(root)?;
+    let clean_sid = safe_session(session_id);
+    if clean_sid.is_empty() {
+        return Err("--session is required and must contain alphanumeric characters".to_string());
+    }
+    let target_slug = resolve_slug(&root, slug, None)
+        .ok_or("spec board not found to attach; pass --slug or run `dmb spec init` first")?;
+    let now = now_f64();
+    let conn = connect(&db_path(&root, &target_slug)?)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
+        conn.execute(
+            "UPDATE boards SET session_id = ?1, updated_at = ?2 WHERE slug = ?3",
+            params![clean_sid, now, target_slug],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES ('', 'attach', 0, ?1, ?2)",
+            params![clean_sid, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+    drop(conn);
+    record_pointers(&root, &target_slug, &clean_sid)?;
+    sync_markdown(&root, &target_slug)
+}
+
+/// Record a durable hypothesis, decision, or note on the active board for deepwork continuity.
+pub fn add_note(
+    root: &Path,
+    slug: Option<&str>,
+    session_id: Option<&str>,
+    spec_id: Option<&str>,
+    kind: &str,
+    body: &str,
+) -> Result<Value, String> {
+    let root = check_root(root)?;
+    let target_slug = resolve_slug(&root, slug, session_id)
+        .or_else(|| resolve_slug(&root, None, None))
+        .ok_or("spec board not found; pass --slug or run `dmb spec init` first")?;
+    let text = body.trim();
+    if text.len() < 3 {
+        return Err("note text must be at least 3 characters".to_string());
+    }
+    let clean_kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "" | "note" => "note",
+        "hypothesis" => "hypothesis",
+        "decision" => "decision",
+        "blocker" => "blocker",
+        "checkpoint" => "checkpoint",
+        other => {
+            return Err(format!(
+                "invalid note kind {other:?}; expected note|hypothesis|decision|blocker|checkpoint"
+            ));
+        }
+    };
+    let sid = spec_id.unwrap_or("").trim();
+    let now = now_f64();
+    let conn = connect(&db_path(&root, &target_slug)?)?;
+    if !sid.is_empty() && fetch_spec_row(&conn, sid)?.is_none() {
+        return Err(format!("unknown spec id {sid:?} in board {target_slug:?}"));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<i64, String> {
+        conn.execute(
+            "INSERT INTO notes (spec_id, kind, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![sid, clean_kind, text, now],
+        )
+        .map_err(|e| e.to_string())?;
+        let detail: String = text.chars().take(200).collect();
+        conn.execute(
+            "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'note', 0, ?2, ?3)",
+            params![sid, detail, now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
+            params![now, target_slug],
+        )
+        .map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(count)
+    })();
+    let notes_count = match res {
+        Ok(c) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            c
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    };
+    drop(conn);
+    Ok(json!({
+        "slug": target_slug,
+        "spec_id": sid,
+        "kind": clean_kind,
+        "body": text,
+        "created_at": now,
+        "notes_count": notes_count,
+    }))
 }
 
 fn flag_val(args: &[String], name: &str) -> Option<String> {
@@ -1696,7 +2289,7 @@ fn has_flag(args: &[String], name: &str) -> bool {
 
 fn run_cli_inner(args: &[String]) -> Result<i32, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        return Err("usage: spec-rubric <init|add-spec|update|verify|block|reverify-all|status|verdict|hook-check> ...".to_string());
+        return Err("usage: dmb spec <init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check> ...".to_string());
     };
     let rest = &args[1..];
     let root_arg = flag_val(rest, "--root").unwrap_or_else(|| ".".to_string());
@@ -1795,13 +2388,31 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             }
 
             let db = db_path(&root, &slug)?;
+            let confirm_reset = has_flag(rest, "--confirm-reset");
+            if !session_id.is_empty() {
+                if let Some(prev_slug) = resolve_slug(&root, None, Some(&session_id)) {
+                    if prev_slug != slug
+                        && !existing_board_allows_reset(&root, &prev_slug)
+                        && !confirm_reset
+                    {
+                        return Err(format!(
+                            "refusing to rebind session {session_id:?} away from incomplete board {prev_slug:?} with unverified open specs; finish/pause {prev_slug:?} or pass --confirm-reset"
+                        ));
+                    }
+                }
+            }
             if db.exists() && !has_flag(rest, "--force") {
                 return Err(format!(
                     "spec board {slug:?} already exists; use add-spec/update/verify or pass --force"
                 ));
             }
             if db.exists() && has_flag(rest, "--force") {
-                let _ = fs::remove_file(&db);
+                if !existing_board_allows_reset(&root, &slug) && !confirm_reset {
+                    return Err(format!(
+                        "refusing `init --force` on incomplete board {slug:?} with unverified open specs; verify/pause first or pass --confirm-reset"
+                    ));
+                }
+                remove_db_files(&db);
             }
 
             let now = now_f64();
@@ -1812,26 +2423,38 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 .collect();
             let lock_hash = lock_digest(&lock_pairs);
             let conn = connect(&db)?;
-            conn.execute(
-                "INSERT INTO boards (slug, session_id, title, size, spec_lock_sha256, baseline_tree_sha, max_rounds, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![slug, session_id, title.trim(), size, lock_hash, baseline, max_rounds, now, now],
-            )
-            .map_err(|e| e.to_string())?;
-            for sp in &raw_specs {
-                let sc_json = serde_json::to_string(&sp.subchecks).unwrap_or_else(|_| "[]".into());
+            conn.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| e.to_string())?;
+            let init_res = (|| -> Result<(), String> {
                 conn.execute(
-                    "INSERT INTO specs (id, title, proof_kind, proof_cmd, subchecks_json, score, status, gap_to_100, next_action, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8)",
-                    params![sp.id, sp.title, sp.proof_kind, sp.proof_cmd, sc_json, sp.gap_to_100, sp.next_action, now],
+                    "INSERT INTO boards (slug, session_id, title, size, spec_lock_sha256, baseline_tree_sha, max_rounds, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![slug, session_id, title.trim(), size, lock_hash, baseline, max_rounds, now, now],
                 )
                 .map_err(|e| e.to_string())?;
+                for sp in &raw_specs {
+                    let sc_json = serde_json::to_string(&sp.subchecks).unwrap_or_else(|_| "[]".into());
+                    conn.execute(
+                        "INSERT INTO specs (id, title, proof_kind, proof_cmd, subchecks_json, score, status, gap_to_100, next_action, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8)",
+                        params![sp.id, sp.title, sp.proof_kind, sp.proof_cmd, sc_json, sp.gap_to_100, sp.next_action, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                conn.execute(
+                    "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES ('', 'init', 0, ?1, ?2)",
+                    params![format!("{} specs", raw_specs.len()), now],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            match init_res {
+                Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
             }
-            conn.execute(
-                "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES ('', 'init', 0, ?1, ?2)",
-                params![format!("{} specs", raw_specs.len()), now],
-            )
-            .map_err(|e| e.to_string())?;
             drop(conn);
 
             record_pointers(&root, &slug, &session_id)?;
@@ -1854,22 +2477,34 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let sp = parse_spec_arg(&flag_val(rest, "--spec").ok_or("--spec is required")?)?;
             let now = now_f64();
             let conn = connect(&db_path(&root, &slug)?)?;
-            if fetch_spec_row(&conn, &sp.id)?.is_some() {
-                return Err(format!("spec {:?} already exists in board {slug:?}", sp.id));
+            conn.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| e.to_string())?;
+            let add_res = (|| -> Result<(), String> {
+                if fetch_spec_row(&conn, &sp.id)?.is_some() {
+                    return Err(format!("spec {:?} already exists in board {slug:?}", sp.id));
+                }
+                let sc_json = serde_json::to_string(&sp.subchecks).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "INSERT INTO specs (id, title, proof_kind, proof_cmd, subchecks_json, score, status, gap_to_100, next_action, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8)",
+                    params![sp.id, sp.title, sp.proof_kind, sp.proof_cmd, sc_json, sp.gap_to_100, sp.next_action, now],
+                )
+                .map_err(|e| e.to_string())?;
+                recompute_lock(&conn)?;
+                conn.execute(
+                    "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'add-spec', 0, ?2, ?3)",
+                    params![sp.id, sp.title, now],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            match add_res {
+                Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
             }
-            let sc_json = serde_json::to_string(&sp.subchecks).unwrap_or_else(|_| "[]".into());
-            conn.execute(
-                "INSERT INTO specs (id, title, proof_kind, proof_cmd, subchecks_json, score, status, gap_to_100, next_action, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8)",
-                params![sp.id, sp.title, sp.proof_kind, sp.proof_cmd, sc_json, sp.gap_to_100, sp.next_action, now],
-            )
-            .map_err(|e| e.to_string())?;
-            recompute_lock(&conn)?;
-            conn.execute(
-                "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'add-spec', 0, ?2, ?3)",
-                params![sp.id, sp.title, now],
-            )
-            .map_err(|e| e.to_string())?;
             drop(conn);
             let state = sync_markdown(&root, &slug)?;
             println!(
@@ -1911,6 +2546,11 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let conn = connect(&db_path(&root, &slug)?)?;
             let row = fetch_spec_row(&conn, &sid)?
                 .ok_or_else(|| format!("unknown spec id {sid:?} in board {slug:?}"))?;
+            if row.proof_kind == "artifact" && flag_val(rest, "--artifact").is_some() {
+                return Err(format!(
+                    "refusing --artifact override for locked artifact spec {sid:?} via update"
+                ));
+            }
             let mut subchecks: Vec<Subcheck> =
                 serde_json::from_str(&row.subchecks_json).unwrap_or_default();
             if !checks.is_empty() {
@@ -1940,7 +2580,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let score = if let Some(sc) = score_opt {
                 if sc > 80 {
                     eprintln!(
-                        "ERROR: score {sc} > 80 is forbidden via `update`. Maximum unverified WIP score is 80; run `dmb spec-rubric verify --root . --slug {slug} --id {sid}` to prove 100 with external evidence."
+                        "ERROR: score {sc} > 80 is forbidden via `update`. Maximum unverified WIP score is 80; run `dmb spec verify --root . --slug {slug} --id {sid}` to prove 100 with external evidence."
                     );
                     return Ok(2);
                 }
@@ -2156,7 +2796,11 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                              proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', updated_at = ?3 WHERE id = ?4",
                             params![
                                 format!("REGRESSION: artifact {art_rel} changed or disappeared; re-verify with critic"),
-                                format!("Re-verify {} via verify --artifact {art_rel} --critic-verdict approve", row.id),
+                                if row.proof_kind == "artifact" {
+                                    format!("Re-verify {} via dmb spec verify --root . --slug {slug} --id {} --critic-verdict approve", row.id, row.id)
+                                } else {
+                                    format!("Re-verify {} via dmb spec verify --root . --slug {slug} --id {} --artifact {art_rel} --critic-verdict approve", row.id, row.id)
+                                },
                                 now,
                                 row.id
                             ],
@@ -2257,6 +2901,82 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let passed = state.get("passed").and_then(Value::as_bool).unwrap_or(false);
             Ok(if passed { 0 } else { 1 })
         }
+        "pause" => {
+            let reason = flag_val(rest, "--reason").unwrap_or_default();
+            let state = pause_board(
+                Path::new(&root_arg),
+                flag_val(rest, "--slug").as_deref(),
+                flag_val(rest, "--session").as_deref(),
+                &reason,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&state).expect("valid json"));
+            } else {
+                println!("{}", render_markdown(&state));
+            }
+            Ok(0)
+        }
+        "resume" => {
+            let (state, banner) = resume_board(
+                Path::new(&root_arg),
+                flag_val(rest, "--slug").as_deref(),
+                flag_val(rest, "--session").as_deref(),
+            )?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "banner": banner,
+                        "board": state,
+                    }))
+                    .expect("valid json")
+                );
+            } else {
+                println!("{banner}");
+            }
+            Ok(0)
+        }
+        "attach" => {
+            let session_id = flag_val(rest, "--session").ok_or("--session is required")?;
+            let state = attach_session(
+                Path::new(&root_arg),
+                &session_id,
+                flag_val(rest, "--slug").as_deref(),
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&state).expect("valid json"));
+            } else {
+                println!("{}", render_markdown(&state));
+            }
+            Ok(0)
+        }
+        "note" => {
+            let text = flag_val(rest, "--text")
+                .or_else(|| flag_val(rest, "--body"))
+                .or_else(|| flag_val(rest, "--note"))
+                .or_else(|| flag_val(rest, "--message"))
+                .ok_or("--text (or --body/--note) is required")?;
+            let kind = flag_val(rest, "--kind").unwrap_or_else(|| "note".to_string());
+            let res = add_note(
+                Path::new(&root_arg),
+                flag_val(rest, "--slug").as_deref(),
+                flag_val(rest, "--session").as_deref(),
+                flag_val(rest, "--id").as_deref(),
+                &kind,
+                &text,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).expect("valid json"));
+            } else {
+                println!(
+                    "Recorded [{}] note on `{}` (total notes: {}).",
+                    res["kind"].as_str().unwrap_or("note"),
+                    res["slug"].as_str().unwrap_or(""),
+                    res["notes_count"].as_i64().unwrap_or(0)
+                );
+            }
+            Ok(0)
+        }
         "hook-check" => {
             let event = flag_val(rest, "--event").ok_or("--event is required")?;
             let req = HookCheckRequest {
@@ -2274,7 +2994,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             println!("{}", serde_json::to_string(&res).expect("valid json"));
             Ok(0)
         }
-        other => Err(format!("unknown spec-rubric subcommand: {other}")),
+        other => Err(format!("unknown dmb spec subcommand: {other}")),
     }
 }
 
@@ -2552,6 +3272,222 @@ mod tests {
         let st_tamper = evaluate_board(&root, "demo", false).unwrap();
         assert_eq!(st_tamper["passed"], false);
         assert_eq!(st_tamper["tampered_ids"], json!(["S1"]));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_shell_drains_large_output_without_pipe_deadlock() {
+        let root = mk_repo("pipe");
+        // Emit >128 KiB across stdout and stderr (well past Windows 4 KiB & Unix 64 KiB pipes).
+        #[cfg(windows)]
+        let cmd = "powershell -NoProfile -Command \"$s='A'*200000; [Console]::Out.Write($s); [Console]::Error.Write('B'*200000)\"";
+        #[cfg(not(windows))]
+        let cmd = "sh -c 'head -c 200000 /dev/zero | tr \"\\0\" A; head -c 200000 /dev/zero | tr \"\\0\" B >&2'";
+        let (rc, combined) = run_shell_with_timeout(cmd, &root, 20);
+        assert_eq!(rc, 0, "pipe drain failed: {combined}");
+        assert!(combined.len() >= 200_000, "unexpected output len: {}", combined.len());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_force_artifact_lock_and_deepwork_pause_resume_attach_note() {
+        let root = mk_repo("deepwork");
+        let root_s = root.to_string_lossy().to_string();
+        fs::write(root.join("report.md"), "Valid report contents.\n").unwrap();
+        fs::write(root.join("decoy.md"), "Decoy artifact.\n").unwrap();
+
+        // 1. Init board bound to session s-old
+        assert_eq!(
+            run_cli_inner(&[
+                "init".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "dw".into(),
+                "--session".into(),
+                "s-old".into(),
+                "--title".into(),
+                "Deepwork Upgrade".into(),
+                "--spec".into(),
+                "S1|Check app|cmd:git grep -q VALUE=1 app.txt".into(),
+                "--spec".into(),
+                "S2|Report artifact|artifact:report.md".into(),
+            ])
+            .unwrap(),
+            0
+        );
+
+        // 2. Reject --artifact override on locked artifact spec in both verify and update
+        assert!(run_cli_inner(&[
+            "verify".into(),
+            "--root".into(),
+            root_s.clone(),
+            "--slug".into(),
+            "dw".into(),
+            "--id".into(),
+            "S2".into(),
+            "--artifact".into(),
+            "decoy.md".into(),
+            "--critic-verdict".into(),
+            "approve".into(),
+            "--critic-notes".into(),
+            "Attempting to substitute decoy.md for locked report.md.".into(),
+        ])
+        .is_err());
+
+        assert!(run_cli_inner(&[
+            "update".into(),
+            "--root".into(),
+            root_s.clone(),
+            "--slug".into(),
+            "dw".into(),
+            "--id".into(),
+            "S2".into(),
+            "--score".into(),
+            "50".into(),
+            "--artifact".into(),
+            "decoy.md".into(),
+            "--gap".into(),
+            "still working on report".into(),
+            "--next".into(),
+            "finish report".into(),
+        ])
+        .is_err());
+
+        // 3. pre-write fast-path allows edits with slug set and no blocking
+        let pre = hook_check(&HookCheckRequest {
+            root: root.clone(),
+            event: "pre-write".into(),
+            session: "s-old".into(),
+            target: "app.txt".into(),
+            require_board: true,
+            strict_session: true,
+            ..Default::default()
+        });
+        assert!(!pre.block);
+        assert_eq!(pre.slug.as_deref(), Some("dw"));
+        assert!(pre.verified_fresh.is_none(), "pre-write fast path must skip evaluate_board");
+
+        // 4. init --force and session rebinding refused while open specs exist without --confirm-reset
+        assert!(run_cli_inner(&[
+            "init".into(),
+            "--root".into(),
+            root_s.clone(),
+            "--slug".into(),
+            "dw".into(),
+            "--force".into(),
+            "--title".into(),
+            "Reset attempt".into(),
+            "--spec".into(),
+            "S1|New|cmd:git grep -q VALUE=1 app.txt".into(),
+        ])
+        .is_err());
+
+        assert!(run_cli_inner(&[
+            "init".into(),
+            "--root".into(),
+            root_s.clone(),
+            "--slug".into(),
+            "dw-hijack".into(),
+            "--session".into(),
+            "s-old".into(),
+            "--title".into(),
+            "Hijack attempt".into(),
+            "--spec".into(),
+            "S1|New|cmd:git grep -q VALUE=1 app.txt".into(),
+        ])
+        .is_err());
+
+        // 5. Record note, pause board -> stop & pre-ship allow clean pause/WIP commit
+        let note_res = add_note(
+            &root,
+            Some("dw"),
+            None,
+            Some("S1"),
+            "hypothesis",
+            "Check git grep exit behavior on CRLF lines.",
+        )
+        .unwrap();
+        assert_eq!(note_res["notes_count"], 1);
+
+        assert!(!is_board_paused(&root, "s-old"));
+        let paused_st = pause_board(&root, Some("dw"), None, "waiting on user review").unwrap();
+        assert_eq!(paused_st["paused"], true);
+        assert_eq!(paused_st["verdict"], "SPEC_RUBRIC_PAUSED");
+        assert!(is_board_paused(&root, "s-old"));
+
+        let stop_paused = hook_check(&HookCheckRequest {
+            root: root.clone(),
+            event: "stop".into(),
+            session: "s-old".into(),
+            require_board: true,
+            strict_session: true,
+            ..Default::default()
+        });
+        assert!(!stop_paused.block, "stop should allow when board is paused");
+
+        let ship_paused = hook_check(&HookCheckRequest {
+            root: root.clone(),
+            event: "pre-ship".into(),
+            session: "s-old".into(),
+            require_board: true,
+            strict_session: true,
+            ..Default::default()
+        });
+        assert!(!ship_paused.block, "pre-ship should allow WIP commit when paused");
+
+        // 6. Attach a new session after compaction/restart, then resume -> <=10-line banner
+        let attached = attach_session(&root, "s-new", None).unwrap();
+        assert_eq!(attached["session_id"], "s-new");
+        assert!(is_board_paused(&root, "s-new"));
+
+        let (resumed_st, banner) = resume_board(&root, None, Some("s-new")).unwrap();
+        assert_eq!(resumed_st["paused"], false);
+        assert!(!is_board_paused(&root, "s-new"));
+        assert!(banner.lines().count() <= 10, "resume banner too long:\n{banner}");
+        assert!(banner.contains("verified 0/2"));
+        assert!(banner.contains("CRLF"));
+
+        // 7. Stop blocks again after resume and emits `dmb spec` (not `dmb spec-rubric`)
+        let stop_resumed = hook_check(&HookCheckRequest {
+            root: root.clone(),
+            event: "stop".into(),
+            session: "s-new".into(),
+            require_board: true,
+            strict_session: true,
+            ..Default::default()
+        });
+        assert!(stop_resumed.block);
+        assert!(stop_resumed.reason.contains("dmb spec "));
+        assert!(!stop_resumed.reason.contains("dmb spec-rubric"));
+
+        // 8. init --force --confirm-reset removes WAL/SHM sidecars cleanly
+        let db = db_path(&root, "dw").unwrap();
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        let shm = PathBuf::from(format!("{}-shm", db.display()));
+        fs::write(&wal, b"stale-wal").unwrap();
+        fs::write(&shm, b"stale-shm").unwrap();
+        assert_eq!(
+            run_cli_inner(&[
+                "init".into(),
+                "--root".into(),
+                root_s,
+                "--slug".into(),
+                "dw".into(),
+                "--force".into(),
+                "--confirm-reset".into(),
+                "--title".into(),
+                "Clean Reset".into(),
+                "--spec".into(),
+                "S1|Fresh|cmd:git grep -q VALUE=1 app.txt".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        // Fresh DB opens cleanly without corruption from orphaned WAL/SHM
+        let fresh_st = evaluate_board(&root, "dw", false).unwrap();
+        assert_eq!(fresh_st["total"], 1);
 
         let _ = fs::remove_dir_all(&root);
     }

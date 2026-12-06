@@ -1,23 +1,23 @@
 ## 2. Review rubric, Awwwards Jury scoring & fail-closed visual gates
 
-Every frontend review runs **two fail-closed mechanical gates** (`ui_audit.py`/`dmb-gate ui` + `visual_gate.py`) first, then a **clean-context blind critic** scoring real `1440×900` and `390×844` screenshots (and recorded continuous video for flows/motion).
+Every frontend review runs **two fail-closed mechanical gates** (`dmb gate ui` + `dmb gate visual-gate`) first, then a **clean-context blind critic** scoring real `1440×900` and `390×844` screenshots (and recorded continuous video for flows/motion).
 
 ### 1. Mechanical static & runtime gates (automatic FAIL if violated)
 
 Run both commands and require raw exit code `0`:
-- Static gate: `dmb-gate ui <target> --fail-on-p1` (or `python -B scripts/ui_audit.py <target> --json`)
-- Live browser gate: `python -B scripts/visual_gate.py <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate`
+- Static gate: `dmb gate ui <target> --fail-on-p1`
+- Live browser gate: `dmb gate visual-gate <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate`
 
 | Gate Check | Fail-Closed Pass Bar |
 | --- | --- |
 | Art-direction contract | `DESIGN.md` exists before writing non-trivial frontend pages/styles (concept, palette roles, font pairing, layout map, motion verb, banned slop) |
-| Static AI-slop & perf gate | `0` P0/P1 findings in `ui_audit.py` / `dmb-gate ui` (no `transition: all`, no layout transitions, no `#000`/`bg-black`, no `cursor: none`, no `bg-clip-text` purple-gradient slop, no AI buzzword copy, no `<div onClick>` without keyboard role, no `filter: blur(>=12px)`, no `@keyframes` CSS-var bombs, no non-passive scroll listeners, no `ScrollTrigger.killAll()`) |
+| Static AI-slop & perf gate | `0` P0/P1 findings in `dmb gate ui` (no `transition: all`, no layout transitions, no `#000`/`bg-black`, no `cursor: none`, no `bg-clip-text` purple-gradient slop, no AI buzzword copy, no `<div onClick>` without keyboard role, no `filter: blur(>=12px)`, no `@keyframes` CSS-var bombs, no non-passive scroll listeners, no `ScrollTrigger.killAll()`) |
 | Responsive overflow | `scrollWidth <= innerWidth + 1` at both `1440×900` and `390×844` (excluding intentional horizontal scrollers) |
 | Contrast & keyboard focus | `lowContrastSamples: []` (WCAG AA `>= 4.5:1` body, `>= 3.0:1` large), visible `:focus-visible` style on Tab stops, `0` unlabeled buttons/links, `0` broken images |
 | Typography & webfonts | Intended webfonts confirmed in `loadedWebfonts` (never silent system-font fallback), `h1/body >= 1.5×` (Operate) or `>= 3.0×` (Persuade), `tabular-nums` on numeric tables/metrics |
 | Reduced motion & runtime perf | `prefers-reduced-motion` leaves `0` hidden readable text elements (`hiddenText === 0`), `0` non-passive runtime scroll listeners, `CLS < 0.05`, zero console/page errors |
 | Border & token discipline | `maxNestedBorderDepth <= 1`, `transitionAllCount === 0`, bounded palette/font sprawl (`<= 4` font families) |
-| Collective E2E video (flows) | Multi-step or scroll-choreographed experiences recorded continuously and passing `rehearsal_gate.py verdict --strict` |
+| Collective E2E video (flows) | Multi-step or scroll-choreographed experiences recorded continuously and passing `dmb e2e rehearsal verdict --strict` |
 
 ### 2. Awwwards 4-Pillar Jury Rubric (Clean-Context Visual Critique)
 
