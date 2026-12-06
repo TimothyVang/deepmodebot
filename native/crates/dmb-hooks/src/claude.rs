@@ -1,12 +1,13 @@
 use crate::common::{
-    allow_nested_subagents, containment_deny_reason, design_contract_deny_reason,
-    extra_write_roots_for, find_shell_reward_hack, has_session_board, holdout_command_hit,
-    holdout_reason_backticked, holdout_tool_hit, is_nested_env, is_non_scratch_repo_write,
+    allow_nested_subagents, check_pre_ship_verdict, check_stop_verdict, code_quality_directive,
+    code_quality_enabled, containment_deny_reason, design_contract_deny_reason,
+    extra_write_roots_for, find_shell_reward_hack, holdout_command_hit, holdout_reason_backticked,
+    holdout_tool_hit, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
     is_ship_command, is_spec_rubric_path, path_inside_any, prune_old_files, resolve_project_roots,
     rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id,
     slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode, HarnessKind,
-    SpecMode, CLAUDE_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
-    REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
+    SpecMode, CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
+    MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
 };
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
 use regex::Regex;
@@ -215,42 +216,72 @@ fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
     let spec_mode = spec_rubric_mode(root);
-    if spec_mode == SpecMode::Off {
-        return ClaudeOutput::allow();
-    }
     let sid = session_id(event);
     let state = mark.and_then(read_mark_state);
-    let enforced =
-        state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
-    if !enforced && !has_session_board(root, &sid) {
-        return ClaudeOutput::allow();
-    }
     let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
     if continuations >= MAX_STOP_CONTINUATIONS {
         return ClaudeOutput::allow();
     }
-    let res = spec_hook_check(
-        root,
-        "stop",
-        &sid,
-        "",
-        state.as_ref().is_some_and(|s| s.edited_repo),
-        enforced,
-        true,
-    );
-    if res.block {
+    let enforced =
+        state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
+    let edited = state.as_ref().is_some_and(|s| s.edited_repo);
+    let active = state.as_ref().is_some_and(|s| s.active);
+    if let Some(reason) = check_stop_verdict(root, &sid, spec_mode, enforced, edited, active) {
         if let (Some(mp), Some(mut st)) = (mark, state) {
             st.stop_continuations = continuations + 1;
             write_mark_state(mp, &st);
         }
-        let reason = if res.reason.is_empty() {
-            "Spec-to-100 board incomplete".to_string()
-        } else {
-            res.reason
-        };
         return ClaudeOutput::stdout_json(json!({ "decision": "block", "reason": reason }), true);
     }
     ClaudeOutput::allow()
+}
+
+fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
+    let Some(mp) = mark else {
+        return ClaudeOutput::allow();
+    };
+    let prompt = event.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let cwd = resolve_cwd(event);
+    let roots = resolve_project_roots(&cwd);
+    let root = &roots[0];
+    let spec_mode = spec_rubric_mode(root);
+    let activated = crx().activate.is_match(prompt);
+    if !activated && spec_mode != SpecMode::Always {
+        return ClaudeOutput::allow();
+    }
+    if let Some(folder) = mp.parent() {
+        let _ = fs::create_dir_all(folder);
+        prune_old_files(folder, MARK_MAX_AGE_SECS);
+    }
+    let prev = read_mark_state(mp).unwrap_or_default();
+    let spec_enforced = spec_mode != SpecMode::Off && !crx().read_only_cmd.is_match(prompt);
+    let next = ClaudeMarkState {
+        active: activated || prev.active,
+        spec_enforced: spec_enforced || prev.spec_enforced,
+        edited_repo: prev.edited_repo,
+        stop_continuations: 0,
+    };
+    write_mark_state(mp, &next);
+    let mut ctx_parts: Vec<String> = Vec::new();
+    if spec_enforced {
+        let sid = session_id(event);
+        ctx_parts.push(spec_rubric_directive(&sid, HarnessKind::Claude));
+    }
+    if activated && code_quality_enabled(root) {
+        ctx_parts.push(code_quality_directive().to_string());
+    }
+    if ctx_parts.is_empty() {
+        return ClaudeOutput::allow();
+    }
+    ClaudeOutput::stdout_json(
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": ctx_parts.join("\n\n"),
+            }
+        }),
+        false,
+    )
 }
 
 pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) -> ClaudeOutput {
@@ -277,43 +308,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
     }
 
     if mode == "activate" {
-        let prompt = event.get("prompt").and_then(Value::as_str).unwrap_or("");
-        let cwd = resolve_cwd(event);
-        let roots = resolve_project_roots(&cwd);
-        let root = &roots[0];
-        let spec_mode = spec_rubric_mode(root);
-        let activated = crx().activate.is_match(prompt);
-        if let Some(ref mp) = mark {
-            if activated || spec_mode == SpecMode::Always {
-                if let Some(folder) = mp.parent() {
-                    let _ = fs::create_dir_all(folder);
-                    prune_old_files(folder, MARK_MAX_AGE_SECS);
-                }
-                let prev = read_mark_state(mp).unwrap_or_default();
-                let spec_enforced =
-                    spec_mode != SpecMode::Off && !crx().read_only_cmd.is_match(prompt);
-                let next = ClaudeMarkState {
-                    active: activated || prev.active,
-                    spec_enforced: spec_enforced || prev.spec_enforced,
-                    edited_repo: prev.edited_repo,
-                    stop_continuations: 0,
-                };
-                write_mark_state(mp, &next);
-                if spec_enforced {
-                    let sid = session_id(event);
-                    return ClaudeOutput::stdout_json(
-                        json!({
-                            "hookSpecificOutput": {
-                                "hookEventName": "UserPromptSubmit",
-                                "additionalContext": spec_rubric_directive(&sid, HarnessKind::Claude),
-                            }
-                        }),
-                        false,
-                    );
-                }
-            }
-        }
-        return ClaudeOutput::allow();
+        return handle_activate(event, mark.as_deref());
     }
 
     // PreToolUse (`enforce` or `if-active`)
@@ -394,25 +389,14 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
                     "deepmodebot anti-reward-hacking guard blocked `{bad}`: {REWARD_HACK_SUFFIX_AGY_CLAUDE}"
                 ));
             }
-            if is_ship_command(cmd_str)
-                && spec_mode != SpecMode::Off
-                && (spec_enforced || has_session_board(root, &sid))
-            {
-                let ship = spec_hook_check(
+            if is_ship_command(cmd_str) {
+                if let Some(reason) = check_pre_ship_verdict(
                     root,
-                    "pre-ship",
                     &sid,
-                    "",
-                    mark_state.as_ref().is_some_and(|s| s.edited_repo),
+                    spec_mode,
                     spec_enforced,
-                    true,
-                );
-                if ship.block {
-                    let reason = if ship.reason.is_empty() {
-                        "Spec-to-100 board incomplete".to_string()
-                    } else {
-                        ship.reason
-                    };
+                    mark_state.as_ref().is_some_and(|s| s.edited_repo),
+                ) {
                     return ClaudeOutput::deny(&reason);
                 }
             }
@@ -465,6 +449,9 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
 
     if is_spec_rubric_path(target) || is_spec_rubric_path(&target_abs.to_string_lossy()) {
         return ClaudeOutput::deny(SPEC_ANTI_TAMPER_REASON);
+    }
+    if is_code_quality_path(target) || is_code_quality_path(&target_abs.to_string_lossy()) {
+        return ClaudeOutput::deny(CODE_QUALITY_ANTI_TAMPER_REASON);
     }
 
     if worker.is_none() && spec_enforced && is_non_scratch_repo_write(root, &target_abs) {

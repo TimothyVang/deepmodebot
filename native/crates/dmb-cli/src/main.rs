@@ -20,7 +20,7 @@ fn print_help() {
          Usage: dmb <command> [args...]\n\n\
            setup          Install the plugin into detected tools (claude, omp, codex, agy), auto-update, and bootstrap repo\n\
            init           Bootstrap a project (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md/CLAUDE.md)\n\
-           gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
+          gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
            sim [sub]      Self-Improvement Memory (init|read|propose|record|transfer|status|check)\n\
            rules [sub]    Owner rule approval ledger & watcher (init|status|review|log|approve|reject|propose|check|guard|watch)\n\
            spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|hook-check)\n\
@@ -619,6 +619,11 @@ fn main() -> ExitCode {
         }
         "rules" => cmd_rules(rest),
         "spec" => dmb_state::spec_rubric::run_cli(rest),
+        "quality" | "codequality" | "code-quality" => {
+            let mut forwarded = vec!["quality".to_string()];
+            forwarded.extend(rest.iter().cloned());
+            dmb_gate::run_cli(&forwarded)
+        }
         "map" | "workspace-map" => dmb_state::workspace_map::run_cli(rest),
         "memory" | "project-memory" => dmb_state::memory::run_cli(rest),
         "project-setup" => dmb_state::setup::run_project_setup_cli(rest),

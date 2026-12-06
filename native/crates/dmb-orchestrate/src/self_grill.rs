@@ -1903,6 +1903,40 @@ fn load_spec_rubric_section(root: &Path, slug: Option<&str>) -> (String, Option<
     (md, Some(summary))
 }
 
+fn load_code_quality_section(
+    root: &Path,
+    base: Option<&str>,
+    explicit_files: Option<&[String]>,
+) -> (String, Value) {
+    if !dmb_gate::code_quality::code_quality_enabled(root) {
+        return (String::new(), Value::Null);
+    }
+    let explicit_vec: Vec<String> = explicit_files.map(|s| s.to_vec()).unwrap_or_default();
+    let diff = dmb_gate::code_quality::diff_repo(root, base, false, &explicit_vec, false);
+    let (acks_map, acks_tampered) = dmb_gate::code_quality::load_acks(root);
+    let changed_set: HashSet<&str> = diff.files_compared.iter().map(String::as_str).collect();
+    let active_acks: Vec<dmb_gate::code_quality::AckEntry> = acks_map
+        .into_values()
+        .filter(|e| changed_set.is_empty() || changed_set.contains(e.file.as_str()))
+        .collect();
+    let summary = dmb_gate::code_quality::format_brief_summary(&diff, &active_acks);
+    if summary.is_empty() {
+        return (String::new(), Value::Null);
+    }
+    let meta = json!({
+        "headline": diff.headline,
+        "significant_worse": diff.significant_worse.len(),
+        "blocking_worse": diff.blocking_worse.len(),
+        "added_outliers": diff.added_outliers.len(),
+        "blocking_outliers": diff.blocking_outliers.len(),
+        "new_trivial_wrappers": diff.new_trivial_wrappers.len(),
+        "trivial_wrappers_after": diff.erosion_after.trivial_wrappers_count,
+        "acks_count": active_acks.len(),
+        "acks_tampered": acks_tampered,
+    });
+    (format!("\n## Code Quality Backpressure\n{summary}"), meta)
+}
+
 pub fn build_prosecutor_bundle(
     root: &Path,
     slug: &str,
@@ -1974,6 +2008,10 @@ pub fn build_prosecutor_bundle(
     let (spec_section, spec_state) = load_spec_rubric_section(&safe_root, spec_rubric_slug);
     if !spec_section.is_empty() {
         sections.push(spec_section);
+    }
+    let (cq_section, cq_meta) = load_code_quality_section(&safe_root, base, explicit_files);
+    if !cq_section.is_empty() {
+        sections.push(cq_section);
     }
 
     let sensitive_set: HashSet<String> = diff_info["sensitive_paths"]
@@ -2128,6 +2166,7 @@ pub fn build_prosecutor_bundle(
         "tree_digest": diff_info["tree_digest"],
         "claim_warnings": claim_warnings,
         "spec_rubric": spec_state,
+        "code_quality": cq_meta,
         "prosecutor_prompt": prosecutor_prompt,
     }))
 }

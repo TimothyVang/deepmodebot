@@ -29,7 +29,7 @@ pub const READ_ONLY_MODES: &[&str] = &[
 pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "eval", "arena", "prompt-upgrade", "self-authoring", "video-forensics", "gen-ui", "webhook-ui",
     "model-setup", "modernize-pr", "expand-contract", "release-and-canary", "mutation-testing",
-    "office-documents", "pause-safely", "triage", "inner-loop", "tool-routing",
+    "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
     "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
     "create-formal-verification-skill", "maintain-formal-verification-skill",
 ];
@@ -123,6 +123,7 @@ fn rx() -> &'static AutorouteRegexes {
             ("grill", Regex::new(r"(?i)(?:^\s*grill(?:\s+(?:it|this|me))?\s*[?!.]*$|(?:\bare\s+you\s+sure\W+grill\b)|\bgrill\s+(?:me|this\s+plan|my\s+plan|our\s+plan|it)\b|\bpoke\s+holes\s+in\b)").expect("valid regex")),
             ("no-comments", Regex::new(r"(?i)\b(?:no[- ]comments|comment[- ]sicko|(?:strip|remove|delete|clean)\b.{0,30}\bcomments)\b").expect("valid regex")),
             ("worktree-cleanup", Regex::new(r"(?i)\b(?:clean\s+up|prune|delete|remove)\b.{0,25}\bworktrees?\b").expect("valid regex")),
+            ("code-quality", Regex::new(r"(?i)\b(?:code[- ]quality\s+(?:metrics?|check|audit|diff|report)|cognitive\s+complexity|cyclomatic\s+complexity|npath(?:\s+complexity)?|structural\s+erosion|slop\s*code\s*bench)\b").expect("valid regex")),
         ],
         self_grill_base: Regex::new(
             r"(?i)\b(?:self[- ]grill|check\s+theater|mocking\s+stuff|tests\s+are\s+actually\s+catching|grill\s+(?:my|our|the|this)\s+(?:checks?|diff|tests?|code|work|implementation)|what\s+(?:gaps?\s+)?did\s+(?:you|we)\s+miss)\b|(?i)^\s*are\s+you\s+sure\s*[?!.]*$",

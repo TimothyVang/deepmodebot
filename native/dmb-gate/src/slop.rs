@@ -1622,6 +1622,77 @@ fn scan_stub_slop(rel: &str, ext: &str, baseline: &str, text: &str, out: &mut Ve
 }
 
 
+fn check_code_quality_findings(
+    root: &Path,
+    changed: &[String],
+    staged: bool,
+    baseline: Option<&str>,
+    explicit_files: &[String],
+) -> Vec<Finding> {
+    if changed.is_empty() || !crate::code_quality::code_quality_enabled(root) {
+        return Vec::new();
+    }
+    let cq_explicit: &[String] = if explicit_files.is_empty() { &[] } else { changed };
+    let cq_base = if staged || !explicit_files.is_empty() { None } else { baseline };
+    let verdict = crate::code_quality::evaluate_gate(root, cq_base, staged, cq_explicit, false, false);
+    if verdict.passed {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if verdict.acks_tampered {
+        out.push(Finding {
+            severity: "P1",
+            rule: "code-quality-ack-tamper",
+            file: ".scratch/code-quality/acks.json".to_string(),
+            line: 1,
+            message: "Code-quality acknowledgement ledger failed integrity verification.".to_string(),
+            fix: "Remove tampered acks.json and record justifications via `dmb gate quality ack`.",
+        });
+    }
+    for w in &verdict.new_trivial_wrappers {
+        out.push(Finding {
+            severity: "P1",
+            rule: "code-quality-trivial-wrapper",
+            file: w.file.clone(),
+            line: w.line,
+            message: format!("Newly added trivial pass-through forwarding wrapper `{}`.", w.name),
+            fix: "Inline the pass-through wrapper or replace with cohesive domain logic (cannot be acked).",
+        });
+    }
+    for item in &verdict.unacked_regressions {
+        let deltas = item.changes.iter().map(|c| format!("{} {}->{}", c.metric, c.before, c.after)).collect::<Vec<_>>().join(", ");
+        out.push(Finding {
+            severity: "P1",
+            rule: "code-quality-regression",
+            file: item.file.clone(),
+            line: item.line,
+            message: format!("Unacked complexity regression in `{}` ({deltas}).", item.name),
+            fix: "Simplify the function or justify via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`.",
+        });
+    }
+    for f in &verdict.unacked_outliers {
+        out.push(Finding {
+            severity: "P1",
+            rule: "code-quality-outlier",
+            file: f.file.clone(),
+            line: f.line,
+            message: format!("Unacked severe new complexity outlier `{}` (cognitive={}, nesting={}).", f.name, f.cognitive, f.nesting),
+            fix: "Simplify the function or justify via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`.",
+        });
+    }
+    for item in &verdict.stale_acks {
+        out.push(Finding {
+            severity: "P1",
+            rule: "code-quality-ack-stale",
+            file: item.file().to_string(),
+            line: item.line(),
+            message: format!("Acknowledged hotspot `{}` worsened beyond its recorded metrics.", item.name()),
+            fix: "Simplify the function or re-justify via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`.",
+        });
+    }
+    out
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut staged = false;
@@ -1846,6 +1917,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
     let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
     findings.extend(crate::sim::check(&root, sim_changed, staged, sim_base).findings);
+    findings.extend(check_code_quality_findings(&root, &changed, staged, baseline, &explicit_files));
 
     let linters = if no_linters {
         Vec::new()

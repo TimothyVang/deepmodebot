@@ -3,6 +3,7 @@ pub mod arena;
 pub mod bench;
 pub mod ci;
 pub mod cleanup;
+pub mod code_quality;
 pub mod docs;
 pub mod f2p;
 pub mod gap;
@@ -32,6 +33,7 @@ pub fn print_help() {
            dmb-gate slop [--root DIR] [--base REF] [--staged] [--files ...] [--no-linters] [--allow-config-change] [--allow-untested] [--prompt] [--json]\n\
            dmb-gate guardrails [scan|list|explain|prompt|render-md] [--root DIR] [--staged] [--base REF] [--files ...] [--all-files] [--no-linters] [--prompt] [--json]\n\
            dmb-gate reward [scan|lock-contract|record-provenance|run-judge|verdict] [--root DIR] [--base REF] [--staged] [--files ...] [--allow-primitives] [--no-scratch] [--advisory] [--json]\n\
+           dmb-gate quality|codequality [scan|diff|ack|verdict|hook-check] [--root DIR] [--base REF] [--staged] [--files ...] [--functions] [--metrics LIST] [--require-receipt] [--json]\n\
            dmb-gate sim [check|init|read|propose|record|transfer|status] [--root DIR] [--base REF] [--staged] [--files ...] [--advisory] [--json]\n\
            dmb-gate ci [validate|plan|run] [--root DIR] [--cached] [--jobs a,b] [--json]\n\
            dmb-gate perf [--root DIR] [--files ...] [--fail-on-high] [--json]\n\
@@ -73,6 +75,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "slop" => slop::run(&args[1..]),
         "guardrails" => guardrails::run(&args[1..]),
         "reward" => reward::run(&args[1..]),
+        "quality" | "codequality" | "code-quality" => code_quality::run_cli(&args[1..]),
         "sim" => sim::run(&args[1..]),
         "ci" => ci::run(&args[1..]),
         "perf" => perf::run(&args[1..]),
@@ -575,6 +578,9 @@ jobs:
         assert_eq!(run_cli(&["ui".into(), "--browser-snippet".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["ui".into(), "--warn-only".into()]), ExitCode::from(2));
         assert_eq!(run_cli(&["reward".into(), "record-judge".into(), "--slug".into(), "x".into()]), ExitCode::from(2));
+        assert_eq!(run_cli(&["quality".into(), "--help".into()]), ExitCode::SUCCESS);
+        assert_eq!(run_cli(&["codequality".into(), "--help".into()]), ExitCode::SUCCESS);
+        assert_eq!(run_cli(&["code-quality".into(), "--help".into()]), ExitCode::SUCCESS);
     }
 }
 

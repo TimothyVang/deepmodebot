@@ -1,11 +1,12 @@
 use crate::common::{
-    allow_nested_subagents, containment_deny_reason, design_contract_deny_reason,
-    extra_write_roots_for, find_shell_reward_hack, has_session_board, holdout_command_hit,
-    holdout_reason_quoted, holdout_tool_hit, is_any_url, is_nested_env, is_non_scratch_repo_write,
-    is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
-    prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
-    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
-    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers, HarnessKind, SpecMode,
+    allow_nested_subagents, check_pre_ship_verdict, check_stop_verdict, containment_deny_reason,
+    design_contract_deny_reason, extra_write_roots_for, find_shell_reward_hack, has_session_board,
+    holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_any_url,
+    is_code_quality_path, is_nested_env, is_non_scratch_repo_write, is_overhead_agent,
+    is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any, prune_old_files,
+    resolve_project_roots, rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason,
+    sanitize_id, slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode,
+    strip_omp_target_wrappers, HarnessKind, SpecMode, CODE_QUALITY_ANTI_TAMPER_REASON,
     MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP,
     SPEC_ANTI_TAMPER_REASON,
 };
@@ -451,21 +452,15 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         let spec_mode = spec_rubric_mode(ship_root);
         let enforced = spec_mode != SpecMode::Off
             && (state.spec_turn_armed || spec_mode == SpecMode::Always);
-        if is_ship_command(&normalized_cmd)
-            && spec_mode != SpecMode::Off
-            && (enforced || has_session_board(ship_root, &sid))
-        {
-            let ship = spec_hook_check(
+        if is_ship_command(&normalized_cmd) {
+            if let Some(reason) = check_pre_ship_verdict(
                 ship_root,
-                "pre-ship",
                 &sid,
-                "",
-                state.has_edited_repo,
+                spec_mode,
                 enforced,
-                true,
-            );
-            if ship.block {
-                return json!({ "block": true, "reason": ship.reason });
+                state.has_edited_repo,
+            ) {
+                return json!({ "block": true, "reason": reason });
             }
         }
         if tool_name == "eval" {
@@ -543,6 +538,12 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
                 "reason": SPEC_ANTI_TAMPER_REASON,
             });
         }
+        if is_code_quality_path(target) || is_code_quality_path(&abs.to_string_lossy()) {
+            return json!({
+                "block": true,
+                "reason": CODE_QUALITY_ANTI_TAMPER_REASON,
+            });
+        }
     }
 
     let spec_mode = spec_rubric_mode(root);
@@ -590,33 +591,20 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
     let spec_mode = spec_rubric_mode(root);
-    if spec_mode == SpecMode::Off {
-        return json!({});
-    }
     let sid = resolve_omp_session_id(ev, ctx, payload);
     let mut state = read_session_state(&sid, payload.get("state"));
-    let enforced = state.spec_turn_armed || spec_mode == SpecMode::Always;
-    if !enforced && !has_session_board(root, &sid) {
-        return json!({});
-    }
     if state.stop_continuations >= MAX_STOP_CONTINUATIONS {
         return json!({});
     }
-    let stop_check = spec_hook_check(
-        root,
-        "stop",
-        &sid,
-        "",
-        state.has_edited_repo,
-        enforced,
-        true,
-    );
-    if stop_check.block {
+    let enforced = state.spec_turn_armed || spec_mode == SpecMode::Always;
+    if let Some(reason) =
+        check_stop_verdict(root, &sid, spec_mode, enforced, state.has_edited_repo, false)
+    {
         state.stop_continuations += 1;
         write_session_state(&sid, &state);
         return json!({
             "decision": "block",
-            "reason": stop_check.reason,
+            "reason": reason,
         });
     }
     json!({})

@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 72 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 73 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -73,6 +73,7 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **Contested design only** → **interrogate** (`references/techniques/interrogate.md`), keeping only findings a run proves.
 - **Open direction, blind spots, or vague ambition** → **tournament** (`references/techniques/tournament.md`) before locking one shape.
 - **Draft plan or goal to stress-test** → **grill** (`references/techniques/grill.md`; With docs mode when `GLOSSARY.md`/`docs/adr/` exist); **spec-rubric** (`references/techniques/spec-rubric.md`, `dmb spec`, mandatory 0–100 gap-to-done rubric + hook enforcement across Antigravity, Claude Code, and `omp`); founder/10-star ambition & Cut/Keep/Amplify scope challenge → **product-lens** (`references/techniques/product-lens.md`).
+- **Complexity backpressure & maintainability** → **code-quality** (`references/techniques/code-quality.md`, `dmb gate quality` / `codequality` fail-closed polyglot complexity backpressure).
 - **Adversarial audit, mutation & goal review** → **self-grill** (`references/techniques/self-grill.md`, `dmb self-grill`); mutant survival & property-based/fuzz hardening → **mutation-testing** (`references/techniques/mutation-testing.md`, `dmb gate mutate`); vague goal before looping → **goal-review** (`references/techniques/goal-review.md`) then `self-authoring`.
 - **Formal math proofs, TLA+/SMT invariants & Claim-DAGs** → **formal-verification** (`references/techniques/formal-verification.md`, `assets/formal-verification/verify_proof.py`: Lean 4 + Comparator, Rocq, TLA+, Z3/SMT-LIB2, natural-language Claim-DAG counterexample stress-testing).
 - **Complex domain or questionable customer spec** → **sme-review** (`references/techniques/sme-review.md`) before locking a spec, starting a loop, or advancing past Sprint 1 (`sme_gate: "required"`); escalate unverified P0/P1 rules via **questionnaire** (`references/techniques/questionnaire.md`).

@@ -28,6 +28,7 @@ pub const CLAUDE_NESTED_REASON: &str = AGY_NESTED_REASON;
 pub const OMP_NESTED_REASON: &str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline using file/search/bash tools. NEVER DO: Spawn nested workers.]";
 
 pub const SPEC_ANTI_TAMPER_REASON: &str = "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use dmb spec-rubric init/update/verify/reverify-all instead.";
+pub const CODE_QUALITY_ANTI_TAMPER_REASON: &str = "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use `dmb gate quality diff` or `dmb gate quality ack` instead.";
 
 pub const REWARD_HACK_SUFFIX_AGY_CLAUDE: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
 pub const REWARD_HACK_SUFFIX_OMP: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
@@ -358,6 +359,10 @@ fn rx() -> &'static CommonRegexes {
                 r#"(?i)(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)"#,
             )
             .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(?:\.scratch[/\\]code-quality(?:[/\\][^\s;&|)'"]*)?\b|(?:rm|del|remove-item)\b[^\n;&|]*code-quality\b|--(?:skip|no)-code-quality\b)"#,
+            )
+            .expect("valid regex"),
         ],
         ship_cmd: Regex::new(
             r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)",
@@ -593,6 +598,78 @@ pub fn is_spec_rubric_path(target_path: &str) -> bool {
         || norm.starts_with(".scratch/spec-rubric/")
         || norm.ends_with("/.scratch/spec-rubric")
         || norm == ".scratch/spec-rubric"
+}
+
+pub fn is_code_quality_path(target_path: &str) -> bool {
+    let norm = target_path.replace('\\', "/").to_ascii_lowercase();
+    norm.contains("/.scratch/code-quality/")
+        || norm.starts_with(".scratch/code-quality/")
+        || norm.ends_with("/.scratch/code-quality")
+        || norm == ".scratch/code-quality"
+}
+
+pub use dmb_gate::code_quality::code_quality_enabled;
+
+pub fn check_pre_ship_verdict(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+) -> Option<String> {
+    if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
+        let ship = spec_hook_check(root, "pre-ship", session_id, "", edited_repo, spec_enforced, true);
+        if ship.block {
+            let reason = if ship.reason.is_empty() {
+                "Spec-to-100 board incomplete".to_string()
+            } else {
+                ship.reason
+            };
+            return Some(reason);
+        }
+    }
+    if code_quality_enabled(root) {
+        let cq = dmb_gate::code_quality::hook_check(root, "pre-ship", None, false, true);
+        if cq.block {
+            return Some(cq.reason);
+        }
+    }
+    None
+}
+
+pub fn check_stop_verdict(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+    active: bool,
+) -> Option<String> {
+    if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
+        let res = spec_hook_check(root, "stop", session_id, "", edited_repo, spec_enforced, true);
+        if res.block {
+            let reason = if res.reason.is_empty() {
+                "Spec-to-100 board incomplete".to_string()
+            } else {
+                res.reason
+            };
+            return Some(reason);
+        }
+    }
+    if code_quality_enabled(root) && (active || edited_repo || spec_enforced) {
+        let cq = dmb_gate::code_quality::hook_check(root, "stop", None, false, true);
+        if cq.block {
+            return Some(cq.reason);
+        }
+    }
+    None
+}
+
+pub fn code_quality_directive() -> &'static str {
+    "deepmodebot Code Quality Backpressure (enforced on pre-ship & Stop — no blind hard caps):\n\
+     1. After editing production functions, run `dmb gate quality diff --root .` (or `--functions <paths>`) to inspect cognitive/cyclomatic/nesting/NPath/erosion and record a fresh tree-bound receipt.\n\
+     2. Newly added trivial pass-through forwarding wrappers are hard-blocked (never hill-climb numbers or fragment functions into wrappers).\n\
+     3. Severe regressions or severe new outliers (cognitive >= 25 or nesting >= 5) block shipping & Stop until simplified OR justified via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`."
 }
 
 pub fn is_non_scratch_repo_write(root: &Path, abs_target: &Path) -> bool {

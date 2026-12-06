@@ -39,7 +39,7 @@ uv run mda deploy         # hosted; creates billable infrastructure, run only on
 uv run python -B -m unittest discover -s tests
 ```
 
-`sandbox/setup.sh` installs `deepmodebot@0.11.1` by default (override with `DEEPMODEBOT_VERSION`) and fails the bake unless `assets/worker-gate/worker_gate.py`, `assets/f2p-gate/f2p_gate.py` and `assets/mutation/mutation_gate.py` are all present under `/opt/deepmodebot`.
+`sandbox/setup.sh` installs `deepmodebot@0.11.2` by default (override with `DEEPMODEBOT_VERSION`) and fails the bake unless `assets/worker-gate/worker_gate.py`, `assets/f2p-gate/f2p_gate.py` and `assets/mutation/mutation_gate.py` are all present under `/opt/deepmodebot`.
 
 Besides the gates the guard runs, the sandbox ships `deepmodebot gate mutate` (the same mutation gate; the CLI default is `--min-score 0.6`, the guard runs it with `--max-mutants 6`) and `self_grill.py bundle --mode blind` (a verifier bundle without the author's claims, reasoning or DONE). The model or operator can run them in the sandbox.
 

@@ -1,13 +1,14 @@
 use crate::common::{
-    allow_nested_subagents, build_workspace_overview, containment_deny_reason,
+    allow_nested_subagents, build_workspace_overview, check_pre_ship_verdict, check_stop_verdict,
+    code_quality_directive, code_quality_enabled, containment_deny_reason,
     design_contract_deny_reason, expand_user_path, extra_write_roots_for, find_shell_reward_hack,
-    has_session_board, holdout_command_hit, holdout_reason_quoted, holdout_tool_hit,
+    holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_code_quality_path,
     is_nested_env, is_non_scratch_repo_write, is_overhead_agent, is_ship_command,
     is_spec_rubric_path, path_inside_any, prune_old_files, resolve_project_roots, rule_deny_reason,
     rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
     spec_hook_check, spec_rubric_directive, spec_rubric_mode, worker_brief_path, HarnessKind,
-    SpecMode, AGY_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
-    REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
+    SpecMode, AGY_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
+    MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
 };
 use dmb_core::paths::{absolute, home_dir, norm_compare_key, real_path};
 use regex::Regex;
@@ -381,37 +382,25 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         let stop_roots = resolve_project_roots(&stop_cwd);
         let stop_root = &stop_roots[0];
         let spec_mode = spec_rubric_mode(stop_root);
-        if spec_mode == SpecMode::Off {
-            return json!({});
-        }
         let state = mark_path.as_deref().and_then(read_mark_state);
-        let enforced =
-            state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
-        let board_exists = has_session_board(stop_root, &conv_id);
-        if !enforced && !board_exists {
-            return json!({});
-        }
         let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
         if continuations >= MAX_STOP_CONTINUATIONS {
             return json!({});
         }
-        let verdict = spec_hook_check(
-            stop_root,
-            "stop",
-            &conv_id,
-            "",
-            state.as_ref().is_some_and(|s| s.edited_repo),
-            enforced,
-            true,
-        );
-        if verdict.block {
+        let enforced =
+            state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
+        let edited = state.as_ref().is_some_and(|s| s.edited_repo);
+        let active_st = state.as_ref().is_some_and(|s| s.active);
+        if let Some(reason) =
+            check_stop_verdict(stop_root, &conv_id, spec_mode, enforced, edited, active_st)
+        {
             if let (Some(mp), Some(mut st)) = (mark_path.as_deref(), state) {
                 st.stop_continuations = continuations + 1;
                 write_mark_state(mp, &st);
             }
             return json!({
                 "decision": "continue",
-                "reason": verdict.reason,
+                "reason": reason,
             });
         }
         return json!({});
@@ -489,6 +478,21 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
                         "metadata": {
                             "source": "deepmodebot",
                             "kind": "spec-rubric"
+                        }
+                    }
+                }));
+            }
+            if activated
+                && is_fresh_turn
+                && !arx().read_only_map.is_match(prompt_text)
+                && code_quality_enabled(&pre_cwd)
+            {
+                steps.push(json!({
+                    "systemMessage": {
+                        "systemMessage": code_quality_directive(),
+                        "metadata": {
+                            "source": "deepmodebot",
+                            "kind": "code-quality"
                         }
                     }
                 }));
@@ -602,21 +606,15 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         }
         let ship_roots = resolve_project_roots(&rule_cwd);
         let ship_root = &ship_roots[0];
-        if is_ship_command(cmd_str)
-            && spec_mode != SpecMode::Off
-            && (spec_enforced || has_session_board(ship_root, &conv_id))
-        {
-            let ship_verdict = spec_hook_check(
+        if is_ship_command(cmd_str) {
+            if let Some(reason) = check_pre_ship_verdict(
                 ship_root,
-                "pre-ship",
                 &conv_id,
-                "",
-                mark_state.as_ref().is_some_and(|s| s.edited_repo),
+                spec_mode,
                 spec_enforced,
-                true,
-            );
-            if ship_verdict.block {
-                return json!({ "decision": "deny", "reason": ship_verdict.reason });
+                mark_state.as_ref().is_some_and(|s| s.edited_repo),
+            ) {
+                return json!({ "decision": "deny", "reason": reason });
             }
         }
         return json!({ "decision": "allow" });
@@ -685,6 +683,12 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         return json!({
             "decision": "deny",
             "reason": SPEC_ANTI_TAMPER_REASON,
+        });
+    }
+    if is_code_quality_path(&abs_target.to_string_lossy()) || is_code_quality_path(target) {
+        return json!({
+            "decision": "deny",
+            "reason": CODE_QUALITY_ANTI_TAMPER_REASON,
         });
     }
 
