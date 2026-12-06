@@ -4,7 +4,7 @@
 
 Thanks for helping. Many people and their agents work on this repo at once, so the rules below exist to keep two people from building the same thing and to make every PR easy to trust.
 
-Read [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md) first: what the project is, how to run it, and what not to do.
+Read `docs/PROJECT_BRIEF.md` first: what the project is, how to run it, and what not to do.
 
 ## 1. Install deepmodebot
 
@@ -83,7 +83,7 @@ After claiming, pass `--exclude-issue <your issue>` so your own claim isn't repo
 
 ## 5. Build and prove it
 
-Follow [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md) for setup, conventions, and constraints. Before calling a change done, run it on the real app and capture what you saw:
+Follow `docs/PROJECT_BRIEF.md` for setup, conventions, and constraints. Before calling a change done, run it on the real app and capture what you saw:
 
 ```bash
 {{TEST_COMMANDS}}
@@ -116,7 +116,7 @@ Everything above works by hand: post the claim comment, run the overlap check, f
 
 ## Roadmap
 
-[ROADMAP.md](ROADMAP.md) is a snapshot of the task board, generated from GitHub Issues by `dmb sync-roadmap`. Edit issues, not that file.
+`ROADMAP.md` is a snapshot of the task board, generated from GitHub Issues by `dmb sync-roadmap`. Edit issues, not that file.
 
 - It goes stale between syncs. The live board is the open `help wanted` issues plus `dmb pr-overlap claims --repo {{OWNER/REPO}}`. `/deepmodebot:contribute` (`/contribute` in Antigravity, `$deepmodebot:contribute` in Codex) reads those, not the file.
 - The maintainer's agent refreshes it on every `/deepmodebot:project-brief` (`/project-brief` in Antigravity, `$deepmodebot:project-brief` in Codex) re-run with `dmb sync-roadmap --repo {{OWNER/REPO}}` and ships the changed file in that run's PR.

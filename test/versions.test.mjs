@@ -10,7 +10,11 @@ const read = (rel) => JSON.parse(readFileSync(resolve(root, rel), "utf8"));
 // npm publishes package.json's version; every plugin manifest must match it so all four tools see one version.
 test("package.json and every plugin manifest carry the same version", () => {
   const want = read("package.json").version;
+  const cargoToml = readFileSync(resolve(root, "native/Cargo.toml"), "utf8");
+  const cargoRe = new RegExp("\\[workspace\\.package\\][\\s\\S]*?^version\\s*=\\s*\"([^\"]+)\"", "m");
+  const cargoMatch = cargoToml.match(cargoRe);
   const found = {
+    "native/Cargo.toml [workspace.package]": cargoMatch ? cargoMatch[1] : "<missing>",
     ".claude-plugin/marketplace.json metadata": read(".claude-plugin/marketplace.json").metadata.version,
     ".claude-plugin/marketplace.json plugin": read(".claude-plugin/marketplace.json").plugins[0].version,
     ".omp-plugin/marketplace.json metadata": read(".omp-plugin/marketplace.json").metadata.version,

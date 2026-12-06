@@ -2126,6 +2126,81 @@ pub fn resume_board(
     Ok((state, banner))
 }
 
+/// Scan `<root>/.scratch/spec-rubric/*.db` for the most recently updated non-passed board
+/// (skipping symlinks), returning `(slug, board_state, format_resume_banner(&board_state))`.
+pub fn find_unfinished_board(root: &Path) -> Option<(String, Value, String)> {
+    let root = check_root(root).ok()?;
+    let scratch = root.join(".scratch");
+    if fs::symlink_metadata(&scratch)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let rdir = scratch.join("spec-rubric");
+    let rdir_meta = fs::symlink_metadata(&rdir).ok()?;
+    if rdir_meta.file_type().is_symlink() || !rdir_meta.is_dir() {
+        return None;
+    }
+    let entries = fs::read_dir(&rdir).ok()?;
+    let mut candidates: Vec<(f64, u128, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("db") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(slug) = safe_slug(stem) else {
+            continue;
+        };
+        if slug != stem {
+            continue;
+        }
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let db_updated = dmb_core::db::open_sqlite_readonly(&path)
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT updated_at FROM boards WHERE slug = ?1",
+                    params![&slug],
+                    |r| r.get::<_, f64>(0),
+                )
+                .ok()
+            })
+            .filter(|v| v.is_finite())
+            .unwrap_or((mtime_ns as f64) / 1e9);
+        candidates.push((db_updated, mtime_ns, slug));
+    }
+    candidates.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for (_, _, slug) in candidates {
+        let Ok(state) = evaluate_board(&root, &slug, false) else {
+            continue;
+        };
+        if !state.get("passed").and_then(Value::as_bool).unwrap_or(false) {
+            let banner = format_resume_banner(&state);
+            return Some((slug, state, banner));
+        }
+    }
+    None
+}
+
 /// Rebind a new harness session ID to an existing board after restarts, compactions, or handoffs.
 pub fn attach_session(
     root: &Path,
@@ -3488,6 +3563,137 @@ mod tests {
         // Fresh DB opens cleanly without corruption from orphaned WAL/SHM
         let fresh_st = evaluate_board(&root, "dw", false).unwrap();
         assert_eq!(fresh_st["total"], 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_unfinished_board_returns_open_or_paused_and_none_when_passed() {
+        let root = mk_repo("auto-resume");
+        let root_s = root.to_string_lossy().into_owned();
+
+        // Empty repo has no unfinished board and does not create .scratch/spec-rubric
+        assert!(find_unfinished_board(&root).is_none());
+        assert!(!root.join(".scratch/spec-rubric").exists());
+
+        // 1. Open board is surfaced with <=10-line resume banner
+        assert_eq!(
+            run_cli_inner(&[
+                "init".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "alpha".into(),
+                "--title".into(),
+                "Alpha Feature".into(),
+                "--spec".into(),
+                "S1|Value check|cmd:git grep -q VALUE=1 app.txt".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        let (slug, st, banner) = find_unfinished_board(&root).expect("open board should be found");
+        assert_eq!(slug, "alpha");
+        assert_eq!(st["passed"], false);
+        assert_eq!(st["verdict"], "SPEC_RUBRIC_INCOMPLETE");
+        assert!(banner.lines().count() <= 10, "banner too long:\n{banner}");
+        assert!(banner.contains("alpha"));
+
+        // 2. Paused board is still surfaced as unfinished
+        pause_board(&root, Some("alpha"), None, "compaction pause").unwrap();
+        let (slug_p, st_p, banner_p) =
+            find_unfinished_board(&root).expect("paused board should still be found");
+        assert_eq!(slug_p, "alpha");
+        assert_eq!(st_p["paused"], true);
+        assert_eq!(st_p["passed"], false);
+        assert_eq!(st_p["verdict"], "SPEC_RUBRIC_PAUSED");
+        assert!(banner_p.lines().count() <= 10);
+
+        // 3. More recently updated board wins when multiple unfinished boards exist
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            run_cli_inner(&[
+                "init".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "beta".into(),
+                "--title".into(),
+                "Beta Feature".into(),
+                "--spec".into(),
+                "S1|Value check|cmd:git grep -q VALUE=1 app.txt".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        let (slug_b, _, _) =
+            find_unfinished_board(&root).expect("most recently updated unfinished board should win");
+        assert_eq!(slug_b, "beta");
+
+        // 4. Verifying beta to 100 falls back to alpha
+        assert_eq!(
+            run_cli_inner(&[
+                "verify".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "beta".into(),
+                "--id".into(),
+                "S1".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        let beta_st = evaluate_board(&root, "beta", false).unwrap();
+        assert_eq!(beta_st["verdict"], "SPEC_RUBRIC_100_PASSED");
+        let (slug_after_beta, _, _) =
+            find_unfinished_board(&root).expect("alpha is still unfinished");
+        assert_eq!(slug_after_beta, "alpha");
+
+        // 5. Resuming & verifying alpha to 100 makes find_unfinished_board return None
+        resume_board(&root, Some("alpha"), None).unwrap();
+        assert_eq!(
+            run_cli_inner(&[
+                "verify".into(),
+                "--root".into(),
+                root_s,
+                "--slug".into(),
+                "alpha".into(),
+                "--id".into(),
+                "S1".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        let alpha_st = evaluate_board(&root, "alpha", false).unwrap();
+        assert_eq!(alpha_st["verdict"], "SPEC_RUBRIC_100_PASSED");
+        assert!(
+            find_unfinished_board(&root).is_none(),
+            "expected None once all boards reach SPEC_RUBRIC_100_PASSED"
+        );
+
+        // 6. Symlinked *.db entries inside spec-rubric/ are skipped
+        let rogue_src = root.join(".scratch/rogue-target.db");
+        fs::copy(db_path(&root, "alpha").unwrap(), &rogue_src).unwrap();
+        let rconn = connect(&rogue_src).unwrap();
+        rconn
+            .execute("UPDATE boards SET slug = 'rogue'", [])
+            .unwrap();
+        rconn
+            .execute("UPDATE specs SET score = 0, status = 'open'", [])
+            .unwrap();
+        drop(rconn);
+        let rogue_link = root.join(".scratch/spec-rubric/rogue.db");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&rogue_src, &rogue_link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&rogue_src, &rogue_link).is_ok();
+        if linked {
+            assert!(
+                find_unfinished_board(&root).is_none(),
+                "symlinked .db must be skipped"
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

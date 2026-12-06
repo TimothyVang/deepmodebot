@@ -141,10 +141,12 @@ pub async fn handle_thread_state(
         Ok(Some(t)) => t,
         _ => return json_resp(StatusCode::NOT_FOUND, json!({"error": "thread not found"})),
     };
-    let cps = srv.store.list_checkpoints(&tid).unwrap_or_default();
-    let cp_id = cps
-        .first()
-        .map(|c| c.checkpoint_id.clone())
+    let cp_id = srv
+        .store
+        .latest_checkpoint_meta(&tid)
+        .ok()
+        .flatten()
+        .map(|c| c.checkpoint_id)
         .unwrap_or_default();
     json_resp(
         StatusCode::OK,
@@ -282,7 +284,9 @@ pub async fn handle_thread_runs_stream(
                     let Some(ev) = ev_opt else { break; };
                     let is_end = ev.event == "end" || ev.event == "error";
                     let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
-                    let _ = tx.send(Ok(Event::default().event(ev.event).data(data_str))).await;
+                    if tx.send(Ok(Event::default().event(ev.event.as_str()).data(data_str))).await.is_err() {
+                        break;
+                    }
                     if is_end {
                         break;
                     }
@@ -292,7 +296,10 @@ pub async fn handle_thread_runs_stream(
                     while let Ok(ev) = sub.rx.try_recv() {
                         let is_end = ev.event == "end" || ev.event == "error";
                         let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
-                        let _ = tx.send(Ok(Event::default().event(ev.event).data(data_str))).await;
+                        if tx.send(Ok(Event::default().event(ev.event.as_str()).data(data_str))).await.is_err() {
+                            terminated = true;
+                            break;
+                        }
                         if is_end {
                             terminated = true;
                         }

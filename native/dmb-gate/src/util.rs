@@ -258,3 +258,95 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     hex
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CScanState {
+    Normal,
+    BlockComment,
+    InString { quote: u8, escaped: bool },
+}
+
+fn step_block_comment(bytes: &[u8], i: usize, state: &mut CScanState, out: &mut Vec<u8>) -> usize {
+    let b = bytes[i];
+    if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+        *state = CScanState::Normal;
+        out.extend_from_slice(b"  ");
+        return i + 2;
+    }
+    out.push(if b == b'\n' { b'\n' } else { b' ' });
+    i + 1
+}
+
+fn step_string_literal(
+    b: u8,
+    i: usize,
+    quote: u8,
+    escaped: bool,
+    state: &mut CScanState,
+    out: &mut Vec<u8>,
+) -> usize {
+    out.push(b);
+    if escaped {
+        *state = CScanState::InString { quote, escaped: false };
+    } else if b == b'\\' {
+        *state = CScanState::InString { quote, escaped: true };
+    } else if b == quote || (b == b'\n' && quote != b'`') {
+        *state = CScanState::Normal;
+    }
+    i + 1
+}
+
+fn step_normal_code(
+    bytes: &[u8],
+    mut i: usize,
+    strip_line: bool,
+    pad_line: bool,
+    state: &mut CScanState,
+    out: &mut Vec<u8>,
+) -> usize {
+    let b = bytes[i];
+    let is_quote_start = matches!(b, b'"' | b'`')
+        || (b == b'\'' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()));
+    if is_quote_start {
+        *state = CScanState::InString { quote: b, escaped: false };
+        out.push(b);
+        return i + 1;
+    }
+    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+        *state = CScanState::BlockComment;
+        out.extend_from_slice(b"  ");
+        return i + 2;
+    }
+    let is_line_comment = strip_line
+        && b == b'/'
+        && bytes.get(i + 1) == Some(&b'/')
+        && (i == 0 || bytes[i - 1] != b':');
+    if is_line_comment {
+        while i < bytes.len() && bytes[i] != b'\n' {
+            if pad_line {
+                out.push(b' ');
+            }
+            i += 1;
+        }
+        return i;
+    }
+    out.push(b);
+    i + 1
+}
+
+pub fn advance_c_like_scanner(
+    bytes: &[u8],
+    i: usize,
+    state: &mut CScanState,
+    strip_line: bool,
+    pad_line: bool,
+    out: &mut Vec<u8>,
+) -> usize {
+    match *state {
+        CScanState::BlockComment => step_block_comment(bytes, i, state, out),
+        CScanState::InString { quote, escaped } => {
+            step_string_literal(bytes[i], i, quote, escaped, state, out)
+        }
+        CScanState::Normal => step_normal_code(bytes, i, strip_line, pad_line, state, out),
+    }
+}

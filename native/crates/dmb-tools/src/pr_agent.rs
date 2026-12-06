@@ -137,7 +137,7 @@ fn pats() -> &'static Patterns {
         )
         .expect("valid regex"),
         env_var_line: Regex::new(r"(?m)^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=").expect("valid regex"),
-        hunk_header: Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@").expect("valid regex"),
+        hunk_header: Regex::new(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").expect("valid regex"),
         cobertura_class: Regex::new(r#"<class\b[^>]*\bfilename="([^"]+)""#).expect("valid regex"),
         cobertura_line: Regex::new(r#"<line\b[^>]*\bnumber="(\d+)"[^>]*\bhits="(\d+)"|<line\b[^>]*\bhits="(\d+)"[^>]*\bnumber="(\d+)""#).expect("valid regex"),
         go_cover_line: Regex::new(r"^(.+):(\d+)\.\d+,(\d+)\.\d+\s+\d+\s+(\d+)\s*$").expect("valid regex"),
@@ -790,13 +790,53 @@ pub fn parse_unified_diff_added_lines(diff_text: &str) -> BTreeMap<String, BTree
     let mut added: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
     let mut cur_line: usize = 0;
+    let mut old_rem: usize = 0;
+    let mut new_rem: usize = 0;
     let mut in_hunk = false;
     let hunk_re = &pats().hunk_header;
 
     for raw in diff_text.lines() {
         let line = raw.trim_end_matches('\r');
+        if in_hunk && (old_rem > 0 || new_rem > 0) {
+            if line.starts_with('+') && new_rem > 0 {
+                if let Some(ref file) = current_file {
+                    added.entry(file.clone()).or_default().insert(cur_line);
+                }
+                cur_line += 1;
+                new_rem -= 1;
+                if old_rem == 0 && new_rem == 0 {
+                    in_hunk = false;
+                }
+                continue;
+            }
+            if line.starts_with('-') && old_rem > 0 {
+                old_rem -= 1;
+                if old_rem == 0 && new_rem == 0 {
+                    in_hunk = false;
+                }
+                continue;
+            }
+            if (line.starts_with(' ') || line.is_empty()) && old_rem > 0 && new_rem > 0 {
+                cur_line += 1;
+                old_rem -= 1;
+                new_rem -= 1;
+                if old_rem == 0 && new_rem == 0 {
+                    in_hunk = false;
+                }
+                continue;
+            }
+            if line.starts_with('\\') {
+                // "\ No newline at end of file" does not advance old or new counts.
+                continue;
+            }
+            in_hunk = false;
+            old_rem = 0;
+            new_rem = 0;
+        }
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_hunk = false;
+            old_rem = 0;
+            new_rem = 0;
             current_file = rest
                 .split_once(" b/")
                 .map(|(_, b)| normalize_cov_path(b.trim()));
@@ -811,30 +851,28 @@ pub fn parse_unified_diff_added_lines(diff_text: &str) -> BTreeMap<String, BTree
                 current_file = Some(normalize_cov_path(p));
             }
             in_hunk = false;
+            old_rem = 0;
+            new_rem = 0;
             continue;
         }
         if line.starts_with("--- ") {
             continue;
         }
         if let Some(caps) = hunk_re.captures(line) {
-            cur_line = caps[1].parse().unwrap_or(1);
-            in_hunk = true;
+            old_rem = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1);
+            cur_line = caps
+                .get(2)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1);
+            new_rem = caps
+                .get(3)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1);
+            in_hunk = old_rem > 0 || new_rem > 0;
             continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        if let Some(ref file) = current_file {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                added.entry(file.clone()).or_default().insert(cur_line);
-                cur_line += 1;
-            } else if line.starts_with(' ') || line.is_empty() {
-                cur_line += 1;
-            } else if line.starts_with('-') || line.starts_with('\\') {
-                // Deleted line or "\ No newline at end of file": new-file line number does not advance.
-            } else {
-                in_hunk = false;
-            }
         }
     }
     added
@@ -1901,8 +1939,23 @@ fn cli_coverage_report(args: &[String]) -> ExitCode {
                 cov_hint = Some("gocover");
                 i += 2;
             }
-            "--min-pct" if i + 1 < args.len() => {
-                min_pct = args[i + 1].parse().ok();
+            "--min-pct" => {
+                if i + 1 >= args.len() {
+                    eprintln!("diff-coverage report: --min-pct requires a finite number in 0..=100");
+                    return ExitCode::from(2);
+                }
+                match args[i + 1].trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() && (0.0..=100.0).contains(&v) => {
+                        min_pct = Some(v);
+                    }
+                    _ => {
+                        eprintln!(
+                            "diff-coverage report: invalid --min-pct {:?} (expected finite number in 0..=100)",
+                            args[i + 1]
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
                 i += 2;
             }
             "--json" => {

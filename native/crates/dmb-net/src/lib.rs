@@ -751,7 +751,7 @@ mod tests {
             Some(&Value::String("opened".into()))
         );
 
-        // 6. Fail-closed when secret env var is unset
+        // 6. Fail-closed when secret env var is unset or whitespace-only
         let err = webhook::run_webhook(&str_args(&[
             "--secret-env",
             "DMB_NET_DEFINITELY_UNSET_SECRET_99999",
@@ -760,6 +760,13 @@ mod tests {
         .expect_err("must fail closed without secret");
         assert!(err.contains("fail-closed"));
 
+        let ws_env = "DMB_NET_TEST_WHITESPACE_SECRET_99999";
+        std::env::set_var(ws_env, "   \t  ");
+        let err_ws = webhook::run_webhook(&str_args(&["--secret-env", ws_env]))
+            .await
+            .expect_err("must fail closed on whitespace-only secret");
+        std::env::remove_var(ws_env);
+        assert!(err_ws.contains("fail-closed"));
         handle.abort();
     }
 
@@ -1025,6 +1032,12 @@ mod tests {
         assert!(!webhook::verify_github_signature(secret, "", body));
         assert!(!webhook::verify_github_signature(secret, "sha1=deadbeef", body));
         assert!(!webhook::verify_github_signature(secret, "sha256=not-hex!", body));
+        assert!(!webhook::verify_github_signature(secret, "sha256=deadbeef", body));
+        assert!(!webhook::verify_github_signature(
+            secret,
+            &format!("{valid_lower}00"),
+            body
+        ));
         assert!(!webhook::verify_github_signature(secret, &valid_lower, b"tampered"));
     }
 

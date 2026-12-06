@@ -2304,3 +2304,515 @@ fn pause_safe_wip_commits_stop_hook_and_worker_slice_anti_tamper() {
     assert_eq!(handle_omp_json("tool-call", &o_slice.to_string())["block"], true);
     env.remove("DEEPMODEBOT_WORKER_ID");
 }
+
+// ============================================================================
+// 11. P3 Deepwork Co-Pilot: Stop-Loop State Machine, Code-Quality Hook Gates,
+//     Auto-Resume Banners, Anti-Thrash Circuit Breaker, Min-Cov, Git Guard, DP Glob
+// ============================================================================
+
+#[test]
+fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("stop-loop-turn2");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "feat/stop-test");
+    fs::write(proj.join("app.txt"), "VAL=1\n").unwrap();
+    git(&proj, &["add", "app.txt"]);
+    git(&proj, &["commit", "-q", "-m", "init app"]);
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let agy_data = tmp.path().join("agy-data");
+    let claude_data = tmp.path().join("claude-data");
+    let cdata = claude_data.to_string_lossy().into_owned();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", agy_data.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+
+    // 1. Agy: Stop without any prior PreInvocation mark file still persists stop_continuations
+    let agy_sid = "fresh-stop-agy";
+    let init_agy: Vec<String> = vec![
+        "init".into(), "--root".into(), proj.to_string_lossy().into(),
+        "--slug".into(), "stop-a".into(), "--session".into(), agy_sid.into(),
+        "--title".into(), "Stop A".into(), "--spec".into(), "S1|Set VAL=2|cmd:git grep -q VAL=2 -- app.txt".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_agy), std::process::ExitCode::SUCCESS);
+    let agy_stop = json!({
+        "hookEventName": "Stop",
+        "conversationId": agy_sid,
+        "workspacePaths": [proj.to_string_lossy()],
+        "terminationReason": "NO_TOOL_CALL",
+        "continuationActive": true
+    });
+    for attempt in 0..3 {
+        assert_eq!(
+            handle_agy_json(&agy_stop.to_string(), false).0["decision"],
+            "continue",
+            "agy stop attempt {attempt} should block"
+        );
+    }
+    // 4th attempt hits MAX_STOP_CONTINUATIONS=3 and allows even though no mark file existed initially!
+    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0, json!({}));
+
+    // Without conversationId, stop_hook_active/continuationActive prevents infinite loop
+    let agy_stop_noid = json!({
+        "hookEventName": "Stop",
+        "workspacePaths": [proj.to_string_lossy()],
+        "terminationReason": "NO_TOOL_CALL",
+        "stop_hook_active": true
+    });
+    assert_eq!(handle_agy_json(&agy_stop_noid.to_string(), false).0, json!({}));
+
+    // 2. Claude: Stop without prior mark persists stop_continuations, AND Turn-2 non-/deep prompt resets it
+    let claude_sid = "fresh-stop-claude";
+    let init_cl: Vec<String> = vec![
+        "init".into(), "--root".into(), proj.to_string_lossy().into(),
+        "--slug".into(), "stop-c".into(), "--session".into(), claude_sid.into(),
+        "--title".into(), "Stop C".into(), "--spec".into(), "S1|Set VAL=2|cmd:git grep -q VAL=2 -- app.txt".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_cl), std::process::ExitCode::SUCCESS);
+    let claude_stop = json!({
+        "cwd": proj.to_string_lossy(),
+        "session_id": claude_sid,
+        "stop_hook_active": true
+    });
+    for attempt in 0..3 {
+        assert!(
+            handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied,
+            "claude stop attempt {attempt} should block"
+        );
+    }
+    assert!(!handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied);
+
+    // Claude without mark/session_id respects stop_hook_active to avoid infinite loop
+    let claude_stop_noid = json!({
+        "cwd": proj.to_string_lossy(),
+        "stop_hook_active": true
+    });
+    assert!(!handle_claude_json("stop", None, &claude_stop_noid.to_string()).denied);
+
+    // Turn-2+ in Session mode: activate via /deep on Turn 1, exhaust 3 stop blocks, then plain Turn-2 prompt resets stop_continuations
+    env.remove("DEEPMODEBOT_SPEC_RUBRIC");
+    let c_turn2_sid = "claude-turn2-sess";
+    let act1 = json!({
+        "prompt": "/deep complete S1",
+        "session_id": c_turn2_sid,
+        "cwd": proj.to_string_lossy()
+    });
+    handle_claude_json("activate", Some(&cdata), &act1.to_string());
+    let init_t2: Vec<String> = vec![
+        "init".into(), "--root".into(), proj.to_string_lossy().into(),
+        "--slug".into(), "stop-t2".into(), "--session".into(), c_turn2_sid.into(),
+        "--title".into(), "Stop T2".into(), "--spec".into(), "S1|Set VAL=2|cmd:git grep -q VAL=2 -- app.txt".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_t2), std::process::ExitCode::SUCCESS);
+    let stop_t2 = json!({ "cwd": proj.to_string_lossy(), "session_id": c_turn2_sid });
+    for _ in 0..3 {
+        assert!(handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied);
+    }
+    assert!(!handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied);
+
+    // Turn 2 user prompt without `/deep` resets stop_continuations on active session!
+    let act2 = json!({
+        "prompt": "please finish S1 now",
+        "session_id": c_turn2_sid,
+        "cwd": proj.to_string_lossy()
+    });
+    handle_claude_json("activate", Some(&cdata), &act2.to_string());
+    assert!(
+        handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied,
+        "Turn 2 must reset stop_continuations so Stop gate arms again"
+    );
+}
+
+#[test]
+fn code_quality_blocks_pre_ship_and_stop_across_agy_claude_and_omp_even_when_spec_off() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("code-quality-hooks");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let agy_data = tmp.path().join("agy-data");
+    let claude_data = tmp.path().join("claude-data");
+    let omp_data = tmp.path().join("omp-data");
+    let cdata = claude_data.to_string_lossy().into_owned();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", agy_data.to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", omp_data.to_string_lossy());
+    // Explicitly disable spec rubric to prove code-quality Stop/pre-ship gates work independently!
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+
+    let make_code_repo = |name: &str| -> PathBuf {
+        let repo = tmp.path().join(name);
+        fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q", "-b", "feat/cq"]);
+        fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn base_calc(x: i32) -> i32 {\n    x + 1\n}\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "src/lib.rs"]);
+        git(&repo, &["commit", "-q", "-m", "init lib"]);
+        repo
+    };
+    let wrapper_code = "pub fn base_calc(x: i32) -> i32 {\n    x + 1\n}\n\npub fn thin_forward(x: i32) -> i32 {\n    base_calc(x)\n}\n";
+    let clean_code = "pub fn base_calc(x: i32) -> i32 {\n    if x > 0 { x + 1 } else { 0 }\n}\n";
+
+    // --- 1. Antigravity ---
+    let agy_repo = make_code_repo("agy-cq");
+    let asid = "cq-agy-1";
+    handle_agy_json(
+        &json!({
+            "hookEventName": "PreInvocation",
+            "conversationId": asid,
+            "invocationNum": 1,
+            "workspacePaths": [agy_repo.to_string_lossy()],
+            "lastUserInput": "/deep refactor lib"
+        })
+        .to_string(),
+        false,
+    );
+    assert_eq!(
+        handle_agy_json(
+            &json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": asid,
+                "workspacePaths": [agy_repo.to_string_lossy()],
+                "toolCall": { "name": "write_file", "args": { "Path": agy_repo.join("src/lib.rs").to_string_lossy() } }
+            })
+            .to_string(),
+            false
+        )
+        .0["decision"],
+        "allow"
+    );
+    fs::write(agy_repo.join("src/lib.rs"), wrapper_code).unwrap();
+    let agy_ship = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": asid,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "git commit -m \"feat: ship\"" } }
+    });
+    assert_eq!(handle_agy_json(&agy_ship.to_string(), false).0["decision"], "deny");
+    let agy_stop = json!({
+        "hookEventName": "Stop",
+        "conversationId": asid,
+        "workspacePaths": [agy_repo.to_string_lossy()],
+        "terminationReason": "NO_TOOL_CALL"
+    });
+    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0["decision"], "continue");
+
+    // Clean code + fresh receipt passes pre-ship & stop
+    fs::write(agy_repo.join("src/lib.rs"), clean_code).unwrap();
+    assert_eq!(
+        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), agy_repo.to_string_lossy().into()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(handle_agy_json(&agy_ship.to_string(), false).0["decision"], "allow");
+    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0, json!({}));
+
+    // --- 2. Claude Code ---
+    let claude_repo = make_code_repo("claude-cq");
+    let csid = "cq-claude-1";
+    handle_claude_json(
+        "activate",
+        Some(&cdata),
+        &json!({ "prompt": "/deep refactor lib", "session_id": csid, "cwd": claude_repo.to_string_lossy() }).to_string(),
+    );
+    assert!(!handle_claude_json(
+        "if-active",
+        Some(&cdata),
+        &json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": claude_repo.join("src/lib.rs").to_string_lossy() },
+            "cwd": claude_repo.to_string_lossy(),
+            "session_id": csid
+        })
+        .to_string()
+    )
+    .denied);
+    fs::write(claude_repo.join("src/lib.rs"), wrapper_code).unwrap();
+    let claude_ship = json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "git commit -m \"feat: ship\"" },
+        "cwd": claude_repo.to_string_lossy(),
+        "session_id": csid
+    });
+    assert!(handle_claude_json("if-active", Some(&cdata), &claude_ship.to_string()).denied);
+    let claude_stop = json!({ "cwd": claude_repo.to_string_lossy(), "session_id": csid });
+    assert!(handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied);
+
+    fs::write(claude_repo.join("src/lib.rs"), clean_code).unwrap();
+    assert_eq!(
+        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), claude_repo.to_string_lossy().into()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert!(!handle_claude_json("if-active", Some(&cdata), &claude_ship.to_string()).denied);
+    assert!(!handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied);
+
+    // --- 3. omp (with spec_mode == Off, tool-call MUST still set has_edited_repo & Stop MUST block!) ---
+    let omp_repo = make_code_repo("omp-cq");
+    let osid = "cq-omp-1";
+    handle_omp_json(
+        "before-agent-start",
+        &json!({
+            "event": { "prompt": "refactor lib", "reason": "prompt" },
+            "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        handle_omp_json(
+            "tool-call",
+            &json!({
+                "event": { "toolName": "write", "input": { "path": "src/lib.rs", "content": wrapper_code } },
+                "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+            })
+            .to_string()
+        ),
+        json!({})
+    );
+    fs::write(omp_repo.join("src/lib.rs"), wrapper_code).unwrap();
+    let omp_ship = json!({
+        "event": { "toolName": "bash", "input": { "command": "git commit -m \"feat: ship\"" } },
+        "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+    });
+    assert_eq!(handle_omp_json("tool-call", &omp_ship.to_string())["block"], true);
+    let omp_stop = json!({
+        "event": {},
+        "ctx": { "cwd": omp_repo.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": osid }
+    });
+    let omp_stop_res = handle_omp_json("session-stop", &omp_stop.to_string());
+    assert_eq!(
+        omp_stop_res["decision"], "block",
+        "omp session-stop must NOT bypass code-quality when spec_mode == Off: {omp_stop_res}"
+    );
+
+    fs::write(omp_repo.join("src/lib.rs"), clean_code).unwrap();
+    assert_eq!(
+        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), omp_repo.to_string_lossy().into()]),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(handle_omp_json("tool-call", &omp_ship.to_string()), json!({}));
+    assert_eq!(handle_omp_json("session-stop", &omp_stop.to_string()), json!({}));
+}
+
+#[test]
+fn auto_resume_banner_injects_once_per_session_across_agy_claude_and_omp() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("auto-resume");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "feat/resume");
+    fs::write(proj.join("app.txt"), "VAL=1\n").unwrap();
+    git(&proj, &["add", "app.txt"]);
+    git(&proj, &["commit", "-q", "-m", "init app"]);
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let agy_data = tmp.path().join("agy-data");
+    let claude_data = tmp.path().join("claude-data");
+    let omp_data = tmp.path().join("omp-data");
+    let cdata = claude_data.to_string_lossy().into_owned();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", agy_data.to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", omp_data.to_string_lossy());
+    env.remove("DEEPMODEBOT_SPEC_RUBRIC");
+
+    // Seed an unfinished board bound to an older session
+    let init_args: Vec<String> = vec![
+        "init".into(), "--root".into(), proj.to_string_lossy().into(),
+        "--slug".into(), "feat-resume".into(), "--session".into(), "old-session-0".into(),
+        "--title".into(), "Resume Feature".into(),
+        "--spec".into(), "S1|Set VAL=2|cmd:git grep -q VAL=2 -- app.txt".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_args), std::process::ExitCode::SUCCESS);
+
+    // 1. Antigravity: fresh session (even plain non-/deep prompt!) sees resume banner ONCE
+    let agy_sid = "new-agy-sess";
+    let agy_pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": agy_sid,
+        "invocationNum": 1,
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "let us continue"
+    });
+    let (agy_out1, _) = handle_agy_json(&agy_pre.to_string(), false);
+    let agy_resume_step = agy_out1["injectSteps"]
+        .as_array()
+        .expect("injectSteps present")
+        .iter()
+        .find(|s| s["systemMessage"]["metadata"]["kind"] == "spec-resume")
+        .expect("spec-resume step injected");
+    let agy_msg = agy_resume_step["systemMessage"]["systemMessage"].as_str().unwrap();
+    assert!(agy_msg.contains("feat-resume"), "banner missing slug: {agy_msg}");
+    assert!(
+        agy_msg.contains(&format!(
+            "To resume this board in this session: dmb resume --root . --slug feat-resume --session {agy_sid}"
+        )),
+        "missing resume directive: {agy_msg}"
+    );
+    // Second PreInvocation in same session does NOT re-inject resume banner!
+    let (agy_out2, _) = handle_agy_json(&agy_pre.to_string(), false);
+    let agy_has_resume2 = agy_out2
+        .get("injectSteps")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|s| s["systemMessage"]["metadata"]["kind"] == "spec-resume"));
+    assert!(!agy_has_resume2, "resume banner must not spam on repeat turns");
+
+    // 2. Claude Code: fresh session sees resume banner ONCE
+    let claude_sid = "new-claude-sess";
+    let claude_act = json!({
+        "prompt": "continue where we left off",
+        "session_id": claude_sid,
+        "cwd": proj.to_string_lossy()
+    });
+    let claude_out1 = handle_claude_json("activate", Some(&cdata), &claude_act.to_string());
+    let c_stdout = claude_out1.stdout.expect("claude resume additionalContext");
+    assert!(c_stdout.contains("feat-resume"), "missing slug: {c_stdout}");
+    assert!(
+        c_stdout.contains(&format!(
+            "To resume this board in this session: dmb resume --root . --slug feat-resume --session {claude_sid}"
+        )),
+        "missing resume directive: {c_stdout}"
+    );
+    let claude_out2 = handle_claude_json("activate", Some(&cdata), &claude_act.to_string());
+    assert!(claude_out2.stdout.is_none(), "claude resume banner must not spam");
+
+    // 3. omp: fresh session sees resume banner ONCE
+    let omp_sid = "new-omp-sess";
+    let omp_start = json!({
+        "event": { "prompt": "continue", "reason": "prompt" },
+        "ctx": { "cwd": proj.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": omp_sid }
+    });
+    let omp_out1 = handle_omp_json("before-agent-start", &omp_start.to_string());
+    let o_content = omp_out1["message"]["content"].as_str().expect("omp content");
+    assert!(o_content.contains("feat-resume"), "missing slug: {o_content}");
+    assert!(
+        o_content.contains(&format!(
+            "To resume this board in this session: dmb resume --root . --slug feat-resume --session {omp_sid}"
+        )),
+        "missing resume directive: {o_content}"
+    );
+    let omp_out2 = handle_omp_json("before-agent-start", &omp_start.to_string());
+    assert_eq!(omp_out2, json!({}), "omp resume banner must not spam");
+}
+
+#[test]
+fn anti_thrashing_circuit_breaker_thresholds_and_resets() {
+    let mut st = common::ThrashState::default();
+
+    // 1. Same-file edit threshold: 4 edits -> None, 5th edit -> directive with `dmb note --pivot`
+    for i in 1..=4 {
+        assert!(
+            common::record_thrash_signal(&mut st, common::ThrashSignal::Edit("src/core.rs")).is_none(),
+            "edit {i} should not trigger thrash yet"
+        );
+    }
+    let edit_hit = common::record_thrash_signal(&mut st, common::ThrashSignal::Edit("src/core.rs"))
+        .expect("5th consecutive same-file edit must trigger anti-thrash directive");
+    assert!(edit_hit.contains("dmb note --pivot"), "got: {edit_hit}");
+    assert_eq!(st.same_file_edit_streak, 5);
+
+    // Non-verification shell command does NOT reset edit streak
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("ls -la")).is_none());
+    assert_eq!(st.same_file_edit_streak, 5);
+
+    // Verification/test shell command resets edit streak to 0!
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("cargo test -p dmb-hooks")).is_none());
+    assert_eq!(st.same_file_edit_streak, 0);
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Edit("src/core.rs")).is_none());
+    assert_eq!(st.same_file_edit_streak, 1);
+
+    // 2. Same-shell threshold: 2 runs -> None, 3rd identical run -> directive with `dmb note --pivot`
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("cargo test   -p dmb-hooks")).is_none());
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("cargo test -p dmb-hooks")).is_none());
+    let shell_hit = common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("cargo test -p dmb-hooks"))
+        .expect("3rd consecutive identical shell command must trigger anti-thrash directive");
+    assert!(shell_hit.contains("dmb note --pivot"), "got: {shell_hit}");
+    assert_eq!(st.same_shell_streak, 3);
+
+    // Different shell command resets shell streak to 1
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Shell("git diff")).is_none());
+    assert_eq!(st.same_shell_streak, 1);
+
+    // Editing a file resets shell streak to 0
+    assert!(common::record_thrash_signal(&mut st, common::ThrashSignal::Edit("src/other.rs")).is_none());
+    assert_eq!(st.same_shell_streak, 0);
+}
+
+#[test]
+fn min_cov_non_false_positive_git_guard_windows_quoting_and_dp_glob_perf() {
+    let tmp = TempDir::new("p3-guards-glob");
+    let repo = tmp.path().join("repo");
+    make_git_repo(&repo, "feat/p3");
+
+    // 1. min_flag_floor: `--min-cov 0.90` must NOT match `cov-fail-under` (50.0)!
+    assert_eq!(common::min_flag_floor(Some("cov")), Some(0.50));
+    assert_eq!(common::min_flag_floor(Some("coverage")), Some(0.50));
+    assert_eq!(common::min_flag_floor(Some("cov-fail-under")), Some(50.0));
+    assert_eq!(common::min_flag_floor(Some("c")), None);
+    assert_eq!(common::min_flag_floor(Some("i")), Some(0.50));
+    assert!(common::find_shell_reward_hack("python gate.py --min-cov 0.90").is_none());
+    assert!(check_git_command("python gate.py --min-cov 0.90", &repo).is_none());
+    assert!(common::find_shell_reward_hack("python gate.py --min-cov 0.10").is_some());
+    assert!(check_git_command("python gate.py --min-cov 0.10", &repo).is_some());
+    assert!(check_git_command("pytest --cov-fail-under 20", &repo).is_some());
+    assert!(check_git_command("pytest --cov-fail-under 80", &repo).is_none());
+
+    // 2. git_guard: Windows .exe, uppercase GIT, quoted args, and PowerShell backtick escapes
+    let must_block = [
+        "GIT.EXE reset --hard",
+        "git.exe push --force origin feat/p3",
+        r#""C:\Program Files\Git\bin\GIT.EXE" reset --hard"#,
+        r#"git "push" "--force""#,
+        "git 'push' '--force' origin feat/p3",
+        "git 'reset' '--hard'",
+        "git branch '-D' old-branch",
+        "g`it re`set --ha`rd",
+        "git pu`sh --fo`rce origin feat/p3",
+        "git branch -`D old-branch",
+    ];
+    for cmd in must_block {
+        assert!(
+            check_git_command(cmd, &repo).is_some(),
+            "git guard must BLOCK obfuscated command: {cmd}"
+        );
+    }
+    // Case sensitivity preserved: safe lowercase `-d` stays allowed!
+    assert!(check_git_command("git 'branch' '-d' merged", &repo).is_none());
+    assert!(check_git_command("GIT.EXE status", &repo).is_none());
+
+    // 3. DP glob_match_segs: exact semantics + adversarial exponential-blowup immunity
+    let mk = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+    assert!(common::glob_match_segs(&mk(&["a", "**", "b"]), &mk(&["a", "x", "y"])));
+    assert!(!common::glob_match_segs(&mk(&["a", "*"]), &mk(&["a", "b"])));
+    assert!(common::glob_match_segs(&mk(&["a", "b"]), &mk(&["a", "b"])));
+    assert!(!common::glob_match_segs(&mk(&["z", "**", "b"]), &mk(&["a", "b"])));
+
+    // Adversarial 30-segment alternating `**` / `*` glob that blew up exponentially under naive recursion
+    let mut adv_glob: Vec<String> = Vec::new();
+    for _ in 0..15 {
+        adv_glob.push("**".to_string());
+        adv_glob.push("*".to_string());
+    }
+    adv_glob.push("never-matches-final".to_string());
+    let adv_root: Vec<String> = (0..30).map(|i| format!("seg{i}")).collect();
+    let t0 = std::time::Instant::now();
+    let _ = common::glob_match_segs(&adv_glob, &adv_root);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "DP glob_match_segs took too long on adversarial input: {elapsed:?}"
+    );
+    // Also test non-matching prefix with 40 consecutive `**`
+    let mut star_glob = vec!["mismatch-head".to_string()];
+    star_glob.extend(std::iter::repeat_n("**".to_string(), 40));
+    assert!(!common::glob_match_segs(&star_glob, &adv_root));
+}

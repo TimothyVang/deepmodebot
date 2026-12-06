@@ -1,4 +1,4 @@
-use crate::common::{find_sub_floor_min_flag, scrub_commit_messages};
+use crate::common::{find_sub_floor_min_flag, scrub_commit_messages, word_base};
 use dmb_core::paths::lexically_normalize;
 use dmb_core::process::new_command;
 use regex::Regex;
@@ -177,6 +177,142 @@ fn checked_out_branch(cwd: &Path) -> Option<String> {
     }
 }
 
+fn is_cmd_delim_byte(b: u8) -> bool {
+    matches!(b, b';' | b'&' | b'|' | b'(' | b')')
+}
+
+fn consume_backtick_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) {
+    if let Some(&next) = chars.peek() {
+        if !next.is_ascii_whitespace() {
+            out.push(next);
+            chars.next();
+        }
+    }
+}
+
+fn unescape_and_unquote_token(raw: &str) -> (String, bool) {
+    let mut unquoted = String::with_capacity(raw.len());
+    let mut changed = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quote == Some('\'') {
+            if ch == '\'' {
+                quote = None;
+            } else {
+                unquoted.push(ch);
+            }
+            continue;
+        }
+        if ch == '`' {
+            changed = true;
+            consume_backtick_escape(&mut chars, &mut unquoted);
+        } else if quote == Some('"') && ch == '"' {
+            quote = None;
+        } else if quote.is_none() && (ch == '\'' || ch == '"') {
+            quote = Some(ch);
+            changed = true;
+        } else {
+            unquoted.push(ch);
+        }
+    }
+    (unquoted, changed)
+}
+
+fn is_env_assign_token(tok: &str) -> bool {
+    let Some((lhs, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !lhs.is_empty()
+        && !lhs.as_bytes()[0].is_ascii_digit()
+        && lhs
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn normalize_git_guard_token(raw: &str, at_cmd_pos: &mut bool) -> String {
+    let (unq, changed) = unescape_and_unquote_token(raw);
+    if *at_cmd_pos {
+        if is_env_assign_token(&unq) {
+            return raw.to_string();
+        }
+        let base = word_base(&unq);
+        if matches!(
+            base.as_str(),
+            "sudo" | "time" | "command" | "env" | "nohup" | "exec" | "builtin" | "nice"
+        ) {
+            return base;
+        }
+        *at_cmd_pos = false;
+        if base == "git" {
+            return "git".to_string();
+        }
+    }
+    if changed
+        && !unq.is_empty()
+        && !unq
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || is_cmd_delim_byte(b))
+    {
+        unq
+    } else {
+        raw.to_string()
+    }
+}
+
+fn push_quoted_step(
+    ch: char,
+    quote: &mut Option<char>,
+    tok: &mut String,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) {
+    tok.push(ch);
+    if *quote == Some('"') && ch == '\\' {
+        if let Some(next) = chars.next() {
+            tok.push(next);
+        }
+    } else if Some(ch) == *quote {
+        *quote = None;
+    }
+}
+
+fn flush_git_token(out: &mut String, tok: &mut String, at_cmd_pos: &mut bool) {
+    if !tok.is_empty() {
+        out.push_str(&normalize_git_guard_token(tok, at_cmd_pos));
+        tok.clear();
+    }
+}
+
+fn normalize_git_guard_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut tok = String::new();
+    let mut quote: Option<char> = None;
+    let mut at_cmd_pos = true;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quote.is_some() {
+            push_quoted_step(ch, &mut quote, &mut tok, &mut chars);
+            continue;
+        }
+        let is_delim = ch.is_ascii() && is_cmd_delim_byte(ch as u8);
+        if ch.is_ascii_whitespace() || is_delim {
+            flush_git_token(&mut out, &mut tok, &mut at_cmd_pos);
+            out.push(ch);
+            at_cmd_pos |= is_delim;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        }
+        tok.push(ch);
+    }
+    flush_git_token(&mut out, &mut tok, &mut at_cmd_pos);
+    out
+}
+
 fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<String> {
     if command.is_empty() {
         return None;
@@ -184,37 +320,38 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
     let normalized = command
         .replace("\\\r\n", " ")
         .replace("\\\n", " ")
+        .replace("`\r\n", " ")
+        .replace("`\n", " ")
         .replace('\t', " ");
     let lines: Vec<String> = normalized
         .lines()
         .map(|raw| raw.trim_end_matches('\r').to_string())
         .collect();
 
+    let mut norm_lines: Vec<String> = Vec::with_capacity(lines.len());
     for raw_line in &lines {
-        let line = scrub_commit_messages(raw_line);
-        if grx().benign_search.is_match(&line) {
+        let scrubbed = scrub_commit_messages(raw_line);
+        if grx().benign_search.is_match(&scrubbed) {
             continue;
         }
+        let line = normalize_git_guard_line(&scrubbed);
         if let Some(min_hit) = find_sub_floor_min_flag(&line) {
             return Some(format!(
                 "Blocked by anti-reward-hacking guard: \"{min_hit}\" sets a quality threshold below its metric floor."
             ));
         }
+        norm_lines.push(line);
     }
 
     let mut branch_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
     for rule in rules {
-        for raw_line in &lines {
-            let line = scrub_commit_messages(raw_line);
-            if grx().benign_search.is_match(&line) {
-                continue;
-            }
-            let Some(hit) = rule.command.find(&line) else {
+        for line in &norm_lines {
+            let Some(hit) = rule.command.find(line) else {
                 continue;
             };
             if let Some(ref branch_re) = rule.branch {
                 let target_cwd =
-                    resolve_effective_cwd(&line, hit.start(), hit.as_str(), base_cwd);
+                    resolve_effective_cwd(line, hit.start(), hit.as_str(), base_cwd);
                 let branch = branch_cache
                     .entry(target_cwd.clone())
                     .or_insert_with(|| checked_out_branch(&target_cwd));

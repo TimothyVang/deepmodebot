@@ -220,6 +220,83 @@ fn pyproject_tool_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\s*\[tool\.([A-Za-z0-9_-]+)").expect("valid regex"))
 }
 
+struct StallNormRegexes {
+    ansi: Regex,
+    volatile: Regex,
+    cost_json: Regex,
+    cost_text: Regex,
+}
+
+fn stall_rx() -> &'static StallNormRegexes {
+    static RE: OnceLock<StallNormRegexes> = OnceLock::new();
+    RE.get_or_init(|| StallNormRegexes {
+        ansi: Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("valid regex"),
+        volatile: Regex::new(
+            r"(?i)\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|sec|secs|seconds|min|mins|minutes|s)\b|\b0x[0-9a-f]+\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        )
+        .expect("valid regex"),
+        cost_json: Regex::new(
+            r#""(?:total_cost_usd|cost_usd|spent_usd)"\s*:\s*([0-9]+(?:\.[0-9]+)?)"#,
+        )
+        .expect("valid regex"),
+        cost_text: Regex::new(
+            r"(?i)(?:total\s+cost|cost_usd|total_cost_usd|spent)\s*[:=]\s*\$?\s*([0-9]+(?:\.[0-9]+)?)",
+        )
+        .expect("valid regex"),
+    })
+}
+
+pub fn normalize_stall_output(text: &str) -> String {
+    let r = stall_rx();
+    let no_ansi = r.ansi.replace_all(text, "");
+    let scrubbed = r.volatile.replace_all(&no_ansi, "#");
+    scrubbed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_positive_cost_usd(raw: &str, label: &str) -> Result<f64, String> {
+    let parsed = raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("{label} must be a positive finite number"))?;
+    if !(parsed.is_finite() && parsed > 0.0) {
+        return Err(format!("{label} must be a positive finite number"));
+    }
+    Ok(parsed)
+}
+
+pub fn extract_cost_usd_from_log(log: &str) -> Option<f64> {
+    let r = stall_rx();
+    let mut last: Option<f64> = None;
+    for cap in r.cost_json.captures_iter(log) {
+        if let Ok(v) = cap[1].parse::<f64>() {
+            if v.is_finite() && v >= 0.0 {
+                last = Some(v);
+            }
+        }
+    }
+    if last.is_some() {
+        return last;
+    }
+    for cap in r.cost_text.captures_iter(log) {
+        if let Ok(v) = cap[1].parse::<f64>() {
+            if v.is_finite() && v >= 0.0 {
+                last = Some(v);
+            }
+        }
+    }
+    last
+}
+
+fn format_cost_usd(val: f64) -> String {
+    let s = format!("{val:.4}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn norm_slash(s: &str) -> String {
     s.replace('\\', "/")
 }
@@ -397,6 +474,9 @@ pub fn parse_goal_text(text: &str, goal_label: &str) -> Result<ParsedGoal, Strin
         if !(parsed > 0.0 && parsed.is_finite()) {
             return Err(format!("{goal_label}: {k} must be a positive finite number"));
         }
+    }
+    if let Some(cost_raw) = fields.get("max_cost_usd").filter(|s| !s.trim().is_empty()) {
+        parse_positive_cost_usd(cost_raw, &format!("{goal_label}: max_cost_usd"))?;
     }
     for (k, default) in [
         ("forbid_slop", true),
@@ -4209,6 +4289,10 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 let Ok(v) = next_val(args, &mut i, "--max-cost") else {
                     return ExitCode::from(2);
                 };
+                if let Err(e) = parse_positive_cost_usd(v, "--max-cost") {
+                    eprintln!("{e}");
+                    return ExitCode::from(2);
+                }
                 max_cost_opt = Some(v.to_string());
             }
             "--sprint" => {
@@ -4477,7 +4561,36 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 .or_else(|| parsed.fields.get("harness").cloned())
                 .unwrap_or_else(|| "claude".to_string());
             let extra_args = parsed.fields.get("harness_args").cloned().unwrap_or_default();
-            let cmd = match harness_command(&parsed.fields, &harness, &extra_args) {
+            let fm_max_cost = parsed
+                .fields
+                .get("max_cost_usd")
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|s| parse_positive_cost_usd(s, "max_cost_usd").ok());
+            let cli_max_cost = match max_cost_opt.as_deref() {
+                Some(raw) => match parse_positive_cost_usd(raw, "--max-cost") {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => None,
+            };
+            let effective_max_cost = match (cli_max_cost, fm_max_cost) {
+                (Some(c), Some(f)) => Some(c.min(f)),
+                (Some(c), None) => Some(c),
+                (None, Some(f)) => Some(f),
+                (None, None) => None,
+            };
+            let fields_for_cost = |remaining: Option<f64>| -> BTreeMap<String, String> {
+                let mut f = parsed.fields.clone();
+                if let Some(rem) = remaining {
+                    f.insert("max_cost_usd".to_string(), format_cost_usd(rem.max(0.0)));
+                }
+                f
+            };
+            let initial_fields = fields_for_cost(effective_max_cost);
+            let cmd = match harness_command(&initial_fields, &harness, &extra_args) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("{e}");
@@ -4638,6 +4751,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let mut cur_output = initial.output;
             let mut last_manifest = initial.manifest_summary;
 
+            let spent_usd = std::cell::Cell::new(0.0f64);
             let write_summary = |exit_code: i32,
                                  reason: &str,
                                  iters: usize,
@@ -4655,6 +4769,8 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     "check_exit": check_exit.map(|c| json!(c)).unwrap_or(json!("timeout")),
                     "stage": stage,
                     "elapsed_seconds": run_started.elapsed().as_secs_f64(),
+                    "spent_usd": spent_usd.get(),
+                    "max_cost_usd": effective_max_cost,
                 });
                 if let Some(st) = imp {
                     payload.as_object_mut().expect("checked invariant").insert(
@@ -4729,11 +4845,19 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let mut on_fallback = false;
             let mut consecutive_failures = 0usize;
             let mut unchanged = 0usize;
-            let mut last_output = cur_output.clone();
+            let mut last_output_norm = normalize_stall_output(&cur_output);
             let mut last_post_state = workspace_state(&root, &own);
             own.insert(".scratch/loop".to_string());
 
             for iter in 1..=limit {
+                if let Some(cap) = effective_max_cost {
+                    let cur_spent = spent_usd.get();
+                    if cur_spent >= cap || (cap - cur_spent) <= 1e-9 {
+                        eprintln!("iteration {iter}: max cost cap reached (${cur_spent:.4} >= ${cap:.4}); stopping");
+                        write_summary(2, "cost_cap", iter.saturating_sub(1), &cur_stage, cur_code, is_improve.then_some(&improve_state));
+                        return ExitCode::from(2);
+                    }
+                }
                 if iter > 1 && cooldown > 0.0 {
                     thread::sleep(Duration::from_secs_f64(cooldown));
                 }
@@ -4756,7 +4880,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         write_summary(4, "integrity_violation", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
                         return ExitCode::from(4);
                     }
-                    let cmd_now = match harness_command(&parsed.fields, &harness, &active_args) {
+                    let remaining_cost = effective_max_cost.map(|cap| (cap - spent_usd.get()).max(0.0));
+                    let iter_fields = fields_for_cost(remaining_cost);
+                    let cmd_now = match harness_command(&iter_fields, &harness, &active_args) {
                         Ok(c) => c,
                         Err(e) => {
                             eprintln!("{e}");
@@ -4812,6 +4938,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                             return ExitCode::from(5);
                         }
                     };
+                    if let Some(iter_cost) = extract_cost_usd_from_log(&hlog) {
+                        spent_usd.set(spent_usd.get() + iter_cost);
+                    }
                     let log_file = log_dir.join(format!("{run_id}-iteration-{iter}.log"));
                     let _ = fs::write(&log_file, &hlog);
                     if let Ok(mut tf) = fs::OpenOptions::new().append(true).open(&trail_path) {
@@ -5002,12 +5131,21 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     return ExitCode::from(5);
                 }
 
-                if progressed || cur_output != last_output {
+                let cur_output_norm = normalize_stall_output(&cur_output);
+                if progressed || cur_output_norm != last_output_norm {
                     unchanged = 0;
                 } else {
                     unchanged += 1;
                 }
-                last_output = cur_output.clone();
+                last_output_norm = cur_output_norm;
+                if let Some(cap) = effective_max_cost {
+                    let cur_spent = spent_usd.get();
+                    if cur_spent >= cap || (cap - cur_spent) <= 1e-9 {
+                        eprintln!("iteration {iter}: max cost cap reached (${cur_spent:.4} >= ${cap:.4}); stopping");
+                        write_summary(2, "cost_cap", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
+                        return ExitCode::from(2);
+                    }
+                }
                 consecutive_failures += 1;
 
                 if let Some(ce) = checkpoint_every {

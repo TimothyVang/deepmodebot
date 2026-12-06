@@ -4,47 +4,119 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
+
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
-	const homeBin = path.join(os.homedir(), ".deepmodebot", "bin", `dmb${ext}`);
-	return fs.existsSync(homeBin) ? homeBin : `dmb${ext}`;
+	const home = os.homedir();
+	for (const candidate of [
+		path.join(home, ".deepmodebot", "bin", `dmb${ext}`),
+		path.join(home, ".cargo", "bin", `dmb${ext}`),
+	]) {
+		if (fs.existsSync(candidate)) return candidate;
+	}
+	return `dmb${ext}`;
 }
 
-function callRustHook(kind: string, event: unknown, ctx: Record<string, unknown>): Record<string, unknown> | undefined {
+function resolveSessionId(ctx: Record<string, unknown>): { sessionId: string; sessionFile: string } {
 	const sessionMgr = ctx?.sessionManager as { getSessionId?(): string; getSessionFile?(): string } | undefined;
+	const rawSid = sessionMgr?.getSessionId?.();
+	const sessionFile = sessionMgr?.getSessionFile?.() ?? "";
+	if (typeof rawSid === "string" && rawSid.trim()) {
+		return { sessionId: rawSid.trim(), sessionFile };
+	}
+	if (sessionFile.trim()) {
+		return { sessionId: "", sessionFile };
+	}
+	const envSid = typeof process.env.OMP_SESSION_ID === "string" ? process.env.OMP_SESSION_ID.trim() : "";
+	return { sessionId: envSid || FALLBACK_SESSION_ID, sessionFile };
+}
+
+function parseHookVerdict(
+	kind: string,
+	out: string,
+	failClosed: boolean,
+): Record<string, unknown> | undefined {
+	if (!out) {
+		return failClosed
+			? { block: true, reason: `deepmodebot hook failed closed: empty response from dmb hook omp ${kind}` }
+			: undefined;
+	}
+	const parsed = JSON.parse(out) as unknown;
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		return failClosed
+			? { block: true, reason: `deepmodebot hook failed closed: invalid JSON verdict from dmb hook omp ${kind}` }
+			: undefined;
+	}
+	const obj = parsed as Record<string, unknown>;
+	return Object.keys(obj).length > 0 ? obj : undefined;
+}
+
+function callRustHook(
+	kind: string,
+	event: unknown,
+	ctx: Record<string, unknown>,
+	failClosed = false,
+): Record<string, unknown> | undefined {
+	const { sessionId, sessionFile } = resolveSessionId(ctx);
 	const payload = {
 		event: event ?? {},
-		ctx: {
-			cwd: ctx?.cwd ?? process.cwd(),
-			agent: ctx?.agent,
-			sessionId: sessionMgr?.getSessionId?.() ?? "",
-			sessionFile: sessionMgr?.getSessionFile?.() ?? "",
-		},
+		ctx: { cwd: ctx?.cwd ?? process.cwd(), agent: ctx?.agent, sessionId, sessionFile },
 	};
 	try {
 		const out = execFileSync(resolveDmbBin(), ["hook", "omp", kind], {
 			input: JSON.stringify(payload),
 			encoding: "utf8",
 			timeout: 10_000,
-			stdio: ["pipe", "pipe", "ignore"],
+			stdio: ["pipe", "pipe", "pipe"],
 			windowsHide: true,
 		}).trim();
-		if (!out) return undefined;
-		const parsed = JSON.parse(out) as Record<string, unknown>;
-		return parsed && Object.keys(parsed).length > 0 ? parsed : undefined;
-	} catch {
-		return undefined;
+		return parseHookVerdict(kind, out, failClosed);
+	} catch (err) {
+		if (!failClosed) return undefined;
+		const detail = err instanceof Error ? err.message : String(err);
+		return { block: true, reason: `deepmodebot hook failed closed: ${detail}` };
 	}
 }
 
-export default function (api: { on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void }): void {
+export default function (api: {
+	on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void;
+}): void {
 	api.on("session_start", async (ev, ctx) => {
 		const res = callRustHook("session-start", ev, ctx);
-		const ui = ctx?.ui as { notify?(m: string, t?: string): void; setStatus?(k: string, t: string | undefined): void } | undefined;
-		if (res && typeof res.notify === "string") ui?.notify?.(res.notify, "warning");
-		if (res && typeof res.statusText === "string") ui?.setStatus?.("deepmodebot-rules", res.statusText);
+		if (!res) return;
+		const ui = ctx?.ui as
+			| { notify?(m: string, t?: string): void; setStatus?(k: string, t: string | undefined): void }
+			| undefined;
+		if (typeof res.notify === "string" && res.notify) {
+			ui?.notify?.(res.notify, "warning");
+		} else if (res.notify && typeof res.notify === "object") {
+			const n = res.notify as { message?: unknown; type?: unknown };
+			if (typeof n.message === "string" && n.message) {
+				const nType = typeof n.type === "string" && n.type ? n.type : "warning";
+				ui?.notify?.(n.message, nType);
+			}
+		}
+		const rulesStatus =
+			typeof res.status === "string" && res.status
+				? res.status
+				: typeof res.statusText === "string" && res.statusText
+					? res.statusText
+					: undefined;
+		if (rulesStatus) ui?.setStatus?.("deepmodebot-rules", rulesStatus);
+		if (typeof res.specStatus === "string" && res.specStatus) {
+			ui?.setStatus?.("deepmodebot-spec", res.specStatus);
+		}
 	});
-	api.on("before_agent_start", async (ev, ctx) => callRustHook("before-agent-start", ev, ctx));
-	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx));
+	api.on("before_agent_start", async (ev, ctx) => {
+		const res = callRustHook("before-agent-start", ev, ctx);
+		const ui = ctx?.ui as { setStatus?(k: string, t: string | undefined): void } | undefined;
+		if (res && typeof res.specStatus === "string" && res.specStatus) {
+			ui?.setStatus?.("deepmodebot-spec", res.specStatus);
+		}
+		return res;
+	});
+	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
+	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
 	api.on("session_stop", async (ev, ctx) => callRustHook("session-stop", ev, ctx));
 }

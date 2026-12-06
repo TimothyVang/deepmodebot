@@ -16,6 +16,8 @@ pub struct InstallState {
     pub last_result: Option<Value>,
     #[serde(rename = "lastUpdate", default, skip_serializing_if = "Option::is_none")]
     pub last_update: Option<String>,
+    #[serde(rename = "pkgRoot", default, skip_serializing_if = "Option::is_none")]
+    pub pkg_root: Option<String>,
 }
 
 pub fn state_dir() -> PathBuf {

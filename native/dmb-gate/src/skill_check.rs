@@ -93,6 +93,47 @@ fn is_checked_ref_ext(tok: &str) -> bool {
         || tok.ends_with(".js")
 }
 
+fn sibling_target_exists(skill_dir: &Path, target_skill: &str, sub_path: &str) -> bool {
+    let Some(parent) = skill_dir.parent() else {
+        return false;
+    };
+    if parent.join(target_skill).join(sub_path).exists() {
+        return true;
+    }
+    parent
+        .parent()
+        .and_then(|p| p.parent())
+        .is_some_and(|plugin_root| plugin_root.join("skills").join(target_skill).join(sub_path).exists())
+}
+
+fn check_skill_uri_ref(
+    skill_dir: &Path,
+    name: &str,
+    source_label: &str,
+    tok: &str,
+    target: &str,
+    siblings: &HashSet<String>,
+    problems: &mut Vec<String>,
+) {
+    let mut parts = target.splitn(2, '/');
+    let target_skill = parts.next().unwrap_or("");
+    let sub = parts.next();
+    if target_skill.is_empty() || is_placeholder_ref(target_skill) {
+        return;
+    }
+    if !siblings.contains(target_skill) {
+        if !siblings.is_empty() {
+            problems.push(format!("{name} ({source_label}): unknown sibling skill `{tok}`"));
+        }
+        return;
+    }
+    if let Some(sub_path) = sub {
+        if !sibling_target_exists(skill_dir, target_skill, sub_path) {
+            problems.push(format!("{name} ({source_label}): missing sibling target `{tok}`"));
+        }
+    }
+}
+
 fn check_refs_in_markdown(
     skill_dir: &Path,
     name: &str,
@@ -107,37 +148,7 @@ fn check_refs_in_markdown(
             continue;
         }
         if let Some(target) = tok.strip_prefix("skill://") {
-            let mut parts = target.splitn(2, '/');
-            let target_skill = parts.next().unwrap_or("");
-            let sub = parts.next();
-            if siblings.contains(target_skill) {
-                if let Some(sub_path) = sub {
-                    let mut found = false;
-                    if let Some(parent) = skill_dir.parent() {
-                        if parent.join(target_skill).join(sub_path).exists() {
-                            found = true;
-                        }
-                        if !found {
-                            if let Some(plugin_root) = parent.parent().and_then(|p| p.parent()) {
-                                if plugin_root
-                                    .join("skills")
-                                    .join(target_skill)
-                                    .join(sub_path)
-                                    .exists()
-                                {
-                                    found = true;
-                                }
-                            }
-                        }
-                    }
-                    if !found {
-                        problems.push(format!(
-                            "{} ({}): missing sibling target `{}`",
-                            name, source_label, tok
-                        ));
-                    }
-                }
-            }
+            check_skill_uri_ref(skill_dir, name, source_label, &tok, target, siblings, problems);
         } else if is_checked_ref_ext(&tok) && !skill_dir.join(&tok).exists() {
             problems.push(format!(
                 "{} ({}): missing referenced file `{}`",
@@ -304,6 +315,49 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("scripts/antigravity-guard.mjs")),
             "expected missing scripts/antigravity-guard.mjs in references/guide.md, got: {problems:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reports_unknown_skill_uri_when_siblings_non_empty_and_ignores_placeholders() {
+        let base = std::env::temp_dir().join(format!("dmb-skill-uri-{}", std::process::id()));
+        let skill_dir = base.join("demo-skill");
+        let sibling_dir = base.join("other-skill");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&skill_dir).expect("mkdir skill");
+        fs::create_dir_all(&sibling_dir).expect("mkdir sibling");
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            concat!(
+                "---\nname: demo-skill\ndescription: test\n---\n",
+                "Valid `skill://other-skill`, placeholder `skill://<name>` and `skill://<skill>/foo.md`, ",
+                "bare `skill://`, and broken `skill://missing-skill` plus `skill://ghost/references/x.md`.\n",
+            ),
+        )
+        .expect("write SKILL.md");
+
+        let siblings = HashSet::from(["demo-skill".to_string(), "other-skill".to_string()]);
+        let problems = check_one_skill(&skill_dir, &siblings);
+        assert!(
+            problems.iter().any(|p| p.contains("skill://missing-skill")),
+            "expected unknown skill://missing-skill error, got: {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("skill://ghost/references/x.md")),
+            "expected unknown skill://ghost/references/x.md error, got: {problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|p| p.contains("other-skill") || p.contains("<name>") || p.contains("<skill>")),
+            "valid sibling and placeholders must not be flagged: {problems:?}"
+        );
+
+        // When siblings is empty, unknown skill URIs are not flagged.
+        let empty_problems = check_one_skill(&skill_dir, &HashSet::new());
+        assert!(
+            empty_problems.is_empty(),
+            "empty siblings must not flag skill:// links: {empty_problems:?}"
         );
 
         let _ = fs::remove_dir_all(&base);

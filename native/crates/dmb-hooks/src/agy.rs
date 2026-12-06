@@ -5,10 +5,11 @@ use crate::common::{
     extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit, holdout_reason_quoted,
     holdout_tool_hit, is_any_url, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
     is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
-    prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
-    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
-    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers, worker_brief_path,
-    worker_slice_shell_deny_reason, HarnessKind, SpecMode, AGY_NESTED_REASON,
+    prune_old_files, record_thrash_signal, resolve_project_roots, rule_deny_reason,
+    rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
+    spec_hook_check, spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
+    unfinished_board_resume_message, worker_brief_path, worker_slice_shell_deny_reason,
+    HarnessKind, SpecMode, ThrashSignal, ThrashState, AGY_NESTED_REASON,
     CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
     REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
 };
@@ -58,11 +59,15 @@ struct AgyMarkState {
     #[serde(default)]
     spec_injected: bool,
     #[serde(default)]
+    resume_injected: bool,
+    #[serde(default)]
     spec_enforced: bool,
     #[serde(default)]
     edited_repo: bool,
     #[serde(default)]
     stop_continuations: usize,
+    #[serde(default)]
+    thrash: ThrashState,
 }
 
 fn default_true() -> bool {
@@ -124,6 +129,10 @@ fn read_mark_state(mark_path: &Path) -> Option<AgyMarkState> {
                 .get("specInjected")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            resume_injected: map
+                .get("resumeInjected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             spec_enforced: map
                 .get("specEnforced")
                 .and_then(Value::as_bool)
@@ -136,6 +145,10 @@ fn read_mark_state(mark_path: &Path) -> Option<AgyMarkState> {
                 .get("stopContinuations")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize,
+            thrash: map
+                .get("thrash")
+                .and_then(|v| serde_json::from_value::<ThrashState>(v.clone()).ok())
+                .unwrap_or_default(),
         }),
         _ => Some(AgyMarkState {
             active: true,
@@ -159,6 +172,7 @@ fn mark_session_active(
     active: bool,
     spec_enforced: bool,
     stop_continuations: usize,
+    reset_thrash: bool,
 ) -> AgyMarkState {
     if let Some(folder) = mark_path.parent() {
         let _ = fs::create_dir_all(folder);
@@ -172,12 +186,48 @@ fn mark_session_active(
         active,
         map_injected: existing.map_injected,
         spec_injected: existing.spec_injected,
+        resume_injected: existing.resume_injected,
         spec_enforced,
         edited_repo: existing.edited_repo,
         stop_continuations,
+        thrash: if reset_thrash {
+            ThrashState::default()
+        } else {
+            existing.thrash
+        },
     };
     write_mark_state(mark_path, &next);
     next
+}
+
+fn maybe_inject_resume_step(
+    root: &Path,
+    conv_id: &str,
+    spec_mode: SpecMode,
+    read_only: bool,
+    mark_path: Option<&Path>,
+    state: &mut AgyMarkState,
+    steps: &mut Vec<Value>,
+) {
+    if spec_mode == SpecMode::Off || read_only || state.resume_injected {
+        return;
+    }
+    let Some(msg) = unfinished_board_resume_message(root, conv_id) else {
+        return;
+    };
+    state.resume_injected = true;
+    if let Some(mp) = mark_path {
+        write_mark_state(mp, state);
+    }
+    steps.push(json!({
+        "systemMessage": {
+            "systemMessage": msg,
+            "metadata": {
+                "source": "deepmodebot",
+                "kind": "spec-resume"
+            }
+        }
+    }));
 }
 
 fn claim_rules_notice(event: &Value) -> bool {
@@ -723,19 +773,78 @@ fn check_single_agy_write_target(
     {
         return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
     }
-    if !has_worker && spec_enforced && is_non_scratch_repo_write(root, &abs_target) {
-        let pre_write = spec_hook_check(root, "pre-write", conv_id, &abs_str, false, true, true);
+    if !has_worker && is_non_scratch_repo_write(root, &abs_target) {
+        return check_agy_repo_write_gate(
+            root,
+            conv_id,
+            &abs_str,
+            active,
+            spec_enforced,
+            mark_path,
+            state_mut,
+        );
+    }
+    None
+}
+
+fn check_agy_repo_write_gate(
+    root: &Path,
+    conv_id: &str,
+    abs_str: &str,
+    active: bool,
+    spec_enforced: bool,
+    mark_path: Option<&Path>,
+    state_mut: &mut Option<AgyMarkState>,
+) -> Option<String> {
+    if spec_enforced {
+        let pre_write = spec_hook_check(root, "pre-write", conv_id, abs_str, false, true, true);
         if pre_write.block {
             return Some(pre_write.reason);
         }
-        if let (Some(mp), Some(st)) = (mark_path, state_mut.as_mut()) {
-            if !st.edited_repo {
-                st.edited_repo = true;
-                write_mark_state(mp, st);
-            }
+    }
+    if let Some(mp) = mark_path {
+        let st = state_mut.get_or_insert_with(|| AgyMarkState {
+            active,
+            spec_enforced,
+            ..Default::default()
+        });
+        if !st.edited_repo {
+            st.edited_repo = true;
+            write_mark_state(mp, st);
         }
     }
     None
+}
+
+fn finalize_agy_write_thrash(
+    write_targets: &[String],
+    session_cwd: &Path,
+    active: bool,
+    spec_enforced: bool,
+    mark_path: Option<&Path>,
+    mut state_mut: Option<AgyMarkState>,
+) -> Value {
+    let Some(mp) = mark_path else {
+        return json!({ "decision": "allow" });
+    };
+    let Some(first_target) = write_targets.iter().find(|t| !is_any_url(t)) else {
+        return json!({ "decision": "allow" });
+    };
+    let st = state_mut.get_or_insert_with(|| AgyMarkState {
+        active,
+        spec_enforced,
+        ..Default::default()
+    });
+    let abs_norm = absolute(first_target, session_cwd);
+    let thrash_note = record_thrash_signal(
+        &mut st.thrash,
+        ThrashSignal::Edit(&abs_norm.to_string_lossy()),
+    );
+    write_mark_state(mp, st);
+    match thrash_note {
+        Some(msg) => json!({ "decision": "allow", "systemMessage": msg }),
+        None => json!({ "decision": "allow" }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -776,7 +885,232 @@ fn check_agy_write_targets(
             return json!({ "decision": "deny", "reason": reason });
         }
     }
-    json!({ "decision": "allow" })
+    finalize_agy_write_thrash(
+        write_targets,
+        session_cwd,
+        active,
+        spec_enforced,
+        mark_path,
+        state_mut,
+    )
+}
+
+fn handle_agy_stop(event: &Value, mark_path: Option<&Path>, conv_id: &str) -> Value {
+    let term_reason = event
+        .get("terminationReason")
+        .and_then(Value::as_str)
+        .unwrap_or("NO_TOOL_CALL");
+    if !term_reason.is_empty() && term_reason != "NO_TOOL_CALL" {
+        return json!({});
+    }
+    let stop_cwd = resolve_session_cwd(event);
+    let stop_roots = resolve_project_roots(&stop_cwd);
+    let stop_root = &stop_roots[0];
+    let spec_mode = spec_rubric_mode(stop_root);
+    let state = mark_path.and_then(read_mark_state);
+    let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
+    let continuation_active = event
+        .get("stop_hook_active")
+        .or_else(|| event.get("continuationActive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if continuations >= MAX_STOP_CONTINUATIONS || (continuation_active && mark_path.is_none()) {
+        return json!({});
+    }
+    let enforced =
+        state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
+    let edited = state.as_ref().is_some_and(|s| s.edited_repo);
+    let active_st = state.as_ref().is_some_and(|s| s.active);
+    let Some(reason) =
+        check_stop_verdict(stop_root, conv_id, spec_mode, enforced, edited, active_st)
+    else {
+        return json!({});
+    };
+    if let Some(mp) = mark_path {
+        let mut st = state.unwrap_or_default();
+        st.active = active_st;
+        st.spec_enforced = enforced;
+        st.edited_repo = edited;
+        st.stop_continuations = continuations + 1;
+        write_mark_state(mp, &st);
+    }
+    json!({
+        "decision": "continue",
+        "reason": reason,
+    })
+}
+
+fn agy_system_step(kind: &str, message: impl Into<String>) -> Value {
+    json!({
+        "systemMessage": {
+            "systemMessage": message.into(),
+            "metadata": {
+                "source": "deepmodebot",
+                "kind": kind
+            }
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inject_active_pre_invocation_steps(
+    pre_cwd: &Path,
+    root: &Path,
+    conv_id: &str,
+    spec_mode: SpecMode,
+    activated: bool,
+    read_only: bool,
+    spec_enforced: bool,
+    mark_path: Option<&Path>,
+    cur_state: &mut AgyMarkState,
+    steps: &mut Vec<Value>,
+) {
+    maybe_inject_resume_step(
+        root,
+        conv_id,
+        spec_mode,
+        read_only,
+        mark_path,
+        cur_state,
+        steps,
+    );
+    if activated && !cur_state.map_injected {
+        if let Some(overview) = build_workspace_overview(pre_cwd, read_only) {
+            cur_state.map_injected = true;
+            if let Some(mp) = mark_path {
+                write_mark_state(mp, cur_state);
+            }
+            steps.push(agy_system_step(
+                "workspace-map",
+                format!("deepmodebot workspace-map (auto-injected):\n{overview}"),
+            ));
+        }
+    }
+    if spec_enforced && !cur_state.spec_injected && !read_only {
+        cur_state.spec_injected = true;
+        if let Some(mp) = mark_path {
+            write_mark_state(mp, cur_state);
+        }
+        steps.push(agy_system_step(
+            "spec-rubric",
+            spec_rubric_directive(conv_id, HarnessKind::Agy),
+        ));
+    }
+    if activated && !read_only && code_quality_enabled(pre_cwd) {
+        steps.push(agy_system_step("code-quality", code_quality_directive()));
+    }
+}
+
+fn handle_agy_pre_invocation(
+    event: &Value,
+    mark_path: Option<&Path>,
+    conv_id: &str,
+    prompt_text: &str,
+) -> Value {
+    let mut steps: Vec<Value> = Vec::new();
+    let pre_cwd = resolve_session_cwd(event);
+    let pre_roots = resolve_project_roots(&pre_cwd);
+    let spec_mode = spec_rubric_mode(&pre_roots[0]);
+    if claim_rules_notice(event) {
+        if let Some(notice) = rules_notice_step(&pre_cwd) {
+            steps.push(notice);
+        }
+    }
+    let activated = arx().activation.is_match(prompt_text);
+    let invocation_num = event.get("invocationNum").and_then(Value::as_i64);
+    let is_fresh_turn = invocation_num.is_none() || invocation_num <= Some(1);
+    let prev_state = mark_path.and_then(read_mark_state);
+    let prev_active = prev_state.as_ref().is_some_and(|s| s.active);
+    let read_only = arx().read_only_map.is_match(prompt_text);
+
+    if activated || spec_mode == SpecMode::Always || prev_active {
+        let spec_enforced = spec_mode != SpecMode::Off && !read_only;
+        let next_active = activated || prev_active;
+        let next_spec_enforced =
+            spec_enforced || prev_state.as_ref().is_some_and(|s| s.spec_enforced);
+        let next_stop_cont = if is_fresh_turn {
+            0
+        } else {
+            prev_state.as_ref().map_or(0, |s| s.stop_continuations)
+        };
+        let mut cur_state = if let Some(mp) = mark_path {
+            mark_session_active(
+                mp,
+                prev_state.as_ref(),
+                next_active,
+                next_spec_enforced,
+                next_stop_cont,
+                is_fresh_turn,
+            )
+        } else {
+            let mut s = prev_state.unwrap_or_default();
+            s.active = next_active;
+            s.spec_enforced = next_spec_enforced;
+            s.stop_continuations = next_stop_cont;
+            if is_fresh_turn {
+                s.thrash = ThrashState::default();
+            }
+            s
+        };
+        if is_fresh_turn {
+            inject_active_pre_invocation_steps(
+                &pre_cwd,
+                &pre_roots[0],
+                conv_id,
+                spec_mode,
+                activated,
+                read_only,
+                spec_enforced,
+                mark_path,
+                &mut cur_state,
+                &mut steps,
+            );
+        }
+    } else if is_fresh_turn {
+        let mut inactive_state = prev_state.unwrap_or_default();
+        inactive_state.active = false;
+        maybe_inject_resume_step(
+            &pre_roots[0],
+            conv_id,
+            spec_mode,
+            read_only,
+            mark_path,
+            &mut inactive_state,
+            &mut steps,
+        );
+    }
+    if steps.is_empty() {
+        json!({})
+    } else {
+        json!({ "injectSteps": steps })
+    }
+}
+
+fn finalize_agy_shell_thrash(
+    verdict: Value,
+    cmd: &str,
+    mark_path: Option<&Path>,
+    mark_state: Option<AgyMarkState>,
+    active: bool,
+    spec_enforced: bool,
+) -> Value {
+    if verdict.get("decision").and_then(Value::as_str) != Some("allow") {
+        return verdict;
+    }
+    let Some(mp) = mark_path else {
+        return verdict;
+    };
+    let mut st = mark_state.unwrap_or(AgyMarkState {
+        active,
+        spec_enforced,
+        ..Default::default()
+    });
+    let thrash_note = record_thrash_signal(&mut st.thrash, ThrashSignal::Shell(cmd));
+    write_mark_state(mp, &st);
+    match thrash_note {
+        Some(msg) => json!({ "decision": "allow", "systemMessage": msg }),
+        None => verdict,
+    }
 }
 
 pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
@@ -796,145 +1130,10 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         hook_event == Some("PreToolUse") || (hook_event.is_none() && event.get("toolCall").is_some_and(|v| !v.is_null()));
 
     if is_stop {
-        let term_reason = event
-            .get("terminationReason")
-            .and_then(Value::as_str)
-            .unwrap_or("NO_TOOL_CALL");
-        if !term_reason.is_empty() && term_reason != "NO_TOOL_CALL" {
-            return json!({});
-        }
-        let stop_cwd = resolve_session_cwd(event);
-        let stop_roots = resolve_project_roots(&stop_cwd);
-        let stop_root = &stop_roots[0];
-        let spec_mode = spec_rubric_mode(stop_root);
-        let state = mark_path.as_deref().and_then(read_mark_state);
-        let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
-        if continuations >= MAX_STOP_CONTINUATIONS {
-            return json!({});
-        }
-        let enforced =
-            state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
-        let edited = state.as_ref().is_some_and(|s| s.edited_repo);
-        let active_st = state.as_ref().is_some_and(|s| s.active);
-        if let Some(reason) =
-            check_stop_verdict(stop_root, &conv_id, spec_mode, enforced, edited, active_st)
-        {
-            if let Some(mp) = mark_path.as_deref() {
-                let mut st = state.unwrap_or_else(|| AgyMarkState {
-                    active: active_st,
-                    spec_enforced: enforced,
-                    edited_repo: edited,
-                    ..Default::default()
-                });
-                st.stop_continuations = continuations + 1;
-                write_mark_state(mp, &st);
-            }
-            return json!({
-                "decision": "continue",
-                "reason": reason,
-            });
-        }
-        return json!({});
+        return handle_agy_stop(event, mark_path.as_deref(), &conv_id);
     }
-
     if !is_pre_tool_use {
-        let mut steps: Vec<Value> = Vec::new();
-        let pre_cwd = resolve_session_cwd(event);
-        let pre_roots = resolve_project_roots(&pre_cwd);
-        let spec_mode = spec_rubric_mode(&pre_roots[0]);
-        if claim_rules_notice(event) {
-            if let Some(notice) = rules_notice_step(&pre_cwd) {
-                steps.push(notice);
-            }
-        }
-        let activated = arx().activation.is_match(prompt_text);
-        let invocation_num = event.get("invocationNum").and_then(Value::as_i64);
-        let is_fresh_turn = invocation_num.is_none() || invocation_num <= Some(1);
-        let prev_state = mark_path.as_deref().and_then(read_mark_state);
-        let prev_active = prev_state.as_ref().is_some_and(|s| s.active);
-        if activated || spec_mode == SpecMode::Always || prev_active {
-            let spec_enforced = spec_mode != SpecMode::Off && !arx().read_only_map.is_match(prompt_text);
-            let next_active = activated || prev_active;
-            let next_spec_enforced =
-                spec_enforced || prev_state.as_ref().is_some_and(|s| s.spec_enforced);
-            let next_stop_cont = if is_fresh_turn {
-                0
-            } else {
-                prev_state.as_ref().map_or(0, |s| s.stop_continuations)
-            };
-            let mut cur_state = if let Some(mp) = mark_path.as_deref() {
-                mark_session_active(
-                    mp,
-                    prev_state.as_ref(),
-                    next_active,
-                    next_spec_enforced,
-                    next_stop_cont,
-                )
-            } else {
-                let mut s = prev_state.unwrap_or_default();
-                s.active = next_active;
-                s.spec_enforced = next_spec_enforced;
-                s.stop_continuations = next_stop_cont;
-                s
-            };
-            if activated && !cur_state.map_injected && is_fresh_turn {
-                let only_if_db_exists = arx().read_only_map.is_match(prompt_text);
-                if let Some(overview) = build_workspace_overview(&pre_cwd, only_if_db_exists) {
-                    cur_state.map_injected = true;
-                    if let Some(mp) = mark_path.as_deref() {
-                        write_mark_state(mp, &cur_state);
-                    }
-                    steps.push(json!({
-                        "systemMessage": {
-                            "systemMessage": format!("deepmodebot workspace-map (auto-injected):\n{overview}"),
-                            "metadata": {
-                                "source": "deepmodebot",
-                                "kind": "workspace-map"
-                            }
-                        }
-                    }));
-                }
-            }
-            if spec_enforced
-                && !cur_state.spec_injected
-                && is_fresh_turn
-                && !arx().read_only_map.is_match(prompt_text)
-            {
-                cur_state.spec_injected = true;
-                if let Some(mp) = mark_path.as_deref() {
-                    write_mark_state(mp, &cur_state);
-                }
-                steps.push(json!({
-                    "systemMessage": {
-                        "systemMessage": spec_rubric_directive(&conv_id, HarnessKind::Agy),
-                        "metadata": {
-                            "source": "deepmodebot",
-                            "kind": "spec-rubric"
-                        }
-                    }
-                }));
-            }
-            if activated
-                && is_fresh_turn
-                && !arx().read_only_map.is_match(prompt_text)
-                && code_quality_enabled(&pre_cwd)
-            {
-                steps.push(json!({
-                    "systemMessage": {
-                        "systemMessage": code_quality_directive(),
-                        "metadata": {
-                            "source": "deepmodebot",
-                            "kind": "code-quality"
-                        }
-                    }
-                }));
-            }
-        }
-        return if steps.is_empty() {
-            json!({})
-        } else {
-            json!({ "injectSteps": steps })
-        };
+        return handle_agy_pre_invocation(event, mark_path.as_deref(), &conv_id, prompt_text);
     }
 
     // PreToolUse
@@ -1072,15 +1271,26 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
             spec_enforced,
             edited_repo,
         ),
-        AgyToolKind::Shell => check_agy_shell_or_eval(
-            false,
-            get_cmd_arg(args),
-            &rule_cwd,
-            &conv_id,
-            spec_mode,
-            spec_enforced,
-            edited_repo,
-        ),
+        AgyToolKind::Shell => {
+            let cmd = get_cmd_arg(args);
+            let verdict = check_agy_shell_or_eval(
+                false,
+                cmd,
+                &rule_cwd,
+                &conv_id,
+                spec_mode,
+                spec_enforced,
+                edited_repo,
+            );
+            finalize_agy_shell_thrash(
+                verdict,
+                cmd,
+                mark_path.as_deref(),
+                mark_state,
+                active,
+                spec_enforced,
+            )
+        }
         AgyToolKind::Eval => check_agy_shell_or_eval(
             true,
             get_eval_code(args),

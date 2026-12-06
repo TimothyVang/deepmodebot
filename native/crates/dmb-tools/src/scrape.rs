@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use dmb_core::crypto::sha256_hex;
-use dmb_core::paths::atomic_write_text;
+use dmb_core::paths::{atomic_write_text, inside, real_path};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -756,6 +756,15 @@ fn csv_escape(field: &str) -> String {
         field.to_string()
     }
 }
+pub fn validate_video_id(vid: &str) -> Result<&str, String> {
+    if spats().video_id.is_match(vid) {
+        Ok(vid)
+    } else {
+        Err(format!(
+            "invalid video_id {vid:?}: expected 11-char [A-Za-z0-9_-] YouTube ID"
+        ))
+    }
+}
 
 pub fn render_items(
     items_path: &Path,
@@ -795,6 +804,7 @@ pub fn render_items(
         let Some(id) = rec.get("id").and_then(Value::as_str).map(String::from) else {
             continue;
         };
+        validate_video_id(&id)?;
         let is_ok = rec.get("state").and_then(Value::as_str) == Some("ok")
             || (rec.get("error").is_none() && rec.get("state").is_none());
         let prev_ok = best.get(&id).is_some_and(|p| {
@@ -809,7 +819,15 @@ pub fn render_items(
     let videos_dir = out_dir.join("videos");
     fs::create_dir_all(&videos_dir)
         .map_err(|e| format!("failed creating {}: {e}", videos_dir.display()))?;
-
+    let out_dir_abs = real_path(out_dir);
+    let videos_dir_abs = real_path(&videos_dir);
+    if !inside(&videos_dir_abs, &out_dir_abs) {
+        return Err(format!(
+            "videos dir {} escapes out_dir {}",
+            videos_dir_abs.display(),
+            out_dir_abs.display()
+        ));
+    }
     let mut recs: Vec<Value> = best.into_values().collect();
     recs.sort_by(|a, b| {
         let da = parse_iso_date(a);
@@ -835,6 +853,7 @@ pub fn render_items(
 
     for rec in &recs {
         let vid = rec.get("id").and_then(Value::as_str).unwrap_or("");
+        validate_video_id(vid)?;
         let url = rec
             .get("url")
             .and_then(Value::as_str)
@@ -920,8 +939,9 @@ pub fn render_items(
         }
 
         if let Some(ddir) = diagrams_dir {
+            let ddir_abs = real_path(ddir);
             let manifest_p = ddir.join(vid).join("thumbs_manifest.json");
-            if manifest_p.is_file() {
+            if inside(&real_path(&manifest_p), &ddir_abs) && manifest_p.is_file() {
                 if let Ok(raw_m) = fs::read_to_string(&manifest_p) {
                     if let Ok(tm) = serde_json::from_str::<Value>(&raw_m) {
                         if let Some(files) = tm.get("files").and_then(Value::as_array) {
@@ -955,8 +975,9 @@ pub fn render_items(
         }
 
         if let Some(tdir) = transcripts_dir {
+            let tdir_abs = real_path(tdir);
             let tp = tdir.join(format!("{vid}.json"));
-            if tp.is_file() {
+            if inside(&real_path(&tp), &tdir_abs) && tp.is_file() {
                 if let Ok(raw_t) = fs::read_to_string(&tp) {
                     if let Ok(tv) = serde_json::from_str::<Value>(&raw_t) {
                         if let Some(items) = tv.get("items").and_then(Value::as_array) {
@@ -985,9 +1006,17 @@ pub fn render_items(
             }
         }
 
-        atomic_write_text(&videos_dir.join(&fname), &md.join("\n"))
+        let dest_path = videos_dir.join(&fname);
+        let dest_abs = real_path(&dest_path);
+        if !inside(&dest_abs, &videos_dir_abs) || !inside(&dest_abs, &out_dir_abs) {
+            return Err(format!(
+                "refusing render path {} outside out_dir {}",
+                dest_abs.display(),
+                out_dir_abs.display()
+            ));
+        }
+        atomic_write_text(&dest_abs, &md.join("\n"))
             .map_err(|e| format!("failed writing {fname}: {e}"))?;
-
         let row = [
             csv_escape(&iso_date),
             csv_escape(vid),

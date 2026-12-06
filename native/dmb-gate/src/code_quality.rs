@@ -34,6 +34,8 @@ pub const BLOCK_NPATH_FLOOR: u128 = 256;
 pub const BLOCK_OUTLIER_COGNITIVE: usize = 25;
 pub const BLOCK_OUTLIER_NESTING: usize = 5;
 pub const MIN_ACK_REASON_CHARS: usize = 15;
+pub const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+const SKIP_BUNDLE_SUFFIXES: &[&str] = &[".min.js", ".min.mjs", ".min.cjs", ".bundle.js", ".js.map"];
 
 pub const FUNCTION_METRICS: &[&str] = &[
     "cognitive",
@@ -393,6 +395,27 @@ fn is_rust_ident(s: &str) -> bool {
 
 fn is_supported_ext(ext: &str) -> bool {
     PYTHON_EXTS.contains(&ext) || BRACE_EXTS.contains(&ext)
+}
+
+fn is_skipped_artifact(path_str: &str) -> bool {
+    let low = path_str.to_ascii_lowercase();
+    SKIP_BUNDLE_SUFFIXES.iter().any(|suffix| low.ends_with(suffix))
+}
+
+fn is_analyzable_source_file(path_str: &str, size_bytes: Option<u64>) -> bool {
+    let ext = file_ext_lower(path_str);
+    !is_skipped_artifact(path_str)
+        && is_supported_ext(&ext)
+        && size_bytes.is_some_and(|n| n <= MAX_SOURCE_BYTES)
+}
+
+fn read_capped_source_file(fp: &Path) -> Option<String> {
+    let meta = fs::metadata(fp).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(fp).ok()?;
+    (bytes.len() as u64 <= MAX_SOURCE_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn file_ext_lower(path_str: &str) -> String {
@@ -3877,6 +3900,7 @@ fn extract_brace_functions(
 struct BraceBodyAnalyzer<'a> {
     tokens: &'a [String],
     closes: &'a HashMap<usize, usize>,
+    ext: &'a str,
     cognitive: usize,
     cyclomatic: usize,
     max_nesting: usize,
@@ -3885,10 +3909,11 @@ struct BraceBodyAnalyzer<'a> {
 }
 
 impl<'a> BraceBodyAnalyzer<'a> {
-    fn new(tokens: &'a [String], closes: &'a HashMap<usize, usize>) -> Self {
+    fn new(tokens: &'a [String], closes: &'a HashMap<usize, usize>, ext: &'a str) -> Self {
         Self {
             tokens,
             closes,
+            ext,
             cognitive: 0,
             cyclomatic: 1,
             max_nesting: 0,
@@ -4032,9 +4057,9 @@ impl<'a> BraceBodyAnalyzer<'a> {
                 self.cyclomatic += 1;
                 continue;
             }
-            if tok == "?" && i + 1 < hi && self.tokens[i + 1] != "." {
+            if tok == "?" && (self.ext == ".rs" || (i + 1 < hi && self.tokens[i + 1] != ".")) {
                 self.cyclomatic += 1;
-                self.cognitive += 1;
+                self.cognitive += usize::from(self.ext != ".rs");
                 continue;
             }
             if tok == "(" {
@@ -4107,9 +4132,12 @@ impl<'a> BraceBodyAnalyzer<'a> {
         }
         if tok == "?" {
             self.cyclomatic += 1;
-            self.cognitive += 1 + depth;
-            self.record_depth(depth + 1);
-            return "";
+            if self.ext != ".rs" {
+                self.cognitive += 1 + depth;
+                self.record_depth(depth + 1);
+                return "";
+            }
+            return last_logic;
         }
         if tok == "(" {
             self.record_callee_before(i, lo);
@@ -4406,7 +4434,7 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
     {
         let end_line = tok_lines[body_close];
         let param_names = brace_param_names(&tokens, &closes, open_p);
-        let analyzer = BraceBodyAnalyzer::new(&tokens, &closes);
+        let analyzer = BraceBodyAnalyzer::new(&tokens, &closes, ext);
         let (cog, cyc, nest, npath_raw, exits, fan_out, trivial) =
             analyzer.measure(body_open, body_close, &param_names);
         let npath = npath_raw.max(1).min(NPATH_TEXT_CAP);
@@ -4460,8 +4488,8 @@ fn iter_source_files(root: &Path, paths: &[String]) -> Vec<PathBuf> {
             continue;
         }
         if target.is_file() {
-            let ext = file_ext_lower(&target.to_string_lossy());
-            if is_supported_ext(&ext) && seen.insert(target.clone()) {
+            let size = fs::metadata(&target).ok().map(|m| m.len());
+            if is_analyzable_source_file(&target.to_string_lossy(), size) && seen.insert(target.clone()) {
                 found.push(target);
             }
             continue;
@@ -4488,8 +4516,8 @@ fn iter_source_files(root: &Path, paths: &[String]) -> Vec<PathBuf> {
                         dirs.push(path);
                     }
                 } else if ft.is_file() {
-                    let ext = file_ext_lower(&name_s);
-                    if is_supported_ext(&ext) {
+                    let size = entry.metadata().ok().map(|m| m.len());
+                    if is_analyzable_source_file(&name_s, size) {
                         files.push(path);
                     }
                 }
@@ -4642,10 +4670,12 @@ pub fn analyze_root(root: &Path, paths: &[String], include_tests: bool) -> ScanR
             .unwrap_or(fp)
             .to_string_lossy()
             .replace('\\', "/");
-        let Ok(bytes) = fs::read(fp) else {
+        let Some(text) = (!is_skipped_artifact(&rel))
+            .then(|| read_capped_source_file(fp))
+            .flatten()
+        else {
             return FileOutcome::Skipped;
         };
-        let text = String::from_utf8_lossy(&bytes);
         let ext = file_ext_lower(&rel);
         let raw_lines: Vec<&str> = text.lines().collect();
         let file_sloc = count_code_lines(&raw_lines, 1, raw_lines.len(), &ext);
@@ -4792,28 +4822,28 @@ fn changed_files(
         }
     }
     rels.into_iter()
-        .filter(|r| is_supported_ext(&file_ext_lower(r)))
+        .filter(|r| !is_skipped_artifact(r) && is_supported_ext(&file_ext_lower(r)))
         .collect()
 }
 
 fn read_git_blob(root: &Path, git_ref: Option<&str>, rel: &str) -> Option<String> {
+    if is_skipped_artifact(rel) {
+        return None;
+    }
     let r = git_ref?;
     let spec = format!("{r}:{rel}");
     let res = dmb_git(root, &["show", &spec]);
-    (res.code == 0).then_some(res.stdout)
+    (res.code == 0 && (res.stdout.len() as u64) <= MAX_SOURCE_BYTES).then_some(res.stdout)
 }
 
 fn read_head_source(root: &Path, rel: &str, staged: bool) -> Option<String> {
+    if is_skipped_artifact(rel) {
+        return None;
+    }
     if staged {
         return read_git_blob(root, Some(""), rel);
     }
-    let fp = root.join(rel);
-    if !fp.is_file() {
-        return None;
-    }
-    fs::read(&fp)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    read_capped_source_file(&root.join(rel))
 }
 
 fn build_diff_headline(
@@ -5528,6 +5558,9 @@ pub fn load_acks(root: &Path) -> (BTreeMap<String, AckEntry>, bool) {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        if validate_ack_reason(&reason).is_err() {
+            return (BTreeMap::new(), true);
+        }
         let saved_sha = obj
             .get("ack_sha256")
             .and_then(Value::as_str)
@@ -7324,5 +7357,89 @@ def broken_match(x):
         let fns = analyze_source("malformed_match.py", src);
         assert_eq!(fns.len(), 1);
         assert_eq!(fns[0].name, "broken_match");
+    }
+
+    #[test]
+    fn rust_question_mark_stays_low_complexity_and_minified_or_oversized_or_vague_acks_handled() {
+        let rs_src = "\
+pub fn load_chain(raw: &str) -> Result<String, String> {
+    let a = step_one(raw)?;
+    let b = step_two(&a)?.trim().to_string();
+    let c = step_three(&b)?;
+    let d = step_four(&c)?;
+    Ok(step_five(&d)?)
+}
+
+pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
+    if active && check_ready(raw)? {
+        let a = step_one(raw)?;
+        let b = step_two(&a)?;
+        return Ok(step_three(&b)?);
+    }
+    Ok(String::new())
+}
+";
+        let rs_fns: HashMap<String, FunctionMetrics> = analyze_source("chain.rs", rs_src)
+            .into_iter()
+            .map(|f| (f.name.clone(), f))
+            .collect();
+        assert_eq!(rs_fns["load_chain"].cognitive, 0, "Rust `?` chain must not inflate cognitive");
+        assert_eq!(rs_fns["load_chain"].nesting, 0, "Rust `?` chain must not inflate nesting");
+        assert_eq!(rs_fns["guarded_chain"].cognitive, 2, "only `if` + `&&` should contribute to cognitive");
+        assert_eq!(rs_fns["guarded_chain"].nesting, 1, "Rust `?` inside `if` must not bump nesting");
+
+        // JS ternary still counts as a nesting branch.
+        let js_fns = analyze_source("ternary.js", "function pick(a, b) { return a ? b : 0; }\n");
+        assert_eq!(js_fns[0].cognitive, 1);
+        assert_eq!(js_fns[0].nesting, 1);
+
+        // Minified/bundle artifacts and >2 MiB files are skipped.
+        let repo = crate::tests::TestRepo::new("cq-skip-artifacts");
+        fs::write(repo.0.join("app.js"), "function realFn(x) { return x + 1; }\n").unwrap();
+        fs::write(repo.0.join("vendor.min.js"), "function minified(x){return x?1:0;}\n").unwrap();
+        fs::write(repo.0.join("vendor.min.mjs"), "export function minMjs(x){return x?1:0;}\n").unwrap();
+        fs::write(repo.0.join("dist.bundle.js"), "function bundled(x){return x?1:0;}\n").unwrap();
+        fs::write(repo.0.join("app.js.map"), "{\"version\":3}\n").unwrap();
+        let huge = format!("function hugeFn() {{\n{}\n}}\n", "  let x = 1;\n".repeat(200_000));
+        assert!(huge.len() as u64 > MAX_SOURCE_BYTES);
+        fs::write(repo.0.join("huge.js"), &huge).unwrap();
+
+        let report = analyze_root(&repo.0, &[], false);
+        let scanned_files: Vec<&str> = report.files.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(scanned_files, vec!["app.js"], "only app.js should be scanned: {scanned_files:?}");
+        assert!(read_head_source(&repo.0, "vendor.min.js", false).is_none());
+        assert!(read_head_source(&repo.0, "dist.bundle.js", false).is_none());
+        assert!(read_head_source(&repo.0, "huge.js", false).is_none());
+
+        // Hand-edited vague/short/repetitive acks in acks.json (even with recomputed digest) must be flagged as tampered.
+        let cq_dir = state_dir(&repo.0, true).unwrap();
+        let metrics = DiffMetricValues {
+            cognitive: 20,
+            cyclomatic: 10,
+            nesting: 4,
+            npath: 64,
+            exits: 2,
+        };
+        for bad_reason in ["refactor later...", "too short", "same same same same"] {
+            let forged_sha = ack_digest("app.js::realFn", &metrics, bad_reason);
+            let acks_json = json!({
+                "acks": {
+                    "app.js::realFn": {
+                        "fn_key": "app.js::realFn",
+                        "file": "app.js",
+                        "name": "realFn",
+                        "line": 1,
+                        "metrics": metrics,
+                        "reason": bad_reason,
+                        "acked_utc": "2026-01-01T00:00:00Z",
+                        "ack_sha256": forged_sha,
+                    }
+                }
+            });
+            fs::write(cq_dir.join("acks.json"), serde_json::to_string_pretty(&acks_json).unwrap()).unwrap();
+            let (loaded, tampered) = load_acks(&repo.0);
+            assert!(tampered, "hand-edited invalid ack {bad_reason:?} must be flagged as tampered");
+            assert!(loaded.is_empty());
+        }
     }
 }

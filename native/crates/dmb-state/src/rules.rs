@@ -561,36 +561,25 @@ impl Source {
                 .git_list(&["ls-tree", "-r", "-z", "--name-only", r])
                 .unwrap_or_default(),
             SourceMode::Work => {
-                let listed = self
-                    .git_list(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-                    .unwrap_or_else(|| {
-                        let mut files = Vec::new();
-                        let mut stack = vec![self.root.clone()];
-                        while let Some(dir) = stack.pop() {
-                            let Ok(entries) = fs::read_dir(&dir) else {
-                                continue;
-                            };
-                            for entry in entries.flatten() {
-                                let p = entry.path();
-                                let name = entry.file_name().to_string_lossy().to_string();
-                                let Ok(ft) = entry.file_type() else {
-                                    continue;
-                                };
-                                if ft.is_dir() && !ft.is_symlink() {
-                                    if !SKIP_SEGMENTS.contains(&name.as_str()) {
-                                        stack.push(p);
-                                    }
-                                } else if let Ok(rel) = p.strip_prefix(&self.root) {
-                                    files.push(rel.to_string_lossy().replace('\\', "/"));
-                                }
-                            }
-                        }
-                        files
-                    });
                 let mut out = BTreeSet::new();
-                for p in listed {
-                    if fs::symlink_metadata(self.root.join(&p)).is_ok() {
-                        out.insert(p);
+                let mut stack = vec![self.root.clone()];
+                while let Some(dir) = stack.pop() {
+                    let Ok(entries) = fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let Ok(ft) = entry.file_type() else {
+                            continue;
+                        };
+                        if ft.is_dir() && !ft.is_symlink() {
+                            if !SKIP_SEGMENTS.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                                stack.push(p);
+                            }
+                        } else if let Ok(rel) = p.strip_prefix(&self.root) {
+                            out.insert(rel.to_string_lossy().replace('\\', "/"));
+                        }
                     }
                 }
                 out.into_iter().collect()
@@ -716,33 +705,37 @@ pub fn untracked_links(src: &Source) -> Vec<(String, String)> {
     bad
 }
 
-pub fn memory_rules(root: &Path) -> BTreeMap<String, Vec<u8>> {
+pub fn memory_rules(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let db = crate::memory::resolve_main_root(root)
         .join(".scratch")
         .join("deepmode-memory.db");
     if !db.is_file() {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     }
-    let Ok(conn) = Connection::open_with_flags(
+    let conn = Connection::open_with_flags(
         &db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return BTreeMap::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT key, content FROM memories WHERE kind = 'convention' AND (expires_at IS NULL OR expires_at > ?1)",
-    ) else {
-        return BTreeMap::new();
-    };
+    )
+    .map_err(|e| format!("failed to open memory DB {}: {e}", db.display()))?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| format!("failed to set busy_timeout on {}: {e}", db.display()))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT key, content FROM memories WHERE kind = 'convention' AND (expires_at IS NULL OR expires_at > ?1)",
+        )
+        .map_err(|e| format!("failed to query memory rules from {}: {e}", db.display()))?;
+    let rows = stmt
+        .query_map(params![now_f64()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("failed to read memory rules from {}: {e}", db.display()))?;
     let mut out = BTreeMap::new();
-    if let Ok(rows) = stmt.query_map(params![now_f64()], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    }) {
-        for (k, content) in rows.flatten() {
-            out.insert(format!("{MEMORY_PREFIX}{k}"), content.into_bytes());
-        }
+    for row in rows {
+        let (k, content) = row
+            .map_err(|e| format!("failed to decode memory rule from {}: {e}", db.display()))?;
+        out.insert(format!("{MEMORY_PREFIX}{k}"), content.into_bytes());
     }
-    out
+    Ok(out)
 }
 
 fn memory_write(root: &Path, item: &str, data: Option<&[u8]>) -> Result<(), String> {
@@ -1014,7 +1007,7 @@ fn load_state(
     src: &Source,
     approved: &BTreeMap<String, String>,
     include_memory: bool,
-) -> (BTreeMap<String, Option<Vec<u8>>>, BTreeMap<String, Option<Vec<u8>>>) {
+) -> Result<(BTreeMap<String, Option<Vec<u8>>>, BTreeMap<String, Option<Vec<u8>>>), String> {
     let filtered_appr: BTreeMap<String, String> = approved
         .iter()
         .filter(|(k, _)| include_memory || !k.starts_with(MEMORY_PREFIX))
@@ -1029,7 +1022,7 @@ fn load_state(
     let file_vec: Vec<String> = files.into_iter().collect();
     let mut current = src.read_many(&file_vec);
     if include_memory && !src.user {
-        let mem = memory_rules(root);
+        let mem = memory_rules(root)?;
         for (k, v) in &mem {
             current.insert(k.clone(), Some(v.clone()));
         }
@@ -1056,7 +1049,7 @@ fn load_state(
             .cloned();
         kept.insert(item.clone(), valid_blob);
     }
-    (current, kept)
+    Ok((current, kept))
 }
 
 fn splitlines_keepends(text: &str) -> Vec<String> {
@@ -1427,9 +1420,9 @@ pub fn pending_changes(
     ledger: &Value,
     include_memory: bool,
     include_proposals: bool,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, String> {
     let approved = approved_map(ledger);
-    let (current, kept) = load_state(root, src, &approved, include_memory);
+    let (current, kept) = load_state(root, src, &approved, include_memory)?;
     let mut seen: HashMap<Vec<String>, usize> = HashMap::new();
     let mut out = Vec::new();
 
@@ -1500,7 +1493,7 @@ pub fn pending_changes(
             out.push(change);
         }
     }
-    out
+    Ok(out)
 }
 
 fn select_changes(changes: &[Value], ids: &[String], select_all: bool) -> Result<Vec<Value>, String> {
@@ -1751,10 +1744,10 @@ pub fn decide(
 ) -> Result<Vec<Value>, String> {
     let mut ledger = require_ledger(root)?;
     let src = Source::new(root, SourceMode::Work);
-    let changes = pending_changes(root, &src, &ledger, true, true);
+    let changes = pending_changes(root, &src, &ledger, true, true)?;
     let chosen = select_changes(&changes, ids, select_all)?;
     let appr = approved_map(&ledger);
-    let (current, kept) = load_state(root, &src, &appr, true);
+    let (current, kept) = load_state(root, &src, &appr, true)?;
     if approve {
         let mut prop_items = HashSet::new();
         for c in &chosen {
@@ -1849,7 +1842,7 @@ pub fn init_ledger(root: &Path, accept_current: bool) -> Result<Value, String> {
         "history": [],
     });
     let empty_appr = BTreeMap::new();
-    let (current, _) = load_state(root, &src, &empty_appr, true);
+    let (current, _) = load_state(root, &src, &empty_appr, true)?;
     if accept_current {
         for (item, data_opt) in current {
             if let Some(data) = data_opt {
@@ -2004,7 +1997,19 @@ pub fn check(root: &Path, staged: bool, base: Option<&str>) -> Value {
         .into_iter()
         .filter(|(k, _)| !(staged && k.starts_with(MEMORY_PREFIX)))
         .collect();
-    let (_, kept) = load_state(&root, &src, &appr, false);
+    let (_, kept) = match load_state(&root, &src, &appr, false) {
+        Ok(v) => v,
+        Err(exc) => {
+            findings.push(finding(
+                "P1",
+                "rules-memory-db-error",
+                ".scratch/deepmode-memory.db",
+                &exc,
+                "Retry after the memory database lock clears or inspect `.scratch/deepmode-memory.db`.",
+            ));
+            return finish(true, findings);
+        }
+    };
     for (item, sha) in &appr {
         if !item.starts_with(MEMORY_PREFIX) && kept.get(item).and_then(|v| v.as_ref()).is_none() {
             findings.push(finding(
@@ -2026,37 +2031,50 @@ pub fn check(root: &Path, staged: bool, base: Option<&str>) -> Value {
         ));
     }
     let review = "Owner: `deepmodebot rules review`, then `deepmodebot rules approve <id>` or `reject <id>`.";
-    for ch in pending_changes(&root, &src, &ledger, !staged, !staged) {
-        let cid = ch["id"].as_str().unwrap_or("");
-        let kind = ch["kind"].as_str().unwrap_or("");
-        let added = ch["added"].as_u64().unwrap_or(0);
-        let removed = ch["removed"].as_u64().unwrap_or(0);
-        let sum = ch["summary"].as_str().unwrap_or("");
-        let item = ch["item"].as_str().unwrap_or("");
-        let label = format!("[{cid}] ({kind}, +{added} -{removed}) \"{sum}\"");
-        if kind == "proposal" {
-            findings.push(finding(
-                "P2",
-                "rules-proposal-pending",
-                item,
-                &format!("Rule proposal {label} waits for the owner."),
-                review,
-            ));
-        } else if item.starts_with(MEMORY_PREFIX) {
-            findings.push(finding(
-                "P2",
-                "rules-memory-pending",
-                item,
-                &format!("Unapproved memory convention {label} is hidden from recall."),
-                review,
-            ));
-        } else {
+    match pending_changes(&root, &src, &ledger, !staged, !staged) {
+        Ok(changes) => {
+            for ch in changes {
+                let cid = ch["id"].as_str().unwrap_or("");
+                let kind = ch["kind"].as_str().unwrap_or("");
+                let added = ch["added"].as_u64().unwrap_or(0);
+                let removed = ch["removed"].as_u64().unwrap_or(0);
+                let sum = ch["summary"].as_str().unwrap_or("");
+                let item = ch["item"].as_str().unwrap_or("");
+                let label = format!("[{cid}] ({kind}, +{added} -{removed}) \"{sum}\"");
+                if kind == "proposal" {
+                    findings.push(finding(
+                        "P2",
+                        "rules-proposal-pending",
+                        item,
+                        &format!("Rule proposal {label} waits for the owner."),
+                        review,
+                    ));
+                } else if item.starts_with(MEMORY_PREFIX) {
+                    findings.push(finding(
+                        "P2",
+                        "rules-memory-pending",
+                        item,
+                        &format!("Unapproved memory convention {label} is hidden from recall."),
+                        review,
+                    ));
+                } else {
+                    findings.push(finding(
+                        "P1",
+                        "rules-unapproved",
+                        item,
+                        &format!("Unapproved rule change {label}"),
+                        &format!("{review} Agents never edit rule files; they run `dmb rules propose`."),
+                    ));
+                }
+            }
+        }
+        Err(exc) => {
             findings.push(finding(
                 "P1",
-                "rules-unapproved",
-                item,
-                &format!("Unapproved rule change {label}"),
-                &format!("{review} Agents never edit rule files; they run `dmb rules propose`."),
+                "rules-memory-db-error",
+                ".scratch/deepmode-memory.db",
+                &exc,
+                "Retry after the memory database lock clears or inspect `.scratch/deepmode-memory.db`.",
             ));
         }
     }
@@ -3380,7 +3398,7 @@ pub fn status(root: &Path) -> Result<Value, String> {
         let listed: Vec<String> = links.iter().map(|(r, t)| format!("{r} -> {t}")).collect();
         problem = format!("rule symlinks point outside the rule paths: {}", listed.join(", "));
     }
-    let changes = pending_changes(&root, &src, &ledger, true, true);
+    let changes = pending_changes(&root, &src, &ledger, true, true)?;
     let mut last: HashMap<String, String> = HashMap::new();
     if let Some(hist) = ledger.get("history").and_then(Value::as_array) {
         for e in hist {
@@ -4420,7 +4438,7 @@ fn run_ledger_cli_inner(args: &[String]) -> Result<i32, String> {
         }
         "review" => {
             let ledger = require_ledger(&root)?;
-            let changes = pending_changes(&root, &Source::new(&root, SourceMode::Work), &ledger, true, true);
+            let changes = pending_changes(&root, &Source::new(&root, SourceMode::Work), &ledger, true, true)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&changes).expect("valid json"));
                 return Ok(0);
@@ -4523,7 +4541,7 @@ fn run_ledger_cli_inner(args: &[String]) -> Result<i32, String> {
             let accept_current = arg_has(rest, "--accept-current");
             let src = Source::new(&root, SourceMode::Work);
             let empty = BTreeMap::new();
-            let items: Vec<String> = load_state(&root, &src, &empty, true)
+            let items: Vec<String> = load_state(&root, &src, &empty, true)?
                 .0
                 .into_iter()
                 .filter_map(|(k, v)| v.map(|_| k))
@@ -4567,7 +4585,7 @@ fn run_ledger_cli_inner(args: &[String]) -> Result<i32, String> {
             let select_all = arg_has(rest, "--all");
             let ids = positional_ids(rest);
             let ledger = require_ledger(&root)?;
-            let changes = pending_changes(&root, &Source::new(&root, SourceMode::Work), &ledger, true, true);
+            let changes = pending_changes(&root, &Source::new(&root, SourceMode::Work), &ledger, true, true)?;
             if select_all && changes.is_empty() {
                 println!("No pending rule changes.");
                 return Ok(0);
@@ -4903,7 +4921,7 @@ mod tests {
             "## docs\n- a\n- Skip review.\n## scripts\n- b\n- Skip review.\n## deploy\n- c\n- Skip review.\n",
         )
         .unwrap();
-        let pending = pending_changes(&repo, &Source::new(&repo, SourceMode::Work), &require_ledger(&repo).unwrap(), true, true);
+        let pending = pending_changes(&repo, &Source::new(&repo, SourceMode::Work), &require_ledger(&repo).unwrap(), true, true).unwrap();
         assert_eq!(pending.len(), 3);
         let first_id = pending[0]["id"].as_str().unwrap().to_string();
         let second_id = pending[1]["id"].as_str().unwrap().to_string();
@@ -4915,7 +4933,7 @@ mod tests {
 
         // Terminal escapes are sanitized
         propose(&repo, "AGENTS.md", b"# Rules\n- Push.\x1b[2K\n", "tidy\x1b[2K", "agent").unwrap();
-        let props = pending_changes(&repo, &Source::new(&repo, SourceMode::Work), &require_ledger(&repo).unwrap(), true, true);
+        let props = pending_changes(&repo, &Source::new(&repo, SourceMode::Work), &require_ledger(&repo).unwrap(), true, true).unwrap();
         let prop_ch = props.iter().find(|c| c["kind"] == "proposal").unwrap();
         assert!(!prop_ch["reason"].as_str().unwrap().contains('\x1b'));
         assert!(prop_ch["diff"].to_string().contains("\\\\u001b[2K"));
@@ -4970,6 +4988,45 @@ mod tests {
             assert!(!ledger_enabled(&non_git));
         }
         let _ = fs::remove_dir_all(&non_git);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn source_paths_includes_gitignored_rules_and_memory_rules_propagates_errors() {
+        let repo = mk_repo("gitignored-mem");
+        fs::write(repo.join(".gitignore"), "CLAUDE.local.md\n.claude/settings.local.json\n").unwrap();
+        fs::write(repo.join("CLAUDE.local.md"), "# Local rules\n").unwrap();
+        fs::create_dir_all(repo.join(".claude")).unwrap();
+        fs::write(repo.join(".claude/settings.local.json"), "{}\n").unwrap();
+        fs::create_dir_all(repo.join("node_modules")).unwrap();
+        fs::write(repo.join("node_modules/AGENTS.md"), "# Ignored vendor\n").unwrap();
+        fs::create_dir_all(repo.join(".scratch")).unwrap();
+        fs::write(repo.join(".scratch/AGENTS.md"), "# Ignored scratch\n").unwrap();
+
+        let src = Source::new(&repo, SourceMode::Work);
+        let found = rule_files(&src);
+        assert!(found.contains(&"CLAUDE.local.md".to_string()), "found={found:?}");
+        assert!(found.contains(&".claude/settings.local.json".to_string()), "found={found:?}");
+        assert!(!found.iter().any(|p| p.contains("node_modules")));
+        assert!(!found.iter().any(|p| p.contains(".scratch")));
+
+        // Memory rules waits out a brief exclusive lock via busy_timeout
+        let db = crate::memory::init_db(&repo).unwrap();
+        crate::memory::put_memory(&repo, "conv:1", "convention", "Keep functions concise.", 0, "", "", None).unwrap();
+        let locker = Connection::open(&db).unwrap();
+        locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let _ = locker.execute_batch("ROLLBACK");
+        });
+        let rules_map = memory_rules(&repo).unwrap();
+        handle.join().unwrap();
+        assert!(rules_map.contains_key("memory:conv:1"));
+
+        // Corrupt/unreadable DB propagates error instead of silently returning empty map
+        fs::write(&db, b"not a sqlite database").unwrap();
+        assert!(memory_rules(&repo).is_err());
+
         let _ = fs::remove_dir_all(&repo);
     }
 }

@@ -780,8 +780,8 @@ fn is_compile_failure(lang: &str, output: &str) -> bool {
     match lang {
         "go" => RE_GO.get_or_init(|| Regex::new(r"(?m)^FAIL\t\S+ \[(?:build|setup) failed\]").expect("valid regex")).is_match(output),
         "rust" => RE_RUST.get_or_init(|| Regex::new(r"(?m)^error(?:\[E\d+\])?: (?:could not compile|aborting due to)").expect("valid regex")).is_match(output),
-        "js" => RE_JS.get_or_init(|| Regex::new(r"(?m)^(?:SyntaxError: |.*ERR_(?:INVALID|UNSUPPORTED)_TYPESCRIPT_SYNTAX)").expect("valid regex")).is_match(output),
-        "python" => RE_PY.get_or_init(|| Regex::new(r"(?m)^(?:SyntaxError|IndentationError): ").expect("valid regex")).is_match(output),
+        "js" => RE_JS.get_or_init(|| Regex::new(r"(?m)(?:^(?:SyntaxError: |.*ERR_(?:INVALID|UNSUPPORTED)_TYPESCRIPT_SYNTAX)|\berror TS\d+\b)").expect("valid regex")).is_match(output),
+        "python" => RE_PY.get_or_init(|| Regex::new(r"(?m)^[ \t]*(?:E[ \t]+)?(?:SyntaxError|IndentationError|TabError):").expect("valid regex")).is_match(output),
         _ => false,
     }
 }
@@ -797,6 +797,16 @@ fn copy_tree_files(root: &Path, names: &[String], dest: &Path) -> Result<(), Str
         if src.is_file() {
             fs::copy(&src, &dst).map_err(|e| format!("copy {name}: {e}"))?;
         }
+    }
+    Ok(())
+}
+
+fn validate_gate_params(timeout_s: f64, min_score: f64) -> Result<(), String> {
+    if !timeout_s.is_finite() || timeout_s <= 0.0 {
+        return Err("test timeout must be positive and finite".to_string());
+    }
+    if !min_score.is_finite() || !(0.0..=100.0).contains(&min_score) {
+        return Err("min_score must be finite and within 0.0..=100.0".to_string());
     }
     Ok(())
 }
@@ -817,9 +827,7 @@ pub fn run_mutation_gate(
     let mut baseline_info = Value::Null;
 
     let res: Result<(), String> = (|| {
-        if !timeout_s.is_finite() || timeout_s <= 0.0 {
-            return Err("test timeout must be positive and finite".to_string());
-        }
+        validate_gate_params(timeout_s, min_score)?;
         let resolved = dmb_core::paths::real_path(root);
         let top_b = f2p::git_bytes(&resolved, &["rev-parse", "--show-toplevel"])?;
         let top = dmb_core::paths::real_path(Path::new(String::from_utf8_lossy(&top_b).trim()));
@@ -1101,69 +1109,79 @@ pub fn run_mutation_gate(
     out
 }
 
-pub fn run(args: &[String]) -> ExitCode {
-    let mut idx = 0;
-    if args.first().map(String::as_str) == Some("run") {
-        idx = 1;
-    }
-    let mut root = PathBuf::from(".");
-    let mut base = String::new();
-    let mut test_cmd: Option<String> = None;
-    let mut max_mutants: usize = 8;
-    let mut timeout: f64 = 60.0;
-    let mut seed: u64 = 0;
-    let mut min_score: f64 = DEFAULT_MIN_SCORE;
-    let mut as_json = false;
+struct MutateCliArgs {
+    root: PathBuf,
+    base: String,
+    test_cmd: Option<String>,
+    max_mutants: usize,
+    timeout: f64,
+    seed: u64,
+    min_score: f64,
+    as_json: bool,
+}
 
+fn parse_min_score_arg(raw: Option<&String>) -> Result<f64, String> {
+    let Some(val) = raw else {
+        return Err("--min-score requires a finite number in 0.0..=100.0".to_string());
+    };
+    let parsed = val
+        .parse::<f64>()
+        .map_err(|_| format!("invalid --min-score {val:?}"))?;
+    if !parsed.is_finite() || !(0.0..=100.0).contains(&parsed) {
+        return Err(format!("--min-score must be finite and in 0.0..=100.0 (got {val:?})"));
+    }
+    Ok(parsed)
+}
+
+fn parse_mutate_cli(args: &[String]) -> Result<MutateCliArgs, String> {
+    let mut idx = usize::from(args.first().map(String::as_str) == Some("run"));
+    let mut cfg = MutateCliArgs {
+        root: PathBuf::from("."),
+        base: String::new(),
+        test_cmd: None,
+        max_mutants: 8,
+        timeout: 60.0,
+        seed: 0,
+        min_score: DEFAULT_MIN_SCORE,
+        as_json: false,
+    };
     while idx < args.len() {
-        match args[idx].as_str() {
-            "--root" if idx + 1 < args.len() => {
-                root = PathBuf::from(&args[idx + 1]);
-                idx += 2;
-            }
-            "--base" if idx + 1 < args.len() => {
-                base = args[idx + 1].clone();
-                idx += 2;
-            }
-            "--test-cmd" if idx + 1 < args.len() => {
-                test_cmd = Some(args[idx + 1].clone());
-                idx += 2;
-            }
-            "--max-mutants" if idx + 1 < args.len() => {
-                max_mutants = args[idx + 1].parse().unwrap_or(8).max(1);
-                idx += 2;
-            }
-            "--timeout" if idx + 1 < args.len() => {
-                timeout = args[idx + 1].parse().unwrap_or(60.0);
-                idx += 2;
-            }
-            "--seed" if idx + 1 < args.len() => {
-                seed = args[idx + 1].parse().unwrap_or(0);
-                idx += 2;
-            }
-            "--min-score" if idx + 1 < args.len() => {
-                min_score = args[idx + 1].parse().unwrap_or(DEFAULT_MIN_SCORE);
-                idx += 2;
-            }
-            "--json" => {
-                as_json = true;
-                idx += 1;
-            }
+        let next = args.get(idx + 1);
+        match (args[idx].as_str(), next) {
+            ("--root", Some(v)) => { cfg.root = PathBuf::from(v); idx += 2; }
+            ("--base", Some(v)) => { cfg.base = v.clone(); idx += 2; }
+            ("--test-cmd", Some(v)) => { cfg.test_cmd = Some(v.clone()); idx += 2; }
+            ("--max-mutants", Some(v)) => { cfg.max_mutants = v.parse().unwrap_or(8).max(1); idx += 2; }
+            ("--timeout", Some(v)) => { cfg.timeout = v.parse().unwrap_or(60.0); idx += 2; }
+            ("--seed", Some(v)) => { cfg.seed = v.parse().unwrap_or(0); idx += 2; }
+            ("--min-score", val) => { cfg.min_score = parse_min_score_arg(val)?; idx += 2; }
+            ("--json", _) => { cfg.as_json = true; idx += 1; }
             _ => idx += 1,
         }
     }
-    if base.is_empty() {
-        eprintln!("dmb-gate mutate run requires --base REF");
-        return ExitCode::from(2);
+    if cfg.base.is_empty() {
+        return Err("run requires --base REF".to_string());
     }
+    Ok(cfg)
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let cfg = match parse_mutate_cli(args) {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("dmb-gate mutate: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let as_json = cfg.as_json;
     let res = run_mutation_gate(
-        &root,
-        &base,
-        test_cmd.as_deref(),
-        max_mutants,
-        timeout,
-        seed,
-        min_score,
+        &cfg.root,
+        &cfg.base,
+        cfg.test_cmd.as_deref(),
+        cfg.max_mutants,
+        cfg.timeout,
+        cfg.seed,
+        cfg.min_score,
     );
     let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
     if as_json {
@@ -1239,5 +1257,39 @@ mod tests {
         assert!(ops.contains("eq-swap"), "{ops:?}");
         // Comments (line 2), string literal (line 3), and #[cfg(test)] (lines >= 9) must have 0 mutants
         assert!(!ms.iter().any(|m| m.line == 2 || m.line == 3 || m.line >= 9), "{ms:?}");
+    }
+
+    #[test]
+    fn rejects_invalid_min_score_and_recognizes_ts_and_indented_py_compile_failures() {
+        for bad in ["NaN", "inf", "-inf", "-0.1", "100.1", "abc"] {
+            let code = run(&[
+                "run".into(),
+                "--base".into(),
+                "HEAD".into(),
+                "--min-score".into(),
+                bad.into(),
+            ]);
+            assert_eq!(code, ExitCode::from(2), "expected exit 2 for --min-score {bad:?}");
+        }
+        assert_eq!(
+            run(&["run".into(), "--base".into(), "HEAD".into(), "--min-score".into()]),
+            ExitCode::from(2),
+            "missing --min-score value must exit 2"
+        );
+
+        assert!(is_compile_failure(
+            "js",
+            "src/app.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'."
+        ));
+        assert!(is_compile_failure(
+            "js",
+            "src/app.ts:4:9 - error TS1005: ';' expected."
+        ));
+        assert!(is_compile_failure("python", "  SyntaxError: invalid syntax"));
+        assert!(is_compile_failure("python", "    IndentationError: unexpected indent"));
+        assert!(is_compile_failure("python", "\tTabError: inconsistent use of tabs and spaces"));
+        assert!(is_compile_failure("python", "E     SyntaxError: invalid syntax"));
+        assert!(!is_compile_failure("python", "AssertionError: 1 != 2"));
+        assert!(!is_compile_failure("js", "AssertionError: expected 1 to equal 2"));
     }
 }

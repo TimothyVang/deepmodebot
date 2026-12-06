@@ -11,8 +11,25 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    Ok(sha256_hex(&bytes))
+    use std::io::{BufRead, BufReader, ErrorKind};
+
+    let file = std::fs::File::open(path)?;
+    let mut reader = BufReader::with_capacity(65536, file);
+    let mut hasher = Sha256::new();
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        let len = chunk.len();
+        hasher.update(chunk);
+        reader.consume(len);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
@@ -62,5 +79,20 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
         assert_eq!(random_hex(16).len(), 32);
+    }
+
+    #[test]
+    fn sha256_file_streams_large_and_empty_files() {
+        let dir = std::env::temp_dir().join(format!("dmb-crypto-{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(sha256_file(&empty).unwrap(), sha256_hex(b""));
+
+        let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let big = dir.join("big.bin");
+        std::fs::write(&big, &payload).unwrap();
+        assert_eq!(sha256_file(&big).unwrap(), sha256_hex(&payload));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

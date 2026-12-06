@@ -89,6 +89,7 @@ struct DevPatterns {
     anchor_link: Regex,
     readme_counts: Regex,
     slash_cmds: Regex,
+    agy_activation: Regex,
     quoted_slash: Regex,
     as_of: Regex,
     slug_re: Regex,
@@ -116,6 +117,10 @@ fn dpats() -> &'static DevPatterns {
         readme_counts: Regex::new(r"(\d+) playbooks, (\d+) principles and (\d+) techniques")
             .expect("valid regex"),
         slash_cmds: Regex::new(r"(?s)const\s+SLASH_COMMANDS\s*=\s*\[(.*?)\];").expect("valid regex"),
+        agy_activation: Regex::new(
+            r#"(?s)activation:\s*Regex::new\(\s*r#?"[^"]*\(\?:deepmodebot:\)\?\(\?:([a-z0-9|-]+)\)"#,
+        )
+        .expect("valid regex"),
         quoted_slash: Regex::new(r#""(/[^"]+)""#).expect("valid regex"),
         as_of: Regex::new(r#"(?m)^\s+as-of:\s*"?(\d{4}-\d{2}-\d{2})"?\s*$"#).expect("valid regex"),
         slug_re: Regex::new(r"^[a-z0-9][a-z0-9-]{0,22}$").expect("valid regex"),
@@ -633,21 +638,31 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
             }
         }
 
-        // antigravity-guard.mjs SLASH_COMMANDS check
+        // native/crates/dmb-hooks/src/agy.rs slash-command parity check
         let plugin_root = root.join("plugins/deepmodebot");
-        let guard_mjs = plugin_root.join("scripts/antigravity-guard.mjs");
-        if guard_mjs.is_file() {
-            if let Ok(gtext) = fs::read_to_string(&guard_mjs) {
-                let guard_cmds: HashSet<String> = p
-                    .slash_cmds
+        let agy_guard_rs = root.join("native/crates/dmb-hooks/src/agy.rs");
+        if agy_guard_rs.is_file() {
+            if let Ok(gtext) = fs::read_to_string(&agy_guard_rs) {
+                let mut guard_cmds: HashSet<String> = p
+                    .agy_activation
                     .captures(&gtext)
                     .map(|c| {
-                        p.quoted_slash
-                            .captures_iter(&c[1])
-                            .map(|qc| qc[1].to_string())
+                        c[1].split('|')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| format!("/{s}"))
                             .collect()
                     })
                     .unwrap_or_default();
+                if guard_cmds.is_empty() {
+                    if let Some(c) = p.slash_cmds.captures(&gtext) {
+                        guard_cmds = p
+                            .quoted_slash
+                            .captures_iter(&c[1])
+                            .map(|qc| qc[1].to_string())
+                            .collect();
+                    }
+                }
                 if let Ok(rd) = fs::read_dir(plugin_root.join("commands")) {
                     for e in rd.flatten() {
                         let cp = e.path();
@@ -656,14 +671,19 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
                             let tok = format!("/{stem}");
                             if !guard_cmds.contains(&tok) {
                                 problems.push(format!(
-                                    "{}: SLASH_COMMANDS is missing {tok:?}",
-                                    rel_posix(root, &guard_mjs)
+                                    "{}: activation slash commands missing {tok:?}",
+                                    rel_posix(root, &agy_guard_rs)
                                 ));
                             }
                         }
                     }
                 }
             }
+        } else if plugin_root.join("commands").is_dir() && root.join("native").is_dir() {
+            problems.push(format!(
+                "{}: missing Antigravity hook guard for slash-command parity check",
+                rel_posix(root, &agy_guard_rs)
+            ));
         }
 
         // Library skills as-of date check
@@ -2478,9 +2498,12 @@ pub fn run_whitelabel(args: &[String]) -> ExitCode {
                     println!("{l}");
                 }
                 eprintln!("FAILED: {} leftover(s) of the source brand", res.leftovers.len());
-                return ExitCode::FAILURE;
             }
-            ExitCode::SUCCESS
+            if res.leftovers.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(e) => {
             eprintln!("whitelabel: {e}");
@@ -3043,7 +3066,7 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
         println!(
             "Usage:\n\
   dmb verify-control doctor [--root DIR]\n\
-  dmb verify-control run --id <slug> <check|outcome|review|workflows> [--root DIR] [-- args...]"
+  dmb verify-control run --id <slug> [check|outcome|review|workflows] [--root DIR] [-- args...]"
         );
         return ExitCode::SUCCESS;
     }
@@ -3098,6 +3121,9 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             if !dpats().slug_id_re.is_match(&id) {
                 eprintln!("verify-control run: --id must be a lowercase project slug");
                 return ExitCode::from(2);
+            }
+            if target.is_empty() {
+                target = "check".to_string();
             }
             if !matches!(target.as_str(), "check" | "outcome" | "review" | "workflows") {
                 eprintln!(

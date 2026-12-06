@@ -39,6 +39,21 @@ pub struct CompletionResult {
     pub raw_response: Vec<u8>,
 }
 
+pub fn validate_model_id(model_id: &str) -> Result<(), String> {
+    if model_id.is_empty()
+        || model_id.starts_with('/')
+        || model_id.contains("..")
+        || model_id.contains('?')
+        || model_id.contains('#')
+        || model_id.contains('\\')
+        || model_id.contains('%')
+        || model_id.chars().any(|c| c.is_whitespace() || c.is_control())
+        || model_id.split('/').any(|seg| seg.is_empty() || seg == ".")
+    {
+        return Err(format!("invalid model_id \"{model_id}\""));
+    }
+    Ok(())
+}
 impl Pool {
     pub fn parse_model_spec(&self, spec: &str) -> (String, String) {
         let spec = spec.trim();
@@ -74,6 +89,7 @@ impl Pool {
         if model_id.is_empty() {
             model_id = def_model;
         }
+        validate_model_id(&model_id)?;
         let cred = self.acquire(&provider_id).await?;
         if base_url.is_empty() {
             return Err(format!(
@@ -406,6 +422,7 @@ impl Pool {
         if !gen_cfg.is_empty() {
             payload["generationConfig"] = Value::Object(gen_cfg);
         }
+        validate_model_id(model_id)?;
         let endpoint = format!(
             "{}/models/{}:generateContent",
             base_url.trim_end_matches('/'),
@@ -476,5 +493,79 @@ impl Pool {
             total_tokens: t_tok,
             raw_response: raw,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Registry;
+    use std::sync::Arc;
+
+    #[test]
+    fn validate_model_id_accepts_valid_and_rejects_injection() {
+        for ok in [
+            "gpt-4o",
+            "claude-sonnet-4-5-20250929",
+            "gemini-2.5-pro",
+            "meta-llama/llama-3.3-70b-instruct",
+            "anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "llama3.2:latest",
+        ] {
+            assert!(validate_model_id(ok).is_ok(), "expected valid model_id: {ok}");
+        }
+        for bad in [
+            "",
+            "../secret",
+            "models/../v1/other",
+            "gemini..pro",
+            "gemini-2.5-pro?key=leak",
+            "gemini-2.5-pro#frag",
+            "/gemini-2.5-pro",
+            "gemini-2.5-pro/",
+            "foo//bar",
+            "./gemini",
+            "foo/./bar",
+            "gemini 2.5",
+            "gemini\t2.5",
+            "gemini\n2.5",
+            "gemini\r\nHost: evil",
+            "gemini\0pro",
+            "gemini\x1fpro",
+            "foo\\bar",
+            "gemini%2f..%2fadmin",
+        ] {
+            assert!(validate_model_id(bad).is_err(), "expected invalid model_id: {bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_rejects_malicious_model_id_before_request() {
+        let reg = Arc::new(Registry::load("").unwrap());
+        let pool = Pool::new(reg, None, "", reqwest::Client::new());
+        for bad in [
+            "google/../v1/models",
+            "google/gemini-2.5-pro?alt=json",
+            "google/gemini-2.5-pro#frag",
+            "google//leading-slash",
+            "google/bad model",
+            "google/bad\x07ctrl",
+        ] {
+            let err = pool
+                .complete(CompletionRequest {
+                    model: bad.to_string(),
+                    messages: vec![ChatMessage {
+                        role: "user".to_string(),
+                        content: "hi".to_string(),
+                    }],
+                    ..Default::default()
+                })
+                .await
+                .expect_err("malicious model_id must be rejected");
+            assert!(
+                err.contains("invalid model_id"),
+                "expected invalid model_id error for {bad:?}, got: {err}"
+            );
+        }
     }
 }

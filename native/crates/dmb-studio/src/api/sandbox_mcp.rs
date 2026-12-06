@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
-use std::io::{BufRead, Write};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -257,54 +257,123 @@ pub async fn handle_mcp_http(
     json_resp(StatusCode::OK, resp)
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
+pub const MAX_STDIO_FRAME_BYTES: usize = 16 << 20;
+const MAX_STDIO_HEADERS: usize = 64;
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum StdioFraming {
     Ndjson,
     ContentLength,
 }
 
-fn read_stdio_frame<R: BufRead>(
+fn parse_content_length_header(line: &str) -> Option<Result<usize, std::num::ParseIntError>> {
+    const PREFIX: &[u8] = b"content-length:";
+    let bytes = line.as_bytes();
+    if bytes.len() >= PREFIX.len() && bytes[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        Some(line[PREFIX.len()..].trim().parse::<usize>())
+    } else {
+        None
+    }
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
-) -> std::io::Result<Option<(Vec<u8>, StdioFraming)>> {
-    let mut line = String::new();
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    buf.clear();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(buf.len());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("stdio line exceeds {max_bytes} byte limit"),
+                ));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(buf.len());
+        }
+        let avail_len = available.len();
+        if buf.len().saturating_add(avail_len) > max_bytes {
+            reader.consume(avail_len);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("stdio line exceeds {max_bytes} byte limit"),
+            ));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+}
+
+async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<(Vec<u8>, StdioFraming)>> {
+    let mut line_buf = Vec::new();
+    loop {
+        let n = read_bounded_line(reader, &mut line_buf, max_bytes).await?;
         if n == 0 {
             return Ok(None);
         }
-        let trimmed = line.trim();
+        let line_str = std::str::from_utf8(&line_buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let trimmed = line_str.trim();
         if trimmed.is_empty() {
             continue;
         }
         // Check Content-Length header framing (LSP / MCP Content-Length)
-        if trimmed.to_ascii_lowercase().starts_with("content-length:") {
-            let mut content_len: usize = trimmed["content-length:".len()..]
-                .trim()
-                .parse()
-                .unwrap_or(0);
+        if let Some(parsed_len) = parse_content_length_header(trimmed) {
+            let mut content_len = parsed_len.map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid Content-Length header")
+            })?;
+            let mut header_count = 1usize;
             // Read remaining headers until blank line
             loop {
-                line.clear();
-                let hn = reader.read_line(&mut line)?;
+                let hn = read_bounded_line(reader, &mut line_buf, max_bytes).await?;
                 if hn == 0 {
                     return Ok(None);
                 }
-                let htrim = line.trim();
+                let hstr = std::str::from_utf8(&line_buf)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                let htrim = hstr.trim();
                 if htrim.is_empty() {
                     break;
                 }
-                if htrim.to_ascii_lowercase().starts_with("content-length:") {
-                    if let Ok(len) = htrim["content-length:".len()..].trim().parse::<usize>() {
-                        content_len = len;
-                    }
+                header_count += 1;
+                if header_count > MAX_STDIO_HEADERS {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "too many stdio frame headers",
+                    ));
+                }
+                if let Some(next_len) = parse_content_length_header(htrim) {
+                    content_len = next_len.map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid Content-Length header",
+                        )
+                    })?;
                 }
             }
-            if content_len == 0 || content_len > (16 << 20) {
+            if content_len == 0 {
                 continue;
             }
+            if content_len > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("stdio Content-Length {content_len} exceeds {max_bytes} byte limit"),
+                ));
+            }
             let mut buf = vec![0u8; content_len];
-            reader.read_exact(&mut buf)?;
+            reader.read_exact(&mut buf).await?;
             return Ok(Some((buf, StdioFraming::ContentLength)));
         }
         // Otherwise NDJSON single-line framing
@@ -312,7 +381,7 @@ fn read_stdio_frame<R: BufRead>(
     }
 }
 
-fn write_stdio_frame<W: Write>(
+async fn write_stdio_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     payload: &Value,
     framing: StdioFraming,
@@ -321,15 +390,15 @@ fn write_stdio_frame<W: Write>(
     match framing {
         StdioFraming::ContentLength => {
             let header = format!("Content-Length: {}\r\n\r\n", bytes.len());
-            writer.write_all(header.as_bytes())?;
-            writer.write_all(&bytes)?;
+            writer.write_all(header.as_bytes()).await?;
+            writer.write_all(&bytes).await?;
         }
         StdioFraming::Ndjson => {
-            writer.write_all(&bytes)?;
-            writer.write_all(b"\n")?;
+            writer.write_all(&bytes).await?;
+            writer.write_all(b"\n").await?;
         }
     }
-    writer.flush()
+    writer.flush().await
 }
 
 /// Ultra-low-RAM stdio MCP loop: answers `initialize`, `ping`, and `tools/list` without
@@ -341,13 +410,15 @@ pub async fn serve_stdio_mcp_lazy<R, W, F>(
     mut loader: F,
 ) -> Result<(), String>
 where
-    R: BufRead,
-    W: Write,
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
     F: FnMut() -> Result<Arc<Server>, String>,
 {
     let mut cached_srv: Option<Arc<Server>> = None;
     loop {
-        let frame = read_stdio_frame(&mut reader).map_err(|e| format!("stdio read: {e}"))?;
+        let frame = read_stdio_frame(&mut reader, MAX_STDIO_FRAME_BYTES)
+            .await
+            .map_err(|e| format!("stdio read: {e}"))?;
         let Some((raw, framing)) = frame else {
             break;
         };
@@ -367,6 +438,7 @@ where
         })
         .await;
         write_stdio_frame(&mut writer, &resp, framing)
+            .await
             .map_err(|e| format!("stdio write: {e}"))?;
     }
     Ok(())
@@ -379,8 +451,8 @@ impl Server {
         writer: W,
     ) -> Result<(), String>
     where
-        R: BufRead,
-        W: Write,
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
     {
         let srv = self.clone();
         serve_stdio_mcp_lazy(reader, writer, move || Ok(srv.clone())).await
@@ -823,9 +895,9 @@ pub async fn handle_studio_global_sse(State(srv): State<Arc<Server>>) -> Respons
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
         while let Some(ev) = sub.rx.recv().await {
-            let raw = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+            let raw = serde_json::to_string(ev.as_ref()).unwrap_or_else(|_| "{}".to_string());
             if tx
-                .send(Ok(Event::default().event(ev.event).data(raw)))
+                .send(Ok(Event::default().event(ev.event.as_str()).data(raw)))
                 .await
                 .is_err()
             {
@@ -836,4 +908,67 @@ pub async fn handle_studio_global_sse(State(srv): State<Arc<Server>>) -> Respons
     Sse::new(ReceiverStream::new(rx))
         .keep_alive(axum::response::sse::KeepAlive::new())
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn stdio_bounded_reader_rejects_oversized_lines_and_headers() {
+        let oversized_line = format!("{}\n", "x".repeat(256));
+        let mut cursor = Cursor::new(oversized_line.as_bytes());
+        let err = read_stdio_frame(&mut cursor, 128)
+            .await
+            .expect_err("oversized NDJSON line must fail closed");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let oversized_cl = "Content-Length: 512\r\n\r\nhello";
+        let mut cursor_cl = Cursor::new(oversized_cl.as_bytes());
+        let err_cl = read_stdio_frame(&mut cursor_cl, 128)
+            .await
+            .expect_err("oversized Content-Length frame must fail closed");
+        assert_eq!(err_cl.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn stdio_loop_does_not_block_current_thread_runtime() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (mut client_in, server_in) = tokio::io::duplex(4096);
+            let (server_out, _client_out) = tokio::io::duplex(4096);
+
+            let srv_task = tokio::spawn(async move {
+                serve_stdio_mcp_lazy(BufReader::new(server_in), server_out, || {
+                    Err("lazy boot should not run".to_string())
+                })
+                .await
+            });
+
+            // While serve_stdio_mcp_lazy is parked awaiting stdin on this single-threaded runtime,
+            // another async task MUST still be scheduled and finish immediately.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                let _ = tx.send(42u32);
+            });
+            let val = tokio::time::timeout(Duration::from_secs(2), rx)
+                .await
+                .expect("single-threaded runtime must not stall while waiting on stdio")
+                .unwrap();
+            assert_eq!(val, 42);
+
+            client_in
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            drop(client_in);
+            srv_task.await.unwrap().unwrap();
+        });
+    }
 }

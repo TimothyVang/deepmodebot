@@ -816,28 +816,50 @@ fn install_pre_commit_hook(root: &Path) -> Result<Option<String>, String> {
             ));
         }
     }
-    let git_dir = root.join(".git");
-    if !git_dir.is_dir()
-        || fs::symlink_metadata(&git_dir)
+    let dot_git = root.join(".git");
+    let Ok(dot_meta) = fs::symlink_metadata(&dot_git) else {
+        return Ok(None);
+    };
+    if dot_meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let common = dmb_core::git::git(root, &["rev-parse", "--git-common-dir"]);
+    let git_common_dir = if common.code == 0 && !common.stdout.trim().is_empty() {
+        let raw = PathBuf::from(common.stdout.trim());
+        if raw.is_absolute() {
+            raw
+        } else {
+            root.join(raw)
+        }
+    } else if dot_meta.is_dir() {
+        dot_git
+    } else {
+        return Ok(None);
+    };
+    if !git_common_dir.is_dir()
+        || fs::symlink_metadata(&git_common_dir)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false)
     {
         return Ok(None);
     }
-    let hp = run_cmd_full(
-        "git",
-        &["-C", &root.to_string_lossy(), "config", "--get", "core.hooksPath"],
-        None,
-        None,
-        None,
-    );
+    let hp = dmb_core::git::git(root, &["config", "--get", "core.hooksPath"]);
     let hooks_path = hp.stdout.trim();
     if hp.code == 0 && !hooks_path.is_empty() {
         return Ok(Some(format!(
             "skipped .git/hooks/pre-commit: git runs hooks from core.hooksPath={hooks_path}, so add `dmb rules check --root . --staged` and `dmb gate slop --root . --staged` to its pre-commit"
         )));
     }
-    let hooks_dir = git_dir.join("hooks");
+    let hooks_dir = git_common_dir.join("hooks");
+    if fs::symlink_metadata(&hooks_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(format!(
+            "refusing symlinked hooks directory: {}",
+            hooks_dir.display()
+        ));
+    }
     fs::create_dir_all(&hooks_dir).map_err(|e| e.to_string())?;
     let hook = hooks_dir.join("pre-commit");
     if fs::symlink_metadata(&hook)
@@ -1760,6 +1782,26 @@ pub fn write_model_config(plan: &Value) -> Result<PathBuf, String> {
         }
     }
     let path = PathBuf::from(plan["path"].as_str().unwrap_or(""));
+    if path.as_os_str().is_empty() {
+        return Err("missing target path for models.json".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        if fs::symlink_metadata(parent)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "refusing symlinked config directory: {}",
+                parent.display()
+            ));
+        }
+    }
+    if fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(format!("refusing symlinked models.json: {}", path.display()));
+    }
     let payload = json!({
         "defaults_version": plan["defaults_version"],
         "budget": plan["budget"],
@@ -2073,6 +2115,51 @@ mod tests {
         write_model_config(&med).unwrap();
         assert_eq!(first, fs::read_to_string(&out_path).unwrap());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_installs_pre_commit_hook_in_common_git_dir() {
+        let repo = mk_repo("wt-main");
+        assert_eq!(git(&repo, &["config", "user.email", "t@t.local"]).code, 0);
+        assert_eq!(git(&repo, &["config", "user.name", "Tester"]).code, 0);
+        assert_eq!(git(&repo, &["add", "."]).code, 0);
+        assert_eq!(git(&repo, &["commit", "-q", "-m", "init"]).code, 0);
+
+        let wt = std::env::temp_dir().join(format!("dmb-setup-wt-child-{}", random_hex(6)));
+        let wt_str = wt.to_string_lossy().into_owned();
+        assert_eq!(git(&repo, &["worktree", "add", "-q", "-b", "wt-feat", &wt_str]).code, 0);
+        assert!(wt.join(".git").is_file(), "worktree .git should be a gitdir file");
+
+        let note = install_pre_commit_hook(&wt).unwrap();
+        assert!(note.as_deref().is_some_and(|s| s.contains("installed .git/hooks/pre-commit")));
+        let hook = fs::read_to_string(repo.join(".git/hooks/pre-commit")).unwrap();
+        assert!(hook.contains("deepmodebot:slop-gate"));
+
+        let _ = git(&repo, &["worktree", "remove", "--force", &wt_str]);
+        let _ = fs::remove_dir_all(&wt);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn write_model_config_refuses_symlink_target() {
+        let dir = std::env::temp_dir().join(format!("dmb-models-sym-{}", random_hex(6)));
+        fs::create_dir_all(dir.join(".deepmodebot")).unwrap();
+        let outside = dir.join("outside.json");
+        fs::write(&outside, "{\"sentinel\":true}\n").unwrap();
+        let link = dir.join(".deepmodebot/models.json");
+
+        let plan = build_model_plan(&dir, Some("medium"), None, None).unwrap();
+
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+        if created {
+            let err = write_model_config(&plan).unwrap_err();
+            assert!(err.contains("symlink"), "expected symlink error, got: {err}");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "{\"sentinel\":true}\n");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

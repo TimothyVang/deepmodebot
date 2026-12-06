@@ -17,8 +17,47 @@ use serde_json::{Map, Value};
 use std::io::{self, BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+pub const DEFAULT_MAX_CONCURRENCY: usize = 8;
+
+pub fn max_concurrency(env: &ServerEnv) -> usize {
+    env.get("DMB_MCP_MAX_CONCURRENCY")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_MAX_CONCURRENCY)
+}
+
+struct ConcurrencyPermit<'a> {
+    in_flight: &'a AtomicUsize,
+}
+
+impl<'a> ConcurrencyPermit<'a> {
+    fn try_acquire(in_flight: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        let mut cur = in_flight.load(Ordering::Acquire);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match in_flight.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self { in_flight }),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConcurrencyPermit<'_> {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 pub use exec::{
     build_child_env, execute_omp, inspect_omp_cli, parse_ndjson_output, parse_timeout_seconds,
     quote_win_cmd_arg, resolve_omp_executable, NdjsonParser, OmpCliStatus, OmpExecResult,
@@ -143,6 +182,8 @@ pub fn serve_io_with_env<R: BufRead, W: Write + Send>(
     env: &ServerEnv,
 ) -> io::Result<()> {
     let writer = Mutex::new(writer);
+    let max_conc = max_concurrency(env);
+    let in_flight = AtomicUsize::new(0);
 
     std::thread::scope(|scope| -> io::Result<()> {
         while let Some((raw_text, framing)) = next_valid_frame(&mut reader, &writer)? {
@@ -150,8 +191,23 @@ pub fn serve_io_with_env<R: BufRead, W: Write + Send>(
                 DecodedFrame::Notification => continue,
                 DecodedFrame::Error(resp) => write_locked(&writer, framing, &resp)?,
                 DecodedFrame::Request { id, obj } if is_concurrent_tool_call(&obj) => {
+                    let Some(permit) = ConcurrencyPermit::try_acquire(&in_flight, max_conc) else {
+                        let resp = err_response(
+                            id,
+                            rpc_error(
+                                -32000,
+                                format!(
+                                    "Server busy: concurrent request limit ({max_conc}) reached"
+                                ),
+                                None,
+                            ),
+                        );
+                        write_locked(&writer, framing, &resp)?;
+                        continue;
+                    };
                     let writer_ref = &writer;
                     scope.spawn(move || {
+                        let _permit = permit;
                         let resp = execute_request_object(&obj, id, env);
                         let _ = write_locked(writer_ref, framing, &resp);
                     });

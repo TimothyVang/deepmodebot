@@ -8,10 +8,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Sha256;
 use tokio::sync::Semaphore;
 
+type HmacSha256 = Hmac<Sha256>;
 use crate::flags::parse_flags;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
@@ -41,7 +44,7 @@ struct WebhookState {
 }
 
 /// Validates GitHub's `X-Hub-Signature-256` header (`sha256=<hex>`) using
-/// HMAC-SHA256 and constant-time comparison from `dmb_core::crypto`.
+/// HMAC-SHA256 and `hmac::Mac::verify_slice` (constant-time via `subtle`).
 pub fn verify_github_signature(secret: &str, sig_header: &str, body: &[u8]) -> bool {
     if secret.is_empty() {
         return false;
@@ -52,14 +55,11 @@ pub fn verify_github_signature(secret: &str, sig_header: &str, body: &[u8]) -> b
     let Ok(got_bytes) = hex::decode(got_hex) else {
         return false;
     };
-    if got_bytes.len() != 32 {
-        return false;
-    }
-    let expected_hex = dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), body);
-    let Ok(expected_bytes) = hex::decode(&expected_hex) else {
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
         return false;
     };
-    dmb_core::crypto::constant_time_eq(&got_bytes, &expected_bytes)
+    mac.update(body);
+    mac.verify_slice(&got_bytes).is_ok()
 }
 
 fn record_delivery_if_new(seen: &Mutex<HashMap<String, Instant>>, delivery: &str) -> bool {
@@ -204,7 +204,7 @@ pub async fn run_webhook(args: &[String]) -> Result<(), String> {
     let addr = parsed.get_str("addr", DEFAULT_ADDR);
     let secret_env = parsed.get_str("secret-env", DEFAULT_SECRET_ENV);
     let secret = std::env::var(secret_env).unwrap_or_default();
-    if secret.is_empty() {
+    if secret.trim().is_empty() {
         return Err(format!(
             "missing webhook secret in env {secret_env} (fail-closed)"
         ));

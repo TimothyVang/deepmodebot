@@ -225,14 +225,20 @@ pub async fn handle_thread_steer(
 
 pub fn verify_webhook_signature(secret: &str, body: &[u8], sig_header: &str) -> bool {
     if secret.is_empty() {
-        return true;
+        return false;
     }
     let sig = sig_header
         .trim()
         .strip_prefix("sha256=")
         .unwrap_or(sig_header.trim());
+    let Ok(got_bytes) = hex::decode(sig) else {
+        return false;
+    };
     let expected = dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), body);
-    dmb_core::crypto::constant_time_eq(sig.as_bytes(), expected.as_bytes())
+    let Ok(expected_bytes) = hex::decode(&expected) else {
+        return false;
+    };
+    dmb_core::crypto::constant_time_eq(&got_bytes, &expected_bytes)
 }
 
 pub async fn handle_channel_webhook(
@@ -242,11 +248,25 @@ pub async fn handle_channel_webhook(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let raw = to_bytes(body, 4 << 20).await.unwrap_or_default();
     let webhook_secret = std::env::var("DMB_WEBHOOK_SECRET")
         .unwrap_or_default()
         .trim()
         .to_string();
+    if webhook_secret.is_empty() {
+        return json_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "webhook endpoint disabled: DMB_WEBHOOK_SECRET is not configured"}),
+        );
+    }
+    let raw = match to_bytes(body, 4 << 20).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "webhook payload too large"}),
+            );
+        }
+    };
     let sig_hdr = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
@@ -353,6 +373,7 @@ mod tests {
         );
         assert!(verify_webhook_signature(secret, payload, &sig));
         assert!(!verify_webhook_signature(secret, payload, "sha256=deadbeef"));
-        assert!(verify_webhook_signature("", payload, ""));
+        assert!(!verify_webhook_signature("", payload, ""));
+        assert!(!verify_webhook_signature("", payload, &sig));
     }
 }

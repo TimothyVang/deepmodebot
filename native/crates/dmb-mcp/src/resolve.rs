@@ -149,34 +149,41 @@ fn agent_dir(env: &ServerEnv) -> PathBuf {
     env.home_dir().join(".omp").join("agent")
 }
 
+fn push_existing_skill_root(roots: &mut Vec<(PathBuf, String)>, dir: PathBuf, source: String) {
+    if dir.as_os_str().is_empty() || !dir.exists() {
+        return;
+    }
+    let resolved = if dir.is_absolute() {
+        dmb_core::paths::lexically_normalize(&dir)
+    } else {
+        resolve_path_from_str(&dir.to_string_lossy())
+    };
+    roots.push((resolved, source));
+}
+
+fn add_workspace_skill_roots(cwd: Option<&Path>, roots: &mut Vec<(PathBuf, String)>) {
+    let Some(cwd_path) = cwd.filter(|p| p.exists()) else {
+        return;
+    };
+    for anc in ancestor_dirs(cwd_path) {
+        for (sub, label) in [(".omp", "workspace-.omp"), (".agents", "workspace-.agents")] {
+            let candidate = anc.join(sub).join("skills");
+            if candidate.exists() && dmb_core::paths::inside(&candidate, &anc) {
+                push_existing_skill_root(roots, candidate, label.to_string());
+            }
+        }
+    }
+}
+
 pub fn collect_skill_roots(cwd: Option<&Path>, env: &ServerEnv) -> Vec<(PathBuf, String)> {
     let home = env.home_dir();
     let agent = agent_dir(env);
     let mut roots: Vec<(PathBuf, String)> = Vec::new();
+    add_workspace_skill_roots(cwd, &mut roots);
 
     let mut add = |dir: PathBuf, source: String| {
-        if !dir.as_os_str().is_empty() && dir.exists() {
-            let resolved = if dir.is_absolute() {
-                dmb_core::paths::lexically_normalize(&dir)
-            } else {
-                resolve_path_from_str(&dir.to_string_lossy())
-            };
-            roots.push((resolved, source));
-        }
+        push_existing_skill_root(&mut roots, dir, source);
     };
-
-    if let Some(cwd_path) = cwd {
-        if cwd_path.exists() {
-            for anc in ancestor_dirs(cwd_path) {
-                add(anc.join(".omp").join("skills"), "workspace-.omp".to_string());
-                add(
-                    anc.join(".agents").join("skills"),
-                    "workspace-.agents".to_string(),
-                );
-            }
-        }
-    }
-
     add(agent.join("skills"), "user-omp".to_string());
     let plug_root = env.plugin_root();
     add(plug_root.join("skills"), "plugin".to_string());
@@ -257,42 +264,55 @@ pub fn collect_skill_roots(cwd: Option<&Path>, env: &ServerEnv) -> Vec<(PathBuf,
     roots
 }
 
+fn load_discovered_skill(
+    root_dir: &Path,
+    source: &str,
+    is_workspace: bool,
+    entry: &fs::DirEntry,
+) -> Option<DiscoveredSkill> {
+    let ft = entry.file_type().ok()?;
+    if !ft.is_dir() && !ft.is_symlink() {
+        return None;
+    }
+    let entry_name = entry.file_name().to_string_lossy().to_string();
+    let skill_dir = root_dir.join(&entry_name);
+    if is_workspace && !dmb_core::paths::inside(&skill_dir, root_dir) {
+        return None;
+    }
+    let skill_md = skill_dir.join("SKILL.md");
+    if !skill_md.exists() || (is_workspace && !dmb_core::paths::inside(&skill_md, &skill_dir)) {
+        return None;
+    }
+    let meta = fs::read_to_string(&skill_md)
+        .map(|txt| parse_frontmatter_summary(&txt))
+        .unwrap_or_default();
+    let skill_name = meta
+        .get("name")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or(entry_name);
+    let description = meta.get("description").cloned().unwrap_or_default();
+    Some(DiscoveredSkill {
+        name: skill_name,
+        source: source.to_string(),
+        dir: skill_dir,
+        description,
+    })
+}
+
 pub fn discover_skills(cwd: Option<&Path>, env: &ServerEnv) -> BTreeMap<String, DiscoveredSkill> {
     let mut seen: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
-    for (dir, source) in collect_skill_roots(cwd, env) {
-        let Ok(read_dir) = fs::read_dir(&dir) else {
+    for (root_dir, source) in collect_skill_roots(cwd, env) {
+        let is_workspace = source.starts_with("workspace-");
+        let Ok(read_dir) = fs::read_dir(&root_dir) else {
             continue;
         };
         let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if !ft.is_dir() && !ft.is_symlink() {
-                continue;
+            if let Some(skill) = load_discovered_skill(&root_dir, &source, is_workspace, &entry) {
+                seen.entry(skill.name.clone()).or_insert(skill);
             }
-            let entry_name = entry.file_name().to_string_lossy().to_string();
-            let skill_dir = dir.join(&entry_name);
-            let skill_md = skill_dir.join("SKILL.md");
-            if !skill_md.exists() {
-                continue;
-            }
-            let meta = fs::read_to_string(&skill_md)
-                .map(|txt| parse_frontmatter_summary(&txt))
-                .unwrap_or_default();
-            let skill_name = meta
-                .get("name")
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or(entry_name);
-            let description = meta.get("description").cloned().unwrap_or_default();
-            seen.entry(skill_name.clone()).or_insert(DiscoveredSkill {
-                name: skill_name,
-                source: source.clone(),
-                dir: skill_dir,
-                description,
-            });
         }
     }
     seen
