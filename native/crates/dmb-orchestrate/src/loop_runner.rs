@@ -339,29 +339,38 @@ pub fn parse_bool_field(
     }
 }
 
+fn parse_frontmatter_fields(fm_raw: &str, goal_label: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    for line in fm_raw.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_string();
+        if fields.contains_key(&key) {
+            return Err(format!("{goal_label}: duplicate frontmatter key '{key}'"));
+        }
+        let mut val = v.trim().to_string();
+        if val.len() >= 2
+            && ((val.starts_with('"') && val.ends_with('"'))
+                || (val.starts_with('\'') && val.ends_with('\'')))
+        {
+            val = val[1..val.len() - 1].to_string();
+        }
+        fields.insert(key, val);
+    }
+    Ok(fields)
+}
+
 pub fn parse_goal_text(text: &str, goal_label: &str) -> Result<ParsedGoal, String> {
     let Some(caps) = frontmatter_re().captures(text) else {
         return Err(format!("{goal_label}: missing frontmatter"));
     };
     let fm_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
     let body = text[caps.get(0).expect("regex capture group").end()..].to_string();
-    let mut fields: BTreeMap<String, String> = BTreeMap::new();
-    for line in fm_raw.lines() {
-        let trimmed_start = line.trim_start();
-        if trimmed_start.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let mut val = v.trim().to_string();
-            if val.len() >= 2
-                && ((val.starts_with('"') && val.ends_with('"'))
-                    || (val.starts_with('\'') && val.ends_with('\'')))
-            {
-                val = val[1..val.len() - 1].to_string();
-            }
-            fields.insert(k.trim().to_string(), val);
-        }
-    }
+    let fields = parse_frontmatter_fields(fm_raw, goal_label)?;
     let missing: Vec<&str> = REQUIRED_GOAL_FIELDS
         .iter()
         .copied()
@@ -3053,16 +3062,58 @@ pub fn validate_contract(contract: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_frontmatter_scalar(field: &str, value: &str) -> Result<(), String> {
+    if value.contains('\r') || value.contains('\n') {
+        return Err(format!(
+            "frontmatter field '{field}' must be single-line (contains CR/LF)"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "frontmatter field '{field}' contains forbidden control character(s)"
+        ));
+    }
+    let trimmed = value.trim();
+    if trimmed == "---"
+        || trimmed.starts_with("--- ")
+        || trimmed.starts_with("---\t")
+        || trimmed.ends_with(" ---")
+        || trimmed.contains(" --- ")
+    {
+        return Err(format!(
+            "frontmatter field '{field}' must not contain frontmatter delimiter '---'"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_candidate_frontmatter(obj: &Map<String, Value>) -> Result<(), String> {
+    for k in ["goal", "check", "protect"] {
+        let raw = obj.get(k).and_then(Value::as_str).unwrap_or("");
+        validate_frontmatter_scalar(k, raw)?;
+        if raw.trim().is_empty() {
+            return Err(format!("candidate requires non-empty '{k}' string"));
+        }
+    }
+    for opt_k in ["fast_check", "manifest", "constraints"] {
+        if let Some(v) = obj.get(opt_k) {
+            if v.is_null() {
+                continue;
+            }
+            let raw = v
+                .as_str()
+                .ok_or_else(|| format!("candidate.{opt_k} must be a string"))?;
+            validate_frontmatter_scalar(opt_k, raw)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_candidate(candidate: &Value, contract: &Value) -> Result<(), String> {
     let Some(obj) = candidate.as_object() else {
         return Err("candidate must be a JSON object".to_string());
     };
-    for k in ["goal", "check", "protect"] {
-        let s = obj.get(k).and_then(Value::as_str).unwrap_or("").trim();
-        if s.is_empty() {
-            return Err(format!("candidate requires non-empty '{k}' string"));
-        }
-    }
+    validate_candidate_frontmatter(obj)?;
     let max_iter = obj
         .get("max_iterations")
         .and_then(Value::as_u64)
@@ -3316,39 +3367,34 @@ pub fn evaluate_consensus(reviews: &[Value]) -> Result<Value, String> {
     }))
 }
 
-pub fn compile_goal_markdown(
-    candidate: &Value,
-    contract: &Value,
-    consensus_val: Option<&Value>,
-) -> Result<String, String> {
-    validate_contract(contract)?;
-    validate_candidate(candidate, contract)?;
-    let goal = candidate["goal"].as_str().expect("checked invariant").trim().replace('\n', " ");
-    let check = candidate["check"].as_str().expect("checked invariant").trim().replace('\n', " ");
-    let protect = candidate["protect"].as_str().expect("checked invariant").trim().replace('\n', " ");
+fn build_goal_frontmatter(candidate: &Value, contract: &Value) -> Result<Vec<String>, String> {
+    let req_str = |src: &Value, key: &str, label: &str| -> Result<String, String> {
+        let raw = src
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{label} requires '{key}' string"))?;
+        validate_frontmatter_scalar(key, raw)?;
+        Ok(raw.trim().to_string())
+    };
+    let goal = req_str(candidate, "goal", "candidate")?;
+    let check = req_str(candidate, "check", "candidate")?;
+    let protect = req_str(candidate, "protect", "candidate")?;
+    let constraints = req_str(contract, "constraints", "contract")?;
     let max_iter = candidate["max_iterations"].as_u64().unwrap_or(8);
-    let constraints = contract["constraints"].as_str().expect("checked invariant").trim().replace('\n', " ");
 
     let mut fm = vec![
         "---".to_string(),
         format!("goal: {goal}"),
         format!("check: {check}"),
     ];
-    if let Some(fc) = candidate
-        .get("fast_check")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        fm.push(format!("fast_check: {}", fc.replace('\n', " ")));
-    }
-    if let Some(m) = candidate
-        .get("manifest")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        fm.push(format!("manifest: {m}"));
+    for opt_k in ["fast_check", "manifest"] {
+        if let Some(raw) = candidate.get(opt_k).and_then(Value::as_str) {
+            validate_frontmatter_scalar(opt_k, raw)?;
+            let clean = raw.trim();
+            if !clean.is_empty() {
+                fm.push(format!("{opt_k}: {clean}"));
+            }
+        }
     }
     fm.push(format!("protect: {protect}"));
     fm.push("protect_configs: true".to_string());
@@ -3359,6 +3405,17 @@ pub fn compile_goal_markdown(
     }
     fm.push(format!("constraints: {constraints}"));
     fm.push("---".to_string());
+    Ok(fm)
+}
+
+pub fn compile_goal_markdown(
+    candidate: &Value,
+    contract: &Value,
+    consensus_val: Option<&Value>,
+) -> Result<String, String> {
+    validate_contract(contract)?;
+    validate_candidate(candidate, contract)?;
+    let fm = build_goal_frontmatter(candidate, contract)?;
 
     let mut body = vec![
         "# Working Plan".to_string(),

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use chrono::{Datelike, NaiveDate, Utc};
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::atomic_write_text;
-use dmb_core::process::{run_cmd, run_cmd_full, which};
+use dmb_core::process::{run_cmd_full, which};
 use dmb_core::walk::walk_files;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -451,7 +451,7 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
             if let Some(sdir) = smd.parent() {
                 for issue in dmb_gate::skill_check::check_one_skill(sdir, &sibling_names) {
                     if !issue.contains("not installed here") {
-                        notes.push(format!("skill-check: {issue}"));
+                        problems.push(format!("skill-check: {issue}"));
                     }
                 }
             }
@@ -696,13 +696,22 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
     if llms_p.is_file() {
         if let Ok(raw) = fs::read_to_string(&llms_p) {
             let norm = raw.replace("\r\n", "\n");
-            let blob_base = "https://github.com/TimothyVang/deepmodebot/blob/main/";
+            let brand_repo = fs::read_to_string(root.join("brand/brand.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.get("repo").and_then(Value::as_str).map(str::to_string))
+                .map(|r| r.trim().trim_matches('/').to_string())
+                .filter(|r| !r.is_empty());
+            let blob_base = format!(
+                "https://github.com/{}/blob/main/",
+                brand_repo.as_deref().unwrap_or("TimothyVang/deepmodebot")
+            );
             let split_re = Regex::new(r"\n\n---\n\nSource: (\S+)\n\n").expect("valid regex");
             let mut urls = Vec::new();
             let mut first_end = None;
             for caps in split_re.captures_iter(&norm) {
                 if first_end.is_none() {
-                    first_end = Some(caps.get(0).expect("regex capture group").start());
+                    first_end = caps.get(0).map(|m| m.start());
                 }
                 urls.push(caps[1].to_string());
             }
@@ -710,13 +719,23 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
                 let mut fresh = norm[..head_end].to_string();
                 let mut all_found = true;
                 for url in &urls {
-                    if let Some(rel) = url.strip_prefix(blob_base) {
+                    if let Some(rel) = url.strip_prefix(&blob_base) {
                         if let Ok(src_txt) = fs::read_to_string(root.join(rel)) {
-                            let src_norm = src_txt.replace("\r\n", "\n");
-                            fresh.push_str(&format!("\n\n---\n\nSource: {url}\n\n{src_norm}"));
+                            let src_trimmed = src_txt.replace("\r\n", "\n").trim().to_string();
+                            fresh.push_str(&format!(
+                                "\n\n---\n\nSource: {url}\n\n{src_trimmed}\n"
+                            ));
                         } else {
                             all_found = false;
+                            problems.push(format!(
+                                "docs/llms-full.txt: embedded source file missing: {rel}"
+                            ));
                         }
+                    } else {
+                        all_found = false;
+                        problems.push(format!(
+                            "docs/llms-full.txt: Source URL does not match expected repo base {blob_base}: {url}"
+                        ));
                     }
                 }
                 if all_found && fresh != norm {
@@ -735,15 +754,16 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
         }
     }
 
-    // 7. Verify AGENTS.md block freshness via dmb-gate when AGENTS.md exists
+    // 7. Verify AGENTS.md / CLAUDE.md / .omp/RULES.md silently (never pollute --json stdout)
     if root.join("AGENTS.md").is_file() {
-        let root_s = root.to_string_lossy().into_owned();
-        let rc = dmb_gate::agents::run(&["check".to_string(), "--root".to_string(), root_s]);
-        if rc != ExitCode::SUCCESS {
-            notes.push("AGENTS.md generated block may need refresh (`dmb agents build`)".to_string());
+        let agent_issues = check_agents_blocks_silent(root);
+        if !agent_issues.is_empty() {
+            notes.push(format!(
+                "AGENTS.md generated block may need refresh (`dmb gate agents build`): {}",
+                agent_issues.join("; ")
+            ));
         }
     }
-
     CheckReport {
         ok: problems.is_empty(),
         root: root.to_string_lossy().into_owned(),
@@ -751,6 +771,43 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
         notes,
         fixed,
     }
+}
+
+fn check_agents_blocks_silent(root: &Path) -> Vec<String> {
+    let mut issues = Vec::new();
+    match fs::read_to_string(root.join("AGENTS.md")) {
+        Ok(txt) => {
+            let lines = txt.lines().count();
+            if lines > 200 {
+                issues.push(format!("AGENTS.md has {lines} lines (> 200 budget)"));
+            }
+            if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
+                issues.push("AGENTS.md missing managed deepmodebot block markers".to_string());
+            }
+        }
+        Err(_) => issues.push("AGENTS.md is missing".to_string()),
+    }
+    match fs::read_to_string(root.join("CLAUDE.md")) {
+        Ok(txt) => {
+            if !txt.lines().any(|l| l.trim() == "@AGENTS.md") {
+                issues.push("CLAUDE.md does not import @AGENTS.md".to_string());
+            }
+        }
+        Err(_) => issues.push("CLAUDE.md is missing".to_string()),
+    }
+    match fs::read_to_string(root.join(".omp/RULES.md")) {
+        Ok(txt) => {
+            let lines = txt.lines().count();
+            if lines > 120 {
+                issues.push(format!(".omp/RULES.md has {lines} lines (> 120 budget)"));
+            }
+            if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
+                issues.push(".omp/RULES.md missing managed deepmodebot block markers".to_string());
+            }
+        }
+        Err(_) => issues.push(".omp/RULES.md is missing".to_string()),
+    }
+    issues
 }
 
 pub fn run_check(args: &[String]) -> ExitCode {
@@ -1768,13 +1825,11 @@ impl Rebrand {
                 if rule.prose_only && !prose {
                     continue;
                 }
-                let end = i + rule.old.len();
-                if end <= bytes.len()
-                    && &text[i..end] == rule.old
+                if text[i..].starts_with(&rule.old)
                     && rule.before.check_before(text, i)
-                    && rule.after.check_after(text, end)
+                    && rule.after.check_after(text, i + rule.old.len())
                 {
-                    matched = Some((rule, end));
+                    matched = Some((rule, i + rule.old.len()));
                     break;
                 }
             }
@@ -2463,7 +2518,8 @@ pub fn build_llms_full(root: &Path, brand: &BrandSpec, write: bool) -> Result<(P
         out.push_str(&format!("\n\n---\n\nSource: {repo}/blob/main/{f}\n\n{trimmed}\n"));
     }
     let dest = root.join("docs/llms-full.txt");
-    let changed = fs::read_to_string(&dest).ok().as_deref() != Some(out.as_str());
+    let existing_norm = fs::read_to_string(&dest).ok().map(|s| s.replace("\r\n", "\n"));
+    let changed = existing_norm.as_deref() != Some(out.as_str());
     if write {
         atomic_write_text(&dest, &out)
             .map_err(|e| format!("failed writing {}: {e}", dest.display()))?;
@@ -2893,24 +2949,93 @@ pub fn run_media(args: &[String]) -> ExitCode {
 // ============================================================================
 
 pub fn verify_doctor(root: &Path) -> Value {
+    let required = ["dmb", "git", "node", "cargo"];
+    let optional = ["gh", "omp"];
     let mut tools = serde_json::Map::new();
-    for name in ["git", "gh", "node", "omp", "cargo"] {
+    let mut missing = Vec::new();
+    for name in required.iter().chain(optional.iter()) {
+        let mut found = which(name);
+        if *name == "dmb" && found.is_none() {
+            if let Ok(cur) = std::env::current_exe() {
+                let stem = cur.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                if matches!(stem.as_str(), "dmb" | "deepmodebot") {
+                    found = Some(cur);
+                }
+            }
+        }
+        if required.contains(name) && found.is_none() {
+            missing.push(*name);
+        }
         tools.insert(
-            name.to_string(),
-            match which(name) {
+            (*name).to_string(),
+            match found {
                 Some(p) => json!(p.to_string_lossy()),
                 None => Value::Null,
             },
         );
     }
-    let ready = which("git").is_some();
+    let ready = missing.is_empty();
     json!({
         "root": root.to_string_lossy(),
         "engine": format!("dmb-tools {}", dmb_core::VERSION),
         "tools": tools,
+        "missing_required": missing,
         "ready": ready,
         "auth": "checked by the model runner before any model call",
     })
+}
+
+fn execute_verify_target(target: &str, root: &Path, temp: &Path) -> (i32, String, String, Vec<String>) {
+    if target == "check" {
+        let rep = run_repo_check(root, false);
+        let out = dmb_core::json::to_pretty(&rep) + "\n";
+        let code = if rep.ok { 0 } else { 1 };
+        return (
+            code,
+            out,
+            String::new(),
+            vec![
+                "dmb".to_string(),
+                "check".to_string(),
+                "--root".to_string(),
+                ".".to_string(),
+                "--json".to_string(),
+            ],
+        );
+    }
+    let mut env_map: BTreeMap<String, String> = std::env::vars().collect();
+    let t_s = temp.to_string_lossy().into_owned();
+    env_map.insert("TMP".into(), t_s.clone());
+    env_map.insert("TEMP".into(), t_s.clone());
+    env_map.insert("TMPDIR".into(), t_s);
+    let root_s = root.to_string_lossy().into_owned();
+    let cmd_v = vec![
+        "dmb check --root .".to_string(),
+        "dmb gate agents check .".to_string(),
+    ];
+    if let Some(dmb_bin) = which("dmb") {
+        let bin_s = dmb_bin.to_string_lossy().into_owned();
+        let r1 = run_cmd_full(&bin_s, &["check", "--root", &root_s], Some(root), Some(&env_map), None);
+        let r2 = run_cmd_full(&bin_s, &["gate", "agents", "check", &root_s], Some(root), Some(&env_map), None);
+        let combined_out = format!(
+            "=== dmb check --root . (exit {}) ===\n{}\n=== dmb gate agents check . (exit {}) ===\n{}\n",
+            r1.code, r1.stdout, r2.code, r2.stdout
+        );
+        let combined_err = format!("{}{}", r1.stderr, r2.stderr);
+        let rc = if r1.code != 0 { r1.code } else { r2.code };
+        return (rc, combined_out, combined_err, cmd_v);
+    }
+    let rep = run_repo_check(root, false);
+    let agent_issues = check_agents_blocks_silent(root);
+    let ok = rep.ok && agent_issues.is_empty();
+    let payload = json!({
+        "target": target,
+        "check": rep,
+        "agents_issues": agent_issues,
+        "ok": ok,
+    });
+    let out = dmb_core::json::to_pretty(&payload) + "\n";
+    (if ok { 0 } else { 1 }, out, String::new(), cmd_v)
 }
 
 pub fn run_verify_control(args: &[String]) -> ExitCode {
@@ -2996,28 +3121,7 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             let temp = root.join(".scratch/tmp");
             let _ = fs::create_dir_all(&temp);
 
-            let (code, stdout, stderr, cmd_list) = if target == "check" {
-                let rep = run_repo_check(&root, false);
-                let out = dmb_core::json::to_pretty(&rep) + "\n";
-                let code = if rep.ok { 0 } else { 1 };
-                (
-                    code,
-                    out,
-                    String::new(),
-                    vec!["dmb".to_string(), "check".to_string(), "--json".to_string()],
-                )
-            } else {
-                let mut cmd_v = vec!["git".to_string(), "status".to_string(), "--short".to_string()];
-                cmd_v.extend(extra.iter().cloned());
-                let mut env: BTreeMap<String, String> = std::env::vars().collect();
-                let t_s = temp.to_string_lossy().into_owned();
-                env.insert("TMP".into(), t_s.clone());
-                env.insert("TEMP".into(), t_s.clone());
-                env.insert("TMPDIR".into(), t_s);
-                let res = run_cmd_full("git", &["status", "--short"], Some(&root), Some(&env), None);
-                let _ = run_cmd("git", &["--version"]);
-                (res.code, res.stdout, res.stderr, cmd_v)
-            };
+            let (code, stdout, stderr, cmd_list) = execute_verify_target(&target, &root, &temp);
 
             let _ = atomic_write_text(
                 &dest.join("command.json"),

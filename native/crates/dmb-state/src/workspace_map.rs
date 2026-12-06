@@ -12,8 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const SCHEMA_VERSION: i64 = 2;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_SIGNATURE_CHARS: usize = 120;
@@ -795,10 +794,11 @@ pub fn connect_db(db_path: &Path, readonly: bool) -> Result<Connection, String> 
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| format!("open readonly db {}: {e}", db_path.display()))?;
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(|e| format!("configure readonly busy_timeout: {e}"))?;
         conn.execute_batch(&format!(
             "PRAGMA query_only=ON;
-             PRAGMA mmap_size={MMAP_SIZE_BYTES};
-             PRAGMA busy_timeout=5000;"
+             PRAGMA mmap_size={MMAP_SIZE_BYTES};"
         ))
         .map_err(|e| format!("configure readonly db: {e}"))?;
         return Ok(conn);
@@ -813,50 +813,66 @@ pub fn connect_db(db_path: &Path, readonly: bool) -> Result<Connection, String> 
     }
     let conn = Connection::open(db_path)
         .map_err(|e| format!("open db {}: {e}", db_path.display()))?;
+    // Set busy_timeout BEFORE any PRAGMA (auto_vacuum, journal_mode=WAL) to prevent SQLITE_BUSY storms.
+    conn.busy_timeout(Duration::from_millis(5000))
+        .map_err(|e| format!("configure busy_timeout: {e}"))?;
     conn.execute_batch(&format!(
         "PRAGMA auto_vacuum=INCREMENTAL;
          PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA mmap_size={MMAP_SIZE_BYTES};
-         PRAGMA foreign_keys=ON;
-         PRAGMA busy_timeout=5000;"
+         PRAGMA foreign_keys=ON;"
     ))
     .map_err(|e| format!("configure db: {e}"))?;
 
-    let mut has_files_table = false;
-    let mut has_wt_col = false;
-    {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(files)")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| e.to_string())?;
-        for col in rows.flatten() {
-            has_files_table = true;
-            if col == "worktree_key" {
-                has_wt_col = true;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("begin schema transaction: {e}"))?;
+    let schema_res = (|| -> Result<(), String> {
+        let mut has_files_table = false;
+        let mut has_wt_col = false;
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(files)")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| e.to_string())?;
+            for col in rows.flatten() {
+                has_files_table = true;
+                if col == "worktree_key" {
+                    has_wt_col = true;
+                }
             }
         }
-    }
-    if has_files_table && !has_wt_col {
-        conn.execute_batch(
-            "DROP TRIGGER IF EXISTS symbols_ai;
-             DROP TRIGGER IF EXISTS symbols_ad;
-             DROP TRIGGER IF EXISTS symbols_au;
-             DROP TABLE IF EXISTS symbols_fts;
-             DROP TABLE IF EXISTS symbols;
-             DROP TABLE IF EXISTS files;",
+        if has_files_table && !has_wt_col {
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS symbols_ai;
+                 DROP TRIGGER IF EXISTS symbols_ad;
+                 DROP TRIGGER IF EXISTS symbols_au;
+                 DROP TABLE IF EXISTS symbols_fts;
+                 DROP TABLE IF EXISTS symbols;
+                 DROP TABLE IF EXISTS files;",
+            )
+            .map_err(|e| format!("migrate schema: {e}"))?;
+        }
+        conn.execute_batch(SCHEMA_SQL)
+            .map_err(|e| format!("init schema: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1)",
+            params![SCHEMA_VERSION.to_string()],
         )
-        .map_err(|e| format!("migrate schema: {e}"))?;
+        .map_err(|e| format!("write schema_version: {e}"))?;
+        Ok(())
+    })();
+    match schema_res {
+        Ok(()) => conn
+            .execute_batch("COMMIT")
+            .map_err(|e| format!("commit schema transaction: {e}"))?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
     }
-    conn.execute_batch(SCHEMA_SQL)
-        .map_err(|e| format!("init schema: {e}"))?;
-    conn.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1)",
-        params![SCHEMA_VERSION.to_string()],
-    )
-    .map_err(|e| format!("write schema_version: {e}"))?;
     Ok(conn)
 }
 
@@ -1396,7 +1412,22 @@ fn active_view_counts(conn: &Connection, repo_key: &str, wt_key: &str) -> Result
     Ok((total_files as usize, total_symbols as usize))
 }
 
-pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result<FileStats, String> {
+struct FileSyncPlan {
+    is_main: bool,
+    target_wt: String,
+    files_indexed: usize,
+    files_skipped: usize,
+    files_filtered: usize,
+    file_updates: Vec<(i64, i64, &'static str, &'static str, String, i64)>,
+    delete_sym_ids: Vec<i64>,
+    pending_existing_syms: Vec<(i64, String, String, String, String, &'static str, i64, String)>,
+    file_inserts: Vec<(String, String, String, i64, i64, &'static str, &'static str, String)>,
+    pending_new_syms: Vec<(String, Vec<(String, &'static str, i64, String)>)>,
+    removed_ids: Vec<i64>,
+    worktree_deleted_paths: Vec<String>,
+}
+
+fn prepare_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result<FileSyncPlan, String> {
     let repo_key = &repo_info.repo_key;
     let wt_key = &repo_info.worktree_key;
     let is_main = wt_key == repo_key;
@@ -1421,8 +1452,8 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
         }
     }
 
-    let existing: HashMap<String, (i64, i64, i64, String)> = if is_main {
-        baseline.clone()
+    let wt_existing: HashMap<String, (i64, i64, i64, String)> = if is_main {
+        HashMap::new()
     } else {
         let mut map = HashMap::new();
         let mut stmt = conn
@@ -1440,6 +1471,11 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
             map.insert(row.0, row.1);
         }
         map
+    };
+    let existing: &HashMap<String, (i64, i64, i64, String)> = if is_main {
+        &baseline
+    } else {
+        &wt_existing
     };
 
     let mut seen_target = HashSet::new();
@@ -1461,6 +1497,28 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
             files_filtered += 1;
             continue;
         }
+        // Fast path: when git reports an unmodified clean blob SHA matching our indexed row,
+        // skip redundant fs::metadata() syscalls and file reads completely.
+        if !blob_sha.is_empty() {
+            if !is_main {
+                if let Some(base_row) = baseline.get(&rel_path) {
+                    if !base_row.3.is_empty() && base_row.3 == blob_sha {
+                        seen_all_tracked.insert(rel_path);
+                        files_skipped += 1;
+                        continue;
+                    }
+                }
+            }
+            if let Some(prev) = existing.get(&rel_path) {
+                if !prev.3.is_empty() && prev.3 == blob_sha {
+                    seen_all_tracked.insert(rel_path.clone());
+                    seen_target.insert(rel_path);
+                    files_skipped += 1;
+                    continue;
+                }
+            }
+        }
+
         let abs_path = repo_info.checkout_root.join(&rel_path);
         let Ok(meta) = fs::metadata(&abs_path) else {
             continue;
@@ -1473,15 +1531,6 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
             continue;
         }
         seen_all_tracked.insert(rel_path.clone());
-
-        if !is_main {
-            if let Some(base_row) = baseline.get(&rel_path) {
-                if !blob_sha.is_empty() && !base_row.3.is_empty() && base_row.3 == blob_sha {
-                    files_skipped += 1;
-                    continue;
-                }
-            }
-        }
 
         let mtime = file_mtime_ns(&meta);
         let size = meta.len() as i64;
@@ -1541,35 +1590,80 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
         files_indexed += 1;
     }
 
-    if !file_updates.is_empty() {
+    let removed_ids: Vec<i64> = existing
+        .iter()
+        .filter(|(rp, _)| !seen_target.contains(*rp))
+        .map(|(_, (fid, _, _, _))| *fid)
+        .collect();
+
+    let worktree_deleted_paths: Vec<String> = if is_main {
+        Vec::new()
+    } else {
+        baseline
+            .keys()
+            .filter(|rp| !seen_all_tracked.contains(*rp))
+            .cloned()
+            .collect()
+    };
+
+    Ok(FileSyncPlan {
+        is_main,
+        target_wt: target_wt.to_string(),
+        files_indexed,
+        files_skipped,
+        files_filtered,
+        file_updates,
+        delete_sym_ids,
+        pending_existing_syms,
+        file_inserts,
+        pending_new_syms,
+        removed_ids,
+        worktree_deleted_paths,
+    })
+}
+
+fn apply_files_and_symbols(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    plan: FileSyncPlan,
+) -> Result<FileStats, String> {
+    let repo_key = &repo_info.repo_key;
+    let wt_key = &repo_info.worktree_key;
+    let target_wt = plan.target_wt.as_str();
+    let mut pending_existing_syms = plan.pending_existing_syms;
+
+    if !plan.file_updates.is_empty() {
         let mut stmt = conn
             .prepare("UPDATE files SET mtime_ns = ?1, size = ?2, lang = ?3, role = ?4, blob_sha = ?5 WHERE id = ?6")
             .map_err(|e| e.to_string())?;
-        for (mtime, size, lang, role, sha, fid) in file_updates {
+        for (mtime, size, lang, role, sha, fid) in plan.file_updates {
             stmt.execute(params![mtime, size, lang, role, sha, fid])
                 .map_err(|e| e.to_string())?;
         }
     }
-    if !delete_sym_ids.is_empty() {
+    if !plan.delete_sym_ids.is_empty() {
         let mut stmt = conn
             .prepare("DELETE FROM symbols WHERE file_id = ?1")
             .map_err(|e| e.to_string())?;
-        for fid in delete_sym_ids {
+        for fid in plan.delete_sym_ids {
             stmt.execute(params![fid]).map_err(|e| e.to_string())?;
         }
     }
-    if !file_inserts.is_empty() {
+    if !plan.file_inserts.is_empty() {
         let mut stmt = conn
             .prepare(
                 "INSERT INTO files(repo_key, worktree_key, rel_path, mtime_ns, size, lang, role, blob_sha)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(repo_key, worktree_key, rel_path) DO UPDATE SET
+                    mtime_ns=excluded.mtime_ns, size=excluded.size, lang=excluded.lang,
+                    role=excluded.role, blob_sha=excluded.blob_sha",
             )
             .map_err(|e| e.to_string())?;
-        for (rk, wt, rp, mtime, size, lang, role, sha) in file_inserts {
+        for (rk, wt, rp, mtime, size, lang, role, sha) in plan.file_inserts {
             stmt.execute(params![rk, wt, rp, mtime, size, lang, role, sha])
                 .map_err(|e| e.to_string())?;
         }
-        if !pending_new_syms.is_empty() {
+        if !plan.pending_new_syms.is_empty() {
             let mut id_map = HashMap::new();
             let mut q = conn
                 .prepare("SELECT id, rel_path FROM files WHERE repo_key = ?1 AND worktree_key = ?2")
@@ -1582,8 +1676,12 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
             for r in rows.flatten() {
                 id_map.insert(r.0, r.1);
             }
-            for (rp, syms) in pending_new_syms {
+            let mut del_stmt = conn
+                .prepare("DELETE FROM symbols WHERE file_id = ?1")
+                .map_err(|e| e.to_string())?;
+            for (rp, syms) in plan.pending_new_syms {
                 if let Some(&fid) = id_map.get(&rp) {
+                    del_stmt.execute(params![fid]).map_err(|e| e.to_string())?;
                     for (name, kind, line, sig) in syms {
                         pending_existing_syms.push((
                             fid,
@@ -1613,21 +1711,16 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
         }
     }
 
-    let removed_ids: Vec<i64> = existing
-        .iter()
-        .filter(|(rp, _)| !seen_target.contains(*rp))
-        .map(|(_, (fid, _, _, _))| *fid)
-        .collect();
-    if !removed_ids.is_empty() {
+    if !plan.removed_ids.is_empty() {
         let mut stmt = conn
             .prepare("DELETE FROM files WHERE id = ?1")
             .map_err(|e| e.to_string())?;
-        for fid in &removed_ids {
+        for fid in &plan.removed_ids {
             stmt.execute(params![fid]).map_err(|e| e.to_string())?;
         }
     }
 
-    if is_main {
+    if plan.is_main {
         conn.execute(
             "DELETE FROM files
              WHERE repo_key = ?1 AND worktree_key != '' AND blob_sha != ''
@@ -1645,11 +1738,11 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
             params![repo_key, target_wt],
         )
         .map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare("INSERT OR IGNORE INTO worktree_deleted(repo_key, worktree_key, rel_path) VALUES(?1, ?2, ?3)")
-            .map_err(|e| e.to_string())?;
-        for rp in baseline.keys() {
-            if !seen_all_tracked.contains(rp) {
+        if !plan.worktree_deleted_paths.is_empty() {
+            let mut stmt = conn
+                .prepare("INSERT OR IGNORE INTO worktree_deleted(repo_key, worktree_key, rel_path) VALUES(?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for rp in &plan.worktree_deleted_paths {
                 stmt.execute(params![repo_key, target_wt, rp])
                     .map_err(|e| e.to_string())?;
             }
@@ -1658,19 +1751,35 @@ pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result
 
     let (total_files, total_symbols) = active_view_counts(conn, repo_key, wt_key)?;
     Ok(FileStats {
-        files_indexed,
-        files_skipped,
-        files_filtered,
-        files_removed: removed_ids.len(),
+        files_indexed: plan.files_indexed,
+        files_skipped: plan.files_skipped,
+        files_filtered: plan.files_filtered,
+        files_removed: plan.removed_ids.len(),
         total_files,
         total_symbols,
     })
 }
 
-fn parse_git_worktrees(checkout_root: &Path, main_checkout: &Path) -> Vec<WorktreeRow> {
+pub fn sync_files_and_symbols(conn: &Connection, repo_info: &RepoInfo) -> Result<FileStats, String> {
+    let plan = prepare_files_and_symbols(conn, repo_info)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    match apply_files_and_symbols(conn, repo_info, plan) {
+        Ok(stats) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            Ok(stats)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+fn parse_git_worktrees(checkout_root: &Path, main_checkout: &Path) -> Option<Vec<WorktreeRow>> {
     let res = run_git_text(checkout_root, &["worktree", "list", "--porcelain"]);
     if res.code != 0 {
-        return Vec::new();
+        return None;
     }
     let main_key = normalize_path_key(main_checkout);
     let mut items = Vec::new();
@@ -1751,7 +1860,7 @@ fn parse_git_worktrees(checkout_root: &Path, main_checkout: &Path) -> Vec<Worktr
         &mut cur_detached,
         &mut cur_prunable,
     );
-    items
+    Some(items)
 }
 
 fn check_dirty(raw_path: &Path) -> (i64, i64) {
@@ -1930,16 +2039,44 @@ fn upsert_repo_row(conn: &Connection, repo_info: &RepoInfo, touch_sync: bool) ->
     Ok(())
 }
 
-fn sync_workspaces(
-    conn: &Connection,
+type ForeignWorkspaceRow = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    f64,
+);
+
+struct WorkspaceSyncPlan {
+    git_ok: bool,
+    orca_used: bool,
+    now: f64,
+    by_key: BTreeMap<String, WorktreeRow>,
+    foreign_repos: Vec<RepoInfo>,
+    foreign_rows: Vec<ForeignWorkspaceRow>,
+}
+
+fn prepare_workspaces(
     repo_info: &RepoInfo,
     no_orca: bool,
     include_foreign_orca: bool,
     fast: bool,
-) -> Result<(usize, bool), String> {
+) -> WorkspaceSyncPlan {
     let repo_key = &repo_info.repo_key;
     let now = now_f64();
-    let mut git_wts = parse_git_worktrees(&repo_info.checkout_root, &repo_info.main_checkout);
+    let (git_ok, mut git_wts) =
+        match parse_git_worktrees(&repo_info.checkout_root, &repo_info.main_checkout) {
+            Some(rows) => (true, rows),
+            None => (false, Vec::new()),
+        };
     populate_dirty_status(&mut git_wts, &repo_info.worktree_key, fast);
 
     let mut by_key: BTreeMap<String, WorktreeRow> = git_wts
@@ -1948,11 +2085,12 @@ fn sync_workspaces(
         .collect();
 
     let mut orca_used = false;
+    let mut foreign_repos = Vec::new();
+    let mut foreign_rows = Vec::new();
     if !no_orca {
         if let Some(orca_rows) = fetch_orca_worktrees() {
             orca_used = true;
             let main_prefix = format!("{repo_key}/");
-            let mut foreign_rows = Vec::new();
             for row in orca_rows {
                 let wkey = row.worktree_key.clone();
                 if let Some(target) = by_key.get_mut(&wkey) {
@@ -1993,7 +2131,6 @@ fn sync_workspaces(
                 } else if include_foreign_orca && row.raw_path.is_dir() {
                     if let Some(foreign) = resolve_repo(&row.raw_path) {
                         if foreign.repo_key != *repo_key {
-                            upsert_repo_row(conn, &foreign, false)?;
                             foreign_rows.push((
                                 wkey.clone(),
                                 foreign.repo_key.clone(),
@@ -2009,63 +2146,87 @@ fn sync_workspaces(
                                 row.orca_status,
                                 now,
                             ));
+                            foreign_repos.push(foreign);
                         }
                     }
                 }
             }
-            if !foreign_rows.is_empty() {
-                let mut stmt = conn
-                    .prepare(
-                        "INSERT INTO workspaces(
-                            worktree_key, repo_key, path, branch, head_sha, is_main, is_detached,
-                            is_dirty, dirty_count, source, orca_id, orca_name, orca_host, orca_status, updated_at
-                         ) VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, 'orca', ?9, ?10, ?11, ?12, ?13)
-                         ON CONFLICT(worktree_key) DO UPDATE SET
-                            repo_key=excluded.repo_key, path=excluded.path, branch=excluded.branch,
-                            source=CASE WHEN workspaces.source='git' THEN 'git+orca' ELSE excluded.source END,
-                            orca_id=excluded.orca_id, orca_name=excluded.orca_name,
-                            orca_host=excluded.orca_host, orca_status=excluded.orca_status,
-                            updated_at=excluded.updated_at",
-                    )
-                    .map_err(|e| e.to_string())?;
-                for r in foreign_rows {
-                    stmt.execute(params![
-                        r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12
-                    ])
-                    .map_err(|e| e.to_string())?;
-                }
+        }
+    }
+
+    WorkspaceSyncPlan {
+        git_ok,
+        orca_used,
+        now,
+        by_key,
+        foreign_repos,
+        foreign_rows,
+    }
+}
+
+fn apply_workspaces(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    plan: WorkspaceSyncPlan,
+) -> Result<(usize, bool), String> {
+    let repo_key = &repo_info.repo_key;
+    for foreign in &plan.foreign_repos {
+        upsert_repo_row(conn, foreign, false)?;
+    }
+    if !plan.foreign_rows.is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "INSERT INTO workspaces(
+                    worktree_key, repo_key, path, branch, head_sha, is_main, is_detached,
+                    is_dirty, dirty_count, source, orca_id, orca_name, orca_host, orca_status, updated_at
+                 ) VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, 'orca', ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(worktree_key) DO UPDATE SET
+                    repo_key=excluded.repo_key, path=excluded.path, branch=excluded.branch,
+                    source=CASE WHEN workspaces.source='git' THEN 'git+orca' ELSE excluded.source END,
+                    orca_id=excluded.orca_id, orca_name=excluded.orca_name,
+                    orca_host=excluded.orca_host, orca_status=excluded.orca_status,
+                    updated_at=excluded.updated_at",
+            )
+            .map_err(|e| e.to_string())?;
+        for r in plan.foreign_rows {
+            stmt.execute(params![
+                r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    // Never prune existing workspaces/files if `git worktree list` failed transiently.
+    if plan.git_ok {
+        let mut existing_keys = HashSet::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT worktree_key FROM workspaces WHERE repo_key = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![repo_key], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for k in rows.flatten() {
+                existing_keys.insert(k);
             }
         }
-    }
-
-    let mut existing_keys = HashSet::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT worktree_key FROM workspaces WHERE repo_key = ?1")
+        for stale in existing_keys.into_iter().filter(|k| !plan.by_key.contains_key(k)) {
+            conn.execute("DELETE FROM workspaces WHERE worktree_key = ?1", params![stale])
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM files WHERE repo_key = ?1 AND worktree_key = ?2",
+                params![repo_key, stale],
+            )
             .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![repo_key], |r| r.get::<_, String>(0))
+            conn.execute(
+                "DELETE FROM worktree_deleted WHERE repo_key = ?1 AND worktree_key = ?2",
+                params![repo_key, stale],
+            )
             .map_err(|e| e.to_string())?;
-        for k in rows.flatten() {
-            existing_keys.insert(k);
         }
     }
-    for stale in existing_keys.into_iter().filter(|k| !by_key.contains_key(k)) {
-        conn.execute("DELETE FROM workspaces WHERE worktree_key = ?1", params![stale])
-            .map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM files WHERE repo_key = ?1 AND worktree_key = ?2",
-            params![repo_key, stale],
-        )
-        .map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM worktree_deleted WHERE repo_key = ?1 AND worktree_key = ?2",
-            params![repo_key, stale],
-        )
-        .map_err(|e| e.to_string())?;
-    }
 
-    if !by_key.is_empty() {
+    if !plan.by_key.is_empty() {
         let mut stmt = conn
             .prepare(
                 "INSERT INTO workspaces(
@@ -2080,7 +2241,7 @@ fn sync_workspaces(
                     orca_status=excluded.orca_status, updated_at=excluded.updated_at",
             )
             .map_err(|e| e.to_string())?;
-        for wt in by_key.values() {
+        for wt in plan.by_key.values() {
             stmt.execute(params![
                 wt.worktree_key,
                 repo_key,
@@ -2096,12 +2257,34 @@ fn sync_workspaces(
                 wt.orca_name,
                 wt.orca_host,
                 wt.orca_status,
-                now
+                plan.now
             ])
             .map_err(|e| e.to_string())?;
         }
     }
-    Ok((by_key.len(), orca_used))
+    Ok((plan.by_key.len(), plan.orca_used))
+}
+
+fn sync_workspaces(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    no_orca: bool,
+    include_foreign_orca: bool,
+    fast: bool,
+) -> Result<(usize, bool), String> {
+    let plan = prepare_workspaces(repo_info, no_orca, include_foreign_orca, fast);
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    match apply_workspaces(conn, repo_info, plan) {
+        Ok(v) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 pub fn summarize_checks(rollup: Option<&Value>) -> String {
@@ -2161,12 +2344,17 @@ pub fn summarize_checks(rollup: Option<&Value>) -> String {
     parts.join(",")
 }
 
-fn sync_prs(
+enum PrSyncPlan {
+    Cached(usize),
+    Fresh { items: Vec<Value>, now: f64 },
+}
+
+fn prepare_prs(
     conn: &Connection,
     repo_info: &RepoInfo,
     offline: bool,
     force_prs: bool,
-) -> Result<(usize, bool), String> {
+) -> Result<PrSyncPlan, String> {
     let repo_key = &repo_info.repo_key;
     let cached_count = || -> Result<usize, String> {
         let c: i64 = conn
@@ -2175,7 +2363,7 @@ fn sync_prs(
         Ok(c as usize)
     };
     if offline || repo_info.remote_url.is_empty() || which("gh").is_none() {
-        return Ok((cached_count()?, true));
+        return Ok(PrSyncPlan::Cached(cached_count()?));
     }
     let last_pr_ts: f64 = conn
         .query_row(
@@ -2186,7 +2374,7 @@ fn sync_prs(
         .unwrap_or(0.0);
     let now = now_f64();
     if !force_prs && last_pr_ts > 0.0 && (now - last_pr_ts) < PR_TTL_SECONDS {
-        return Ok((cached_count()?, true));
+        return Ok(PrSyncPlan::Cached(cached_count()?));
     }
     let res = run_cmd_full(
         "gh",
@@ -2207,12 +2395,24 @@ fn sync_prs(
         None,
     );
     if res.code != 0 || res.stdout.trim().is_empty() {
-        return Ok((cached_count()?, true));
+        return Ok(PrSyncPlan::Cached(cached_count()?));
     }
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&res.stdout) else {
-        return Ok((cached_count()?, true));
+        return Ok(PrSyncPlan::Cached(cached_count()?));
     };
+    Ok(PrSyncPlan::Fresh { items, now })
+}
 
+fn apply_prs(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    plan: PrSyncPlan,
+) -> Result<(usize, bool), String> {
+    let repo_key = &repo_info.repo_key;
+    let (items, now) = match plan {
+        PrSyncPlan::Cached(c) => return Ok((c, true)),
+        PrSyncPlan::Fresh { items, now } => (items, now),
+    };
     let mut seen_nums = HashSet::new();
     let mut stmt = conn
         .prepare(
@@ -2294,6 +2494,27 @@ fn sync_prs(
     )
     .map_err(|e| e.to_string())?;
     Ok((seen_nums.len(), false))
+}
+
+fn sync_prs(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    offline: bool,
+    force_prs: bool,
+) -> Result<(usize, bool), String> {
+    let plan = prepare_prs(conn, repo_info, offline, force_prs)?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    match apply_prs(conn, repo_info, plan) {
+        Ok(v) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 fn parse_goal_frontmatter(goal_path: &Path) -> HashMap<String, String> {
@@ -2647,11 +2868,14 @@ fn scan_project_state_for_checkout(checkout_root: &Path) -> BTreeMap<String, Pro
     records
 }
 
-fn sync_project_state(conn: &Connection, repo_info: &RepoInfo) -> Result<usize, String> {
+fn apply_project_state(
+    conn: &Connection,
+    repo_info: &RepoInfo,
+    records: &BTreeMap<String, ProjectStateRecord>,
+) -> Result<usize, String> {
     let repo_key = &repo_info.repo_key;
     let wkey = &repo_info.worktree_key;
     let now = now_f64();
-    let records = scan_project_state_for_checkout(&repo_info.checkout_root);
 
     let mut existing = HashSet::new();
     {
@@ -2715,6 +2939,22 @@ fn sync_project_state(conn: &Connection, repo_info: &RepoInfo) -> Result<usize, 
     Ok(records.len())
 }
 
+fn sync_project_state(conn: &Connection, repo_info: &RepoInfo) -> Result<usize, String> {
+    let records = scan_project_state_for_checkout(&repo_info.checkout_root);
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    match apply_project_state(conn, repo_info, &records) {
+        Ok(v) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 pub fn perform_sync(
     conn: &Connection,
     repo_info: &RepoInfo,
@@ -2725,22 +2965,45 @@ pub fn perform_sync(
     fast: bool,
 ) -> Result<SyncStats, String> {
     let started = Instant::now();
-    upsert_repo_row(conn, repo_info, true)?;
-    let file_stats = sync_files_and_symbols(conn, repo_info)?;
-    let (wt_count, orca_used) =
-        sync_workspaces(conn, repo_info, no_orca, include_foreign_orca, fast)?;
-    let (pr_count, prs_cached) = sync_prs(conn, repo_info, offline, force_prs)?;
-    let ps_count = sync_project_state(conn, repo_info)?;
-    conn.execute(
-        "UPDATE repos SET file_count = ?1, symbol_count = ?2, last_sync_ts = ?3 WHERE repo_key = ?4",
-        params![
-            file_stats.total_files as i64,
-            file_stats.total_symbols as i64,
-            now_f64(),
-            repo_info.repo_key
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+
+    // Phase 1: Do all filesystem, git, orca, and gh scanning OUTSIDE the SQLite write transaction.
+    let file_plan = prepare_files_and_symbols(conn, repo_info)?;
+    let ws_plan = prepare_workspaces(repo_info, no_orca, include_foreign_orca, fast);
+    let pr_plan = prepare_prs(conn, repo_info, offline, force_prs)?;
+    let ps_records = scan_project_state_for_checkout(&repo_info.checkout_root);
+
+    // Phase 2: Apply all DB writes in a single atomic BEGIN IMMEDIATE ... COMMIT transaction.
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let tx_res = (|| -> Result<(FileStats, usize, bool, usize, bool, usize), String> {
+        upsert_repo_row(conn, repo_info, true)?;
+        let file_stats = apply_files_and_symbols(conn, repo_info, file_plan)?;
+        let (wt_count, orca_used) = apply_workspaces(conn, repo_info, ws_plan)?;
+        let (pr_count, prs_cached) = apply_prs(conn, repo_info, pr_plan)?;
+        let ps_count = apply_project_state(conn, repo_info, &ps_records)?;
+        conn.execute(
+            "UPDATE repos SET file_count = ?1, symbol_count = ?2, last_sync_ts = ?3 WHERE repo_key = ?4",
+            params![
+                file_stats.total_files as i64,
+                file_stats.total_symbols as i64,
+                now_f64(),
+                repo_info.repo_key
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((file_stats, wt_count, orca_used, pr_count, prs_cached, ps_count))
+    })();
+    let (file_stats, wt_count, orca_used, pr_count, prs_cached, ps_count) = match tx_res {
+        Ok(v) => {
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            v
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    };
+
     let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
     let elapsed_ms = (started.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
     Ok(SyncStats {
@@ -4336,6 +4599,60 @@ mod tests {
         assert!(ov.len() <= 1200);
 
         let _ = fs::remove_dir_all(&wt_b);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_multi_worktree_sync_succeeds_with_busy_timeout_and_atomic_tx() {
+        let root = mk_temp_repo("conc");
+        fs::write(root.join("alpha.py"), "def alpha_fn():\n    return 1\n").unwrap();
+        fs::write(root.join("beta.py"), "def beta_fn():\n    return 2\n").unwrap();
+        assert_eq!(git(&root, &["add", "."]).code, 0);
+        assert_eq!(git(&root, &["commit", "-m", "init"]).code, 0);
+
+        let db_path = root.join(".scratch").join("workspace-map.db");
+        let main_info = resolve_repo(&root).unwrap();
+        let conn = connect_db(&db_path, false).unwrap();
+        let timeout_ms: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert!(timeout_ms >= 5000, "busy_timeout was {timeout_ms}");
+        drop(conn);
+
+        // Spawn 4 concurrent threads hammering perform_sync against the shared WAL DB.
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let dbp = db_path.clone();
+                let info = main_info.clone();
+                std::thread::spawn(move || {
+                    let c = connect_db(&dbp, false)?;
+                    perform_sync(&c, &info, true, true, false, false, true)
+                })
+            })
+            .collect();
+        for h in handles {
+            let res = h.join().expect("thread join");
+            assert!(res.is_ok(), "concurrent perform_sync failed: {:?}", res.err());
+        }
+
+        let verify_conn = connect_db(&db_path, true).unwrap();
+        let ro_timeout: i64 = verify_conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert!(ro_timeout >= 5000);
+        assert_eq!(
+            query_symbols(
+                &verify_conn,
+                "alpha_fn",
+                Some(&main_info.repo_key),
+                Some(&main_info.worktree_key),
+                10
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        drop(verify_conn);
         let _ = fs::remove_dir_all(&root);
     }
 }

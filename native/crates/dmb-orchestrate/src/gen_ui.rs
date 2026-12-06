@@ -220,6 +220,49 @@ fn expected_types_from_schema(v: &Value) -> Vec<String> {
     }
 }
 
+fn scan_data_model_value(val: &Value, ptr: &str, errors: &mut Vec<String>, depth: usize) {
+    if depth > 64 {
+        let msg = format!("updateDataModel{ptr} exceeds maximum nesting depth (64)");
+        if !errors.contains(&msg) {
+            errors.push(msg);
+        }
+        return;
+    }
+    match val {
+        Value::String(s) => {
+            if rx().script_injection.is_match(s) {
+                let msg = format!(
+                    "updateDataModel{ptr} contains forbidden executable/script pattern in string value"
+                );
+                if !errors.contains(&msg) {
+                    errors.push(msg);
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (k, sub) in map {
+                if rx().script_injection.is_match(k) {
+                    let msg = format!(
+                        "updateDataModel{ptr} has forbidden pattern in key {k:?}"
+                    );
+                    if !errors.contains(&msg) {
+                        errors.push(msg);
+                    }
+                }
+                let child_ptr = format!("{ptr}/{k}");
+                scan_data_model_value(sub, &child_ptr, errors, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                let child_ptr = format!("{ptr}/{idx}");
+                scan_data_model_value(item, &child_ptr, errors, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn scan_component_value(val: &Value, comp_id: &str, data_model: &Value, errors: &mut Vec<String>) {
     match val {
         Value::String(s) => {
@@ -233,7 +276,9 @@ fn scan_component_value(val: &Value, comp_id: &str, data_model: &Value, errors: 
             if map.len() == 1 && map.contains_key("@path") {
                 match map.get("@path").and_then(Value::as_str) {
                     Some(ptr) if ptr.starts_with('/') => {
-                        if resolve_json_pointer(data_model, ptr).is_none() {
+                        if let Some(resolved) = resolve_json_pointer(data_model, ptr) {
+                            scan_data_model_value(resolved, ptr, errors, 0);
+                        } else {
                             errors.push(format!(
                                 "component '{comp_id}' @path {ptr:?} does not resolve in updateDataModel"
                             ));
@@ -418,13 +463,15 @@ pub fn validate_a2ui_bundle(bundle: &Value) -> Value {
 
     let empty_obj = json!({});
     let data_model = match ud_msg.get("value") {
-        Some(v) if v.is_object() => v,
+        Some(v) if v.is_object() => {
+            scan_data_model_value(v, "", &mut errors, 0);
+            v
+        }
         _ => {
             errors.push("updateDataModel.value must be a JSON object".to_string());
             &empty_obj
         }
     };
-
     let Some(raw_components) = uc_msg.get("components").and_then(Value::as_array) else {
         errors.push("updateComponents.components must be a non-empty flat list".to_string());
         return json!({"valid": false, "errors": errors, "component_count": 0});
@@ -1046,7 +1093,15 @@ pub fn write_surface_artifacts(
     if open_browser {
         #[cfg(windows)]
         {
-            opened = dmb_core::process::run_cmd("cmd", &["/C", "start", "", &html_uri]).code == 0;
+            let abs_path_str = dmb_core::paths::real_path(&html_path)
+                .to_string_lossy()
+                .into_owned();
+            opened = dmb_core::process::run_cmd(
+                "rundll32.exe",
+                &["url.dll,FileProtocolHandler", &abs_path_str],
+            )
+            .code
+                == 0;
         }
         #[cfg(target_os = "macos")]
         {

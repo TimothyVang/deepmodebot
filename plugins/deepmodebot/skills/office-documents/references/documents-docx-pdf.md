@@ -12,4 +12,4 @@ Checked as of 2026-11-25.
 
 - **Reading & extraction:** `pypdf` / `pypdfium2` / `pdfplumber` (tables & bounding boxes); use OCR (`pytesseract` / vision) only on scanned image-only pages where extracted text is empty.
 - **Generating new PDFs:** Prefer HTML+CSS `@page` rendered via Playwright/Chromium `page.pdf()` (or Typst / WeasyPrint / ReportLab `platypus`) over low-level manual `(x, y)` canvas drawing, which frequently overlaps lines on variable-length text.
-- **Merging, splitting & AcroForm filling:** Use `pypdf` (`PdfReader` / `PdfWriter`) to inspect form fields (`get_fields()`), populate AcroForm widgets (`update_page_form_field_values`), set `/NeedAppearances` or flatten cleanly, and verify page count and extracted text on the output PDF with `doc_audit.py`.
+- **Merging, splitting & AcroForm filling:** Use `pypdf` (`PdfReader` / `PdfWriter`) to inspect form fields (`get_fields()`), populate AcroForm widgets (`update_page_form_field_values`), set `/NeedAppearances` or flatten cleanly, and verify page count and extracted text on the output PDF with `dmb gate docs`.

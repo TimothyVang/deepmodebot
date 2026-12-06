@@ -1,0 +1,693 @@
+use dmb_core::paths::find_git_root;
+use dmb_core::process::run_cmd;
+use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    let long = format!("--{name}");
+    args.iter().any(|a| a == &long)
+}
+
+fn opt_val(args: &[String], name: &str) -> Option<String> {
+    let long = format!("--{name}");
+    let eq = format!("--{name}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == &long {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(v) = a.strip_prefix(&eq) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn multi_opt(args: &[String], name: &str) -> Vec<String> {
+    let long = format!("--{name}");
+    let eq = format!("--{name}=");
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == long {
+            if let Some(v) = args.get(i + 1) {
+                out.push(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = args[i].strip_prefix(&eq) {
+            out.push(v.to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+fn resolve_root(args: &[String]) -> PathBuf {
+    opt_val(args, "root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn slug_from_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "deepwork".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn read_board_state(root: &Path, slug: &str) -> Option<Value> {
+    let p = root.join(".scratch/spec-rubric").join(slug).join("state.json");
+    let raw = fs::read_to_string(p).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Runs `dmb spec <args...>` via self-exec when running as the `dmb` binary so `--json`
+/// output can be captured cleanly without emitting multiple JSON documents to stdout.
+fn run_spec_capture(spec_args: &[String]) -> Result<(i32, Option<Value>, String), String> {
+    if let Ok(exe) = env::current_exe() {
+        let stem = exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(stem.as_str(), "dmb" | "deepmodebot") {
+            let exe_s = exe.to_string_lossy().into_owned();
+            let mut full: Vec<String> = Vec::with_capacity(spec_args.len() + 1);
+            full.push("spec".to_string());
+            full.extend(spec_args.iter().cloned());
+            let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+            let res = run_cmd(&exe_s, &refs);
+            let parsed = dmb_core::json::parse_value(&res.stdout);
+            let err_text = if !res.stderr.trim().is_empty() {
+                res.stderr.trim().to_string()
+            } else {
+                res.stdout.trim().to_string()
+            };
+            return Ok((res.code, parsed, err_text));
+        }
+    }
+    let rc = dmb_state::spec_rubric::run_cli(spec_args);
+    let code = if rc == ExitCode::SUCCESS { 0 } else { 1 };
+    Ok((code, None, String::new()))
+}
+
+fn code_quality_snapshot(
+    root: &Path,
+    base: Option<&str>,
+    staged: bool,
+    write_receipt: bool,
+) -> Value {
+    let diff = dmb_gate::code_quality::diff_repo(root, base, staged, &[], false);
+    let (acks_map, _) = dmb_gate::code_quality::load_acks(root);
+    let acks_vec: Vec<_> = acks_map.into_values().collect();
+    let summary = dmb_gate::code_quality::format_brief_summary(&diff, &acks_vec);
+    let (receipt_recorded, receipt_val, receipt_err) = if write_receipt {
+        match dmb_gate::code_quality::record_receipt(root, &diff, "diff", staged) {
+            Ok(Some(r)) => (true, serde_json::to_value(r).unwrap_or(Value::Null), Value::Null),
+            Ok(None) => (false, Value::Null, Value::Null),
+            Err(e) => (false, Value::Null, json!(e)),
+        }
+    } else {
+        (false, Value::Null, Value::Null)
+    };
+    json!({
+        "files_compared": diff.files_compared.len(),
+        "has_function_delta": diff.has_function_delta,
+        "blocking_worse": diff.blocking_worse.len(),
+        "blocking_outliers": diff.blocking_outliers.len(),
+        "new_trivial_wrappers": diff.new_trivial_wrappers.len(),
+        "receipt_recorded": receipt_recorded,
+        "receipt": receipt_val,
+        "receipt_error": receipt_err,
+        "summary": summary,
+    })
+}
+
+struct StartBoardResult {
+    mode: &'static str,
+    board: Value,
+    banner: String,
+}
+
+fn init_board_for_start(
+    root: &Path,
+    args: &[String],
+    specs: &[String],
+    specs_json: Option<&str>,
+) -> Result<StartBoardResult, ExitCode> {
+    let slug_opt = opt_val(args, "slug");
+    let title_opt = opt_val(args, "title");
+    let derived_slug = slug_opt
+        .unwrap_or_else(|| slug_from_title(title_opt.as_deref().unwrap_or("deepwork")));
+    let derived_title = title_opt.unwrap_or_else(|| derived_slug.clone());
+    let mut init_args = vec![
+        "init".to_string(),
+        "--root".to_string(),
+        root.to_string_lossy().into_owned(),
+        "--slug".to_string(),
+        derived_slug.clone(),
+        "--title".to_string(),
+        derived_title,
+    ];
+    for (flag_name, opt) in [("size", opt_val(args, "size")), ("session", opt_val(args, "session"))] {
+        if let Some(val) = opt {
+            init_args.push(format!("--{flag_name}"));
+            init_args.push(val);
+        }
+    }
+    if let Some(sj) = specs_json {
+        init_args.push("--specs-json".to_string());
+        init_args.push(sj.to_string());
+    }
+    for sp in specs {
+        init_args.push("--spec".to_string());
+        init_args.push(sp.clone());
+    }
+    init_args.push("--json".to_string());
+
+    let (code, parsed, err_text) = run_spec_capture(&init_args).map_err(|e| {
+        eprintln!("dmb start: {e}");
+        ExitCode::from(1)
+    })?;
+    if code != 0 {
+        if !err_text.is_empty() {
+            eprintln!("{err_text}");
+        }
+        return Err(ExitCode::from(code.clamp(1, 255) as u8));
+    }
+    let board = parsed
+        .or_else(|| read_board_state(root, &derived_slug))
+        .unwrap_or(Value::Null);
+    let banner = if board.is_object() {
+        dmb_state::spec_rubric::format_resume_banner(&board)
+    } else {
+        String::new()
+    };
+    Ok(StartBoardResult {
+        mode: "init",
+        board,
+        banner,
+    })
+}
+
+fn resume_board_for_start(root: &Path, args: &[String]) -> StartBoardResult {
+    let slug_opt = opt_val(args, "slug");
+    let session_opt = opt_val(args, "session");
+    let existing = dmb_state::spec_rubric::resolve_slug(
+        root,
+        slug_opt.as_deref(),
+        session_opt.as_deref(),
+    )
+    .or_else(|| dmb_state::spec_rubric::resolve_slug(root, slug_opt.as_deref(), None));
+
+    let Some(found_slug) = existing else {
+        return StartBoardResult {
+            mode: "idle",
+            board: Value::Null,
+            banner: String::new(),
+        };
+    };
+    if let Some(ref sid) = session_opt {
+        let _ = dmb_state::spec_rubric::attach_session(root, sid, Some(&found_slug));
+    }
+    match dmb_state::spec_rubric::resume_board(root, Some(&found_slug), session_opt.as_deref()) {
+        Ok((board, banner)) => StartBoardResult {
+            mode: "resumed",
+            board,
+            banner,
+        },
+        Err(_) => StartBoardResult {
+            mode: "idle",
+            board: Value::Null,
+            banner: String::new(),
+        },
+    }
+}
+
+fn print_start_text(root_s: &str, banner: &str, map_overview: Option<&str>, memory_val: &Value) {
+    if !banner.is_empty() {
+        println!("{banner}");
+    } else {
+        println!(
+            "Deepwork session ready at {root_s} (no active spec board yet; pass --spec to initialize)."
+        );
+    }
+    if let Some(ov) = map_overview {
+        println!("\n{ov}");
+    }
+    let Some(items) = memory_val.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    if items.is_empty() {
+        return;
+    }
+    println!(
+        "\nRecalled {} project memory item(s) (budget 600 tokens):",
+        items.len()
+    );
+    for it in items.iter().take(6) {
+        let kind = it.get("kind").and_then(Value::as_str).unwrap_or("note");
+        let key = it.get("key").and_then(Value::as_str).unwrap_or("");
+        let body: String = it
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        println!("  - [{kind}] {key}: {body}");
+    }
+}
+
+pub fn cmd_start(args: &[String]) -> ExitCode {
+    if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
+        println!(
+            "Usage: dmb start [--root DIR] [--slug S] [--title T] [--session ID] [--spec ID|TEXT|cmd:PROOF ...] [--specs-json FILE] [--size S|M|L] [--map] [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let root = resolve_root(args);
+    let root_s = root.to_string_lossy().into_owned();
+    let specs = multi_opt(args, "spec");
+    let specs_json = opt_val(args, "specs-json");
+
+    let board_res = if !specs.is_empty() || specs_json.is_some() {
+        match init_board_for_start(&root, args, &specs, specs_json.as_deref()) {
+            Ok(v) => v,
+            Err(rc) => return rc,
+        }
+    } else {
+        resume_board_for_start(&root, args)
+    };
+
+    let force_map = has_flag(args, "map");
+    let map_overview = if find_git_root(&root).is_some() {
+        dmb_state::workspace_map::build_overview(&root, true, true, !force_map)
+    } else {
+        None
+    };
+
+    let title_opt = opt_val(args, "title");
+    let slug_opt = opt_val(args, "slug");
+    let recall_query = title_opt.as_deref().or(slug_opt.as_deref()).unwrap_or("");
+    let memory_val = dmb_state::memory::recall_memories(&root, recall_query, "", 600, 12, false)
+        .unwrap_or_else(|e| json!({ "error": e, "items": [] }));
+
+    if has_flag(args, "json") {
+        let payload = json!({
+            "ok": true,
+            "mode": board_res.mode,
+            "root": root_s,
+            "banner": board_res.banner,
+            "board": board_res.board,
+            "workspace_map": map_overview,
+            "memory": memory_val,
+        });
+        println!("{}", dmb_core::json::to_pretty(&payload));
+    } else {
+        print_start_text(&root_s, &board_res.banner, map_overview.as_deref(), &memory_val);
+    }
+    ExitCode::SUCCESS
+}
+
+const TYPED_NOTE_FLAGS: &[(&str, &str, &str, bool)] = &[
+    ("--hypothesis", "hypothesis", "hypothesis", false),
+    ("--probe", "probe", "note", true),
+    ("--refuted", "refuted", "blocker", true),
+    ("--pivot", "pivot", "decision", true),
+    ("--decision", "decision", "decision", false),
+    ("--blocker", "blocker", "blocker", false),
+    ("--checkpoint", "checkpoint", "checkpoint", false),
+    ("--note", "note", "note", false),
+];
+
+fn map_note_kind(kind_arg: &str) -> Result<(&'static str, &'static str, bool), String> {
+    match kind_arg.trim().to_ascii_lowercase().as_str() {
+        "hypothesis" => Ok(("hypothesis", "hypothesis", false)),
+        "probe" => Ok(("probe", "note", true)),
+        "refuted" => Ok(("refuted", "blocker", true)),
+        "pivot" => Ok(("pivot", "decision", true)),
+        "decision" => Ok(("decision", "decision", false)),
+        "blocker" => Ok(("blocker", "blocker", false)),
+        "checkpoint" => Ok(("checkpoint", "checkpoint", false)),
+        "" | "note" => Ok(("note", "note", false)),
+        other => Err(format!(
+            "unsupported note kind {other:?}; use --hypothesis|--probe|--refuted|--pivot"
+        )),
+    }
+}
+
+fn format_journal_body(jkind: &str, raw: &str, add_prefix: bool) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("--{jkind} requires non-empty text"));
+    }
+    Ok(if add_prefix {
+        format!("[{jkind}] {trimmed}")
+    } else {
+        trimmed.to_string()
+    })
+}
+
+fn match_typed_flag(arg: &str) -> Option<(&'static str, &'static str, bool, Option<String>)> {
+    for &(flag_name, jkind, db_kind, prefix) in TYPED_NOTE_FLAGS {
+        if arg == flag_name {
+            return Some((jkind, db_kind, prefix, None));
+        }
+        if let Some(rest) = arg.strip_prefix(flag_name).and_then(|s| s.strip_prefix('=')) {
+            return Some((jkind, db_kind, prefix, Some(rest.to_string())));
+        }
+    }
+    None
+}
+
+fn is_meta_value_flag(a: &str) -> bool {
+    matches!(a, "--root" | "--slug" | "--session" | "--spec-id" | "--kind" | "--text")
+}
+
+fn parse_note_entry(args: &[String]) -> Result<(&'static str, &'static str, String), String> {
+    let mut chosen: Option<(&'static str, &'static str, bool, Option<String>)> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if is_meta_value_flag(a) {
+            i += 2;
+            continue;
+        }
+        if let Some((jkind, db_kind, prefix, eq_val)) = match_typed_flag(a) {
+            let next = eq_val.or_else(|| args.get(i + 1).filter(|v| !v.starts_with("--")).cloned());
+            let step = if a.contains('=') || next.is_none() { 1 } else { 2 };
+            chosen = Some((jkind, db_kind, prefix, next));
+            i += step;
+            continue;
+        }
+        if !a.starts_with('-') {
+            positional.push(a.to_string());
+        }
+        i += 1;
+    }
+
+    let fallback_text = opt_val(args, "text")
+        .or_else(|| (!positional.is_empty()).then(|| positional.join(" ")));
+
+    if let Some((jkind, db_kind, add_prefix, inline_text)) = chosen {
+        let raw = inline_text.or(fallback_text).unwrap_or_default();
+        return Ok((jkind, db_kind, format_journal_body(jkind, &raw, add_prefix)?));
+    }
+    if let Some(txt) = fallback_text {
+        let kind_arg = opt_val(args, "kind").unwrap_or_else(|| "note".to_string());
+        let (jkind, db_kind, add_prefix) = map_note_kind(&kind_arg)?;
+        return Ok((jkind, db_kind, format_journal_body(jkind, &txt, add_prefix)?));
+    }
+    Err(
+        "usage: dmb note [--root DIR] [--slug S] [--session ID] [--spec-id ID] (--hypothesis|--probe|--refuted|--pivot) <TEXT> [--json]"
+            .to_string(),
+    )
+}
+
+pub fn cmd_note(args: &[String]) -> ExitCode {
+    if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
+        println!(
+            "Usage: dmb note [--root DIR] [--slug S] [--session ID] [--spec-id ID] (--hypothesis|--probe|--refuted|--pivot) <TEXT> [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let root = resolve_root(args);
+    let slug_opt = opt_val(args, "slug");
+    let session_opt = opt_val(args, "session");
+    let spec_id_opt = opt_val(args, "spec-id");
+    let as_json = has_flag(args, "json");
+
+    let (journal_kind, db_kind, body) = match parse_note_entry(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    match dmb_state::spec_rubric::add_note(
+        &root,
+        slug_opt.as_deref(),
+        session_opt.as_deref(),
+        spec_id_opt.as_deref(),
+        db_kind,
+        &body,
+    ) {
+        Ok(mut res) => {
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("journal_kind".to_string(), json!(journal_kind));
+            }
+            if as_json {
+                println!("{}", dmb_core::json::to_pretty(&res));
+            } else {
+                let slug = res.get("slug").and_then(Value::as_str).unwrap_or("");
+                let total = res.get("notes_count").and_then(Value::as_i64).unwrap_or(0);
+                println!("Logged [{journal_kind}] note on `{slug}` ({total} total): {body}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<String> {
+    let mut spec_args = match opt_val(args, "id") {
+        Some(sid) => vec![
+            "verify".to_string(),
+            "--root".to_string(),
+            root_s.to_string(),
+            "--id".to_string(),
+            sid,
+        ],
+        None => vec![
+            "reverify-all".to_string(),
+            "--root".to_string(),
+            root_s.to_string(),
+        ],
+    };
+    for name in ["slug", "timeout"] {
+        if let Some(val) = opt_val(args, name) {
+            spec_args.push(format!("--{name}"));
+            spec_args.push(val);
+        }
+    }
+    if as_json {
+        spec_args.push("--json".to_string());
+    }
+    spec_args
+}
+
+pub fn cmd_prove(args: &[String]) -> ExitCode {
+    if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
+        println!(
+            "Usage: dmb prove [--root DIR] [--slug S] [--id S1] [--timeout N] [--base REF] [--staged] [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let root = resolve_root(args);
+    let root_s = root.to_string_lossy().into_owned();
+    let as_json = has_flag(args, "json");
+    let spec_args = build_prove_spec_args(&root_s, args, as_json);
+
+    let (spec_code, spec_val, spec_err) = if as_json {
+        match run_spec_capture(&spec_args) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("dmb prove: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        let rc = dmb_state::spec_rubric::run_cli(&spec_args);
+        (if rc == ExitCode::SUCCESS { 0 } else { 1 }, None, String::new())
+    };
+
+    let base_opt = opt_val(args, "base");
+    let cq = code_quality_snapshot(&root, base_opt.as_deref(), has_flag(args, "staged"), true);
+    let ok = spec_code == 0;
+
+    if as_json {
+        let payload = json!({
+            "ok": ok,
+            "spec_exit": spec_code,
+            "spec": spec_val.unwrap_or(Value::Null),
+            "spec_error": if !ok && !spec_err.is_empty() { json!(spec_err) } else { Value::Null },
+            "code_quality": cq,
+        });
+        println!("{}", dmb_core::json::to_pretty(&payload));
+    } else {
+        let summary = cq.get("summary").and_then(Value::as_str).unwrap_or("");
+        let recorded = cq.get("receipt_recorded").and_then(Value::as_bool).unwrap_or(false);
+        println!(
+            "Code quality ({}): {}",
+            if recorded { "receipt refreshed" } else { "no code diff" },
+            summary
+        );
+    }
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(spec_code.clamp(1, 255) as u8)
+    }
+}
+
+fn pause_checkpoint(
+    root: &Path,
+    slug: Option<&str>,
+    session: Option<&str>,
+    reason: &str,
+    as_json: bool,
+) -> ExitCode {
+    match dmb_state::spec_rubric::pause_board(root, slug, session, reason) {
+        Ok(state) => {
+            if as_json {
+                let payload = json!({ "ok": true, "paused": true, "board": state });
+                println!("{}", dmb_core::json::to_pretty(&payload));
+            } else {
+                let sl = state.get("slug").and_then(Value::as_str).unwrap_or("");
+                let why = state
+                    .get("pause_reason")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("paused");
+                println!(
+                    "Paused Spec-to-100 board `{sl}` ({why}). WIP commits and Stop are unblocked; run `dmb resume` to continue."
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+pub fn cmd_checkpoint(args: &[String]) -> ExitCode {
+    if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
+        println!(
+            "Usage: dmb checkpoint [--root DIR] [--slug S] [--session ID] [--pause] [--reason TEXT] [--base REF] [--staged] [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let root = resolve_root(args);
+    let slug_opt = opt_val(args, "slug");
+    let session_opt = opt_val(args, "session");
+    let as_json = has_flag(args, "json");
+
+    if has_flag(args, "pause") {
+        let reason = opt_val(args, "reason").unwrap_or_default();
+        return pause_checkpoint(
+            &root,
+            slug_opt.as_deref(),
+            session_opt.as_deref(),
+            &reason,
+            as_json,
+        );
+    }
+
+    let resolved_slug = dmb_state::spec_rubric::resolve_slug(
+        &root,
+        slug_opt.as_deref(),
+        session_opt.as_deref(),
+    )
+    .or_else(|| dmb_state::spec_rubric::resolve_slug(&root, None, None));
+
+    let board_val = resolved_slug
+        .as_deref()
+        .and_then(|sl| read_board_state(&root, sl))
+        .unwrap_or(Value::Null);
+    let banner = if board_val.is_object() {
+        dmb_state::spec_rubric::format_resume_banner(&board_val)
+    } else {
+        "No active Spec-to-100 board.".to_string()
+    };
+    let paused = dmb_state::spec_rubric::is_board_paused(&root, session_opt.as_deref().unwrap_or(""));
+    let base_opt = opt_val(args, "base");
+    let cq = code_quality_snapshot(&root, base_opt.as_deref(), has_flag(args, "staged"), false);
+
+    if as_json {
+        let payload = json!({
+            "ok": true,
+            "paused": paused,
+            "slug": resolved_slug,
+            "banner": banner,
+            "board": board_val,
+            "code_quality": cq,
+        });
+        println!("{}", dmb_core::json::to_pretty(&payload));
+    } else {
+        println!("{banner}");
+        if paused {
+            println!("Board state: PAUSED");
+        }
+        if let Some(summary) = cq.get("summary").and_then(Value::as_str) {
+            println!("Code quality: {summary}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+pub fn cmd_resume(args: &[String]) -> ExitCode {
+    if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
+        println!("Usage: dmb resume [--root DIR] [--slug S] [--session ID] [--json]");
+        return ExitCode::SUCCESS;
+    }
+
+    let root = resolve_root(args);
+    let slug_opt = opt_val(args, "slug");
+    let session_opt = opt_val(args, "session");
+    let as_json = has_flag(args, "json");
+
+    if let Some(ref sid) = session_opt {
+        if let Err(e) = dmb_state::spec_rubric::attach_session(&root, sid, slug_opt.as_deref()) {
+            eprintln!("ERROR: {e}");
+            return ExitCode::from(2);
+        }
+    }
+
+    match dmb_state::spec_rubric::resume_board(&root, slug_opt.as_deref(), session_opt.as_deref()) {
+        Ok((state, banner)) => {
+            if as_json {
+                let payload = json!({ "ok": true, "banner": banner, "board": state });
+                println!("{}", dmb_core::json::to_pretty(&payload));
+            } else {
+                println!("{banner}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            ExitCode::from(2)
+        }
+    }
+}

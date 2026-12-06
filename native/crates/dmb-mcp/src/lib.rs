@@ -10,7 +10,9 @@ pub mod protocol;
 pub mod resolve;
 
 use crate::handlers::{dispatch_request, is_concurrent_tool_call, DispatchOutcome};
-use crate::protocol::{err_response, ok_response, read_next_frame, rpc_error, write_frame};
+use crate::protocol::{
+    err_response, ok_response, read_next_frame_event, rpc_error, write_frame, FrameEvent,
+};
 use serde_json::{Map, Value};
 use std::io::{self, BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,10 +25,11 @@ pub use exec::{
     ParsedNdjson, ServerEnv, MAX_NON_JSON_CHARS, MAX_STDERR_CHARS,
 };
 pub use protocol::{
-    server_info_value, tools_schema, AgentPreset, Framing, AGENT_PRESETS, DEFAULT_TIMEOUT_SECONDS,
-    LEGACY_PROTOCOLS, MAX_CONTENT_LENGTH, MAX_STDIN_BUFFER_BYTES, MAX_TIMEOUT_SECONDS,
-    MIN_TIMEOUT_SECONDS, MODERN_PROTOCOLS, SERVER_INSTRUCTIONS, SERVER_NAME, SERVER_VERSION,
-    SUPPORTED_PROTOCOLS, VALID_ROLES, VALID_THINKING,
+    server_info_value, tools_schema, AgentPreset, FrameEvent as ProtocolFrameEvent, Framing,
+    AGENT_PRESETS, DEFAULT_TIMEOUT_SECONDS, LEGACY_PROTOCOLS, MAX_CONTENT_LENGTH,
+    MAX_HEADER_BYTES, MAX_STDIN_BUFFER_BYTES, MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS,
+    MODERN_PROTOCOLS, SERVER_INSTRUCTIONS, SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOLS,
+    VALID_ROLES, VALID_THINKING,
 };
 pub use resolve::{
     ancestor_dirs, collect_skill_roots, discover_skills, inspect_mcp_servers,
@@ -79,6 +82,61 @@ pub fn serve_io<R: BufRead, W: Write + Send>(reader: R, writer: W) -> io::Result
 /// Child-spawning `omp_run` and `omp_task` calls execute concurrently on scoped OS threads
 /// with mutex-serialized frame writes so parallel tool calls overlap without interleaving
 /// and all in-flight calls drain cleanly before returning at EOF.
+enum DecodedFrame {
+    Request {
+        id: Value,
+        obj: Map<String, Value>,
+    },
+    Notification,
+    Error(Value),
+}
+
+fn decode_json_frame(raw_text: &str) -> DecodedFrame {
+    let parsed: Value = match serde_json::from_str(raw_text) {
+        Ok(v) => v,
+        Err(_) => {
+            return DecodedFrame::Error(err_response(
+                Value::Null,
+                rpc_error(-32700, "Parse error", None),
+            ));
+        }
+    };
+    let Some(obj) = parsed.as_object() else {
+        return DecodedFrame::Error(err_response(
+            Value::Null,
+            rpc_error(-32600, "Invalid Request: expected JSON object", None),
+        ));
+    };
+    match obj.get("id").cloned() {
+        Some(id) => DecodedFrame::Request {
+            id,
+            obj: obj.clone(),
+        },
+        None => DecodedFrame::Notification,
+    }
+}
+fn next_valid_frame<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &Mutex<W>,
+) -> io::Result<Option<(String, Framing)>> {
+    loop {
+        match read_next_frame_event(reader)? {
+            FrameEvent::Eof => return Ok(None),
+            FrameEvent::RecoverableError { framing, message } => {
+                let resp = err_response(Value::Null, rpc_error(-32600, message, None));
+                write_locked(writer, framing, &resp)?;
+            }
+            FrameEvent::FatalError { framing, message } => {
+                let resp = err_response(Value::Null, rpc_error(-32600, message, None));
+                write_locked(writer, framing, &resp)?;
+                return Ok(None);
+            }
+            FrameEvent::Message(text, framing) => return Ok(Some((text, framing))),
+        }
+    }
+}
+
+
 pub fn serve_io_with_env<R: BufRead, W: Write + Send>(
     mut reader: R,
     writer: W,
@@ -87,35 +145,21 @@ pub fn serve_io_with_env<R: BufRead, W: Write + Send>(
     let writer = Mutex::new(writer);
 
     std::thread::scope(|scope| -> io::Result<()> {
-        while let Some((raw_text, framing)) = read_next_frame(&mut reader)? {
-            let parsed: Value = match serde_json::from_str(&raw_text) {
-                Ok(v) => v,
-                Err(_) => {
-                    let resp = err_response(Value::Null, rpc_error(-32700, "Parse error", None));
-                    write_locked(&writer, framing, &resp)?;
-                    continue;
+        while let Some((raw_text, framing)) = next_valid_frame(&mut reader, &writer)? {
+            match decode_json_frame(&raw_text) {
+                DecodedFrame::Notification => continue,
+                DecodedFrame::Error(resp) => write_locked(&writer, framing, &resp)?,
+                DecodedFrame::Request { id, obj } if is_concurrent_tool_call(&obj) => {
+                    let writer_ref = &writer;
+                    scope.spawn(move || {
+                        let resp = execute_request_object(&obj, id, env);
+                        let _ = write_locked(writer_ref, framing, &resp);
+                    });
                 }
-            };
-
-            let Some(obj) = parsed.as_object() else {
-                continue;
-            };
-
-            // Notifications carry no `id` and expect no response.
-            let Some(id) = obj.get("id").cloned() else {
-                continue;
-            };
-
-            if is_concurrent_tool_call(obj) {
-                let obj_owned = obj.clone();
-                let writer_ref = &writer;
-                scope.spawn(move || {
-                    let resp = execute_request_object(&obj_owned, id, env);
-                    let _ = write_locked(writer_ref, framing, &resp);
-                });
-            } else {
-                let resp = execute_request_object(obj, id, env);
-                write_locked(&writer, framing, &resp)?;
+                DecodedFrame::Request { id, obj } => {
+                    let resp = execute_request_object(&obj, id, env);
+                    write_locked(&writer, framing, &resp)?;
+                }
             }
         }
         Ok(())

@@ -22,7 +22,7 @@ Drop `--force` for a clean worktree and use `git revert` for the revert; anythin
      { "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh\"" } ] } ] } }
      ```
    - **omp.** Copy `git-guard.ts` and `git-guard-patterns.txt` to `.omp/hooks/pre/` (user scope: `~/.omp/agent/hooks/pre/`). omp loads hooks only from the `pre/` and `post/` folders, at session start.
-   - **Antigravity (`agy`) / native Windows.** Antigravity's `antigravity-guard.mjs` guards file-edit tools, not shell commands; enforce destructive-git blocks with harness command-approval deny rules (or `git-guard.sh --check` via Git Bash/WSL). Other harnesses with a pre-command hook: call `git-guard.sh --check "<command>"` and block on exit code 2.
+   - **Antigravity (`agy`) / native Windows.** Antigravity's `dmb hook agy` guards file-edit tools and destructive shell commands; also enforce destructive-git blocks via `dmb hook git --check "<command>"` (exit `2` on block) or harness command-approval deny rules. Other harnesses with a pre-command hook: call `dmb hook git --check "<command>"` (or `git-guard.sh --check "<command>"`) and block on exit code 2.
    - Done when each harness in use has the hook files or deny rules installed at its path.
 3. **Tailor the list.** Ask nothing; read the repo. A default branch with another name (`develop`, `production`) gets added to the named-destination push line and to both `@branch` lines. Commands the repo's own scripts legitimately run get removed, with a comment saying why.
    Done when the pattern file names the repo's default branch and each removed line has its comment.

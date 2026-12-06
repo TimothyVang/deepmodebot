@@ -1,6 +1,6 @@
 # Rule approval: owner-approved agent rules
 
-Mechanics behind the `SKILL.md` rule approval rule. Code: `assets/rules/rule_ledger.py`, notices in `assets/rules/rules_watch.py`. Tracked paths: `assets/rules/rule-paths.json`.
+Mechanics behind the `SKILL.md` rule approval rule. CLI: `dmb rules` (notices in `dmb rules watch`). Tracked paths: `assets/rules/rule-paths.json`.
 
 ## What counts as a rule
 
@@ -29,23 +29,23 @@ Agents also load rules from your home folder in every project: omp's `~/.omp/age
 
 ## Agent workflow
 
-- Never edit a rule file in a repo with `.deepmodebot/rules/ledger.json`. Draft the full new file under `.scratch/`, then run `python -B <skill>/assets/rules/rule_ledger.py propose --item AGENTS.md --file .scratch/AGENTS.draft.md --reason "<why>" --by <harness>`. The rule file stays unchanged until the owner approves.
+- Never edit a rule file in a repo with `.deepmodebot/rules/ledger.json`. Draft the full new file under `.scratch/`, then run `dmb rules propose --item AGENTS.md --file .scratch/AGENTS.draft.md --reason "<why>" --by <harness>`. The rule file stays unchanged until the owner approves.
 - Tell the owner the proposal id and to run `deepmodebot rules review`. Never run `init`, `approve` or `reject`, and never skip git hooks.
-- The same holds for user-level rules once `~/.deepmodebot/rules/ledger.json` exists: propose with `rule_ledger.py propose --user --item .claude/settings.json ...`.
-- Memory conventions you record stay hidden from `project_memory.py recall` until approved; recall reports how many with `unapproved-conventions-hidden`.
-- `deepmodebot init` (`assets/setup/project_setup.py`) follows the same path: it proposes `.deepmodebot/policy.xml` and its managed-block refresh for `AGENTS.md` and `CLAUDE.md` instead of writing them.
+- The same holds for user-level rules once `~/.deepmodebot/rules/ledger.json` exists: propose with `dmb rules propose --user --item .claude/settings.json ...`.
+- Memory conventions you record stay hidden from `dmb memory recall` until approved; recall reports how many with `unapproved-conventions-hidden`.
+- `deepmodebot init` (`dmb project-setup`) follows the same path: it proposes `.deepmodebot/policy.xml` and its managed-block refresh for `AGENTS.md` and `CLAUDE.md` instead of writing them.
 
 ## Enforcement layers
 
 | Layer | What it stops |
 |---|---|
-| Hooks: Claude Code `hooks/hooks.json`, omp `assets/contain/omp-contain.ts`, Antigravity `scripts/antigravity-guard.mjs` | In every session of a ledger repo, active or not, and for user-level rules once `rules init --user` ran: file-tool writes to rule files and the ledger (also through symlinked folders or aliases); shell commands that write, move or delete them (redirects, `tee`, `sed -i`, `cp`/`mv`/`rm`/`ln`, globs, `cd` chains, `find -delete`, `curl -o`, `bash -c`, inline interpreter code, heredocs); writers fed by `xargs` or `$(...)`; `git commit --no-verify`/`-n` and `core.hooksPath` changes. Owner-only commands are blocked in any repo. Each block notifies the owner. |
-| Gate: `rule_ledger.py check` inside `slop_gate.py`, the `project_setup.py --install-hooks` pre-commit hook, and `deepmodebot gate rules` | P1 per unapproved change and per symlinked rule whose target is not a rule path. P0 for a malformed ledger, a ledger rolled back to an older version, approvals edited into the ledger with no recorded decision, a deleted ledger, a symlinked store, or a missing approved copy. The ledger must extend the committed one at HEAD and at the merge-base with `origin`'s default branch, so a bad ledger committed with hooks skipped still fails against the default branch. `--staged` checks the commit; CI passes `--base origin/main`, which must resolve. |
+| Hooks: Claude Code `hooks/hooks.json` (`dmb hook claude`), omp `assets/contain/omp-contain.ts` (`dmb hook omp`), Antigravity `hooks.json` (`dmb hook agy`) | In every session of a ledger repo, active or not, and for user-level rules once `rules init --user` ran: file-tool writes to rule files and the ledger (also through symlinked folders or aliases); shell commands that write, move or delete them (redirects, `tee`, `sed -i`, `cp`/`mv`/`rm`/`ln`, globs, `cd` chains, `find -delete`, `curl -o`, `bash -c`, inline interpreter code, heredocs); writers fed by `xargs` or `$(...)`; `git commit --no-verify`/`-n` and `core.hooksPath` changes. Owner-only commands are blocked in any repo. Each block notifies the owner. |
+| Gate: `dmb rules check` inside `dmb gate slop`, the `dmb init --install-hooks` pre-commit hook, and `dmb gate rules` | P1 per unapproved change and per symlinked rule whose target is not a rule path. P0 for a malformed ledger, a ledger rolled back to an older version, approvals edited into the ledger with no recorded decision, a deleted ledger, a symlinked store, or a missing approved copy. The ledger must extend the committed one at HEAD and at the merge-base with `origin`'s default branch, so a bad ledger committed with hooks skipped still fails against the default branch. `--staged` checks the commit; CI passes `--base origin/main`, which must resolve. |
 | Memory recall | Unapproved conventions never reach the agent. |
 
 ## Notices
 
-`rules_watch.py` tells you about rule changes you have not approved: in the user ledger, in every repo you ran `rules init` in (listed in `~/.deepmodebot/rules/repos.json`), and in the session's own repo.
+`dmb rules watch` tells you about rule changes you have not approved: in the user ledger, in every repo you ran `rules init` in (listed in `~/.deepmodebot/rules/repos.json`), and in the session's own repo.
 
 | Channel | When |
 |---|---|
@@ -66,6 +66,6 @@ Agents also load rules from your home folder in every project: omp's `~/.omp/age
 
 - Codex has no deepmodebot hook; the gate catches its rule edits at commit time. Its user-level rule edits show up in the notices only.
 - Shell parsing is best effort. A script written to a file and then run, `git apply`, or a path held in a shell variable can still change a rule in the working tree, and harnesses may load that text until the owner rejects it. The gate blocks the commit.
-- Without a passphrase nothing cryptographic tells your decisions from an agent's. An agent that slips past the hooks could record a decision with `rule_ledger.py`'s functions; the history shows it, and the notices tell you the rule changed, but only you can tell the decision was not yours.
+- Without a passphrase nothing cryptographic tells your decisions from an agent's. An agent that slips past the hooks could record a decision directly in the ledger; the history shows it, and the notices tell you the rule changed, but only you can tell the decision was not yours.
 - An agent with full shell access can remove hooks or the plugin and commit with hooks skipped. The check against the default branch catches a rolled-back or hand-edited ledger in that commit; keep the default branch protected and merge only PRs whose rule gate passes.
 - A repo with no `origin` default branch anchors trust on HEAD only.

@@ -1,9 +1,7 @@
 //! MCP JSON-RPC 2.0 protocol definitions, tool schemas, presets, and dual stdio framing.
 
-use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
-use std::sync::OnceLock;
 pub const SERVER_NAME: &str = "deepmodebot-omp";
 pub const SERVER_VERSION: &str = "2.0.0";
 
@@ -26,7 +24,7 @@ pub const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
 
 pub const MAX_STDIN_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
-
+pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentPreset {
     pub name: &'static str,
@@ -348,14 +346,47 @@ fn looks_like_header_line(bytes: &[u8]) -> bool {
     idx < bytes.len() && bytes[idx] == b':'
 }
 
-fn parse_content_length(header_block: &str) -> Option<usize> {
-    static CONTENT_LEN_RE: OnceLock<Regex> = OnceLock::new();
-    let re = CONTENT_LEN_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|\n)content-length:\s*(\d+)").expect("valid content-length regex")
-    });
-    re.captures(header_block)
-        .and_then(|caps| caps.get(1))
-        .and_then(|m| m.as_str().parse::<usize>().ok())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameEvent {
+    Eof,
+    Message(String, Framing),
+    RecoverableError { framing: Framing, message: String },
+    FatalError { framing: Framing, message: String },
+}
+
+fn parse_content_length_strict(header_block: &str) -> Result<usize, String> {
+    let mut found: Option<usize> = None;
+    for line in header_block.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        let val = raw_val.trim();
+        if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid Content-Length header: {val:?}"));
+        }
+        let parsed = val.parse::<usize>().map_err(|_| {
+            format!("Content-Length exceeds maximum payload size of {MAX_CONTENT_LENGTH} bytes")
+        })?;
+        if parsed > MAX_CONTENT_LENGTH {
+            return Err(format!(
+                "Content-Length {parsed} exceeds maximum payload size of {MAX_CONTENT_LENGTH} bytes"
+            ));
+        }
+        if let Some(prev) = found {
+            if prev != parsed {
+                return Err("Conflicting duplicate Content-Length headers".to_string());
+            }
+        }
+        found = Some(parsed);
+    }
+    found.ok_or_else(|| "Missing Content-Length header".to_string())
 }
 
 enum LineRead {
@@ -368,7 +399,11 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     let mut out = Vec::new();
     let mut overflowed = false;
     loop {
-        let available = reader.fill_buf()?;
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if available.is_empty() {
             if overflowed {
                 return Ok(LineRead::TooLarge);
@@ -384,6 +419,7 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
                 out.extend_from_slice(&available[..take]);
             } else {
                 overflowed = true;
+                out.clear();
             }
             reader.consume(take);
             if overflowed {
@@ -402,13 +438,101 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     }
 }
 
-/// Reads the next complete JSON-RPC message frame from `reader`.
-/// Supports both `Content-Length: N\r\n\r\n` (or `\n\n`) and newline-delimited JSON lines.
-pub fn read_next_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<(String, Framing)>> {
+fn read_exact_retry<R: BufRead>(reader: &mut R, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match reader.read(buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF while reading Content-Length body",
+                ));
+            }
+            Ok(n) => {
+                let tmp = buf;
+                buf = &mut tmp[n..];
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+fn read_content_length_frame<R: BufRead>(
+    reader: &mut R,
+    first_line: &[u8],
+) -> io::Result<FrameEvent> {
+    let trimmed_end = trim_crlf(first_line);
+    let mut header_block = String::from_utf8_lossy(trimmed_end).into_owned();
+    header_block.push('\n');
+    let mut header_bytes = first_line.len();
+    let mut header_too_large = header_bytes > MAX_HEADER_BYTES;
+
+    loop {
+        match read_line_bounded(reader, MAX_HEADER_BYTES)? {
+            LineRead::Eof => return Ok(FrameEvent::Eof),
+            LineRead::TooLarge => {
+                header_too_large = true;
+                break;
+            }
+            LineRead::Line(line) => {
+                let stripped = trim_crlf(&line);
+                if stripped.is_empty() {
+                    break;
+                }
+                header_bytes += line.len();
+                if header_bytes > MAX_HEADER_BYTES {
+                    header_too_large = true;
+                } else {
+                    header_block.push_str(&String::from_utf8_lossy(stripped));
+                    header_block.push('\n');
+                }
+            }
+        }
+    }
+
+    if header_too_large {
+        return Ok(FrameEvent::FatalError {
+            framing: Framing::ContentLength,
+            message: format!("Request headers exceed maximum size of {MAX_HEADER_BYTES} bytes"),
+        });
+    }
+
+    let content_len = match parse_content_length_strict(&header_block) {
+        Ok(n) => n,
+        Err(message) => {
+            return Ok(FrameEvent::FatalError {
+                framing: Framing::ContentLength,
+                message,
+            });
+        }
+    };
+
+    let mut body = vec![0u8; content_len];
+    match read_exact_retry(reader, &mut body) {
+        Ok(()) => Ok(FrameEvent::Message(
+            String::from_utf8_lossy(&body).into_owned(),
+            Framing::ContentLength,
+        )),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(FrameEvent::Eof),
+        Err(err) => Err(err),
+    }
+}
+
+/// Reads the next JSON-RPC message frame or framing error from `reader`, enforcing
+/// explicit byte caps (`MAX_CONTENT_LENGTH` / `MAX_STDIN_BUFFER_BYTES` / `MAX_HEADER_BYTES`).
+pub fn read_next_frame_event<R: BufRead>(reader: &mut R) -> io::Result<FrameEvent> {
     loop {
         let first_line = match read_line_bounded(reader, MAX_STDIN_BUFFER_BYTES)? {
-            LineRead::Eof => return Ok(None),
-            LineRead::TooLarge => continue,
+            LineRead::Eof => return Ok(FrameEvent::Eof),
+            LineRead::TooLarge => {
+                return Ok(FrameEvent::RecoverableError {
+                    framing: Framing::Line,
+                    message: format!(
+                        "Request line exceeds maximum payload size of {MAX_STDIN_BUFFER_BYTES} bytes"
+                    ),
+                });
+            }
             LineRead::Line(bytes) => bytes,
         };
 
@@ -416,67 +540,29 @@ pub fn read_next_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<(String,
         if trimmed_end.is_empty() {
             continue;
         }
-
         if looks_like_header_line(trimmed_end) {
-            let mut header_block = String::from_utf8_lossy(trimmed_end).into_owned();
-            header_block.push('\n');
-            let mut header_bytes = first_line.len();
-            let mut header_too_large = false;
-
-            loop {
-                match read_line_bounded(reader, MAX_STDIN_BUFFER_BYTES)? {
-                    LineRead::Eof => return Ok(None),
-                    LineRead::TooLarge => {
-                        header_too_large = true;
-                        break;
-                    }
-                    LineRead::Line(line) => {
-                        let stripped = trim_crlf(&line);
-                        if stripped.is_empty() {
-                            break;
-                        }
-                        header_bytes += line.len();
-                        if header_bytes > MAX_STDIN_BUFFER_BYTES {
-                            header_too_large = true;
-                        } else {
-                            header_block.push_str(&String::from_utf8_lossy(stripped));
-                            header_block.push('\n');
-                        }
-                    }
-                }
-            }
-
-            if header_too_large {
-                continue;
-            }
-
-            let Some(content_len) = parse_content_length(&header_block) else {
-                continue;
-            };
-            if content_len > MAX_CONTENT_LENGTH {
-                return Ok(None);
-            }
-
-            let mut body = vec![0u8; content_len];
-            if let Err(err) = reader.read_exact(&mut body) {
-                if err.kind() == io::ErrorKind::UnexpectedEof {
-                    return Ok(None);
-                }
-                return Err(err);
-            }
-            let text = String::from_utf8_lossy(&body).into_owned();
-            return Ok(Some((text, Framing::ContentLength)));
+            return read_content_length_frame(reader, &first_line);
         }
-
         let line_str = String::from_utf8_lossy(trimmed_end);
         let trimmed = line_str.trim();
-        if trimmed.is_empty() {
-            continue;
+        if !trimmed.is_empty() {
+            return Ok(FrameEvent::Message(trimmed.to_string(), Framing::Line));
         }
-        return Ok(Some((trimmed.to_string(), Framing::Line)));
     }
 }
 
+/// Reads the next complete JSON-RPC message frame from `reader`.
+/// Supports both `Content-Length: N\r\n\r\n` (or `\n\n`) and newline-delimited JSON lines.
+/// Returns `Err(InvalidData)` on oversized or malformed frames.
+pub fn read_next_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<(String, Framing)>> {
+    match read_next_frame_event(reader)? {
+        FrameEvent::Eof => Ok(None),
+        FrameEvent::Message(text, framing) => Ok(Some((text, framing))),
+        FrameEvent::RecoverableError { message, .. } | FrameEvent::FatalError { message, .. } => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, message))
+        }
+    }
+}
 fn trim_crlf(bytes: &[u8]) -> &[u8] {
     let mut end = bytes.len();
     if end > 0 && bytes[end - 1] == b'\n' {

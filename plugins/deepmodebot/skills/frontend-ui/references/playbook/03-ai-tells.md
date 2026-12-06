@@ -1,6 +1,6 @@
 ## 3. AI tells & mechanically blocked slop -> concrete replacements
 
-Bans without positive targets yield sterile grey wireframes. Pair every blocked AI-slop fingerprint with its positive craft replacement from `00-art-direction.md` and `05b-awwwards-choreography.md`. Items marked **[GATE]** are mechanically blocked by `ui_audit.py`, `dmb-gate ui`, and `visual_gate.py`.
+Bans without positive targets yield sterile grey wireframes. Pair every blocked AI-slop fingerprint with its positive craft replacement from `00-art-direction.md` and `05b-awwwards-choreography.md`. Items marked **[GATE]** are mechanically blocked by `dmb gate ui` and `dmb gate visual-gate`.
 
 | AI-slop tell (avoid / blocked) | Replace with |
 | --- | --- |

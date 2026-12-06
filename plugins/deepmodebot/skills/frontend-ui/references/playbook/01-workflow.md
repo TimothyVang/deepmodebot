@@ -16,13 +16,13 @@
    - For agent features, prototype real streaming/approval/error behavior with scripted fixtures before polishing visuals.
 4. **Build with real content and surface finish:** Use realistic domain copy and real data shapes — never grey placeholder boxes, lorem ipsum, or invented `99.99%` metrics. Enforce the border budget (`<= 1` bordered container depth), directional dark top-rim lighting or layered light ambient shadows, and frosted sticky chrome.
 5. **Separate polish passes (never ship round 1):**
-   - **Mechanical audit:** run `python -B <frontend-ui skill>/scripts/ui_audit.py <target>` on CSS/HTML/TSX and run its browser JS audit in the live page to catch overflow, missing fonts, `transition: all`, raw hex/Tailwind grays, border soup, contrast gaps, and missing focus/reduced-motion rules.
+   - **Mechanical audit:** run `dmb gate ui <target> --fail-on-p1` on CSS/HTML/TSX and `dmb gate visual-gate` on the live page to catch overflow, missing fonts, `transition: all`, raw hex/Tailwind grays, border soup, contrast gaps, and missing focus/reduced-motion rules.
    - **Spacing & declutter pass:** strip unrequested chips, redundant badges, nested box borders, and dead chrome; tighten container proportions directly on the rendered DOM.
    - **Motion pass (`references/playbook/05-motion.md`):** add purposeful transform/opacity transitions and springs; verify zero animation on Escape/⌘K/100+/day actions.
 6. **Verify live in a real browser at `1440×900` and `390×844` (and record full E2E video for flows/motion):**
    - Capture desktop and mobile screenshots, run a keyboard-only Tab/Escape pass, inspect the accessibility tree, check every reachable state, and read the browser console for zero errors.
-   - For any multi-step flow or animated UI, record the **complete continuous video** and watch the entire video together (never judge from isolated single frames alone) to catch digit pop-ins, font-load jumps, awkward pacing, and seam flicker; track versions `v1..v25` via `skill://deepmodebot/assets/e2e/rehearsal_gate.py`.
+   - For any multi-step flow or animated UI, record the **complete continuous video** and watch the entire video together (never judge from isolated single frames alone) to catch digit pop-ins, font-load jumps, awkward pacing, and seam flicker; track versions `v1..v25` via `dmb e2e rehearsal`.
    - Never claim visual quality from code alone. For agent UI, replay scripted streams (`approve`, `deny`, `error`, `preliminary`, `stopped`) through the real UI before testing a live model.
 7. **Clean-context visual critique & Round 2+ polish (`references/playbook/02-review-rubric.md`):**
-   - Self-grading anchors on your own draft. Spawn a clean-context visual critic subagent with *only* the brief, the `1440×900` and `390×844` screenshots (plus full recorded video for E2E/motion), and `ui_audit.py` JSON (never your implementation code or excuses), returning <= 5 ranked visual fixes.
-   - Fix every P0/P1, contrast, overflow, transition, and visual-flatness finding, then re-record/re-capture until `rehearsal_gate.py verdict --strict` passes.
+   - Self-grading anchors on your own draft. Spawn a clean-context visual critic subagent with *only* the brief, the `1440×900` and `390×844` screenshots (plus full recorded video for E2E/motion), and `dmb gate ui --json` output (never your implementation code or excuses), returning <= 5 ranked visual fixes.
+   - Fix every P0/P1, contrast, overflow, transition, and visual-flatness finding, then re-record/re-capture until `dmb e2e rehearsal verdict --strict` passes.

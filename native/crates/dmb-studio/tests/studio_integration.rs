@@ -613,13 +613,14 @@ async fn test_sandbox_worktree_lifecycle_and_secret_proxy() {
     th.srv.sandbox.delete("test-box").await.unwrap();
 
     // 2. Real git worktree sandbox lifecycle (create -> modify -> diff -> checkpoint -> delete)
-    let repo_dir = TempDirGuard::new("git-repo");
-    let rpath = repo_dir.str_path();
+    let repo_dir_path = th._tmp.path().join("git-repo");
+    std::fs::create_dir_all(&repo_dir_path).unwrap();
+    let rpath = repo_dir_path.to_string_lossy().to_string();
     let git_init = Command::new("git")
         .args(["init", "-q", &rpath])
         .status();
     if git_init.map(|s| s.success()).unwrap_or(false) {
-        std::fs::write(repo_dir.path().join("README.md"), "hello\n").unwrap();
+        std::fs::write(repo_dir_path.join("README.md"), "hello\n").unwrap();
         let _ = Command::new("git")
             .args(["-C", &rpath, "add", "."])
             .status();
@@ -1067,7 +1068,21 @@ async fn test_arena_parallel_race_and_analytics_prompts_rules() {
         assert_eq!(r.status(), 200, "GET {ep} failed");
     }
 
-    // Tier-3 SSH sandbox record creation
+    // Tier-3 SSH sandbox requires explicit opt-in (rejected by default)
+    assert!(th
+        .srv
+        .sandbox
+        .create(
+            "spark-box",
+            "ssh",
+            "spark-10686.tail48ade4.ts.net:/tmp/dmb-test",
+            "",
+            None,
+        )
+        .await
+        .is_err());
+
+    th.srv.sandbox.set_allow_ssh(true);
     let sb = th
         .srv
         .sandbox
@@ -1288,6 +1303,265 @@ async fn test_security_hardening_auth_cors_path_containment_and_ssrf() {
     args.insert("path".to_string(), json!("AGENTS.md"));
     assert!(fence("read_file", &args).0, "read_file on AGENTS.md must be allowed");
     assert!(!fence("write_file", &args).0, "write_file on AGENTS.md must be blocked");
+}
+
+#[tokio::test]
+async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge() {
+    // 1. Non-loopback bind without auth_token must refuse boot
+    let tmp_non_loop = TempDirGuard::new("nonloop");
+    let mut bad_cfg = RuntimeConfig::default_for(&tmp_non_loop.str_path());
+    bad_cfg.bind_addr = "0.0.0.0:8765".to_string();
+    bad_cfg.auth_token.clear();
+    assert!(
+        dmb_studio::boot_with_config(bad_cfg.clone()).is_err(),
+        "0.0.0.0 without auth_token must fail closed"
+    );
+    bad_cfg.auth_token = "strong-remote-token".to_string();
+    bad_cfg.db_path = tmp_non_loop.path().join("studio.db").to_string_lossy().to_string();
+    bad_cfg.omp_agent_dir = tmp_non_loop.path().join("omp").to_string_lossy().to_string();
+    assert!(dmb_studio::boot_with_config(bad_cfg).is_ok());
+
+    // 2. Host: example.com rejected (no longer allowlisted as loopback); cross-port Origin blocked
+    let th = new_test_server("adv-sec", "UNUSED_ADV").await;
+    let ex_host = th
+        .client
+        .get(format!("{}/ok", th.base_url))
+        .header("Host", "example.com:8765")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ex_host.status(), 403, "example.com Host header must be rejected");
+
+    let cross_port_origin = th
+        .client
+        .post(format!("{}/mcp", th.base_url))
+        .header("Origin", "http://127.0.0.1:3000")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        cross_port_origin.status(),
+        403,
+        "different localhost port Origin must be blocked on mutating route"
+    );
+
+    // 3. GET must NEVER trigger state mutations on /copy, /cancel, /steer, /webhooks
+    for get_mut in [
+        "/threads/t1/copy",
+        "/threads/t1/runs/r1/cancel",
+        "/threads/t1/steer",
+        "/webhooks/github",
+    ] {
+        let r = th
+            .client
+            .get(format!("{}{get_mut}", th.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            405,
+            "GET {get_mut} must return 405 Method Not Allowed"
+        );
+    }
+
+    // 4. MCP thread_create & sandbox::Manager::create enforce workspace containment + reject unknown tiers
+    let outside = TempDirGuard::new("outside-mcp");
+    let mcp_escape: Value = th
+        .client
+        .post(format!("{}/mcp", th.base_url))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "thread_create",
+                "arguments": {
+                    "harness": "direct",
+                    "repo_root": outside.str_path(),
+                    "sandbox_tier": "local"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_escape["result"]["isError"],
+        json!(true),
+        "MCP thread_create outside workspace root must fail: {mcp_escape}"
+    );
+    assert!(th
+        .srv
+        .sandbox
+        .create("escape-sb", "local", &outside.str_path(), "", None)
+        .await
+        .is_err());
+    assert!(th
+        .srv
+        .sandbox
+        .create("bad-tier", "bogus-tier", "", "", None)
+        .await
+        .is_err());
+
+    // 5. Dangling symlink / junction rejected by resolve_safe_path and guard::check_path
+    let ws = TempDirGuard::new("sym-ws");
+    let out_target = TempDirGuard::new("sym-out");
+    let dangling_target = out_target.path().join("nonexistent-target.txt");
+    let link_path = ws.path().join("dangling-link");
+    let created_dangling = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dangling_target, &link_path).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_file(&dangling_target, &link_path).is_ok() {
+                true
+            } else {
+                // Fallback: NTFS directory junction requires no elevated privilege on Windows.
+                let target_dir = out_target.path().join("junc-target");
+                std::fs::create_dir_all(&target_dir).unwrap();
+                let st = Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &link_path.to_string_lossy(),
+                        &target_dir.to_string_lossy(),
+                    ])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                let _ = std::fs::remove_dir(&target_dir);
+                st
+            }
+        }
+    };
+    assert!(
+        created_dangling,
+        "expected test environment to create dangling symlink or junction"
+    );
+    assert!(
+        dmb_studio::providers::agent_loop::resolve_safe_path(&ws.str_path(), "dangling-link")
+            .is_err(),
+        "dangling symlink/junction must be rejected by resolve_safe_path"
+    );
+    assert!(
+        !guard::check_path("dangling-link", &ws.str_path(), &[]).allowed,
+        "dangling symlink/junction must be rejected by guard::check_path"
+    );
+
+    // 6. Missing Host header on mutating route rejected (403/400) via raw HTTP/1.0 request
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let addr_part = th.base_url.trim_start_matches("http://");
+        let mut stream = tokio::net::TcpStream::connect(addr_part).await.unwrap();
+        stream
+            .write_all(b"POST /mcp HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+            .await
+            .unwrap();
+        let mut resp_buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut resp_buf))
+            .await;
+        let resp_str = String::from_utf8_lossy(&resp_buf);
+        assert!(
+            resp_str.starts_with("HTTP/1.0 403") || resp_str.starts_with("HTTP/1.1 403"),
+            "missing Host header on mutating route must be rejected with 403, got: {resp_str}"
+        );
+    }
+
+    // 7. Arena async merge_winner handles >16 KiB patch without pipe deadlock & serializes concurrent merges
+    let merge_repo = th._tmp.path().join("arena-merge-repo");
+    std::fs::create_dir_all(&merge_repo).unwrap();
+    let mpath = merge_repo.to_string_lossy().to_string();
+    if Command::new("git")
+        .args(["init", "-q", &mpath])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        std::fs::write(merge_repo.join("big.txt"), "line0\n").unwrap();
+        let _ = Command::new("git").args(["-C", &mpath, "add", "."]).status();
+        let _ = Command::new("git")
+            .args([
+                "-C",
+                &mpath,
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status();
+        // Generate >20 KiB valid unified diff
+        let mut big_content = String::from("line0\n");
+        for i in 1..=500 {
+            big_content.push_str(&format!(
+                "added-payload-line-{i:04}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+            ));
+        }
+        std::fs::write(merge_repo.join("big.txt"), &big_content).unwrap();
+        let diff_out = Command::new("git")
+            .args(["-C", &mpath, "diff", "--"])
+            .output()
+            .unwrap();
+        let big_diff = String::from_utf8_lossy(&diff_out.stdout).to_string();
+        assert!(big_diff.len() > 20_000, "expected >20 KiB diff");
+        // Reset working tree back to clean state before testing merge_winner
+        let _ = Command::new("git")
+            .args(["-C", &mpath, "checkout", "--", "big.txt"])
+            .status();
+
+        let rec = dmb_studio::arena::MatchRecord {
+            id: "match-big-merge".to_string(),
+            prompt: "big diff merge test".to_string(),
+            repo_root: mpath.clone(),
+            status: "completed".to_string(),
+            winner_index: 0,
+            merged_index: None,
+            candidates: vec![dmb_studio::arena::CandidateResult {
+                index: 0,
+                label: "cand-0".to_string(),
+                harness: "direct".to_string(),
+                status: "success".to_string(),
+                diff: big_diff.clone(),
+                diff_lines: big_diff.lines().count(),
+                ..Default::default()
+            }],
+            created_at: now_iso(),
+            finished_at: now_iso(),
+        };
+        th.srv
+            .store
+            .put_store_item("arena_match", &rec.id, &serde_json::to_value(&rec).unwrap())
+            .unwrap();
+        let arena_mgr = dmb_studio::arena::Manager::new(
+            th.srv.store.clone(),
+            th.srv.orchestrator.clone(),
+            th.srv.sandbox.clone(),
+        );
+        let (r1, r2) = tokio::join!(
+            arena_mgr.merge_winner("match-big-merge", 0),
+            arena_mgr.merge_winner("match-big-merge", 0)
+        );
+        let ok_count = [r1.is_ok(), r2.is_ok()].into_iter().filter(|&b| b).count();
+        assert_eq!(
+            ok_count, 1,
+            "exactly one concurrent merge must succeed, got r1={r1:?}, r2={r2:?}"
+        );
+        let applied = std::fs::read_to_string(merge_repo.join("big.txt"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(applied, big_content);
+    }
 }
 
 #[tokio::test]

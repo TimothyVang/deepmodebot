@@ -64,8 +64,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Zero-token Rust diff-only anti-slop, secret, guardrails, reward & rust-only gate
-        run: dmb gate slop --root . --allow-config-change
-
+        run: dmb gate slop --root .
   ui-gate:
     timeout-minutes: 2
     inputs:
@@ -79,4 +78,4 @@ jobs:
     timeout-minutes: 1
     steps:
       - name: Confirm zero Python runtime scripts remain in plugins/ or scripts/
-        run: dmb gate slop --root . --allow-config-change --no-linters
+        run: dmb gate slop --root . --no-linters

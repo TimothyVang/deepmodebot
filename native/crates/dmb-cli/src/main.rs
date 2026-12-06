@@ -1,9 +1,9 @@
 mod autoupdate;
 mod clients;
+mod deepwork;
 mod state;
 mod tree;
 mod version;
-
 use dmb_core::paths::{deepmodebot_home, find_git_root, home_dir};
 use dmb_core::process::{run_cmd, which};
 use std::env;
@@ -18,12 +18,18 @@ fn print_help() {
     println!(
         "deepmodebot {} (pure Rust multi-call binary `dmb`) — install, enforce, and run deepmodebot with minimal RAM.\n\n\
          Usage: dmb <command> [args...]\n\n\
-           setup          Install the plugin into detected tools (claude, omp, codex, agy), auto-update, and bootstrap repo\n\
+           start          Start or resume a Deepwork session (spec init/resume + workspace map + memory recall)\n\
+           note           Log a typed hypothesis/probe/refuted/pivot entry into the active board journal\n\
+           prove          Verify Spec-to-100 proof command(s) and refresh the code-quality diff receipt\n\
+           checkpoint     Print Deepwork status + code-quality summary, or --pause to unblock WIP commits & Stop\n\
+           resume         Attach session (if given), clear paused state, and print <=10-line resume banner\n\
+           research       Research ledger (init-research|record-claim|record-gap|verify-research)\n\
+           setup          Install the plugin into detected tools (claude, omp, codex, agy), PATH bin, auto-update, and bootstrap repo\n\
            init           Bootstrap a project (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md/CLAUDE.md)\n\
-          gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
+           gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
            sim [sub]      Self-Improvement Memory (init|read|propose|record|transfer|status|check)\n\
            rules [sub]    Owner rule approval ledger & watcher (init|status|review|log|approve|reject|propose|check|guard|watch)\n\
-           spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|hook-check)\n\
+           spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check) [alias: spec-rubric]\n\
            map [sub]      Workspace map SQLite index (build|overview|query|status|symbols|worktrees|prs|prune)\n\
            memory [sub]   Project memory SQLite WAL+FTS5 (init|put|recall|compact|stats|scan)\n\
            model-setup    Inspect/plan/write model tier configs\n\
@@ -174,6 +180,108 @@ fn report(results: &[clients::ClientResult], quiet: bool) -> bool {
     results.iter().all(|r| r.ok)
 }
 
+fn install_bin_aliases(bin_dir: &Path) -> Result<PathBuf, String> {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let cur = env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
+    fs::create_dir_all(bin_dir)
+        .map_err(|e| format!("failed creating {}: {e}", bin_dir.display()))?;
+    let cur_key = dmb_core::paths::norm_compare_key(&cur);
+    for alias in ["dmb", "deepmodebot", "dmb-gate", "dmb-net", "dmb-studio"] {
+        let dst = bin_dir.join(format!("{alias}{ext}"));
+        if dmb_core::paths::norm_compare_key(&dst) != cur_key {
+            let _ = fs::copy(&cur, &dst);
+        }
+    }
+    Ok(bin_dir.join(format!("dmb{ext}")))
+}
+
+fn ensure_bin_dir_on_user_path(bin_dir: &Path) -> (bool, String) {
+    let dir_str = bin_dir.to_string_lossy().into_owned();
+    let dir_key = dmb_core::paths::norm_compare_key(bin_dir);
+    let in_proc_path = env::var_os("PATH")
+        .map(|p| {
+            env::split_paths(&p)
+                .any(|entry| dmb_core::paths::norm_compare_key(&entry) == dir_key)
+        })
+        .unwrap_or(false);
+
+    if cfg!(windows) {
+        let script = r#"$entry = $env:DMB_ADD_PATH_DIR
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($null -eq $userPath) { $userPath = '' }
+$parts = @($userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' })
+$normEntry = $entry.TrimEnd('\').ToLowerInvariant()
+$exists = $false
+foreach ($p in $parts) {
+  if ($p.TrimEnd('\').ToLowerInvariant() -eq $normEntry) { $exists = $true; break }
+}
+if (-not $exists) {
+  $next = (@($entry) + $parts) -join ';'
+  [Environment]::SetEnvironmentVariable('Path', $next, 'User')
+  Write-Output 'ADDED'
+} else {
+  Write-Output 'PRESENT'
+}"#;
+        let mut env_map: std::collections::BTreeMap<String, String> = env::vars().collect();
+        env_map.insert("DMB_ADD_PATH_DIR".to_string(), dir_str.clone());
+        let res = dmb_core::process::run_cmd_full(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+            None,
+            Some(&env_map),
+            None,
+        );
+        if res.code == 0 {
+            let status = if res.stdout.trim().contains("ADDED") {
+                format!("added {dir_str} to Windows User PATH")
+            } else {
+                format!("{dir_str} already on Windows User PATH")
+            };
+            return (true, status);
+        }
+        return (
+            in_proc_path,
+            format!(
+                "could not update Windows User PATH ({}); add {dir_str} manually",
+                res.out.trim().chars().take(180).collect::<String>()
+            ),
+        );
+    }
+
+    if in_proc_path {
+        (true, format!("{dir_str} already on PATH"))
+    } else {
+        (
+            true,
+            format!("add to your shell rc: export PATH=\"{dir_str}:$PATH\""),
+        )
+    }
+}
+fn setup_user_bin_and_path(quiet: bool) -> bool {
+    let bin_dir = deepmodebot_home().join("bin");
+    match install_bin_aliases(&bin_dir) {
+        Ok(p) => {
+            let (path_ok, path_detail) = ensure_bin_dir_on_user_path(&bin_dir);
+            let reachable = p.is_file() || which("dmb").is_some();
+            if !quiet {
+                println!(
+                    "  {} PATH / bin: {path_detail} (dmb binary {})",
+                    if path_ok && reachable { "ok  " } else { "WARN" },
+                    if reachable { "verified" } else { "not found" }
+                );
+            }
+            reachable
+        }
+        Err(e) => {
+            if !quiet {
+                println!("  WARN bin install: {e}");
+            }
+            which("dmb").is_some()
+        }
+    }
+}
+
+
 fn cmd_setup(args: &[String]) -> ExitCode {
     let quiet = flag(args, "quiet");
     let root = pkg_root();
@@ -199,6 +307,10 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         for c in &detected {
             println!("  - {}: install or update the deepmodebot plugin", c.label);
         }
+        println!(
+            "  - install `dmb` aliases in {} and ensure it is on User PATH",
+            deepmodebot_home().join("bin").display()
+        );
         if auto {
             println!("  - turn on hourly auto-update (dmb update --quiet)");
         }
@@ -217,9 +329,11 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     if !confirm("Apply?", flag(args, "yes")) {
         return ExitCode::from(1);
     }
+    let bin_installed = setup_user_bin_and_path(quiet);
+
     let ids: Vec<String> = detected.iter().map(|c| c.id.to_string()).collect();
     let results = sync_clients(&ids, &root, &ver);
-    let ok = report(&results, quiet);
+    let ok = report(&results, quiet) && bin_installed;
     let mut st = state::InstallState {
         clients: ids,
         auto_update: auto,
@@ -300,7 +414,7 @@ fn cmd_gate(args: &[String]) -> ExitCode {
     };
 
     match sub {
-        "spec" => {
+        "spec" | "spec-rubric" => {
             let mut forwarded = rest;
             let known = [
                 "init",
@@ -311,6 +425,10 @@ fn cmd_gate(args: &[String]) -> ExitCode {
                 "reverify-all",
                 "status",
                 "verdict",
+                "pause",
+                "resume",
+                "attach",
+                "note",
                 "hook-check",
             ];
             if forwarded.first().map(|s| !known.contains(&s.as_str())).unwrap_or(true) {
@@ -449,8 +567,135 @@ fn cmd_build_native() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn discover_global_npm_pkg_root() -> Option<PathBuf> {
+    let res = run_cmd("npm", &["root", "-g"]);
+    if res.code != 0 {
+        return None;
+    }
+    let cand = PathBuf::from(res.stdout.trim()).join(PKG);
+    if cand.join("package.json").is_file() && cand.join("plugins").join("deepmodebot").is_dir() {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
+enum SelfUpdateOutcome {
+    NoChange,
+    DryRunDone,
+    Upgraded(PathBuf, String),
+    Failed,
+}
+
+fn perform_self_update(ver: &str, root: &Path, quiet: bool, dry_run: bool) -> SelfUpdateOutcome {
+    if which("npm").is_none() {
+        return SelfUpdateOutcome::NoChange;
+    }
+    let view = run_cmd(
+        "npm",
+        &["view", &format!("{PKG}@latest"), "name", "version", "bin", "--json"],
+    );
+    if view.code != 0 {
+        return SelfUpdateOutcome::NoChange;
+    }
+    let Some(latest) = dmb_core::json::parse_value(&view.stdout) else {
+        return SelfUpdateOutcome::NoChange;
+    };
+    let dec = version::upgrade_decision(ver, &latest, PKG);
+    if !quiet {
+        println!("self-update check: {}", dec.reason);
+    }
+    if !dec.install {
+        return SelfUpdateOutcome::NoChange;
+    }
+    let target_ver = latest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("latest");
+    let spec = format!("{PKG}@{target_ver}");
+    if dry_run {
+        if !quiet {
+            println!("self-update dry-run: would run `npm install -g {spec}` and sync clients");
+        }
+        return SelfUpdateOutcome::DryRunDone;
+    }
+    state::log(&format!("installing upgrade: {spec} ({})", dec.reason));
+    let inst = run_cmd("npm", &["install", "-g", &spec]);
+    if inst.code != 0 {
+        let detail: String = inst.out.trim().chars().take(300).collect();
+        state::log(&format!("upgrade failed ({}): {detail}", inst.code));
+        if !quiet {
+            eprintln!("self-update failed ({}): {detail}", inst.code);
+        }
+        return SelfUpdateOutcome::Failed;
+    }
+    state::log(&format!("installed {spec}"));
+    if !quiet {
+        println!("upgraded {PKG} to {target_ver}");
+    }
+    let next_root = discover_global_npm_pkg_root().unwrap_or_else(|| root.to_path_buf());
+    let mut next_ver = pkg_version(&next_root);
+    if next_ver == ver && target_ver != "latest" {
+        next_ver = target_ver.to_string();
+    }
+    SelfUpdateOutcome::Upgraded(next_root, next_ver)
+}
+
+fn execute_update_sync(
+    st: &state::InstallState,
+    root: &Path,
+    ver: &str,
+    no_self_update: bool,
+    quiet: bool,
+    dry_run: bool,
+) -> ExitCode {
+    let mut effective_root = root.to_path_buf();
+    let mut effective_ver = ver.to_string();
+    if !no_self_update {
+        match perform_self_update(ver, root, quiet, dry_run) {
+            SelfUpdateOutcome::NoChange => {}
+            SelfUpdateOutcome::DryRunDone => return ExitCode::SUCCESS,
+            SelfUpdateOutcome::Failed => return ExitCode::from(1),
+            SelfUpdateOutcome::Upgraded(r, v) => {
+                effective_root = r;
+                effective_ver = v;
+            }
+        }
+    }
+    if dry_run {
+        if !quiet {
+            println!("dry-run: would sync clients {:?}", st.clients);
+        }
+        return ExitCode::SUCCESS;
+    }
+    let results = sync_clients(&st.clients, &effective_root, &effective_ver);
+    let ok = report(&results, quiet);
+    let next = state::InstallState {
+        clients: st.clients.clone(),
+        auto_update: st.auto_update,
+        version: Some(effective_ver.clone()),
+        last_result: serde_json::to_value(&results).ok(),
+        last_update: Some(dmb_core::time::now_iso8601_ms()),
+    };
+    state::write_state(&next);
+    let summary = results
+        .iter()
+        .map(|r| format!("{}={} ({})", r.id, if r.ok { "ok" } else { "FAIL" }, r.detail))
+        .collect::<Vec<_>>()
+        .join("; ");
+    state::log(&format!("{effective_ver}: {summary}"));
+    let _ = dmb_state::rules::run_watch_cli(&[
+        "check".to_string(),
+        "--notify".to_string(),
+        "toast,orca".to_string(),
+    ]);
+    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
 fn cmd_update(args: &[String]) -> ExitCode {
     let quiet = flag(args, "quiet");
+    let dry_run = flag(args, "dry-run");
+    let no_self_update = flag(args, "no-self-update");
     let st = state::read_state();
     if st.clients.is_empty() {
         println!("Nothing configured yet. Run: dmb setup");
@@ -458,45 +703,8 @@ fn cmd_update(args: &[String]) -> ExitCode {
     }
     let root = pkg_root();
     let ver = pkg_version(&root);
-    let run_sync = || {
-        if !flag(args, "no-self-update") && which("npm").is_some() {
-            let view = run_cmd("npm", &["view", &format!("{PKG}@latest"), "name", "version", "bin", "--json"]);
-            if view.code == 0 {
-                if let Some(latest) = dmb_core::json::parse_value(&view.stdout) {
-                    let dec = version::upgrade_decision(&ver, &latest, PKG);
-                    if !quiet {
-                        println!("self-update check: {}", dec.reason);
-                    }
-                    if dec.install {
-                        state::log(&format!("upgrade available: {}", dec.reason));
-                    }
-                }
-            }
-        }
-        let results = sync_clients(&st.clients, &root, &ver);
-        let ok = report(&results, quiet);
-        let next = state::InstallState {
-            clients: st.clients.clone(),
-            auto_update: st.auto_update,
-            version: Some(ver.clone()),
-            last_result: serde_json::to_value(&results).ok(),
-            last_update: Some(dmb_core::time::now_iso8601_ms()),
-        };
-        state::write_state(&next);
-        let summary = results
-            .iter()
-            .map(|r| format!("{}={} ({})", r.id, if r.ok { "ok" } else { "FAIL" }, r.detail))
-            .collect::<Vec<_>>()
-            .join("; ");
-        state::log(&format!("{ver}: {summary}"));
-        let _ = dmb_state::rules::run_watch_cli(&[
-            "check".to_string(),
-            "--notify".to_string(),
-            "toast,orca".to_string(),
-        ]);
-        if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
-    };
-    if flag(args, "no-self-update") && env::var("DEEPMODEBOT_LOCK_HELD").as_deref() == Ok("1") {
+    let run_sync = || execute_update_sync(&st, &root, &ver, no_self_update, quiet, dry_run);
+    if no_self_update && env::var("DEEPMODEBOT_LOCK_HELD").as_deref() == Ok("1") {
         return run_sync();
     }
     match state::with_lock(run_sync) {
@@ -568,6 +776,29 @@ fn cmd_uninstall() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_research(rest: &[String]) -> ExitCode {
+    let mut forwarded = Vec::with_capacity(rest.len() + 1);
+    forwarded.push("gap".to_string());
+    if rest.is_empty() {
+        forwarded.push("--help".to_string());
+    } else {
+        forwarded.extend(rest.iter().cloned());
+    }
+    dmb_gate::run_cli(&forwarded)
+}
+
+fn dispatch_deepwork(first: &str, rest: &[String]) -> Option<ExitCode> {
+    match first {
+        "start" => Some(deepwork::cmd_start(rest)),
+        "note" => Some(deepwork::cmd_note(rest)),
+        "prove" => Some(deepwork::cmd_prove(rest)),
+        "checkpoint" => Some(deepwork::cmd_checkpoint(rest)),
+        "resume" => Some(deepwork::cmd_resume(rest)),
+        "research" => Some(cmd_research(rest)),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     // BusyBox-style multi-call dispatch based on argv[0] basename so ONE shared binary
     // serves dmb, deepmodebot, dmb-gate, dmb-net, and dmb-studio with shared OS text pages.
@@ -605,6 +836,9 @@ fn main() -> ExitCode {
             print_help();
             ExitCode::SUCCESS
         }
+        "start" | "note" | "prove" | "checkpoint" | "resume" | "research" => {
+            dispatch_deepwork(first, rest).unwrap_or(ExitCode::from(2))
+        }
         "setup" => cmd_setup(rest),
         "init" => cmd_init(rest),
         "gate" => cmd_gate(rest),
@@ -618,7 +852,7 @@ fn main() -> ExitCode {
             dmb_gate::run_cli(&forwarded)
         }
         "rules" => cmd_rules(rest),
-        "spec" => dmb_state::spec_rubric::run_cli(rest),
+        "spec" | "spec-rubric" => dmb_state::spec_rubric::run_cli(rest),
         "quality" | "codequality" | "code-quality" => {
             let mut forwarded = vec!["quality".to_string()];
             forwarded.extend(rest.iter().cloned());

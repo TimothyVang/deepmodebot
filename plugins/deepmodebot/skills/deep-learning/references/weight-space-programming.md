@@ -16,21 +16,16 @@ Four non-negotiable rules at every level:
 3. **Targeted edits only.** Keep embeddings, output heads, and final norms frozen (`forbidden=[...]`) unless the task explicitly targets them. `EditSession` rejects whole-tensor rescaling.
 4. **Mechanism + evidence.** Every edit records target tensor, exact changed weight count (`ses.manifest_text()`), causal mechanism, norm-matched random control, and held-out paired gain (`gain > 2 * SE`).
 
-## Quick Start (`scripts/wsp.py`, NumPy-only)
+## Quick Start (`dmb dl wsp` & `dmb dl hf-passes`)
 
 ```bash
-python -B scripts/wsp.py path/to/model.safetensors > .scratch/wsp_inventory.txt
-```
-```python
-from wsp import (
-    load_weights, summarize, EditSession, Budget,
-    unit_direction, top_writers, ablate_direction, random_control, paired_stats,
-)
-W = load_weights("model.safetensors")  # .safetensors, .npz, .npy, .pt/.bin, .json
-ses = EditSession(W, ".scratch/wsp_work", forbidden=["lm_head.weight", "model.norm.weight"])
-budget = Budget(".scratch/wsp_work", total=25)
+dmb dl wsp inspect path/to/model.safetensors > .scratch/wsp_inventory.txt
+dmb dl wsp budget .scratch/wsp_work init --total 25
+dmb dl wsp stats --orig 0.1,0.2,0.15 --edited 0.4,0.5,0.45 --json
+dmb dl hf-passes path/to/hf-model-dir --json
 ```
 
+Use `dmb dl wsp inspect` for shape/mean/std/absmax/zero%/effective-rank inventories on `.safetensors` or `.json` checkpoints, `dmb dl wsp budget` to enforce the logged forward-pass budget in `.scratch/wsp_work`, and `dmb dl wsp stats` for paired standard-error confirmation (`gain > 2 * SE`). For custom circuit interventions (SVD direction ablation, head switch-off, bypass units) that go beyond the CLI subcommands, implement them inside the target model's own project runtime while keeping `dmb dl wsp budget` and `dmb dl wsp stats` as the audit ledger.
 Tensor layout rule: PyTorch `nn.Linear.weight` is `[out, in]` (`layout="out_in"`, where column `j` is what input unit `j` writes); plain NumPy `x @ W` MLPs are `[in, out]` (`layout="in_out"`). Always verify bf16 round-trip survival (`ses.stat(name)["changed"]`).
 
 ## Mode 1: READ (Infer Function From Raw Weights)

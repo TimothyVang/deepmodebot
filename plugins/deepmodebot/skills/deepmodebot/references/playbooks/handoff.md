@@ -7,8 +7,8 @@ Stopping for later in this same repo is Pause safely (`references/playbooks/paus
 
 1. Set the focus. The user's words after "handoff" say what the next session is for; tailor the document to that. No focus given → the next unfinished unit of the current goal.
    Done when the focus is one sentence with a done-when check (a command and its expected result).
-2. Make the work reachable: for remote/branch work, commit finished units on a non-default working branch (never commit or push directly to the default branch) and push it so the next agent reads the branch instead of a description of it. Half-done edits get a `wip:` commit (say so in the document). For local uncommitted S/M delivery or repos with no remote, skip pushing and leave verified S/M edits uncommitted (or note the exact tree/branch state in the document).
-   Done when the working tree and branch state match the delivery mode (clean and pushed on a non-default branch, or local-only state recorded).
+2. Checkpoint the Deepwork ledger and make the work reachable: run `dmb checkpoint --pause` when pausing mid-goal so the active spec/hypothesis state is persisted and `wip:` commits pass hooks cleanly. For remote/branch work, commit finished units on a non-default working branch (never commit or push directly to the default branch) and push it so the next agent reads the branch instead of a description of it. Half-done edits get a `wip:` commit (say so in the document). For local uncommitted S/M delivery or repos with no remote, skip pushing and leave verified S/M edits uncommitted (or note the exact tree/branch state in the document).
+   Done when the Deepwork checkpoint (when active), working tree, and branch state match the delivery mode (clean and pushed on a non-default branch, or local-only state recorded).
 3. Prepare `docs/handoffs/<YYYY-MM-DD>-<slug>.md` (outside a repo: the current folder) with the sections below. Apply step 4's redaction and key-shaped-string scan to its contents before writing this document or any compaction checkpoint.
    - **Goal:** the user's goal and the problem, in your own words (**in-your-own-words**, `references/techniques/in-your-own-words.md`).
    - **Next session's focus:** from step 1, with its done-when check (a command and its expected result).
@@ -17,7 +17,7 @@ Stopping for later in this same repo is Pause safely (`references/playbooks/paus
    - **Open questions and risks.**
    - **Next steps:** ordered, the first one concrete enough to start without reading anything else (naming the next queued slice or inventory item from the Scope Manifest when active).
    - **Pointers:** paths and URLs to specs, Scope Manifest, `latest-summary.json`, ADRs, issues, PRs, logs, and trails. Link artifacts; never paste their contents.
-   - **Start with:** the deepmodebot route the next agent should take (playbook or technique names and paths), and the skills it should load.
+   - **Start with:** `dmb resume` (to re-attach the Deepwork ledger and active hypotheses), followed by the deepmodebot route the next agent should take (playbook or technique names and paths) and the skills it should load.
    - Done when the file exists with all eight sections filled.
    Before compaction or session replacement, persist pending actions, active child/process identifiers, remaining task budget, permission limits, and evidence paths alongside this state.
    Re-read that state and the current artifact before resuming; resolve uncertain side effects from their actual status instead of blindly replaying a tool call.

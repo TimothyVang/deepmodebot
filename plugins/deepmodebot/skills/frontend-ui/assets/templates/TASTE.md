@@ -2,7 +2,7 @@
 
 > **Purpose:** Lock this project's approved **Web (`1440×900`)** and **Mobile (`390×844`)** UI/UX direction after the user finalizes their design preferences. Every page, component, and PR must obey this file alongside [UX_RULES.md](UX_RULES.md) (150 binary pass/fail UX rules) before shipping.
 >
-> **How to generate:** Run `python -B <frontend-ui skill>/scripts/taste_init.py --root . --project "<Name>" --mode <operate|persuade> --web-preset <hardware|topo|swiss|monograph|brutalist|atmospheric> --mobile-pattern <bottom-tabs|sheet-drawer|thumb-rail> --pov "<1-sentence POV>"` once the user selects their Web + Mobile preferences.
+> **How to generate:** Run `dmb gate taste-init --root . --project "<Name>" --mode <operate|persuade> --web-preset <hardware|topo|swiss|monograph|brutalist|atmospheric> --mobile-pattern <bottom-tabs|sheet-drawer|thumb-rail> --pov "<1-sentence POV>"` once the user selects their Web + Mobile preferences.
 
 ---
 
@@ -90,4 +90,4 @@
 3. **Typography Contrast:** Hero `>= 3.5×` body on Persuade (`>= 1.5×` Operate); `tabular-nums` on every metric/table column.
 4. **Zero AI Cliché Copy or Icons:** Specific domain nouns, result-naming CTAs, zero buzzwords or decorative Sparkle/Shield icons.
 5. **UX & Accessibility Floor:** All 150 rules in [UX_RULES.md](UX_RULES.md), WCAG AA contrast, `:focus-visible`, `>= 44px` mobile touch targets, `0` overflow at `1440×900` and `390×844`, `prefers-reduced-motion` safe.
-6. **Fail-Closed Verification:** Pass `dmb-gate ui --fail-on-p1` (`0 P0/P1`), run `visual_gate.py` (`contact-sheet.png` + fresh content-hashed `.scratch/ui-gate/ui-gate-receipt.json`), and complete a blind Round 2 critique before shipping.
+6. **Fail-Closed Verification:** Pass `dmb gate ui --fail-on-p1` (`0 P0/P1`), run `dmb gate visual-gate` (`contact-sheet.png` + fresh content-hashed `.scratch/ui-gate/ui-gate-receipt.json`), and complete a blind Round 2 critique before shipping.

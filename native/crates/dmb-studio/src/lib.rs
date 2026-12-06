@@ -33,6 +33,7 @@ pub fn boot(repo_root: &str) -> Result<Arc<api::Server>, String> {
 }
 
 pub fn boot_with_config(cfg: config::RuntimeConfig) -> Result<Arc<api::Server>, String> {
+    config::validate_bind_auth(&cfg.bind_addr, &cfg.auth_token)?;
     let st = Arc::new(store::Store::open(&cfg.db_path)?);
     let reg = Arc::new(providers::Registry::load(&cfg.omp_agent_dir)?);
     let http_client = cfg.http_client(Duration::from_secs(120));
@@ -54,7 +55,7 @@ pub fn boot_with_config(cfg: config::RuntimeConfig) -> Result<Arc<api::Server>, 
     let mut ge_raw = guard::Engine::new(&deepmode_root, max_rejections, stall_limit);
     ge_raw.pool = Some(pool.clone());
     let ge = Arc::new(ge_raw);
-    let sm = Arc::new(sandbox::Manager::new(&worktrees_dir));
+    let sm = Arc::new(sandbox::Manager::with_config(&worktrees_dir, cfg_lock.clone()));
     let orch = Arc::new(orchestrator::Engine::new(
         cfg_lock.clone(),
         st.clone(),
@@ -219,15 +220,21 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
         .map_err(|e| format!("build multi_thread runtime: {e}"))?;
 
     rt.block_on(async move {
-        let srv = boot(&repo)?;
-        if !addr.is_empty() {
-            srv.cfg.write().unwrap_or_else(|e| e.into_inner()).bind_addr = addr.clone();
-        }
-        let (bind_addr, db_path) = {
-            let cfg = srv.cfg.read().unwrap_or_else(|e| e.into_inner());
-            (cfg.bind_addr.clone(), cfg.db_path.clone())
+        let root = if repo.is_empty() {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string())
+        } else {
+            repo.clone()
         };
-
+        let mut cfg = config::RuntimeConfig::load(&root);
+        if !addr.is_empty() {
+            cfg.bind_addr = addr.clone();
+        }
+        config::validate_bind_auth(&cfg.bind_addr, &cfg.auth_token)?;
+        let bind_addr = cfg.bind_addr.clone();
+        let db_path = cfg.db_path.clone();
+        let srv = boot_with_config(cfg)?;
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
             .map_err(|e| format!("bind {bind_addr}: {e}"))?;

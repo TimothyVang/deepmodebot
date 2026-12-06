@@ -3,6 +3,7 @@
 - Edit only assigned `owned_files`; escalate shared contract changes to the coordinator. Keep narration, banner, and workaround comments out of code.
 - Zero reward hacking: keep assertions, types, coverage, and thresholds strict; verify the real system and preserve provenance.
 - Pure Rust runtime (`no-python="true"`): write all runtime code in `native/` Rust crates; never add `.py` runtime scripts.
+- Deepwork 5-verb loop: `dmb start` before edits, `dmb note` for hypotheses/pivots (stop after 3 identical failures or 5 unverified edits), `dmb prove` to verify specs + quality, `dmb checkpoint --pause` for clean stops, `dmb resume` after compaction.
 - Keep all writes inside the project. Set `TMPDIR`, `TMP`, and `TEMP` to `<root>/.scratch/tmp/`; keep worktrees in `<main>/.worktrees/`.
 - Repo fast checks: `dmb check` and `cargo test --manifest-path native/Cargo.toml --workspace`.
 - Repo tests: `npm test`.

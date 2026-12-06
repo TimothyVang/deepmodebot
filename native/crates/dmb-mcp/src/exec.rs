@@ -1,12 +1,14 @@
 //! Child-process execution, subscription env stripping, Windows cmd quoting,
 //! streaming NDJSON parsing, and process-tree timeout enforcement.
 
-use crate::protocol::{DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
+use crate::protocol::{
+    DEFAULT_TIMEOUT_SECONDS, MAX_CONTENT_LENGTH, MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -176,50 +178,62 @@ pub fn resolve_omp_executable(env_map: &BTreeMap<String, String>) -> Option<Path
     None
 }
 
-pub fn quote_win_cmd_arg(arg: &str) -> String {
-    if !arg.is_empty()
-        && !arg.chars().any(|c| {
-            c.is_whitespace()
-                || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!')
-        })
-    {
-        return arg.to_string();
+fn push_backslashes(out: &mut String, count: usize) {
+    for _ in 0..count {
+        out.push('\\');
     }
-    let mut escaped = String::with_capacity(arg.len() + 4);
-    let mut backslashes = 0usize;
-    for ch in arg.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-        } else if ch == '"' {
-            for _ in 0..(backslashes * 2) {
-                escaped.push('\\');
-            }
-            escaped.push('\\');
-            escaped.push('"');
-            backslashes = 0;
-        } else {
-            for _ in 0..backslashes {
-                escaped.push('\\');
-            }
-            backslashes = 0;
-            escaped.push(ch);
-        }
-    }
-    for _ in 0..(backslashes * 2) {
-        escaped.push('\\');
-    }
+}
 
-    let mut quoted = String::with_capacity(escaped.len() + 2);
-    quoted.push('"');
-    for ch in escaped.chars() {
-        if ch == '%' {
-            quoted.push_str("%%");
-        } else {
-            quoted.push(ch);
-        }
+fn push_win_cmd_char(out: &mut String, ch: char, in_q: &mut bool) {
+    if ch == '%' {
+        out.push_str(if *in_q { "\"^%\"" } else { "^^^%" });
+    } else if !*in_q && matches!(ch, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '!') {
+        out.push_str("^^^");
+        out.push(ch);
+    } else {
+        out.push(ch);
     }
-    quoted.push('"');
-    quoted
+}
+
+pub fn quote_win_cmd_arg(arg: &str) -> String {
+    let clean: String = arg
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+    let need_quote = clean.is_empty()
+        || clean.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | ';' | ',' | '='
+                )
+        });
+    if !need_quote {
+        return clean;
+    }
+    let mut out = String::with_capacity(clean.len() + 8);
+    out.push('"');
+    let mut in_q = true;
+    let mut bs = 0usize;
+    for ch in clean.chars() {
+        if ch == '\\' {
+            bs += 1;
+            continue;
+        }
+        if ch == '"' {
+            push_backslashes(&mut out, bs * 2 + 1);
+            out.push('"');
+            bs = 0;
+            in_q = !in_q;
+            continue;
+        }
+        push_backslashes(&mut out, bs);
+        bs = 0;
+        push_win_cmd_char(&mut out, ch, &mut in_q);
+    }
+    push_backslashes(&mut out, bs * 2);
+    out.push('"');
+    out
 }
 
 fn set_env_dedup(map: &mut BTreeMap<String, String>, key: &str, value: String) {
@@ -340,15 +354,16 @@ fn build_omp_command(
     args: &[String],
     cwd: Option<&Path>,
     env_map: &BTreeMap<String, String>,
-) -> Command {
-    let mut cmd = if is_win_script(exe) {
-        let comspec = comspec_from_env(env_map);
-        let mut parts = Vec::with_capacity(args.len() + 1);
-        parts.push(quote_win_cmd_arg(&exe.to_string_lossy()));
-        for a in args {
-            parts.push(quote_win_cmd_arg(a));
+) -> Result<Command, String> {
+    for arg in args {
+        if arg.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+            return Err("Refusing to invoke omp with control characters in CLI arguments.".into());
         }
-        let cmd_line = format!("\"{}\"", parts.join(" "));
+    }
+    let mut cmd = if is_win_script(exe) {
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let cmd_line = dmb_core::process::quote_win_cmd_cmdline(exe, &arg_refs)?;
+        let comspec = comspec_from_env(env_map);
         let mut c = dmb_core::process::new_command(&comspec);
         c.args(["/d", "/s", "/c"]);
         #[cfg(windows)]
@@ -369,7 +384,7 @@ fn build_omp_command(
     }
     cmd.env_clear();
     cmd.envs(env_map);
-    cmd
+    Ok(cmd)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -553,15 +568,57 @@ pub struct OmpExecResult {
     pub stderr: String,
 }
 
+fn read_bounded_stdout_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<Option<bool>> {
+    buf.clear();
+    let mut overflowed = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            return if buf.is_empty() && !overflowed {
+                Ok(None)
+            } else {
+                Ok(Some(overflowed))
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !overflowed && buf.len() + take <= max_bytes {
+                buf.extend_from_slice(&available[..take]);
+            } else {
+                overflowed = true;
+                buf.clear();
+            }
+            reader.consume(take);
+            return Ok(Some(overflowed));
+        }
+        let len = available.len();
+        if !overflowed && buf.len() + len <= max_bytes {
+            buf.extend_from_slice(available);
+        } else {
+            overflowed = true;
+            buf.clear();
+        }
+        reader.consume(len);
+    }
+}
+
 fn read_stdout_ndjson<R: Read>(stdout: R) -> ParsedNdjson {
     let mut reader = BufReader::with_capacity(8192, stdout);
     let mut parser = NdjsonParser::new();
     let mut buf = Vec::new();
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
+        match read_bounded_stdout_line(&mut reader, &mut buf, MAX_CONTENT_LENGTH) {
+            Ok(None) => break,
+            Ok(Some(true)) => continue,
+            Ok(Some(false)) => {
                 if buf.last() == Some(&b'\n') {
                     buf.pop();
                 }
@@ -600,6 +657,7 @@ fn read_stderr_capped<R: Read>(mut stderr: R) -> (String, bool) {
                     truncated = true;
                 }
             }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
@@ -645,11 +703,26 @@ pub fn execute_omp(
         };
     };
 
-    let mut cmd = build_omp_command(&exe, args, Some(cwd), &env_map);
+    let mut cmd = match build_omp_command(&exe, args, Some(cwd), &env_map) {
+        Ok(c) => c,
+        Err(msg) => {
+            return OmpExecResult {
+                ok: false,
+                exit_code: 2,
+                timed_out: false,
+                response: String::new(),
+                stop_reason: None,
+                error_message: Some(msg.clone()),
+                model: None,
+                provider: None,
+                usage: None,
+                stderr: msg,
+            };
+        }
+    };
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
@@ -801,11 +874,16 @@ pub fn inspect_omp_cli(server_env: &ServerEnv) -> OmpCliStatus {
     };
     let exe_str = exe.to_string_lossy().to_string();
     let args = vec!["--version".to_string()];
-    let mut cmd = build_omp_command(&exe, &args, None, &env_map);
+    let Ok(mut cmd) = build_omp_command(&exe, &args, None, &env_map) else {
+        return OmpCliStatus {
+            available: false,
+            executable: Some(exe_str),
+            version: None,
+        };
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-
     let Ok(mut child) = cmd.spawn() else {
         return OmpCliStatus {
             available: false,
@@ -824,10 +902,10 @@ pub fn inspect_omp_cli(server_env: &ServerEnv) -> OmpCliStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
 
     let (stdout_text, ok) = std::thread::scope(|scope| {
-        let out_handle = stdout_pipe.map(|mut sout| {
+        let out_handle = stdout_pipe.map(|sout| {
             scope.spawn(move || {
                 let mut buf = Vec::new();
-                let _ = sout.read_to_end(&mut buf);
+                let _ = sout.take(64 * 1024).read_to_end(&mut buf);
                 String::from_utf8_lossy(&buf).into_owned()
             })
         });

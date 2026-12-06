@@ -581,7 +581,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     };
     let mut upgraded_lines = vec![
         format!(
-            "/deep Execute the following full-scope request [{hardcore_label}] (advisory prior: {}, size: {}, self_grill: {}, tier: {}/{}; confirm via autoroute.py):",
+            "/deep Execute the following full-scope request [{hardcore_label}] (advisory prior: {}, size: {}, self_grill: {}, tier: {}/{}; confirm via `dmb autoroute`):",
             route["mode"].as_str().unwrap_or("feature"),
             route["size"].as_str().unwrap_or("M"),
             route["self_grill"].as_str().unwrap_or("checks"),
@@ -604,7 +604,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
         || matches!(route["mode"].as_str(), Some("perf-issue" | "hillclimb"))
     {
         upgraded_lines.push(
-            "- Backend & systems hot-path optimization: load skill://domain-rules/references/high-scale-server-optimization.md + data-structures-and-cache-optimization.md, run assets/perf-audit/perf_audit.py --fail-on-high, and eliminate N+1/await-in-loop waterfalls, sync-in-async blocking, missing timeouts, per-request pools, OFFSET scans, and cache stampedes.".to_string(),
+            "- Backend & systems hot-path optimization: load skill://domain-rules/references/high-scale-server-optimization.md + data-structures-and-cache-optimization.md, run `dmb gate perf --fail-on-high`, and eliminate N+1/await-in-loop waterfalls, sync-in-async blocking, missing timeouts, per-request pools, OFFSET scans, and cache stampedes.".to_string(),
         );
     }
     upgraded_lines.push(
@@ -612,7 +612,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     );
     upgraded_lines.push(format!("- Verification: {verify_hint}"));
     upgraded_lines.push(
-        "- Self-grill & hygiene: run self_grill.py check-diff (including hardcore-craft-depth), eliminate lying/narration comments (no-comments) and workaround smells, and keep all writes inside the project root.".to_string(),
+        "- Self-grill & hygiene: run `dmb self-grill check-diff` (including hardcore-craft-depth), eliminate lying/narration comments (no-comments) and workaround smells, and keep all writes inside the project root.".to_string(),
     );
     upgraded_lines.push(
         "- Report concise observed results, exact receipts, remaining risks, and any real blockers.".to_string(),
@@ -1485,7 +1485,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &subsys,
             aux,
             format!(
-                "/deep Full-scope spec-to-code and cross-language parity fix in `{subsys}` across {} drift finding(s) ({preview}): 1. Reconcile every documented CLI flag/subcommand, stale replacement comment, and Python-vs-Rust gate rule mismatch at the root. 2. Add regression tests asserting 1:1 parity across docs, Python scripts, and native binaries. 3. Prove gap_audit.py scan --root . exits 0 and run self-grill.",
+                "/deep Full-scope spec-to-code and cross-language parity fix in `{subsys}` across {} drift finding(s) ({preview}): 1. Reconcile every documented CLI flag/subcommand, stale replacement comment, and gate rule mismatch at the root. 2. Add regression tests asserting 1:1 parity across docs and native Rust binaries. 3. Prove `dmb gate gap --root .` exits 0 and run self-grill.",
                 items.len()
             ),
         );
@@ -1506,7 +1506,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &sub,
             false,
             format!(
-                "/deep Full-scope security and self-grill audit on active diff touching sensitive path(s) ({preview}): 1. Run self_grill.py check-diff and verify fail-closed handling on missing, malformed, and hostile inputs. 2. Add failing-without-fix regression tests for every trust boundary touched. 3. Run a cross-family skeptic review, prove all checks exit 0 on the current tree, and report gaps or blockers."
+                "/deep Full-scope security and self-grill audit on active diff touching sensitive path(s) ({preview}): 1. Run `dmb self-grill check-diff` and verify fail-closed handling on missing, malformed, and hostile inputs. 2. Add failing-without-fix regression tests for every trust boundary touched. 3. Run a cross-family skeptic review, prove all checks exit 0 on the current tree, and report gaps or blockers."
             ),
         );
     }
@@ -1530,7 +1530,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &sub,
             false,
             format!(
-                "/deep Full-scope test coverage for active diff: 1. Inspect changed code ({preview}) that currently has zero test edits. 2. Write behavioral tests (no tautological mocks) proven to fail if each change is reverted. 3. Run the full test suite and self_grill.py check-diff to verify PASS with raw exit code 0."
+                "/deep Full-scope test coverage for active diff: 1. Inspect changed code ({preview}) that currently has zero test edits. 2. Write behavioral tests (no tautological mocks) proven to fail if each change is reverted. 3. Run the full test suite and `dmb self-grill check-diff` to verify PASS with raw exit code 0."
             ),
         );
     }
@@ -1553,7 +1553,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
                     &sub,
                     false,
                     format!(
-                        "/deep Full-scope no-comments cleanup: 1. Inspect all {added_cmt_cnt} added code comment(s) ({preview}) because stale comments rot and mislead agents into reading comments instead of code. 2. Delete narration, banners, workarounds, and unsafe suppressions; encode real constraints in types, names, or tests. 3. Re-run tests and self_grill.py check-diff to confirm clean diff."
+                        "/deep Full-scope no-comments cleanup: 1. Inspect all {added_cmt_cnt} added code comment(s) ({preview}) because stale comments rot and mislead agents into reading comments instead of code. 2. Delete narration, banners, workarounds, and unsafe suppressions; encode real constraints in types, names, or tests. 3. Re-run tests and `dmb self-grill check-diff` to confirm clean diff."
                     ),
                 );
             }
@@ -1660,7 +1660,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &subsys,
             aux,
             format!(
-                "/deep [HARDCORE MODE] Full-scope elimination of {} hollow stub / silent error black-hole(s) in `{subsys}` ({preview}): 1. Replace every hollow no-op `pass` or empty function body with a complete production implementation or explicit ABC/Protocol contract. 2. Replace broad `except Exception: pass` and `.catch(() => {{}})` black-holes with narrow error handling and observable failure states. 3. Prove gap_audit.py scan --root . exits 0, add failure-path tests, and run self-grill.",
+                "/deep [HARDCORE MODE] Full-scope elimination of {} hollow stub / silent error black-hole(s) in `{subsys}` ({preview}): 1. Replace every hollow no-op `pass` or empty function body with a complete production implementation or explicit ABC/Protocol contract. 2. Replace broad `except Exception: pass` and `.catch(() => {{}})` black-holes with narrow error handling and observable failure states. 3. Prove `dmb gate gap --root .` exits 0, add failure-path tests, and run self-grill.",
                 items.len()
             ),
         );
@@ -1691,7 +1691,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &subsys,
             aux,
             format!(
-                "/deep [HARDCORE MODE] Full-scope backend & systems performance optimization in `{subsys}` across {} perf_audit finding(s) ({preview}): 1. Load skill://domain-rules/references/high-scale-server-optimization.md and data-structures-and-cache-optimization.md, and capture baseline p50/p95/p99 latency + query counts via bench_harness.py or EXPLAIN ANALYZE. 2. Fix every N+1/await-in-loop waterfall, sync-in-async block, missing timeout, per-request pool, OFFSET scan, and framework/serialization bottleneck at the root. 3. Prove perf_audit.py --fail-on-high exits 0, verify before/after delta on the real harness, and run self-grill.",
+                "/deep [HARDCORE MODE] Full-scope backend & systems performance optimization in `{subsys}` across {} perf_audit finding(s) ({preview}): 1. Load skill://domain-rules/references/high-scale-server-optimization.md and data-structures-and-cache-optimization.md, and capture baseline p50/p95/p99 latency + query counts via `dmb gate bench` or EXPLAIN ANALYZE. 2. Fix every N+1/await-in-loop waterfall, sync-in-async block, missing timeout, per-request pool, OFFSET scan, and framework/serialization bottleneck at the root. 3. Prove `dmb gate perf --fail-on-high` exits 0, verify before/after delta on the real harness, and run self-grill.",
                 items.len()
             ),
         );
@@ -1725,7 +1725,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &subsys,
             aux,
             format!(
-                "/deep Full-scope root-cause cleanup in `{subsys}` for {} workaround smell(s) ({preview}): 1. Eliminate each imperative timer, raw useEffect, or unsafe type cast at the root cause. 2. Add a deterministic lint or type check so the pattern cannot return. 3. Prove behavior with tests and self_grill.py check-diff.",
+                "/deep Full-scope root-cause cleanup in `{subsys}` for {} workaround smell(s) ({preview}): 1. Eliminate each imperative timer, raw useEffect, or unsafe type cast at the root cause. 2. Add a deterministic lint or type check so the pattern cannot return. 3. Prove behavior with tests and `dmb self-grill check-diff`.",
                 items.len()
             ),
         );
@@ -1825,7 +1825,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
                 &sub,
                 aux,
                 format!(
-                    "/deep [HARDCORE MODE] First-principles architectural ceiling upgrade for `{sub}` core module(s) ({paths_csv}): 1. Inspect {paths_csv} and identify every flat approximation, single-threaded bottleneck, shallow pass-through seam, or naive algorithm holding back the system ceiling. 2. Upgrade straight to the true first-principles architecture (batch query plans, bounded async concurrency, cache-friendly data structures, crisp native representations, and full integration). 3. Prove end-to-end behavior and measured gains on the real artifact, and run self_grill.py check-diff."
+                    "/deep [HARDCORE MODE] First-principles architectural ceiling upgrade for `{sub}` core module(s) ({paths_csv}): 1. Inspect {paths_csv} and identify every flat approximation, single-threaded bottleneck, shallow pass-through seam, or naive algorithm holding back the system ceiling. 2. Upgrade straight to the true first-principles architecture (batch query plans, bounded async concurrency, cache-friendly data structures, crisp native representations, and full integration). 3. Prove end-to-end behavior and measured gains on the real artifact, and run `dmb self-grill check-diff`."
                 ),
             );
         }
@@ -1857,7 +1857,7 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
             &subsys,
             false,
             format!(
-                "/deep Full-scope dead-seam audit in `{subsys}` for {} unwired script asset(s) ({preview}): 1. Inspect each unreferenced script and either wire it into its owning SKILL.md / CLI dispatcher with end-to-end tests or delete dead code. 2. Prove gap_audit.py scan --root . reports 0 unwired assets and run self-grill.",
+                "/deep Full-scope dead-seam audit in `{subsys}` for {} unwired script asset(s) ({preview}): 1. Inspect each unreferenced script and either wire it into its owning SKILL.md / CLI dispatcher with end-to-end tests or delete dead code. 2. Prove `dmb gate gap --root .` reports 0 unwired assets and run self-grill.",
                 items.len()
             ),
         );

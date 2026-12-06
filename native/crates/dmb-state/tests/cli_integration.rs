@@ -785,10 +785,10 @@ fn setup_project_and_model_cli_round_trip() {
     let ci = fs::read_to_string(repo.join(".deepmodebot/ci.yml")).unwrap();
     assert!(ci.contains("npm test"));
     assert!(ci.contains("dmb gate slop --root ."));
-    assert!(ci.contains("dmb setup --check --root ."));
+    assert!(ci.contains("dmb init --check --root ."));
     assert!(!ci.contains("python -B"));
 
-    // A repo without a detected test runner emits `dmb setup --verify-bootstrap-tests`
+    // A repo without a detected test runner emits `dmb project-setup --verify-bootstrap-tests`
     let tmp_notest = TempDir::new("setup-notest");
     init_git_repo(tmp_notest.path());
     let notest_s = tmp_notest.path().to_string_lossy().to_string();
@@ -797,7 +797,7 @@ fn setup_project_and_model_cli_round_trip() {
         ExitCode::SUCCESS
     );
     let notest_ci = fs::read_to_string(tmp_notest.path().join(".deepmodebot/ci.yml")).unwrap();
-    assert!(notest_ci.contains("dmb setup --verify-bootstrap-tests"));
+    assert!(notest_ci.contains("dmb project-setup --verify-bootstrap-tests"));
     assert!(!notest_ci.contains("python -B"));
     let hook = fs::read_to_string(repo.join(".git/hooks/pre-commit")).unwrap();
     assert!(hook.contains("dmb gate slop --root . --staged"));

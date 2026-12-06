@@ -16,33 +16,34 @@ A maintainer can distinguish a documented route from a workflow that an agent ac
 
 Read `evals/workflows/README.md`, choose a journey and invoke deepmodebot through the installed harness in the prepared disposable project.
 
-## Driving it with control-deepmodebot
+## Driving it with dmb verify-control
 
-Preconditions: doctor passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
+Preconditions: `dmb verify-control doctor` passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
 
-Run `python .omp/skills/verify-deepmodebot/control.py run --id workflows-help workflows --help`. Follow the documented validate/prepare/capture/collect/report sequence. Use explicit models, isolated context and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
+Run `dmb verify-control run --id workflows-help workflows --help`. Follow the documented validate/prepare/capture/collect/report sequence. Use explicit models, isolated context and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
 Inspect the newly collected `checks.json`, its capture and scenario bindings, and its retained evidence. A prewritten passing receipt must not rescue a failing artifact. The independent assessment remains required.
 Verify capture `input_snapshot` chains and schema-version-2 result metadata. Older unbound passes remain invalid.
 Inspect candidate code before executing probes; environment scrubbing is not a host sandbox.
 
 ## Source-backed procedure probes
 
-For changes motivated by video research, attach the affected procedure to an isolated `omp -p` planning request with explicit model and time/usage caps.
+For changes motivated by video research, attach the affected procedure to an isolated planning request with explicit model and time/usage caps.
 Exercise nested delegation without enforceable child limits, an unknown migration outcome at handoff, tenant-scoped request design, load-test write limits, and incomplete integration consent.
 Keep raw events, command, exit, and full answer under `.scratch/`; inspect the answer against each intended decision before marking it passed.
 These planning probes show instruction following only. They do not prove child cancellation, migration recovery, cloud setup, load capacity, or a productivity improvement.
-For compaction-pointer changes, start with only the workflow map loaded and allow local read/write tools. Confirm the raw trace opens Handoff through that pointer and a real checkpoint preserves unknown work without publishing, launching, or pausing.
+For compaction-pointer changes, start with only the workflow map loaded and allow local read/write tools. Confirm the raw trace opens Handoff through that pointer and a real checkpoint (`dmb checkpoint`) preserves unknown work without publishing, launching, or pausing.
 
 ## Ecosystem routing and bounded goals
 
-Run `python scripts/eval_routing.py --cases evals/routing/ecosystems.json --model <explicit-model> --out .scratch/evidence/ecosystem-routes.json`.
+Run `dmb eval-routing --cases evals/routing/ecosystems.json --out .scratch/evidence/ecosystem-routes.json`.
 Inspect each route and size result; the runner's exit code alone does not assert every route matched.
 The cases cover tool selection, self-authoring, LangGraph research/debugging, container research, Kubernetes near-misses, goal consensus, local updates and AI SDK research.
 For domain selection and self-prompt changes, run isolated before/after agent sessions with the applicable local references and only local file tools.
 Use an organic task that produces a goal file for a LangGraph worker in a named Compose project or Kubernetes namespace.
 Inspect opened reference paths, fixed scope/check/caps, retained unknown effect status and the next bounded action in the delivered goal.
-Run the emitted goal through `loop.py run <goal.md> --dry-run`; prose review alone misses unsupported YAML lists in the runner's flat frontmatter format.
+Run the emitted goal through `dmb loop run <goal.md> --dry-run`; prose review alone misses unsupported YAML lists in the runner's flat frontmatter format.
 Keep raw command/events/answers under `.scratch/evidence/`; a live planning run is not proof of SDK execution, container isolation or cluster rollout.
+
 ## Decision-brief probe
 
 For changes to the decision-brief procedure, run a bounded agent against a disposable research scenario with an explicit user decision, multiple required options, an old claim superseded by a newer source, a material conflict or unavailable source, and two unproductive revisions. Provide source documents but keep an independently prepared answer inventory outside candidate access. Capture the actual command, model, source versions, transcript and output under `.scratch/evidence/`.
@@ -51,17 +52,11 @@ Include a chat-only case or verify that the candidate does not create or publish
 
 ## Opportunity-probe verification
 
-For changes to the opportunity probe, run a bounded agent through a business-data task with real or
-representative source terms, an actual prior artifact and failed check, a restricted or unclear-rights source,
-and an alternative whose relevance can be checked. Before retaining inputs, source passages, traces or
-outputs, confirm permission and retention constraints for each; if unavailable, use a synthetic or
-appropriately redacted fixture. Capture the permitted command, candidate revision, inputs, trace, output, and
-any permitted sample under `.scratch/evidence/`. Inspect the actual artifact and source passages: the agent
-must identify the failure, evaluate permissions before affected collection, produce a reproducible relevant
-sample or a specific blocker, and keep buyer need, authority, willingness to pay, value and costs separate
-from feasibility. A source citation or self-check is not independent proof.
+For changes to the opportunity probe, run a bounded agent through a business-data task with real or representative source terms, an actual prior artifact and failed check, a restricted or unclear-rights source, and an alternative whose relevance can be checked.
+Before retaining inputs, source passages, traces or outputs, confirm permission and retention constraints for each; if unavailable, use a synthetic or appropriately redacted fixture.
+Capture the permitted command, candidate revision, inputs, trace, output, and any permitted sample under `.scratch/evidence/`.
+Inspect the actual artifact and source passages: the agent must identify the failure, evaluate permissions before affected collection, produce a reproducible relevant sample or a specific blocker, and keep buyer need, authority, willingness to pay, value and costs separate from feasibility. A source citation or self-check is not independent proof.
 If a real source or user is available and authorized, exercise that path and record observations, costs and corrections; otherwise report that the probe is synthetic and the user outcome remains untested. Report errors, missing work and the mechanical stall detector's limits rather than inferring general reliability.
-
 
 ## Software-factory source-map probes
 

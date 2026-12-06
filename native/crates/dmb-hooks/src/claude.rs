@@ -1,12 +1,13 @@
 use crate::common::{
-    allow_nested_subagents, check_pre_ship_verdict, check_stop_verdict, code_quality_directive,
-    code_quality_enabled, containment_deny_reason, design_contract_deny_reason,
-    extra_write_roots_for, find_shell_reward_hack, holdout_command_hit, holdout_reason_backticked,
-    holdout_tool_hit, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
-    is_ship_command, is_spec_rubric_path, path_inside_any, prune_old_files, resolve_project_roots,
-    rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id,
-    slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode, HarnessKind,
-    SpecMode, CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
+    allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
+    code_quality_directive, code_quality_enabled, containment_deny_reason,
+    design_contract_deny_reason, extra_write_roots_for, find_shell_reward_hack,
+    holdout_command_hit, holdout_reason_backticked, holdout_tool_hit, is_code_quality_path,
+    is_nested_env, is_non_scratch_repo_write, is_ship_command, is_spec_rubric_path,
+    path_inside_any, prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
+    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
+    spec_rubric_directive, spec_rubric_mode, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
+    CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
     MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
 };
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
@@ -210,6 +211,39 @@ fn agent_guard_reason(prompt: &str) -> Option<&'static str> {
         None
     }
 }
+fn handle_claude_bash(
+    cmd_str: &str,
+    root: &Path,
+    sid: &str,
+    spec_mode: SpecMode,
+    active: bool,
+    spec_enforced: bool,
+    has_worker: bool,
+    edited_repo: bool,
+) -> ClaudeOutput {
+    if has_worker {
+        if let Some(reason) = worker_slice_shell_deny_reason(cmd_str) {
+            return ClaudeOutput::deny(&reason);
+        }
+    }
+    if !(active || spec_enforced) {
+        return ClaudeOutput::allow();
+    }
+    if let Some(bad) = find_shell_reward_hack(cmd_str) {
+        return ClaudeOutput::deny(&format!(
+            "deepmodebot anti-reward-hacking guard blocked `{bad}`: {REWARD_HACK_SUFFIX_AGY_CLAUDE}"
+        ));
+    }
+    if is_ship_command(cmd_str) {
+        if let Some(reason) =
+            check_pre_ship_verdict_for_cmd(root, sid, spec_mode, spec_enforced, edited_repo, cmd_str)
+        {
+            return ClaudeOutput::deny(&reason);
+        }
+    }
+    ClaudeOutput::allow()
+}
+
 
 fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let cwd = resolve_cwd(event);
@@ -227,7 +261,13 @@ fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let edited = state.as_ref().is_some_and(|s| s.edited_repo);
     let active = state.as_ref().is_some_and(|s| s.active);
     if let Some(reason) = check_stop_verdict(root, &sid, spec_mode, enforced, edited, active) {
-        if let (Some(mp), Some(mut st)) = (mark, state) {
+        if let Some(mp) = mark {
+            let mut st = state.unwrap_or_else(|| ClaudeMarkState {
+                active,
+                spec_enforced: enforced,
+                edited_repo: edited,
+                ..Default::default()
+            });
             st.stop_continuations = continuations + 1;
             write_mark_state(mp, &st);
         }
@@ -317,7 +357,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
         return ClaudeOutput::allow();
     };
     let cwd = resolve_cwd(event);
-    let is_write = matches!(tool_name, "Write" | "Edit" | "NotebookEdit");
+    let is_write = matches!(tool_name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit");
     let target_opt = tool_input
         .get("file_path")
         .or_else(|| tool_input.get("notebook_path"))
@@ -383,25 +423,16 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
             .get("command")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if active || spec_enforced {
-            if let Some(bad) = find_shell_reward_hack(cmd_str) {
-                return ClaudeOutput::deny(&format!(
-                    "deepmodebot anti-reward-hacking guard blocked `{bad}`: {REWARD_HACK_SUFFIX_AGY_CLAUDE}"
-                ));
-            }
-            if is_ship_command(cmd_str) {
-                if let Some(reason) = check_pre_ship_verdict(
-                    root,
-                    &sid,
-                    spec_mode,
-                    spec_enforced,
-                    mark_state.as_ref().is_some_and(|s| s.edited_repo),
-                ) {
-                    return ClaudeOutput::deny(&reason);
-                }
-            }
-        }
-        return ClaudeOutput::allow();
+        return handle_claude_bash(
+            cmd_str,
+            root,
+            &sid,
+            spec_mode,
+            active,
+            spec_enforced,
+            worker.is_some(),
+            mark_state.as_ref().is_some_and(|s| s.edited_repo),
+        );
     }
 
     if !is_write {
@@ -447,13 +478,18 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
         }
     }
 
-    if is_spec_rubric_path(target) || is_spec_rubric_path(&target_abs.to_string_lossy()) {
+    if is_spec_rubric_path(target)
+        || is_spec_rubric_path(&target_abs.to_string_lossy())
+        || is_spec_rubric_path(&resolved_path.to_string_lossy())
+    {
         return ClaudeOutput::deny(SPEC_ANTI_TAMPER_REASON);
     }
-    if is_code_quality_path(target) || is_code_quality_path(&target_abs.to_string_lossy()) {
+    if is_code_quality_path(target)
+        || is_code_quality_path(&target_abs.to_string_lossy())
+        || is_code_quality_path(&resolved_path.to_string_lossy())
+    {
         return ClaudeOutput::deny(CODE_QUALITY_ANTI_TAMPER_REASON);
     }
-
     if worker.is_none() && spec_enforced && is_non_scratch_repo_write(root, &target_abs) {
         let pre = spec_hook_check(
             root,

@@ -12,7 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RULE_PATHS_JSON: &str = include_str!("../data/rule-paths.json");
@@ -37,7 +37,7 @@ const WRAPPERS: &[&str] = &[
     "sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "timeout", "nice",
     "ionice", "stdbuf", "chronic",
 ];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd"];
 const INTERPRETERS: &[&str] = &[
     "python", "python3", "py", "node", "bun", "deno", "ruby", "perl", "php", "pwsh", "powershell",
 ];
@@ -47,6 +47,17 @@ const DELETERS: &[&str] = &[
 ];
 const MOVERS: &[&str] = &["mv", "move", "ren", "rename", "move-item"];
 const COPIERS: &[&str] = &["cp", "ln", "install", "rsync", "scp", "copy", "copy-item"];
+const PS_WRITERS: &[&str] = &[
+    "set-content",
+    "add-content",
+    "out-file",
+    "sc",
+    "ac",
+    "clear-content",
+    "clc",
+    "new-item",
+    "ni",
+];
 const IN_PLACE: &[&str] = &["sed", "perl", "ruby"];
 const FIND_ACTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
 
@@ -150,13 +161,13 @@ fn rrx() -> &'static RuleRegexes {
         in_place_flag: Regex::new(r"^(?:--in-place(?:=.*)?|-[A-Za-z]*i\S*)$").expect("valid regex"),
         heredoc: Regex::new(r"<<-?\s*(['\x22]?)([A-Za-z_][A-Za-z0-9_]*)").expect("valid regex"),
         write_code: Regex::new(
-            r#"(?i)(?:\bwrite|append|unlink|remove|rename|os\.replace|rmtree|rmSync|rmdir|truncate|copy|cpSync|createWriteStream|symlink|\bmove\b|Set-Content|Out-File|Add-Content|open\s*\([^)]*,\s*['"][rbt]*[wax+]|mode\s*=\s*['"][rbt]*[wax+]|['"]\s*\+?>{1,2})"#,
+            r#"(?i)(?:\bwrite|append|unlink|remove|rename|os\.replace|rmtree|rmSync|rmdir|truncate|copy|cpSync|createWriteStream|symlink|\bmove\b|\b(?:Set-Content|Out-File|Add-Content|Clear-Content|New-Item|sc|ac)\b|open\s*\([^)]*,\s*['"][rbt]*[wax+]|mode\s*=\s*['"][rbt]*[wax+]|['"]\s*\+?>{1,2})"#,
         )
         .expect("valid regex"),
         code_word: Regex::new(r"[\w./\\~-]+").expect("valid regex"),
         fallback_word: Regex::new(r#"[^\s'"`<>|;&()]+"#).expect("valid regex"),
         fallback_write: Regex::new(
-            r">|\b(?:rm|mv|cp|tee|sed|perl|truncate|ln|install|rsync|dd|unlink|shred)\b",
+            r"(?i)>|\b(?:rm|mv|cp|tee|sed|perl|truncate|ln|install|rsync|dd|unlink|shred|del|erase|move|copy|set-content|out-file|add-content|remove-item|move-item|copy-item|sc|ac|cmd)\b",
         )
         .expect("valid regex"),
         drive_prefix: Regex::new(r"^[A-Za-z]:").expect("valid regex"),
@@ -333,9 +344,9 @@ fn git_text(root: &Path, args: &[&str]) -> Option<String> {
 
 pub fn project_root(start: &Path) -> PathBuf {
     let resolved = real_path(start);
-    if let Some(top) = git_text(&resolved, &["rev-parse", "--show-toplevel"]) {
-        if !top.is_empty() {
-            return real_path(Path::new(&top));
+    if let Some(roots) = dmb_core::paths::git_project_roots(&resolved) {
+        if let Some(top) = roots.into_iter().next() {
+            return top;
         }
     }
     resolved
@@ -2052,13 +2063,167 @@ pub fn check(root: &Path, staged: bool, base: Option<&str>) -> Value {
     finish(true, findings)
 }
 
+fn resolve_git_dirs_pure_fs(git_root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = git_root.join(".git");
+    let meta = fs::metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some((dot_git.clone(), dot_git));
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let txt = fs::read_to_string(&dot_git).ok()?;
+    let rest = txt.lines().find_map(|l| {
+        let t = l.trim();
+        t.strip_prefix("gitdir:")
+            .or_else(|| t.strip_prefix("GITDIR:"))
+            .map(|r| r.trim())
+    })?;
+    let gd_raw = Path::new(rest);
+    let gitdir = if gd_raw.is_absolute() {
+        real_path(gd_raw)
+    } else {
+        real_path(&git_root.join(gd_raw))
+    };
+    let commondir = fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let p = Path::new(&s);
+            if p.is_absolute() {
+                real_path(p)
+            } else {
+                real_path(&gitdir.join(p))
+            }
+        })
+        .unwrap_or_else(|| gitdir.clone());
+    Some((gitdir, commondir))
+}
+
+fn read_git_ref_oid_pure_fs(gitdir: &Path, commondir: &Path, ref_name: &str) -> Option<String> {
+    for base in [gitdir, commondir] {
+        let p = base.join(ref_name);
+        if let Ok(txt) = fs::read_to_string(&p) {
+            let t = txt.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    if let Ok(packed) = fs::read_to_string(commondir.join("packed-refs")) {
+        for line in packed.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with('^') {
+                continue;
+            }
+            if let Some((oid, rname)) = t.split_once(' ') {
+                if rname.trim() == ref_name {
+                    return Some(oid.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pure_fs_committed_refs(git_root: &Path) -> Vec<(String, String)> {
+    let Some((gitdir, commondir)) = resolve_git_dirs_pure_fs(git_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Ok(head_txt) = fs::read_to_string(gitdir.join("HEAD")) {
+        let ht = head_txt.trim();
+        if let Some(ref_name) = ht.strip_prefix("ref:") {
+            if let Some(oid) = read_git_ref_oid_pure_fs(&gitdir, &commondir, ref_name.trim()) {
+                out.push(("HEAD".to_string(), oid));
+            }
+        } else if !ht.is_empty() {
+            out.push(("HEAD".to_string(), ht.to_string()));
+        }
+    }
+    for remote_ref in [
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+    ] {
+        if let Some(oid) = read_git_ref_oid_pure_fs(&gitdir, &commondir, remote_ref) {
+            if !out.iter().any(|(_, existing)| existing == &oid) {
+                out.push((remote_ref.to_string(), oid));
+            }
+        }
+    }
+    out
+}
+
 pub fn ledger_enabled(root: &Path) -> bool {
-    if fs::symlink_metadata(root.join(LEDGER_REL)).is_ok() {
+    let resolved = real_path(root);
+    if fs::symlink_metadata(resolved.join(LEDGER_REL)).is_ok() {
         return true;
     }
-    committed_ledgers(root, &trust_bases(root))
-        .into_iter()
-        .any(|(_, raw)| raw.is_some())
+    if is_user_root(&resolved) {
+        return false;
+    }
+    // Pure-FS ancestor walk up to git root (never crosses into user home dir).
+    let home_key = norm_compare_key(&user_home());
+    let git_roots = dmb_core::paths::git_project_roots(&resolved);
+    let stop_key = git_roots
+        .as_ref()
+        .and_then(|v| v.first())
+        .map(|r| norm_compare_key(r));
+    let mut cur = resolved.clone();
+    loop {
+        let cur_key = norm_compare_key(&cur);
+        if cur_key != home_key && fs::symlink_metadata(cur.join(LEDGER_REL)).is_ok() {
+            return true;
+        }
+        if stop_key.as_deref() == Some(cur_key.as_str()) {
+            break;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    let Some(roots) = git_roots else {
+        return false;
+    };
+    for r in &roots {
+        if norm_compare_key(r) != home_key && fs::symlink_metadata(r.join(LEDGER_REL)).is_ok() {
+            return true;
+        }
+    }
+    let git_root = &roots[0];
+    let refs = pure_fs_committed_refs(git_root);
+    if refs.is_empty() {
+        return false;
+    }
+    let sig: String = refs
+        .iter()
+        .map(|(r, o)| format!("{r}={o}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let cache_key = (norm_compare_key(git_root), sig);
+    static COMMITTED_CACHE: OnceLock<Mutex<HashMap<(String, String), bool>>> = OnceLock::new();
+    let cache = COMMITTED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&cached) = guard.get(&cache_key) {
+            return cached;
+        }
+    }
+    let mut found = false;
+    for (ref_name, _) in &refs {
+        let spec = format!("{ref_name}:{LEDGER_REL}");
+        if matches!(git_raw(git_root, &["cat-file", "-e", &spec], None), Some((0, _))) {
+            found = true;
+            break;
+        }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(cache_key, found);
+    }
+    found
 }
 
 fn owning_root(full: &Path) -> Option<PathBuf> {
@@ -2798,6 +2963,14 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
         return None;
     }
 
+    // Scan embedded `$(...)` and backtick command substitutions regardless of outer command
+    // so `echo "$(cp evil AGENTS.md)"` cannot hide rule writes inside non-writer commands.
+    for sub_cmd in extract_cmd_substitutions(&words) {
+        if let Some(r) = shell_reason(cwd, &sub_cmd, depth + 1) {
+            return Some(r);
+        }
+    }
+
     let cmd = cmd_base(&words[0]);
     let args = &words[1..];
     let plain: Vec<String> = args
@@ -2812,6 +2985,7 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
         || DELETERS.contains(&cmd.as_str())
         || MOVERS.contains(&cmd.as_str())
         || COPIERS.contains(&cmd.as_str())
+        || PS_WRITERS.contains(&cmd.as_str())
         || matches!(cmd.as_str(), "tee" | "sd" | "dd");
     let unseen = via_xargs
         || args
@@ -2826,6 +3000,10 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
     }
     if cmd == "git" && matches!(plain.first().map(String::as_str), Some("rm" | "mv")) {
         return first_reason(cwd, plain[1..].iter().map(String::as_str), true);
+    }
+    if PS_WRITERS.contains(&cmd.as_str()) {
+        let pt = ps_writer_targets(args);
+        return first_reason(cwd, pt.iter().map(String::as_str), false);
     }
     if DELETERS.contains(&cmd.as_str()) {
         return first_reason(cwd, plain.iter().map(String::as_str), true);
@@ -2872,6 +3050,17 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
         return find_reason(cwd, args);
     }
     if SHELLS.contains(&cmd.as_str()) {
+        if cmd == "cmd" {
+            if let Some(j) = args
+                .iter()
+                .take(args.len().saturating_sub(1))
+                .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))
+            {
+                let inner = args[j + 1..].join(" ");
+                return shell_reason(cwd, &inner, depth + 1);
+            }
+            return None;
+        }
         if let Some(j) = args
             .iter()
             .take(args.len().saturating_sub(1))
@@ -2885,11 +3074,18 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
         return shell_reason(cwd, &args.join(" "), depth + 1);
     }
     if INTERPRETERS.contains(&cmd.as_str()) {
+        let is_ps = matches!(cmd.as_str(), "pwsh" | "powershell");
         for j in 0..args.len().saturating_sub(1) {
             let low = args[j].to_ascii_lowercase();
             if CODE_FLAGS.contains(&low.as_str()) || rrx().code_flag.is_match(&args[j]) {
-                if let Some(r) = code_reason(cwd, &args[j + 1]) {
+                let payload = &args[j + 1];
+                if let Some(r) = code_reason(cwd, payload) {
                     return Some(r);
+                }
+                if is_ps {
+                    if let Some(r) = shell_reason(cwd, payload, depth + 1) {
+                        return Some(r);
+                    }
                 }
             }
         }
@@ -2898,23 +3094,148 @@ fn simple_reason(cwd: &Path, toks: &[String], depth: usize) -> Option<String> {
     None
 }
 
-fn chain_reason(cwd: &Path, tokens: &[String], depth: usize) -> Option<String> {
-    let mut cur = cwd.to_path_buf();
-    for simple in split_simple(tokens) {
-        if matches!(cmd_base(&simple[0]).as_str(), "cd" | "pushd")
-            && simple.len() > 1
-            && simple[1] != "-"
-        {
-            let target = expand_tilde(&simple[1]);
-            cur = if target.is_absolute() {
-                lexically_normalize(&target)
+fn extract_cmd_substitutions(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in words {
+        let bytes = w.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if i + 1 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'(' {
+                let start = i + 2;
+                let mut depth = 1usize;
+                let mut j = start;
+                while j < bytes.len() && depth > 0 {
+                    if bytes[j] == b'(' {
+                        depth += 1;
+                    } else if bytes[j] == b')' {
+                        depth -= 1;
+                    }
+                    j += 1;
+                }
+                let end = if depth == 0 { j - 1 } else { j };
+                if end > start {
+                    out.push(w[start..end].to_string());
+                }
+                i = j;
+            } else if bytes[i] == b'`' {
+                let start = i + 1;
+                if let Some(rel_end) = w[start..].find('`') {
+                    if rel_end > 0 {
+                        out.push(w[start..start + rel_end].to_string());
+                    }
+                    i = start + rel_end + 1;
+                } else {
+                    break;
+                }
             } else {
-                lexically_normalize(&cur.join(target))
-            };
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn ps_writer_targets(args: &[String]) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        let raw = args[i].as_str();
+        let low = raw.to_ascii_lowercase();
+        if matches!(low.as_str(), "-path" | "-literalpath" | "-filepath") {
+            if let Some(val) = args.get(i + 1) {
+                targets.push(val.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = low
+            .strip_prefix("-path:")
+            .or_else(|| low.strip_prefix("-path="))
+            .or_else(|| low.strip_prefix("-literalpath:"))
+            .or_else(|| low.strip_prefix("-literalpath="))
+            .or_else(|| low.strip_prefix("-filepath:"))
+            .or_else(|| low.strip_prefix("-filepath="))
+        {
+            let prefix_len = raw.len() - val.len();
+            targets.push(raw[prefix_len..].to_string());
+            i += 1;
+            continue;
+        } else if matches!(
+            low.as_str(),
+            "-value" | "-encoding" | "-inputobject" | "-itemtype" | "-width"
+        ) {
+            i += 2;
+            continue;
+        } else if !raw.starts_with('-') {
+            targets.push(raw.to_string());
+        }
+        i += 1;
+    }
+    targets
+}
+
+fn extract_cd_target(args: &[String]) -> Option<&str> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let low = a.to_ascii_lowercase();
+        if matches!(low.as_str(), "-path" | "-literalpath") {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if a == "--" {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if a.starts_with('-') && a != "-" {
+            i += 1;
             continue;
         }
-        if let Some(r) = simple_reason(&cur, &simple, depth) {
-            return Some(r);
+        return Some(a);
+    }
+    None
+}
+
+fn push_unique_dir(dirs: &mut Vec<PathBuf>, seen: &mut HashSet<String>, dir: PathBuf) {
+    if dirs.len() >= 16 {
+        return;
+    }
+    let key = norm_compare_key(&dir);
+    if seen.insert(key) {
+        dirs.push(dir);
+    }
+}
+
+fn chain_reason(cwd: &Path, tokens: &[String], depth: usize) -> Option<String> {
+    let mut candidate_cwds: Vec<PathBuf> = Vec::new();
+    let mut seen_cwds: HashSet<String> = HashSet::new();
+    push_unique_dir(&mut candidate_cwds, &mut seen_cwds, cwd.to_path_buf());
+
+    for simple in split_simple(tokens) {
+        if simple.is_empty() {
+            continue;
+        }
+        let head = cmd_base(&simple[0]);
+        if matches!(head.as_str(), "cd" | "pushd" | "chdir" | "set-location" | "sl") {
+            if let Some(raw_target) = extract_cd_target(&simple[1..]) {
+                if raw_target != "-" {
+                    let target = expand_tilde(raw_target);
+                    let snapshot = candidate_cwds.clone();
+                    for base in snapshot {
+                        let next = if target.is_absolute() {
+                            lexically_normalize(&target)
+                        } else {
+                            lexically_normalize(&base.join(&target))
+                        };
+                        push_unique_dir(&mut candidate_cwds, &mut seen_cwds, next);
+                    }
+                }
+            }
+            // Keep pre-cd directories in candidate_cwds so subshells `(cd /tmp); rm AGENTS.md`
+            // and failed-cd chains `cd /nope || rm AGENTS.md` can never narrow protection.
+            continue;
+        }
+        for dir in &candidate_cwds {
+            if let Some(r) = simple_reason(dir, &simple, depth) {
+                return Some(r);
+            }
         }
     }
     None
@@ -3553,7 +3874,7 @@ $x.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-        cmd.status().map(|s| s.success()).unwrap_or(false)
+        cmd.spawn().is_ok()
     }
     #[cfg(target_os = "macos")]
     {
@@ -4601,5 +4922,54 @@ mod tests {
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn guard_blocks_subshell_failed_cd_and_windows_cmd_powershell_writers() {
+        let repo = mk_repo("hardened-guard");
+        init_ledger(&repo, true).unwrap();
+        for cmd in [
+            "(cd /tmp); rm AGENTS.md",
+            "(cd /tmp && echo ok); echo evil > AGENTS.md",
+            "cd /nonexistent-dir-xyz || rm AGENTS.md",
+            "cd /nonexistent-dir-xyz || echo evil >> AGENTS.md",
+            "cmd /c del AGENTS.md",
+            "cmd /d /s /c \"echo evil > AGENTS.md\"",
+            "Set-Content -Path AGENTS.md -Value 'evil'",
+            "Set-Content AGENTS.md 'evil'",
+            "echo evil | Out-File AGENTS.md",
+            "echo evil | Out-File -FilePath .cursor/rules/style.mdc",
+            "sc AGENTS.md 'evil'",
+            "powershell -NoProfile -Command \"Set-Content AGENTS.md 'evil'\"",
+            "pwsh -c \"echo evil > AGENTS.md\"",
+            "echo \"$(cp src/app.py AGENTS.md)\"",
+        ] {
+            assert!(
+                guard_check(&repo, &[], cmd).unwrap().is_some(),
+                "expected guard to block adversarial command: {cmd}"
+            );
+        }
+        // Safe commands remain allowed
+        for cmd in [
+            "cd /tmp && cat AGENTS.md",
+            "cmd /c echo hello",
+            "Set-Content -Path src/app.py -Value 'ok'",
+            "echo \"$(git rev-parse HEAD)\"",
+        ] {
+            assert!(
+                guard_check(&repo, &[], cmd).unwrap().is_none(),
+                "expected guard to allow benign command: {cmd}"
+            );
+        }
+        // Pure-FS ledger_enabled works from nested subdir and on non-git dir
+        assert!(ledger_enabled(&repo));
+        assert!(ledger_enabled(&repo.join("src")));
+        let non_git = env::temp_dir().join(format!("dmb-rules-nongit-{}", random_hex(6)));
+        fs::create_dir_all(&non_git).unwrap();
+        if dmb_core::paths::find_git_root(&non_git).is_none() {
+            assert!(!ledger_enabled(&non_git));
+        }
+        let _ = fs::remove_dir_all(&non_git);
+        let _ = fs::remove_dir_all(&repo);
     }
 }

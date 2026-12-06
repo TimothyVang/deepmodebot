@@ -9,6 +9,13 @@
 6. When asked "are we done?", answer with the list first.
 7. Passing a check by weakening tests/types/thresholds, stubbing the system under test, overwriting snapshots, or faking outputs is reward hacking, not done.
 
+## Deepwork 5-verb loop
+
+- Start: `dmb start --root . --slug <slug> --title "<goal>" --spec "S1|<spec>|cmd:<proof>"` before editing.
+- Note: `dmb note --root . --slug <slug> --hypothesis|--probe|--refuted|--pivot "<entry>"` (anti-thrash after 3 identical failures or 5 unverified edits).
+- Prove: `dmb prove --root . --slug <slug> [--id S1]` (verifies spec and refreshes `dmb gate quality` receipt).
+- Checkpoint & Resume: `dmb checkpoint --root . --slug <slug> [--pause --reason "..."]` and `dmb resume --root .` across compactions or harness switches.
+
 ## Checks
 
 - Pure Rust runtime (`no-python="true"` in `.deepmodebot/policy.xml`): implement all runtime tools, gates, hooks, MCP servers, and studio services in Rust (`native/`), never Python/Go/Node.

@@ -1,14 +1,16 @@
 use crate::common::{
-    allow_nested_subagents, build_workspace_overview, check_pre_ship_verdict, check_stop_verdict,
-    code_quality_directive, code_quality_enabled, containment_deny_reason,
-    design_contract_deny_reason, expand_user_path, extra_write_roots_for, find_shell_reward_hack,
-    holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_code_quality_path,
-    is_nested_env, is_non_scratch_repo_write, is_overhead_agent, is_ship_command,
-    is_spec_rubric_path, path_inside_any, prune_old_files, resolve_project_roots, rule_deny_reason,
-    rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
-    spec_hook_check, spec_rubric_directive, spec_rubric_mode, worker_brief_path, HarnessKind,
-    SpecMode, AGY_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
-    MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
+    allow_nested_subagents, build_workspace_overview, check_pre_ship_verdict_for_cmd,
+    check_stop_verdict, code_quality_directive, code_quality_enabled, containment_deny_reason,
+    design_contract_deny_reason, eval_rule_deny_reason, expand_user_path, extra_write_roots_for,
+    extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit, holdout_reason_quoted,
+    holdout_tool_hit, is_any_url, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
+    is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
+    prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
+    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
+    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers, worker_brief_path,
+    worker_slice_shell_deny_reason, HarnessKind, SpecMode, AGY_NESTED_REASON,
+    CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
+    REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
 };
 use dmb_core::paths::{absolute, home_dir, norm_compare_key, real_path};
 use regex::Regex;
@@ -258,16 +260,21 @@ fn line_count(text: &str) -> usize {
     }
 }
 
-fn written_line_count(args: &Value) -> usize {
+fn written_line_count(args: &Value, is_omp_edit: bool) -> usize {
     let Some(obj) = args.as_object() else {
         return 0;
     };
+    if is_omp_edit {
+        let body = obj.get("input").and_then(Value::as_str).unwrap_or("");
+        return body.lines().filter(|ln| ln.starts_with('+')).count();
+    }
     let direct = obj
         .get("Content")
         .or_else(|| obj.get("CodeContent"))
         .or_else(|| obj.get("Replacement"))
         .or_else(|| obj.get("ReplacementContent"))
         .or_else(|| obj.get("content"))
+        .or_else(|| obj.get("rewrite"))
         .and_then(Value::as_str)
         .unwrap_or("");
     let mut lines = line_count(direct);
@@ -330,17 +337,143 @@ fn spawn_verdict(args: &Value) -> Value {
     }
 }
 
-fn get_target_arg(args: &Value) -> Option<&str> {
-    let obj = args.as_object()?;
-    for key in ["Path", "TargetFile", "path", "targetFile"] {
-        if let Some(s) = obj.get(key).and_then(Value::as_str) {
-            let t = s.trim();
-            if !t.is_empty() {
-                return Some(t);
-            }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgyToolKind {
+    Write { is_omp_edit: bool },
+    Shell,
+    Eval,
+    ReadOrSearch,
+    SubagentSpawn,
+    Workflow,
+    Swarm,
+    Other,
+}
+
+fn unwrap_mcp_call<'a>(tool_name: &'a str, args: &'a Value) -> (&'a str, &'a Value) {
+    if tool_name != "call_mcp_tool" {
+        return (tool_name, args);
+    }
+    let inner_name = args
+        .get("ToolName")
+        .or_else(|| args.get("toolName"))
+        .or_else(|| args.get("tool_name"))
+        .and_then(Value::as_str)
+        .unwrap_or(tool_name);
+    let inner_args = args
+        .get("Arguments")
+        .or_else(|| args.get("arguments"))
+        .filter(|v| v.is_object())
+        .unwrap_or(args);
+    (inner_name, inner_args)
+}
+
+fn classify_agy_tool(raw_name: &str, eff_name: &str) -> AgyToolKind {
+    if WRITE_TOOLS.contains(&eff_name) {
+        return AgyToolKind::Write { is_omp_edit: false };
+    }
+    if SHELL_TOOLS.contains(&eff_name) {
+        return AgyToolKind::Shell;
+    }
+    match eff_name {
+        "read_file" | "view_file" | "grep_search" | "find_by_name" | "list_dir" => {
+            return AgyToolKind::ReadOrSearch;
+        }
+        "invoke_subagent" => return AgyToolKind::SubagentSpawn,
+        "run_workflow" => return AgyToolKind::Workflow,
+        "swarm" => return AgyToolKind::Swarm,
+        _ => {}
+    }
+    let is_mcp = raw_name == "call_mcp_tool"
+        || eff_name.starts_with("mcp_")
+        || eff_name.starts_with("omp_");
+    if !is_mcp {
+        return AgyToolKind::Other;
+    }
+    let low = eff_name.to_ascii_lowercase();
+    if low == "omp_edit" || (low.ends_with("_edit") && !low.ends_with("_ast_edit")) {
+        AgyToolKind::Write { is_omp_edit: true }
+    } else if low == "omp_write"
+        || low == "omp_ast_edit"
+        || low.ends_with("_write")
+        || low.ends_with("_ast_edit")
+        || low.ends_with("_write_file")
+        || low.ends_with("_edit_file")
+    {
+        AgyToolKind::Write { is_omp_edit: false }
+    } else if low == "omp_sh"
+        || low == "omp_bash"
+        || low.ends_with("_sh")
+        || low.ends_with("_bash")
+        || low.ends_with("_exec")
+        || low.ends_with("_command")
+    {
+        AgyToolKind::Shell
+    } else if low == "omp_eval" || low.ends_with("_eval") {
+        AgyToolKind::Eval
+    } else if low == "omp_read"
+        || low == "omp_grep"
+        || low == "omp_glob"
+        || low.ends_with("_read")
+        || low.ends_with("_grep")
+        || low.ends_with("_glob")
+    {
+        AgyToolKind::ReadOrSearch
+    } else {
+        AgyToolKind::Other
+    }
+}
+
+fn collect_raw_agy_targets(is_omp_edit: bool, args: &Value) -> Vec<String> {
+    let Some(obj) = args.as_object() else {
+        return Vec::new();
+    };
+    let mut raw = Vec::new();
+    for key in ["Path", "TargetFile", "path", "targetFile", "file_path"] {
+        if let Some(t) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            raw.push(t.to_string());
         }
     }
-    None
+    if let Some(arr) = obj.get("paths").and_then(Value::as_array) {
+        raw.extend(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        );
+    }
+    if is_omp_edit {
+        if let Some(edit_body) = obj.get("input").and_then(Value::as_str) {
+            raw.extend(extract_omp_edit_targets(edit_body, true));
+        }
+    }
+    raw
+}
+
+fn extract_agy_write_targets(
+    is_omp_edit: bool,
+    is_mcp: bool,
+    args: &Value,
+) -> (Vec<String>, usize) {
+    let unwrap_omp = is_omp_edit || is_mcp;
+    let mut cleaned = Vec::new();
+    for p in collect_raw_agy_targets(is_omp_edit, args) {
+        let item = if unwrap_omp {
+            strip_omp_target_wrappers(&p)
+        } else {
+            p
+        };
+        if !item.is_empty() && !cleaned.contains(&item) {
+            cleaned.push(item);
+        }
+    }
+    let raw_count = cleaned.len();
+    let files = if unwrap_omp {
+        cleaned.into_iter().filter(|p| !is_session_url(p)).collect()
+    } else {
+        cleaned
+    };
+    (files, raw_count)
 }
 
 fn get_cmd_arg(args: &Value) -> &str {
@@ -352,6 +485,298 @@ fn get_cmd_arg(args: &Value) -> &str {
                 .and_then(Value::as_str)
         })
         .unwrap_or("")
+}
+
+fn get_eval_code(args: &Value) -> &str {
+    args.as_object()
+        .and_then(|m| m.get("code").or_else(|| m.get("Code")).and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+fn get_workflow_script(args: &Value) -> &str {
+    args.as_object()
+        .and_then(|m| m.get("Script").or_else(|| m.get("script")).and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+fn resolve_tool_cwd(args: &Value, session_cwd: &Path) -> PathBuf {
+    args.as_object()
+        .and_then(|m| m.get("Cwd").or_else(|| m.get("cwd")).and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .map(|c| absolute(c.trim(), session_cwd))
+        .unwrap_or_else(|| session_cwd.to_path_buf())
+}
+
+fn check_agy_swarm(args: &Value) -> Value {
+    let brief = args
+        .as_object()
+        .and_then(|m| {
+            m.get("brief")
+                .or_else(|| m.get("Brief"))
+                .or_else(|| m.get("prompt"))
+                .or_else(|| m.get("Prompt"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    if is_nested_env(true) && !allow_nested_subagents(brief) {
+        return json!({ "decision": "deny", "reason": AGY_NESTED_REASON });
+    }
+    json!({ "decision": "allow" })
+}
+
+fn check_agy_shell_or_eval(
+    is_eval: bool,
+    raw_text: &str,
+    rule_cwd: &Path,
+    conv_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+) -> Value {
+    let normalized = if is_eval {
+        raw_text.replace(['`', '}', ']'], " ")
+    } else {
+        raw_text.to_string()
+    };
+    if let Some(hit) = find_shell_reward_hack(&normalized) {
+        return json!({
+            "decision": "deny",
+            "reason": format!(
+                "deepmodebot anti-reward-hacking guard blocked \"{hit}\": {REWARD_HACK_SUFFIX_AGY_CLAUDE}"
+            ),
+        });
+    }
+    if let Some(reason) = worker_slice_shell_deny_reason(&normalized) {
+        return json!({ "decision": "deny", "reason": reason });
+    }
+    if is_ship_command(&normalized) {
+        let ship_roots = resolve_project_roots(rule_cwd);
+        let ship_root = &ship_roots[0];
+        if let Some(reason) = check_pre_ship_verdict_for_cmd(
+            ship_root,
+            conv_id,
+            spec_mode,
+            spec_enforced,
+            edited_repo,
+            &normalized,
+        ) {
+            return json!({ "decision": "deny", "reason": reason });
+        }
+    }
+    json!({ "decision": "allow" })
+}
+
+fn check_agy_workflow(
+    args: &Value,
+    rule_cwd: &Path,
+    conv_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+) -> Value {
+    let script = get_workflow_script(args);
+    let desc = args
+        .get("Description")
+        .or_else(|| args.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let auth_text = format!("{desc}\n{script}");
+    if is_nested_env(true) && !allow_nested_subagents(&auth_text) {
+        return json!({ "decision": "deny", "reason": AGY_NESTED_REASON });
+    }
+    if !script.is_empty() {
+        return check_agy_shell_or_eval(
+            true,
+            script,
+            rule_cwd,
+            conv_id,
+            spec_mode,
+            spec_enforced,
+            edited_repo,
+        );
+    }
+    json!({ "decision": "allow" })
+}
+
+fn check_agy_inactive_worker(
+    kind: AgyToolKind,
+    args: &Value,
+    write_targets: &[String],
+    session_cwd: &Path,
+    root: &Path,
+) -> Option<String> {
+    match kind {
+        AgyToolKind::Shell => worker_slice_shell_deny_reason(get_cmd_arg(args)),
+        AgyToolKind::Eval => worker_slice_shell_deny_reason(get_eval_code(args)),
+        AgyToolKind::Write { .. } => write_targets
+            .iter()
+            .filter(|t| !is_any_url(t))
+            .find_map(|target| {
+                let abs_target = absolute(target, session_cwd);
+                slice_deny_reason(root, &abs_target.to_string_lossy())
+            }),
+        _ => None,
+    }
+}
+
+fn check_agy_inactive_tool(
+    kind: AgyToolKind,
+    args: &Value,
+    write_targets: &[String],
+    session_cwd: &Path,
+    root: &Path,
+    has_worker: bool,
+) -> Value {
+    if has_worker {
+        if let Some(reason) =
+            check_agy_inactive_worker(kind, args, write_targets, session_cwd, root)
+        {
+            return json!({ "decision": "deny", "reason": reason });
+        }
+    }
+    if !matches!(kind, AgyToolKind::Write { .. }) {
+        return json!({ "decision": "allow" });
+    }
+    for target in write_targets.iter().filter(|t| !is_any_url(t)) {
+        let resolved_target = real_path(&absolute(target, session_cwd));
+        if let Some(reason) = rust_only_no_python_deny_reason(root, &resolved_target, target) {
+            return json!({ "decision": "deny", "reason": reason });
+        }
+    }
+    json!({ "decision": "allow" })
+}
+
+fn merge_workspace_roots(mut roots: Vec<PathBuf>, event: &Value) -> Vec<PathBuf> {
+    if event
+        .get("cwd")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return roots;
+    }
+    let Some(ws_arr) = event.get("workspacePaths").and_then(Value::as_array) else {
+        return roots;
+    };
+    let extras = ws_arr
+        .iter()
+        .skip(1)
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| resolve_project_roots(&expand_user_path(s)));
+    for extra_root in extras {
+        let key = norm_compare_key(&extra_root);
+        if !roots.iter().any(|r| norm_compare_key(r) == key) {
+            roots.push(extra_root);
+        }
+    }
+    roots
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_single_agy_write_target(
+    target: &str,
+    session_cwd: &Path,
+    root: &Path,
+    allowed: &[PathBuf],
+    written_lines: usize,
+    conv_id: &str,
+    active: bool,
+    has_worker: bool,
+    spec_enforced: bool,
+    mark_path: Option<&Path>,
+    state_mut: &mut Option<AgyMarkState>,
+) -> Option<String> {
+    if is_any_url(target) {
+        return active.then(|| containment_deny_reason(root, target));
+    }
+    let abs_target = absolute(target, session_cwd);
+    let abs_str = abs_target.to_string_lossy();
+    if let Some(reason) = slice_deny_reason(root, &abs_str) {
+        return Some(reason);
+    }
+    let resolved_target = real_path(&abs_target);
+    let resolved_str = resolved_target.to_string_lossy();
+    let target_inside_allowed = path_inside_any(&resolved_target, allowed);
+    if active && !target_inside_allowed {
+        return Some(containment_deny_reason(root, target));
+    }
+    if target_inside_allowed {
+        if let Some(reason) =
+            design_contract_deny_reason(root, &resolved_target, target, written_lines)
+        {
+            return Some(reason);
+        }
+        if let Some(reason) = rust_only_no_python_deny_reason(root, &resolved_target, target) {
+            return Some(reason);
+        }
+    }
+    if is_spec_rubric_path(&abs_str)
+        || is_spec_rubric_path(&resolved_str)
+        || is_spec_rubric_path(target)
+    {
+        return Some(SPEC_ANTI_TAMPER_REASON.to_string());
+    }
+    if is_code_quality_path(&abs_str)
+        || is_code_quality_path(&resolved_str)
+        || is_code_quality_path(target)
+    {
+        return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
+    }
+    if !has_worker && spec_enforced && is_non_scratch_repo_write(root, &abs_target) {
+        let pre_write = spec_hook_check(root, "pre-write", conv_id, &abs_str, false, true, true);
+        if pre_write.block {
+            return Some(pre_write.reason);
+        }
+        if let (Some(mp), Some(st)) = (mark_path, state_mut.as_mut()) {
+            if !st.edited_repo {
+                st.edited_repo = true;
+                write_mark_state(mp, st);
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_agy_write_targets(
+    event: &Value,
+    args: &Value,
+    is_omp_edit: bool,
+    write_targets: &[String],
+    session_cwd: &Path,
+    session_roots: Vec<PathBuf>,
+    conv_id: &str,
+    active: bool,
+    has_worker: bool,
+    spec_enforced: bool,
+    mark_path: Option<&Path>,
+    mut state_mut: Option<AgyMarkState>,
+) -> Value {
+    if write_targets.is_empty() {
+        return json!({ "decision": "allow" });
+    }
+    let roots = merge_workspace_roots(session_roots, event);
+    let allowed = allowed_roots_agy(&roots, event);
+    let written_lines = written_line_count(args, is_omp_edit);
+    for target in write_targets {
+        if let Some(reason) = check_single_agy_write_target(
+            target,
+            session_cwd,
+            &roots[0],
+            &allowed,
+            written_lines,
+            conv_id,
+            active,
+            has_worker,
+            spec_enforced,
+            mark_path,
+            &mut state_mut,
+        ) {
+            return json!({ "decision": "deny", "reason": reason });
+        }
+    }
+    json!({ "decision": "allow" })
 }
 
 pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
@@ -394,7 +819,13 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         if let Some(reason) =
             check_stop_verdict(stop_root, &conv_id, spec_mode, enforced, edited, active_st)
         {
-            if let (Some(mp), Some(mut st)) = (mark_path.as_deref(), state) {
+            if let Some(mp) = mark_path.as_deref() {
+                let mut st = state.unwrap_or_else(|| AgyMarkState {
+                    active: active_st,
+                    spec_enforced: enforced,
+                    edited_repo: edited,
+                    ..Default::default()
+                });
                 st.stop_continuations = continuations + 1;
                 write_mark_state(mp, &st);
             }
@@ -419,10 +850,11 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         let activated = arx().activation.is_match(prompt_text);
         let invocation_num = event.get("invocationNum").and_then(Value::as_i64);
         let is_fresh_turn = invocation_num.is_none() || invocation_num <= Some(1);
-        if activated || spec_mode == SpecMode::Always {
-            let prev_state = mark_path.as_deref().and_then(read_mark_state);
-            let spec_enforced = spec_mode != SpecMode::Off;
-            let next_active = activated || prev_state.as_ref().is_some_and(|s| s.active);
+        let prev_state = mark_path.as_deref().and_then(read_mark_state);
+        let prev_active = prev_state.as_ref().is_some_and(|s| s.active);
+        if activated || spec_mode == SpecMode::Always || prev_active {
+            let spec_enforced = spec_mode != SpecMode::Off && !arx().read_only_map.is_match(prompt_text);
+            let next_active = activated || prev_active;
             let next_spec_enforced =
                 spec_enforced || prev_state.as_ref().is_some_and(|s| s.spec_enforced);
             let next_stop_cont = if is_fresh_turn {
@@ -511,35 +943,63 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         .get("toolCall")
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
-    let tool_name = tool_call
+    let raw_tool_name = tool_call
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let args = tool_call
+    let raw_args = tool_call
         .get("args")
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
+    let (eff_tool_name, args) = unwrap_mcp_call(raw_tool_name, raw_args);
+    let kind = classify_agy_tool(raw_tool_name, eff_tool_name);
+    let is_mcp = raw_tool_name == "call_mcp_tool"
+        || eff_tool_name.starts_with("mcp_")
+        || eff_tool_name.starts_with("omp_");
 
     let session_cwd = resolve_session_cwd(event);
-    let is_shell = SHELL_TOOLS.contains(&tool_name);
-    let is_write = WRITE_TOOLS.contains(&tool_name);
-    let rule_target = get_target_arg(args);
-    let rule_cwd = if is_shell {
-        args.as_object()
-            .and_then(|m| m.get("Cwd").or_else(|| m.get("cwd")).and_then(Value::as_str))
-            .filter(|s| !s.trim().is_empty())
-            .map(|c| absolute(c.trim(), &session_cwd))
-            .unwrap_or_else(|| session_cwd.clone())
-    } else {
-        session_cwd.clone()
+    let rule_cwd = match kind {
+        AgyToolKind::Shell | AgyToolKind::Eval | AgyToolKind::Workflow => {
+            resolve_tool_cwd(args, &session_cwd)
+        }
+        _ => session_cwd.clone(),
+    };
+    let (write_targets, raw_target_count) = match kind {
+        AgyToolKind::Write { is_omp_edit } => extract_agy_write_targets(is_omp_edit, is_mcp, args),
+        _ => (Vec::new(), 0),
     };
 
-    let rule_reason = if is_shell {
-        rule_deny_reason(&rule_cwd, &[], get_cmd_arg(args))
-    } else if is_write {
-        rule_target.and_then(|t| rule_deny_reason(&session_cwd, &[t.to_string()], ""))
-    } else {
-        None
+    if let AgyToolKind::Write { is_omp_edit: true } = kind {
+        if args
+            .get("input")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            && raw_target_count == 0
+        {
+            return json!({
+                "decision": "deny",
+                "reason": "deepmodebot: omp edit payload had non-empty input with no parseable [PATH#TAG] or MV targets; blocking fail-closed.",
+            });
+        }
+    }
+
+    let rule_reason = match kind {
+        AgyToolKind::Shell => rule_deny_reason(&rule_cwd, &[], get_cmd_arg(args)),
+        AgyToolKind::Eval => eval_rule_deny_reason(&rule_cwd, get_eval_code(args)),
+        AgyToolKind::Workflow => eval_rule_deny_reason(&rule_cwd, get_workflow_script(args)),
+        AgyToolKind::Write { .. } => {
+            let non_url: Vec<String> = write_targets
+                .iter()
+                .filter(|t| !is_any_url(t))
+                .cloned()
+                .collect();
+            if non_url.is_empty() {
+                None
+            } else {
+                rule_deny_reason(&session_cwd, &non_url, "")
+            }
+        }
+        _ => None,
     };
     if let Some(reason) = rule_reason {
         return json!({ "decision": "deny", "reason": reason });
@@ -562,10 +1022,24 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         .unwrap_or(false);
 
     if active || has_worker {
-        let holdout_hit = if is_shell {
-            holdout_command_hit(get_cmd_arg(args), &rule_cwd, false)
-        } else {
-            holdout_tool_hit(tool_name, args, &session_cwd)
+        let holdout_hit = match kind {
+            AgyToolKind::Shell => holdout_command_hit(get_cmd_arg(args), &rule_cwd, false),
+            AgyToolKind::Eval => {
+                let norm = get_eval_code(args).replace(['`', '}', ']'], " ");
+                holdout_command_hit(&norm, &rule_cwd, true)
+            }
+            AgyToolKind::Workflow => {
+                let norm = get_workflow_script(args).replace(['`', '}', ']'], " ");
+                holdout_command_hit(&norm, &rule_cwd, true).or_else(|| {
+                    args.get("ScriptPath")
+                        .or_else(|| args.get("scriptPath"))
+                        .and_then(Value::as_str)
+                        .and_then(|sp| {
+                            holdout_tool_hit("read_file", &json!({ "Path": sp }), &rule_cwd)
+                        })
+                })
+            }
+            _ => holdout_tool_hit(eff_tool_name, args, &session_cwd),
         };
         if let Some(hit) = holdout_hit {
             return json!({
@@ -576,144 +1050,62 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     }
 
     if !active && !spec_enforced {
-        if is_write {
-            if let Some(target) = rule_target {
-                let abs_target = absolute(target, &session_cwd);
-                let resolved_target = real_path(&abs_target);
-                if let Some(reason) =
-                    rust_only_no_python_deny_reason(&session_roots[0], &resolved_target, target)
-                {
-                    return json!({ "decision": "deny", "reason": reason });
-                }
-            }
-        }
-        return json!({ "decision": "allow" });
-    }
-
-    if tool_name == "invoke_subagent" {
-        return spawn_verdict(args);
-    }
-
-    if is_shell {
-        let cmd_str = get_cmd_arg(args);
-        if let Some(hit) = find_shell_reward_hack(cmd_str) {
-            return json!({
-                "decision": "deny",
-                "reason": format!(
-                    "deepmodebot anti-reward-hacking guard blocked \"{hit}\": {REWARD_HACK_SUFFIX_AGY_CLAUDE}"
-                ),
-            });
-        }
-        let ship_roots = resolve_project_roots(&rule_cwd);
-        let ship_root = &ship_roots[0];
-        if is_ship_command(cmd_str) {
-            if let Some(reason) = check_pre_ship_verdict(
-                ship_root,
-                &conv_id,
-                spec_mode,
-                spec_enforced,
-                mark_state.as_ref().is_some_and(|s| s.edited_repo),
-            ) {
-                return json!({ "decision": "deny", "reason": reason });
-            }
-        }
-        return json!({ "decision": "allow" });
-    }
-
-    if !is_write {
-        return json!({ "decision": "allow" });
-    }
-
-    let Some(target) = rule_target else {
-        return json!({ "decision": "allow" });
-    };
-
-    let cwd = session_cwd;
-    let mut roots = session_roots;
-    if event.get("cwd").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-        if let Some(ws_arr) = event.get("workspacePaths").and_then(Value::as_array) {
-            for ws in ws_arr.iter().skip(1) {
-                if let Some(s) = ws.as_str() {
-                    let t = s.trim();
-                    if !t.is_empty() {
-                        for extra_root in resolve_project_roots(&expand_user_path(t)) {
-                            let key = norm_compare_key(&extra_root);
-                            if !roots.iter().any(|r| norm_compare_key(r) == key) {
-                                roots.push(extra_root);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let abs_target = absolute(target, &cwd);
-    if let Some(slice_reason) = slice_deny_reason(&roots[0], &abs_target.to_string_lossy()) {
-        return json!({ "decision": "deny", "reason": slice_reason });
-    }
-
-    let resolved_target = real_path(&abs_target);
-    let allowed = allowed_roots_agy(&roots, event);
-    let target_inside_allowed = path_inside_any(&resolved_target, &allowed);
-    if active && !target_inside_allowed {
-        return json!({
-            "decision": "deny",
-            "reason": containment_deny_reason(&roots[0], target),
-        });
-    }
-
-    if target_inside_allowed {
-        if let Some(design_reason) = design_contract_deny_reason(
-            &roots[0],
-            &resolved_target,
-            target,
-            written_line_count(args),
-        ) {
-            return json!({ "decision": "deny", "reason": design_reason });
-        }
-        if let Some(py_reason) =
-            rust_only_no_python_deny_reason(&roots[0], &resolved_target, target)
-        {
-            return json!({ "decision": "deny", "reason": py_reason });
-        }
-    }
-
-    if is_spec_rubric_path(&abs_target.to_string_lossy()) || is_spec_rubric_path(target) {
-        return json!({
-            "decision": "deny",
-            "reason": SPEC_ANTI_TAMPER_REASON,
-        });
-    }
-    if is_code_quality_path(&abs_target.to_string_lossy()) || is_code_quality_path(target) {
-        return json!({
-            "decision": "deny",
-            "reason": CODE_QUALITY_ANTI_TAMPER_REASON,
-        });
-    }
-
-    if !has_worker && spec_enforced && is_non_scratch_repo_write(&roots[0], &abs_target) {
-        let pre_write = spec_hook_check(
-            &roots[0],
-            "pre-write",
-            &conv_id,
-            &abs_target.to_string_lossy(),
-            false,
-            true,
-            true,
+        return check_agy_inactive_tool(
+            kind,
+            args,
+            &write_targets,
+            &session_cwd,
+            &session_roots[0],
+            has_worker,
         );
-        if pre_write.block {
-            return json!({ "decision": "deny", "reason": pre_write.reason });
-        }
-        if let (Some(mp), Some(mut st)) = (mark_path.as_deref(), mark_state) {
-            if !st.edited_repo {
-                st.edited_repo = true;
-                write_mark_state(mp, &st);
-            }
-        }
     }
 
-    json!({ "decision": "allow" })
+    let edited_repo = mark_state.as_ref().is_some_and(|s| s.edited_repo);
+    match kind {
+        AgyToolKind::SubagentSpawn => spawn_verdict(args),
+        AgyToolKind::Swarm => check_agy_swarm(args),
+        AgyToolKind::Workflow => check_agy_workflow(
+            args,
+            &rule_cwd,
+            &conv_id,
+            spec_mode,
+            spec_enforced,
+            edited_repo,
+        ),
+        AgyToolKind::Shell => check_agy_shell_or_eval(
+            false,
+            get_cmd_arg(args),
+            &rule_cwd,
+            &conv_id,
+            spec_mode,
+            spec_enforced,
+            edited_repo,
+        ),
+        AgyToolKind::Eval => check_agy_shell_or_eval(
+            true,
+            get_eval_code(args),
+            &rule_cwd,
+            &conv_id,
+            spec_mode,
+            spec_enforced,
+            edited_repo,
+        ),
+        AgyToolKind::Write { is_omp_edit } => check_agy_write_targets(
+            event,
+            args,
+            is_omp_edit,
+            &write_targets,
+            &session_cwd,
+            session_roots,
+            &conv_id,
+            active,
+            has_worker,
+            spec_enforced,
+            mark_path.as_deref(),
+            mark_state,
+        ),
+        AgyToolKind::ReadOrSearch | AgyToolKind::Other => json!({ "decision": "allow" }),
+    }
 }
 
 /// Parse raw Antigravity hook JSON and produce `(stdout_json, optional_stderr)`.

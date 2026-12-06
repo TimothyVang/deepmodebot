@@ -4,7 +4,7 @@
 
 1. **Read what exists.** The repo's check commands (package scripts, `Makefile`, `justfile`, `pyproject.toml`, `Cargo.toml`, task runner) and the commands any CI workflow runs.
    - Existing hook setup (`.husky/`, `.pre-commit-config.yaml`, `lefthook.yml`, `core.hooksPath` in git config): extend it, never add a second hook manager.
-   - For zero-token diff-only anti-slop, secret, test-theater, linter, boundary, and budget gating on staged commits (`<1 s`), run `python -B "<deepmodebot>/assets/setup/project_setup.py" --root . --install-hooks` (or `deepmodebot init --install-hooks`), which installs a repo-local `.git/hooks/pre-commit` calling `dmb-gate` / `slop_gate.py --staged` without colliding with `.husky/`, `.pre-commit-config.yaml`, or `lefthook.yml`.
+   - For zero-token diff-only anti-slop, secret, test-theater, linter, boundary, and budget gating on staged commits (`<1 s`), run `dmb project-setup --root . --install-hooks` (or `dmb init --install-hooks`), which installs a repo-local `.git/hooks/pre-commit` calling `dmb gate slop --staged` without colliding with `.husky/`, `.pre-commit-config.yaml`, or `lefthook.yml`.
    - The hook runs the same commands CI runs; when they differ, fix the gap in the same change.
 2. **Pick the manager by language.** Use the repo's existing formatter and linter. Add one only when there is none, and say which and why. Done when one manager is chosen and named with its reason.
 

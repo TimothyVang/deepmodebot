@@ -97,7 +97,7 @@ if [ "$(jq -r .tool_name <<<"$in")" = Grep ]; then
 fi
 exit 0
 ```
-The hook sees only the tool call, so a Bash `grep -r .` or a script that opens files still reaches secrets; the baseline's sandbox `filesystem.denyRead` globs close that path. On Windows, run cross-platform hooks with `node` (as Antigravity's plugin hooks do) or Python (`py -3 -B`) rather than bash/`jq`/`find`.
+The hook sees only the tool call, so a Bash `grep -r .` or a script that opens files still reaches secrets; the baseline's sandbox `filesystem.denyRead` globs close that path. On Windows, run cross-platform hooks via a native binary (as deepmodebot's `dmb hook agy` / `dmb hook claude` / `dmb hook omp` do) rather than bash/`jq`/`find`.
 
 Antigravity baseline (`~/.gemini/antigravity-cli/settings.json`, following [sandbox](https://antigravity.google/docs/sandbox) and [permissions](https://antigravity.google/docs/permissions)):
 - Set `"enableTerminalSandbox": true`, `"allowNonWorkspaceAccess": false`, and `"toolPermission": "proceed-in-sandbox"`.

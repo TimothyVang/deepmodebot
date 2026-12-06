@@ -1046,6 +1046,7 @@ fn tokenize_python(text: &str) -> Option<Vec<PyTok>> {
 }
 
 fn tokenize_python_depth(text: &str, fstr_depth: usize) -> Option<Vec<PyTok>> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let bytes = text.as_bytes();
     let n = bytes.len();
     let mut pos = 0usize;
@@ -1197,7 +1198,8 @@ fn tokenize_python_depth(text: &str, fstr_depth: usize) -> Option<Vec<PyTok>> {
                 }
             }
             if end == start {
-                pos += 1;
+                let step = ch_slice.chars().next().map_or(1, char::len_utf8);
+                pos += step;
                 continue;
             }
             let word = &text[start..end];
@@ -1996,7 +1998,7 @@ impl<'a> PyParser<'a> {
         let start_line = self.toks[self.pos].line;
         let line_end = self.find_line_end(self.pos);
         let Some(colon) = self.find_top_colon(self.pos + 1, line_end) else {
-            self.pos = line_end;
+            self.pos = line_end.max(self.pos + 1);
             return (Vec::new(), start_line);
         };
         let subject = self.toks[self.pos + 1..colon].to_vec();
@@ -2014,6 +2016,10 @@ impl<'a> PyParser<'a> {
                 if matches!(tok.kind, PyTokKind::Dedent) {
                     self.pos += 1;
                     break;
+                }
+                if matches!(tok.kind, PyTokKind::Indent) {
+                    self.pos += 1;
+                    continue;
                 }
                 if tok.is_ident("case") {
                     let c_end = self.find_line_end(self.pos);
@@ -2036,7 +2042,7 @@ impl<'a> PyParser<'a> {
                     }
                 }
                 let skip_end = self.find_line_end(self.pos);
-                self.pos = skip_end;
+                self.pos = skip_end.max(self.pos + 1);
             }
         }
         (vec![PyStmt::Match { subject, cases }], end_line)
@@ -7294,5 +7300,29 @@ def fmt_msg(worse, status, pat):
         diff_with_file.files_compared = vec!["math.cxx".to_string()];
         let brief = format_brief_summary(&diff_with_file, &[]);
         assert!(brief.contains("Code Quality Delta"));
+    }
+
+    #[test]
+    fn python_tokenizer_handles_bom_and_non_ascii_punctuation_without_panic() {
+        let src = "\u{FEFF}def greet(name):\n    # em-dash — arrow → emoji 🚀\n    x = 1  — → 🚀\n    if name:\n        return name\n    return ''\n";
+        let fns = analyze_source("utf8_punct.py", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "greet");
+        assert_eq!(fns[0].cognitive, 1);
+    }
+
+    #[test]
+    fn python_malformed_match_with_unexpected_indent_terminates() {
+        let src = "\
+def broken_match(x):
+    match x:
+        case 1
+            y = 2
+        case _:
+            return x
+";
+        let fns = analyze_source("malformed_match.py", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "broken_match");
     }
 }

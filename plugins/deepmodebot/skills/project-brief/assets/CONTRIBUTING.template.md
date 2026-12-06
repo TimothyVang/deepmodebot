@@ -76,10 +76,10 @@ Expires: <YYYY-MM-DD, 7 days after posting>
 Two path sets overlap when a path is equal or one is a directory (`dir/`) containing the other. Check before you start and again before you open the PR:
 
 ```bash
-python scripts/pr-overlap.py check --repo {{OWNER/REPO}} --files src/a.py,docs/ --exclude-issue N
+dmb pr-overlap check --repo {{OWNER/REPO}} --files src/a.rs,docs/ --exclude-issue N
 ```
 
-After claiming, pass `--exclude-issue <your issue>` so your own claim isn't reported. Someone else's claim on the same issue still is. Exit code `0` means no overlap. `3` means an open PR or an active claim touches the same paths; the output lists them. Coordinate on that issue or PR, or pick another task. `2` means a usage or `gh` error. To list active claims: `python scripts/pr-overlap.py claims --repo {{OWNER/REPO}}`.
+After claiming, pass `--exclude-issue <your issue>` so your own claim isn't reported. Someone else's claim on the same issue still is. Exit code `0` means no overlap. `3` means an open PR or an active claim touches the same paths; the output lists them. Coordinate on that issue or PR, or pick another task. `2` means a usage or `gh` error. To list active claims: `dmb pr-overlap claims --repo {{OWNER/REPO}}`.
 
 ## 5. Build and prove it
 
@@ -99,14 +99,14 @@ Use the PR template. Every PR must have:
 
 - `Closes #N` for the issue you claimed (one issue per PR).
 - **Evidence:** the exact commands you ran and their output, or screenshots, showing the change works on the real app.
-- **Overlap check:** the result of `scripts/pr-overlap.py check` against your changed files.
+- **Overlap check:** the result of `dmb pr-overlap check` against your changed files.
 - **deepmodebot report:** if an agent did the work, paste its final report (goal restated, what changed, how it was proven).
 - Only the files your claim named. Touching more? Update your claim first and re-run the overlap check.
 
 ## 7. Review
 
 - **Checks** must pass, run locally before you open the PR and again after each fix: {{CI_CHECKS}}. Paste the output in the PR. There is no CI.
-- **Overlap check:** your agent runs `python scripts/pr-overlap.py comment --repo {{OWNER/REPO}} --pr <N>` after opening the PR, and the maintainer's agent re-runs it on open PRs. It posts one comment when your PR touches the same files as another open PR or an active claim. Resolve the overlap with the other author before merge.
+- **Overlap check:** your agent runs `dmb pr-overlap comment --repo {{OWNER/REPO}} --pr <N>` after opening the PR, and the maintainer's agent re-runs it on open PRs. It posts one comment when your PR touches the same files as another open PR or an active claim. Resolve the overlap with the other author before merge.
 - **Review:** before opening a PR, your agent self-reviews its branch with deepmodebot's pr-review technique (local mode) and fixes or dismisses each finding. Maintainers review PRs with `/deepmodebot:review-pr` (`/review-pr` in Antigravity); address or reply to each finding.
 - A maintainer reviews and merges. Push follow-up commits to the same branch; don't open a second PR for the same issue.
 
@@ -116,9 +116,9 @@ Everything above works by hand: post the claim comment, run the overlap check, f
 
 ## Roadmap
 
-[ROADMAP.md](ROADMAP.md) is a snapshot of the task board, generated from GitHub Issues by `scripts/sync-roadmap.py`. Edit issues, not that file.
+[ROADMAP.md](ROADMAP.md) is a snapshot of the task board, generated from GitHub Issues by `dmb sync-roadmap`. Edit issues, not that file.
 
-- It goes stale between syncs. The live board is the open `help wanted` issues plus `python -B scripts/pr-overlap.py claims --repo {{OWNER/REPO}}`. `/deepmodebot:contribute` (`/contribute` in Antigravity, `$deepmodebot:contribute` in Codex) reads those, not the file.
-- The maintainer's agent refreshes it on every `/deepmodebot:project-brief` (`/project-brief` in Antigravity, `$deepmodebot:project-brief` in Codex) re-run with `python -B scripts/sync-roadmap.py --repo {{OWNER/REPO}}` and ships the changed file in that run's PR.
-- To see whether it is current: `python scripts/sync-roadmap.py --repo {{OWNER/REPO}} --check`. Exit `1` means out of date.
+- It goes stale between syncs. The live board is the open `help wanted` issues plus `dmb pr-overlap claims --repo {{OWNER/REPO}}`. `/deepmodebot:contribute` (`/contribute` in Antigravity, `$deepmodebot:contribute` in Codex) reads those, not the file.
+- The maintainer's agent refreshes it on every `/deepmodebot:project-brief` (`/project-brief` in Antigravity, `$deepmodebot:project-brief` in Codex) re-run with `dmb sync-roadmap --repo {{OWNER/REPO}}` and ships the changed file in that run's PR.
+- To see whether it is current: `dmb sync-roadmap --repo {{OWNER/REPO}} --check`. Exit `1` means out of date.
 - Leave it out of task PRs. A regenerated roadmap in every PR would overlap all the others.

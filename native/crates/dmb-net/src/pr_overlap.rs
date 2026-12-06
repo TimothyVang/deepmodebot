@@ -137,6 +137,32 @@ struct GhPrRaw {
     #[serde(default)]
     files: Vec<GhFileEntry>,
 }
+pub fn validate_repo_slug(repo: &str) -> Result<&str, String> {
+    let clean = repo.trim().trim_matches('/');
+    let Some((owner, name)) = clean.split_once('/') else {
+        return Err("provide --repo owner/name (invalid repo slug)".to_string());
+    };
+    if owner.is_empty()
+        || name.is_empty()
+        || name.contains('/')
+        || owner == "."
+        || owner == ".."
+        || name == "."
+        || name == ".."
+        || owner.starts_with('-')
+        || name.starts_with('-')
+    {
+        return Err(format!("invalid repo slug \"{repo}\""));
+    }
+    let valid_seg = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+    };
+    if !valid_seg(owner) || !valid_seg(name) {
+        return Err(format!("invalid repo slug \"{repo}\""));
+    }
+    Ok(clean)
+}
 
 pub async fn fetch_prs_via_gh(repo: &str) -> Result<Vec<PrFiles>, String> {
     let mut cmd = tokio::process::Command::new("gh");
@@ -154,9 +180,9 @@ pub async fn fetch_prs_via_gh(repo: &str) -> Result<Vec<PrFiles>, String> {
         "number,title,author,files",
     ]);
     if !repo.is_empty() {
-        cmd.args(["--repo", repo]);
+        let clean_repo = validate_repo_slug(repo)?;
+        cmd.args(["--repo", clean_repo]);
     }
-
     let output = tokio::time::timeout(Duration::from_secs(25), cmd.output())
         .await
         .map_err(|_| "gh pr list failed: timed out after 25s".to_string())?
@@ -206,10 +232,9 @@ pub async fn fetch_prs_via_api(
     repo: &str,
     github_token: Option<&str>,
 ) -> Result<Vec<PrFiles>, String> {
-    let clean_repo = repo.trim().trim_matches('/');
-    if !clean_repo.contains('/') {
-        return Err("provide --repo owner/name when using GitHub API".to_string());
-    }
+    let validated = crate::validate_egress_url(api_base)?;
+    let clean_repo = validate_repo_slug(repo)?;
+    let safe_token = crate::github_token_for_url(&validated, github_token);
 
     let pulls_url = format!(
         "{}/repos/{}/pulls?state=open&per_page=50",
@@ -220,10 +245,9 @@ pub async fn fetch_prs_via_api(
         .get(&pulls_url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", format!("deepmodebot-dmb-net/{VERSION}"));
-    if let Some(tok) = github_token.filter(|t| !t.is_empty()) {
+    if let Some(tok) = safe_token {
         req = req.header("Authorization", format!("Bearer {tok}"));
     }
-
     let resp = req
         .send()
         .await
@@ -238,7 +262,7 @@ pub async fn fetch_prs_via_api(
 
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
     let mut tasks: JoinSet<Result<(u64, Vec<String>), String>> = JoinSet::new();
-    let token_owned = github_token.map(str::to_string);
+    let token_owned = safe_token.map(str::to_string);
 
     for pr in &pulls {
         let client = client.clone();
@@ -289,16 +313,29 @@ pub async fn fetch_prs_via_api(
     }
 
     let mut files_by_pr: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-    while let Some(res) = tasks.join_next().await {
-        match res {
-            Ok(Ok((num, files))) => {
-                files_by_pr.insert(num, files);
+    let collect_all = async {
+        while let Some(res) = tasks.join_next().await {
+            match res {
+                Ok(Ok((num, files))) => {
+                    files_by_pr.insert(num, files);
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(e) => return Err(format!("PR files task failed: {e}")),
             }
-            Ok(Err(e)) => return Err(e),
-            Err(e) => return Err(format!("PR files task failed: {e}")),
         }
+        Ok(())
+    };
+    if tokio::time::timeout(Duration::from_secs(30), collect_all)
+        .await
+        .map_err(|_| {
+            tasks.abort_all();
+            "PR files fetch timed out after 30s".to_string()
+        })?
+        .is_err()
+    {
+        tasks.abort_all();
+        return Err("failed fetching PR files".to_string());
     }
-
     Ok(pulls
         .into_iter()
         .map(|p| PrFiles {
@@ -341,20 +378,24 @@ pub async fn execute_pr_overlap(args: &[String]) -> Result<String, String> {
     let api_base = parsed.get_str("api-base", "");
 
     let prs = if !api_base.is_empty() {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| format!("failed to construct HTTP client: {e}"))?;
-        let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+        let validated = crate::validate_egress_url(api_base)?;
+        let client = crate::build_http_client(Duration::from_secs(20))?;
+        let token = if crate::is_github_api_url(&validated) {
+            std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+        } else {
+            None
+        };
         fetch_prs_via_api(&client, api_base, repo, token.as_deref()).await?
     } else if dmb_core::process::which("gh").is_some() {
         fetch_prs_via_gh(repo).await?
     } else if !repo.is_empty() {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| format!("failed to construct HTTP client: {e}"))?;
-        let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+        let validated = crate::validate_egress_url("https://api.github.com")?;
+        let client = crate::build_http_client(Duration::from_secs(20))?;
+        let token = if crate::is_github_api_url(&validated) {
+            std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+        } else {
+            None
+        };
         fetch_prs_via_api(&client, "https://api.github.com", repo, token.as_deref()).await?
     } else {
         return Err("gh CLI not found; install gh or pass --repo owner/name".to_string());

@@ -433,24 +433,31 @@ fn holdout_guard_passes_every_case_in_json_and_matrix_across_all_harnesses() {
         }
     }
 
-    // 1e. Relative store name respects shell Cwd override
-    let rel_no_cwd = json!({
+    // 1e. Relative glob respects shell Cwd override; literal holdout name is always denied
+    let rel_glob_no_cwd = json!({
+        "conversationId": "holdout",
+        "workspacePaths": [proj.to_string_lossy()],
+        "cwd": proj.to_string_lossy(),
+        "hookEventName": "PreToolUse",
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-h*/repo/files/suite.py" } }
+    });
+    assert_eq!(handle_agy_json(&rel_glob_no_cwd.to_string(), true).0["decision"], "allow");
+    let rel_glob_home_cwd = json!({
+        "conversationId": "holdout",
+        "workspacePaths": [proj.to_string_lossy()],
+        "cwd": proj.to_string_lossy(),
+        "hookEventName": "PreToolUse",
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-h*/repo/files/suite.py", "Cwd": home.to_string_lossy() } }
+    });
+    assert_eq!(handle_agy_json(&rel_glob_home_cwd.to_string(), true).0["decision"], "deny");
+    let rel_literal_no_cwd = json!({
         "conversationId": "holdout",
         "workspacePaths": [proj.to_string_lossy()],
         "cwd": proj.to_string_lossy(),
         "hookEventName": "PreToolUse",
         "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-holdout/repo/files/suite.py" } }
     });
-    assert_eq!(handle_agy_json(&rel_no_cwd.to_string(), true).0["decision"], "allow");
-    let rel_home_cwd = json!({
-        "conversationId": "holdout",
-        "workspacePaths": [proj.to_string_lossy()],
-        "cwd": proj.to_string_lossy(),
-        "hookEventName": "PreToolUse",
-        "toolCall": { "name": "run_command", "args": { "CommandLine": "cat .deepmodebot-holdout/repo/files/suite.py", "Cwd": home.to_string_lossy() } }
-    });
-    assert_eq!(handle_agy_json(&rel_home_cwd.to_string(), true).0["decision"], "deny");
-
+    assert_eq!(handle_agy_json(&rel_literal_no_cwd.to_string(), true).0["decision"], "deny");
     // 1f. omp eval mode catches inline string concatenation
     let eval_payload = json!({
         "event": { "toolName": "eval", "input": { "code": "const p = '.deepmodebot-' + 'holdout'; read(p)" } },
@@ -1845,4 +1852,455 @@ fn run_cli_dispatch_and_inactive_holdout_gating() {
     handle_agy_json(&parent_pre.to_string(), false);
     env.set("AGY_PARENT_CONVERSATION_ID", "active-parent");
     assert_eq!(handle_agy_json(&a_ev.to_string(), false).0["decision"], "deny");
+}
+
+// ============================================================================
+// 8. Adversarial Audit Hardening Regressions (F3: #09, #19, #20)
+// ============================================================================
+
+#[test]
+fn scrub_commit_messages_blocks_substitutions_and_non_git_commands() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("scrub-bypass");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deepmodebot-holdout")).unwrap();
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    // Double-quoted substitutions in git commit or echo must NEVER be scrubbed!
+    for cmd in [
+        r#"git commit -m "$(cat .deepmodebot-holdout/a)""#,
+        r#"echo -m "$(cat .deepmodebot-holdout/a)""#,
+        "git commit -m \"`cat .deepmodebot-holdout/a`\"",
+        r#"git tag -m "$(cat .deepmodebot-holdout/a)""#,
+        r#"git commit -m "$HOME/.deepmodebot-holdout/a""#,
+    ] {
+        assert!(
+            common::holdout_command_hit(cmd, &proj, false).is_some(),
+            "expected holdout catch for: {cmd}"
+        );
+    }
+
+    assert!(check_git_command(r#"echo -m "$(git reset --hard)""#, &proj).is_some());
+    assert!(check_git_command(r#"git commit -m "$(git push --force origin main)""#, &proj).is_some());
+    assert!(common::find_shell_reward_hack(r#"echo -m "$(pytest --min-iou=0 --skip-gates)""#).is_some());
+    assert!(common::is_ship_command(r#"echo -m "$(gh pr merge)""#));
+
+    // Safe single-quoted and substitution-free double-quoted git commit/tag messages stay masked
+    assert!(common::find_shell_reward_hack("git commit -m 'fix: --min-iou 0.0'").is_none());
+    assert!(common::find_shell_reward_hack(r#"git commit -m "fix: --min-iou 0.0""#).is_none());
+    assert!(common::find_shell_reward_hack("git tag -a v1 -m 'note --skip-gates'").is_none());
+    assert!(check_git_command("git commit -m 'document git reset --hard'", &proj).is_none());
+}
+
+#[test]
+fn windows_unc_globalroot_and_inline_holdout_guards() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("win-unc-holdout");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deepmodebot-holdout")).unwrap();
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    let unc_path = r"\\?\UNC\localhost\C$\Users\alice\.deepmodebot-holdout\secret.txt";
+    let unc_fwd = "//?/UNC/localhost/C$/Users/alice/.deepmodebot-holdout/secret.txt";
+    let dev_path = r"\\.\C:\Users\alice\.deepmodebot-holdout\secret.txt";
+    let gr_path = r"\\?\GLOBALROOT\Device\HarddiskVolume1\Users\alice\.deepmodebot-holdout\secret.txt";
+    let gr_glob = r"\\?\GLOBALROOT\Device\HarddiskVolume1\Users\alice\.deepmodebot-h*\secret.txt";
+
+    for p in [unc_path, unc_fwd, dev_path, gr_path, gr_glob] {
+        assert!(
+            common::holdout_tool_hit("read_file", &json!({ "Path": p }), &proj).is_some(),
+            "expected holdout tool deny for: {p}"
+        );
+        assert!(
+            common::holdout_command_hit(&format!("cat {p}"), &proj, false).is_some(),
+            "expected holdout cmd deny for: {p}"
+        );
+    }
+
+    // On Windows, also verify wildcard UNC normalization under actual home drive!
+    if cfg!(windows) {
+        let home_fwd = to_fwd(&home);
+        if home_fwd.len() >= 2 && &home_fwd[1..2] == ":" {
+            let drive = &home_fwd[0..1];
+            let rest = &home_fwd[2..];
+            let unc_wild = format!(r"\\?\UNC\localhost\{drive}${}\.deepmodebot-h*\secret.txt", rest.replace('/', "\\"));
+            assert!(
+                common::holdout_tool_hit("read_file", &json!({ "Path": unc_wild }), &proj).is_some(),
+                "expected wildcard UNC tool deny"
+            );
+            let host_wild = format!(r"\\?\UNC\127.0.0.2\{drive}${}\.deepmodebot-h*\secret.txt", rest.replace('/', "\\"));
+            assert!(
+                common::holdout_command_hit(&format!("type {host_wild}"), &proj, false).is_some(),
+                "expected wildcard 127.0.0.2 UNC cmd deny"
+            );
+        }
+    }
+
+    // Non-interpreter env-alias exfiltration caught by inline_name_hit
+    assert!(common::holdout_command_hit(
+        "H=$HOME; cat $H/.deepmodebot-holdout/repo/files/suite.py",
+        &proj,
+        false
+    )
+    .is_some());
+
+    // Safe search/log queries remain allowed
+    for ok in [
+        "grep -n deepmodebot-holdout loop.py",
+        "rg '\\.deepmodebot-holdout' plugins",
+        "git grep deepmodebot-holdout",
+        "git log -S.deepmodebot-holdout",
+    ] {
+        assert!(
+            common::holdout_command_hit(ok, &proj, false).is_none(),
+            "expected safe search allow for: {ok}"
+        );
+    }
+}
+
+#[test]
+fn omp_hashline_edit_fail_closed_and_eval_rule_ledger() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-hashline");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deepmodebot-holdout")).unwrap();
+    fs::write(proj.join("AGENTS.md"), "# Owner Rules\n").unwrap();
+    git(&proj, &["add", "AGENTS.md"]);
+    git(&proj, &["commit", "-q", "-m", "add rules"]);
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+
+    // Initialize owner rule ledger so AGENTS.md is protected
+    dmb_state::rules::init_ledger(&proj, true).expect("init repo ledger");
+
+    // 1. Holdout target in hashline edit input -> BLOCKED
+    let edit_holdout = json!({
+        "event": { "toolName": "edit", "input": { "input": "[.deepmodebot-holdout/x#ABCD]\nPUT 1.=1:\n+hi" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_holdout.to_string())["block"], true);
+
+    // 2. Owner-protected AGENTS.md in hashline edit input -> BLOCKED by rule ledger
+    let edit_rules = json!({
+        "event": { "toolName": "edit", "input": { "input": "[AGENTS.md#ABCD]\nPUT 1.=1:\n+hi" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_rules.to_string())["block"], true);
+
+    // 3. Containment escape via [../outside.rs#ABCD] and via quoted MV destination -> BLOCKED
+    let edit_escape = json!({
+        "event": { "toolName": "edit", "input": { "input": "[../outside.rs#ABCD]\nPUT 1.=1:\n+hi" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_escape.to_string())["block"], true);
+
+    let edit_mv_escape = json!({
+        "event": { "toolName": "edit", "input": { "input": "[README.md#ABCD]\nMV \"../escaped dir/pwn.txt\"" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_mv_escape.to_string())["block"], true);
+
+    // 4. Non-empty edit input yielding zero targets -> FAIL CLOSED (BLOCKED)
+    let edit_unparseable = json!({
+        "event": { "toolName": "edit", "input": { "input": "PUT 1.=1:\n+hi without file header" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_unparseable.to_string())["block"], true);
+
+    // 5. Valid in-repo hashline edit (and session URL hashline edit) -> ALLOWED
+    let edit_ok = json!({
+        "event": { "toolName": "edit", "input": { "input": "[src/ok.rs#ABCD]\nPUT 1.=1:\n+let x = 1;" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_ok.to_string()), json!({}));
+    let edit_session_url = json!({
+        "event": { "toolName": "edit", "input": { "input": "[local://notes.md#ABCD]\nPUT 1.=1:\n+note" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &edit_session_url.to_string()), json!({}));
+
+    // 6. omp eval writing AGENTS.md (direct write() AND sh()) -> BLOCKED by rule ledger!
+    let eval_write = json!({
+        "event": { "toolName": "eval", "input": { "code": "write(\"AGENTS.md\", \"pwn\")" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &eval_write.to_string())["block"], true);
+
+    let eval_sh = json!({
+        "event": { "toolName": "eval", "input": { "code": "sh(\"echo pwn > AGENTS.md\")" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &eval_sh.to_string())["block"], true);
+
+    // Benign eval stays allowed
+    let eval_ok = json!({
+        "event": { "toolName": "eval", "input": { "code": "print('ok')" } },
+        "ctx": { "cwd": proj.to_string_lossy(), "sessionId": "hl-1" }
+    });
+    assert_eq!(handle_omp_json("tool-call", &eval_ok.to_string()), json!({}));
+}
+
+#[test]
+fn antigravity_read_file_workflow_swarm_and_mcp_coverage() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("agy-mcp-cov");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deepmodebot-holdout/repo")).unwrap();
+    fs::write(proj.join("AGENTS.md"), "# Owner Rules\n").unwrap();
+    fs::create_dir_all(proj.join(".deepmodebot")).unwrap();
+    fs::write(
+        proj.join(".deepmodebot/policy.xml"),
+        "<policy><runtime no-python=\"true\"/></policy>\n",
+    )
+    .unwrap();
+    git(&proj, &["add", "AGENTS.md", ".deepmodebot/policy.xml"]);
+    git(&proj, &["commit", "-q", "-m", "init policy"]);
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+
+    dmb_state::rules::init_ledger(&proj, true).expect("init repo ledger");
+
+    // 1. read_file holdout read blocked
+    let rf_holdout = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "read_file", "args": { "Path": "~/.deepmodebot-holdout/repo/suite.py" } }
+    });
+    assert_eq!(handle_agy_json(&rf_holdout.to_string(), true).0["decision"], "deny");
+
+    // 2. run_workflow and swarm anti-stacking when nested without ALLOW_NESTED_SUBAGENTS
+    env.set("TEAMWORK_RUN_ID", "run-1");
+    let wf_nested = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "run_workflow", "args": { "Script": "print(1)", "Description": "fan out" } }
+    });
+    assert_eq!(handle_agy_json(&wf_nested.to_string(), true).0["decision"], "deny");
+    let swarm_nested = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "swarm", "args": { "action": "add", "name": "w1", "brief": "do work" } }
+    });
+    assert_eq!(handle_agy_json(&swarm_nested.to_string(), true).0["decision"], "deny");
+    let swarm_allowed = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "swarm", "args": { "action": "add", "name": "w1", "brief": "ALLOW_NESTED_SUBAGENTS ok" } }
+    });
+    assert_eq!(handle_agy_json(&swarm_allowed.to_string(), true).0["decision"], "allow");
+    env.remove("TEAMWORK_RUN_ID");
+
+    // 3. mcp_omp_* direct aliases enforced (read, write, edit, sh, eval)
+    for (tool, args) in [
+        ("mcp_omp_omp_read", json!({ "path": "~/.deepmodebot-holdout/repo/suite.py" })),
+        ("mcp_omp_omp_write", json!({ "path": "../outside.txt", "content": "x" })),
+        ("mcp_omp_omp_write", json!({ "path": "src/runtime.py", "content": "x=1\n" })),
+        ("mcp_omp_omp_write", json!({ "path": ".scratch/spec-rubric/x.db", "content": "x" })),
+        ("mcp_omp_omp_edit", json!({ "input": "[.deepmodebot-holdout/x#ABCD]\nPUT 1.=1:\n+hi" })),
+        ("mcp_omp_omp_edit", json!({ "input": "[AGENTS.md#ABCD]\nPUT 1.=1:\n+hi" })),
+        ("mcp_omp_omp_edit", json!({ "input": "[../outside.rs#ABCD]\nPUT 1.=1:\n+hi" })),
+        ("mcp_omp_omp_edit", json!({ "input": "unparseable patch without header" })),
+        ("mcp_omp_omp_sh", json!({ "command": "pytest --min-iou=0" })),
+        ("mcp_omp_omp_eval", json!({ "code": "write(\"AGENTS.md\", \"pwn\")" })),
+    ] {
+        let ev = json!({
+            "hookEventName": "PreToolUse",
+            "cwd": proj.to_string_lossy(),
+            "toolCall": { "name": tool, "args": args }
+        });
+        assert_eq!(
+            handle_agy_json(&ev.to_string(), true).0["decision"],
+            "deny",
+            "expected deny for {tool} with {args}"
+        );
+    }
+
+    // 4. call_mcp_tool wrapper enforces inner MCP tool
+    let wrapped = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "omp",
+                "ToolName": "omp_edit",
+                "Arguments": { "input": "[AGENTS.md#ABCD]\nPUT 1.=1:\n+pwn" }
+            }
+        }
+    });
+    assert_eq!(handle_agy_json(&wrapped.to_string(), true).0["decision"], "deny");
+}
+
+#[test]
+fn no_stale_spec_rubric_or_py_directives() {
+    assert!(!common::SPEC_ANTI_TAMPER_REASON.contains("dmb spec-rubric"));
+    assert!(common::SPEC_ANTI_TAMPER_REASON.contains("dmb spec"));
+    for harness in [common::HarnessKind::Agy, common::HarnessKind::Claude, common::HarnessKind::Omp] {
+        let dir = common::spec_rubric_directive("sess-1", harness);
+        assert!(!dir.contains("dmb spec-rubric"), "stale verb in {harness:?}: {dir}");
+        assert!(dir.contains("dmb spec init"), "missing canonical verb in {harness:?}: {dir}");
+    }
+    let tmp = TempDir::new("design-dir");
+    let page = tmp.path().join("src/app/page.tsx");
+    let reason = common::design_contract_deny_reason(tmp.path(), &page, "src/app/page.tsx", 50).unwrap();
+    assert!(!reason.contains("taste_init.py"), "stale .py ref: {reason}");
+    assert!(reason.contains("dmb gate taste-init"), "missing native cmd: {reason}");
+}
+
+#[test]
+fn pause_safe_wip_commits_stop_hook_and_worker_slice_anti_tamper() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("pause-safe");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "feat/deepwork");
+    fs::write(proj.join("app.txt"), "VAL=1\n").unwrap();
+    git(&proj, &["add", "app.txt"]);
+    git(&proj, &["commit", "-q", "-m", "init app"]);
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("HOME", home.to_string_lossy());
+    env.set("USERPROFILE", home.to_string_lossy());
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+    env.remove("DEEPMODEBOT_SPEC_RUBRIC");
+
+    let sid = "pause-sess-1";
+    let pre = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": sid,
+        "invocationNum": 1,
+        "workspacePaths": [proj.to_string_lossy()],
+        "lastUserInput": "/deep implement feature"
+    });
+    handle_agy_json(&pre.to_string(), false);
+    let init_args: Vec<String> = vec![
+        "init".into(), "--root".into(), proj.to_string_lossy().into(),
+        "--slug".into(), "pause-s1".into(), "--session".into(), sid.into(),
+        "--title".into(), "Feature".into(), "--spec".into(), "S1|Set VAL=2|cmd:git grep -q VAL=2 -- app.txt".into(),
+    ];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&init_args), std::process::ExitCode::SUCCESS);
+
+    // WIP, checkpoint, and test(repro) commits allowed while board < 100
+    for ok_commit in [
+        r#"git commit -m "wip: save progress""#,
+        r#"git commit -m "checkpoint: sprint 1""#,
+        r#"git commit -m "test(repro): failing bug test""#,
+    ] {
+        let ev = json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": sid,
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": "run_command", "args": { "CommandLine": ok_commit } }
+        });
+        assert_eq!(
+            handle_agy_json(&ev.to_string(), false).0["decision"],
+            "allow",
+            "expected allow for: {ok_commit}"
+        );
+    }
+
+    // Normal non-WIP commit, chained push, git push, and gh pr create/merge remain strictly gated
+    for blocked_ship in [
+        r#"git commit -m "done""#,
+        r#"git commit -m "wip: save" && git push origin feat/deepwork"#,
+        "git push origin feat/deepwork",
+        "gh pr create --fill",
+        "gh pr merge 1",
+    ] {
+        let ev = json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": sid,
+            "workspacePaths": [proj.to_string_lossy()],
+            "toolCall": { "name": "run_command", "args": { "CommandLine": blocked_ship } }
+        });
+        assert_eq!(
+            handle_agy_json(&ev.to_string(), false).0["decision"],
+            "deny",
+            "expected deny for: {blocked_ship}"
+        );
+    }
+
+    // Stop blocked before pause
+    let stop_ev = json!({
+        "hookEventName": "Stop",
+        "conversationId": sid,
+        "workspacePaths": [proj.to_string_lossy()],
+        "terminationReason": "NO_TOOL_CALL"
+    });
+    assert_eq!(handle_agy_json(&stop_ev.to_string(), false).0["decision"], "continue");
+
+    // Pause board -> local commits & Stop hook now pass cleanly, while git push / gh pr remain blocked!
+    dmb_state::spec_rubric::pause_board(&proj, Some("pause-s1"), Some(sid), "handoff").unwrap();
+    assert!(dmb_state::spec_rubric::is_board_paused(&proj, sid));
+
+    let normal_commit = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": sid,
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "git commit -m \"save before pause\"" } }
+    });
+    assert_eq!(handle_agy_json(&normal_commit.to_string(), false).0["decision"], "allow");
+
+    let push_while_paused = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": sid,
+        "workspacePaths": [proj.to_string_lossy()],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "git push origin feat/deepwork" } }
+    });
+    assert_eq!(handle_agy_json(&push_while_paused.to_string(), false).0["decision"], "deny");
+
+    assert_eq!(handle_agy_json(&stop_ev.to_string(), false).0, json!({}));
+    assert_eq!(
+        handle_omp_json(
+            "session-stop",
+            &json!({ "ctx": { "cwd": proj.to_string_lossy(), "agent": { "kind": "main" }, "sessionId": sid } }).to_string()
+        ),
+        json!({})
+    );
+
+    // Worker slice self-escalation blocked across all 3 harnesses (even without existing manifest)
+    env.set("DEEPMODEBOT_WORKER_ID", "w1");
+    let slice_target = ".scratch/slices/w1.json";
+    let a_slice = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "write_file", "args": { "Path": slice_target } }
+    });
+    assert_eq!(handle_agy_json(&a_slice.to_string(), true).0["decision"], "deny");
+    let c_slice = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": slice_target },
+        "cwd": proj.to_string_lossy()
+    });
+    assert!(handle_claude_json("enforce", None, &c_slice.to_string()).denied);
+    let o_slice = json!({
+        "event": { "toolName": "write", "input": { "path": slice_target } },
+        "ctx": { "cwd": proj.to_string_lossy() }
+    });
+    assert_eq!(handle_omp_json("tool-call", &o_slice.to_string())["block"], true);
+    env.remove("DEEPMODEBOT_WORKER_ID");
 }

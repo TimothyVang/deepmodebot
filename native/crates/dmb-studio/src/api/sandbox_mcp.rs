@@ -458,14 +458,21 @@ async fn call_mcp_tool(
     };
     match name {
         "thread_create" => {
+            let tier = get_str("sandbox_tier");
+            let requested_repo = get_str("repo_root");
+            let repo_root = if tier == "ssh" {
+                requested_repo
+            } else {
+                srv.resolve_repo_root(&requested_repo)?
+            };
             let t = srv
                 .orchestrator
                 .create_thread(
                     "deepmode-worker",
                     &get_str("harness"),
                     &get_str("model"),
-                    &get_str("repo_root"),
-                    &get_str("sandbox_tier"),
+                    &repo_root,
+                    &tier,
                     Value::Null,
                 )
                 .await?;
@@ -735,7 +742,13 @@ pub async fn handle_studio_config(
         };
         let _ = config::save_user_config(&snap);
     }
-    let cur = srv.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut cur = srv.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if !cur.auth_token.is_empty() {
+        cur.auth_token = "[REDACTED]".to_string();
+    }
+    for v in cur.extra_env.values_mut() {
+        *v = "[REDACTED]".to_string();
+    }
     json_ser(StatusCode::OK, &cur)
 }
 

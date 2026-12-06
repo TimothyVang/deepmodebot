@@ -4,10 +4,10 @@ use crate::store::{now_iso, GateVerdictRecord, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -82,6 +82,7 @@ pub struct Manager {
     pub orchestrator: Arc<orchestrator::Engine>,
     pub sandbox: Arc<sandbox::Manager>,
     matches: RwLock<HashMap<String, MatchRecord>>,
+    repo_merge_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Manager {
@@ -95,9 +96,21 @@ impl Manager {
             orchestrator,
             sandbox,
             matches: RwLock::new(HashMap::new()),
+            repo_merge_locks: Mutex::new(HashMap::new()),
         };
         m.load_from_store();
         m
+    }
+
+    fn repo_merge_lock(&self, repo_root: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let key = dmb_core::paths::norm_compare_key(Path::new(repo_root));
+        let mut map = self
+            .repo_merge_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     fn load_from_store(&self) {
@@ -323,39 +336,80 @@ impl Manager {
         self.persist_match(match_id);
     }
 
-    pub fn merge_winner(&self, match_id: &str, candidate_index: usize) -> Result<String, String> {
+    pub async fn merge_winner(
+        &self,
+        match_id: &str,
+        candidate_index: usize,
+    ) -> Result<String, String> {
+        let initial = self
+            .get(match_id)
+            .ok_or_else(|| format!("arena match \"{match_id}\" not found"))?;
+        if initial.repo_root.is_empty() || initial.repo_root.starts_with('-') {
+            return Err("match has no valid target repo_root".to_string());
+        }
+        let repo_lock = self.repo_merge_lock(&initial.repo_root);
+        let _merge_guard = repo_lock.lock().await;
+
+        // Re-read match record under per-repo merge lock to prevent TOCTOU double-merge races.
         let match_rec = self
             .get(match_id)
             .ok_or_else(|| format!("arena match \"{match_id}\" not found"))?;
+        if let Some(prev) = match_rec.merged_index {
+            return Err(format!(
+                "arena match \"{match_id}\" already merged (candidate #{prev})"
+            ));
+        }
+        if match_rec.status == "merged" {
+            return Err(format!("arena match \"{match_id}\" already merged"));
+        }
         let cand = match_rec
             .candidates
             .get(candidate_index)
-            .ok_or_else(|| format!("invalid candidate index {candidate_index}"))?;
-        if match_rec.repo_root.is_empty() || match_rec.repo_root.starts_with('-') {
-            return Err("match has no valid target repo_root".to_string());
-        }
+            .ok_or_else(|| format!("invalid candidate index {candidate_index}"))?
+            .clone();
+
         let mut diff = cand.diff.clone();
         if diff.is_empty() && !cand.worktree.is_empty() && !cand.base_commit.is_empty() {
-            diff = self.sandbox.diff(&cand.worktree, &cand.base_commit);
+            let sb = self.sandbox.clone();
+            let wt = cand.worktree.clone();
+            let base = cand.base_commit.clone();
+            diff = tokio::task::spawn_blocking(move || sb.diff(&wt, &base))
+                .await
+                .map_err(|e| format!("compute candidate diff task failed: {e}"))?;
         }
         if diff.trim().is_empty() {
             return Ok("Candidate produced no file diff to merge.".to_string());
         }
 
-        // Fail-closed dry-run check before applying!
-        let mut chk = Command::new("git")
-            .args(["-C", &match_rec.repo_root, "apply", "--check", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("spawn git apply --check: {e}"))?;
-        if let Some(mut stdin) = chk.stdin.take() {
-            let _ = stdin.write_all(diff.as_bytes());
+        struct TempPatchGuard(PathBuf);
+        impl Drop for TempPatchGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
         }
-        let chk_out = chk
-            .wait_with_output()
-            .map_err(|e| format!("wait git apply --check: {e}"))?;
+
+        let patch_path = std::env::temp_dir().join(format!(
+            "dmb-arena-merge-{}.patch",
+            Uuid::new_v4()
+        ));
+        tokio::fs::write(&patch_path, diff.as_bytes())
+            .await
+            .map_err(|e| format!("write temp patch file: {e}"))?;
+        let _patch_guard = TempPatchGuard(patch_path.clone());
+        let patch_arg = patch_path.to_string_lossy().to_string();
+
+        // Fail-closed dry-run check before applying (patch file avoids OS stdin/stderr pipe deadlocks).
+        let mut chk_cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        chk_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        chk_cmd
+            .kill_on_drop(true)
+            .args(["-C", &match_rec.repo_root, "apply", "--check", &patch_arg])
+            .stdin(Stdio::null());
+        let chk_out = tokio::time::timeout(Duration::from_secs(60), chk_cmd.output())
+            .await
+            .map_err(|_| "git apply --check timed out after 60s".to_string())?
+            .map_err(|e| format!("run git apply --check: {e}"))?;
         if !chk_out.status.success() {
             return Err(format!(
                 "git apply --check failed (refusing dirty merge): {}",
@@ -363,19 +417,17 @@ impl Manager {
             ));
         }
 
-        let mut apply = Command::new("git")
-            .args(["-C", &match_rec.repo_root, "apply", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("spawn git apply: {e}"))?;
-        if let Some(mut stdin) = apply.stdin.take() {
-            let _ = stdin.write_all(diff.as_bytes());
-        }
-        let apply_out = apply
-            .wait_with_output()
-            .map_err(|e| format!("wait git apply: {e}"))?;
+        let mut apply_cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        apply_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        apply_cmd
+            .kill_on_drop(true)
+            .args(["-C", &match_rec.repo_root, "apply", &patch_arg])
+            .stdin(Stdio::null());
+        let apply_out = tokio::time::timeout(Duration::from_secs(60), apply_cmd.output())
+            .await
+            .map_err(|_| "git apply timed out after 60s".to_string())?
+            .map_err(|e| format!("run git apply: {e}"))?;
         if !apply_out.status.success() {
             return Err(format!(
                 "git apply failed: {}",

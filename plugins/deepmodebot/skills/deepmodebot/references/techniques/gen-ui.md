@@ -6,13 +6,13 @@ Agents default to terminal-era walls of text or unsafe model-authored HTML/JS. *
 1. **Speak UI to the human:** compile structured agent findings, decisions, and `/deep` prompts into a schema-validated **A2UI v1.0 payload (`surface.a2ui.json`)** plus a **self-contained interactive HTML cockpit (`index.html`)** inside `<root>/.scratch/gen-ui/<slug>/`.
 2. **Build production agentic UIs with A2UI v1.0 ("data, not code"):** agents emit flat, ID-referenced component blueprints (`updateComponents`) and bound state (`updateDataModel`) validated against a client-owned `catalog.json`, rendered natively across React, Lit, Angular, Flutter, SwiftUI, and Jetpack Compose with zero arbitrary code execution across trust or A2A boundaries.
 
-Pair with `skill://frontend-ui` (`references/playbook/04a-agent-ui.md`) for styling/accessibility rules and `skill://agent-harnesses` (`references/protocols.md`) for A2A, AG-UI, and MCP transport wiring.
+Pair with `skill://frontend-ui/references/playbook/04a-agent-ui.md` for styling/accessibility rules and `skill://agent-harnesses/references/protocols.md` for A2A, AG-UI, and MCP transport wiring.
 
 ## When to speak UI vs prose
 
 - **Stay in concise Markdown** when the answer is `< 10` lines, one linear explanation, or a single yes/no question.
-- **Generate an interactive `gen-ui` cockpit (`assets/gen-ui/gen_ui.py`)** when:
-  - `/suggest` returns multi-item ranked `P0`/`P1`/`P2` gaps, overclaims, and copy-paste `/deep` prompts (`prompt_tools.py suggest --ui`).
+- **Generate an interactive `gen-ui` cockpit (`dmb gen-ui`)** when:
+  - `/suggest` returns multi-item ranked `P0`/`P1`/`P2` gaps, overclaims, and copy-paste `/deep` prompts (`dmb prompt suggest --ui`).
   - `grill` or `tournament` surfaces `3+` coupled architectural decisions, trade-off matrices, or killed-flaw scar tables where the human benefits from interactive filtering and 1-click decision overrides.
   - `self-grill` Prosecutor audits expose multi-file risk heatmaps, missing tests, or overclaim receipts.
   - The user asks to visualize architecture, compare designs, or "gen UI / build UI to talk to me".
@@ -33,9 +33,9 @@ Pair with `skill://frontend-ui` (`references/playbook/04a-agent-ui.md`) for styl
      - `updateDataModel`: `{"version": "1.0", "updateDataModel": {"surfaceId": "...", "path": "/", "value": {...}}}`. Bind dynamic values via RFC 6901 JSON Pointers (`{"@path": "/metrics/overclaims"}` in v1.0) so sensitive server state can bind on the client without passing raw secrets through the model.
    - For local `deepmodebot` human cockpits, run the contained generator (writes only inside `<root>/.scratch/gen-ui/<slug>/`):
      ```bash
-     python -B "<this installed skill>/assets/gen-ui/gen_ui.py" from-suggest --root "<project-root>" --slug suggest --json
-     python -B "<this installed skill>/assets/gen-ui/gen_ui.py" from-grill --root "<project-root>" --slug grill --json
-     python -B "<this installed skill>/assets/gen-ui/gen_ui.py" render --root "<project-root>" --slug custom --stdin --json <<'EOF'
+    dmb gen-ui from-suggest --root "<project-root>" --slug suggest --json
+    dmb gen-ui from-grill --root "<project-root>" --slug grill --json
+    dmb gen-ui render --root "<project-root>" --slug custom --stdin --json <<'EOF'
      {"title": "Architecture Decision Cockpit", "decisions": [...], "findings": [...]}
      EOF
      ```
@@ -51,7 +51,7 @@ Pair with `skill://frontend-ui` (`references/playbook/04a-agent-ui.md`) for styl
 4. **Validate wire safety and verify the rendered surface.**
    - Run deterministic A2UI v1.0 validation on every generated bundle:
      ```bash
-     python -B "<this installed skill>/assets/gen-ui/gen_ui.py" validate-a2ui --file "<project-root>/.scratch/gen-ui/<slug>/surface.a2ui.json" --json
+    dmb gen-ui validate-a2ui --file "<project-root>/.scratch/gen-ui/<slug>/surface.a2ui.json" --json
      ```
    - Confirm `valid: true` (unique flat IDs, `root` present, acyclic `child`/`children` graph, zero orphans, allowlisted catalog components, resolvable `@path` pointers, and zero `<script>`/`javascript:` injection).
    - For interactive HTML cockpits or web A2UI renderers (`@a2ui/react`, `@a2ui/lit`, `@a2ui/angular`), verify in a real browser (`Operate` surface mode, OKLCH role tokens, keyboard focus, working filters, and valid `renderer_to_agent` v1.0 `action` payload export so human choices round-trip back into the session). Link the clickable file path for the user; pass `--open` only when interactive viewing is helpful.

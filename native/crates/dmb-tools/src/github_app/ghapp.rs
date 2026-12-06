@@ -241,6 +241,45 @@ pub fn bot_login(config: &AppConfig) -> String {
     format!("{}[bot]", config.slug)
 }
 
+pub fn validate_github_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw).map_err(|e| format!("invalid GitHub API URL {raw:?}: {e}"))?;
+    let allow_local = std::env::var("DMB_ALLOW_LOCAL_API_BASE").as_deref() == Ok("1");
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("GitHub API URL missing host: {raw:?}"))?
+        .to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let is_allowed_host = matches!(host.as_str(), "api.github.com" | "uploads.github.com");
+    match parsed.scheme() {
+        "https" if is_allowed_host || (allow_local && is_loopback) => Ok(parsed),
+        "http" if allow_local && is_loopback => Ok(parsed),
+        scheme => Err(format!(
+            "refusing GitHub API request to disallowed URL scheme/host ({scheme}://{host}); require https://api.github.com (or set DMB_ALLOW_LOCAL_API_BASE=1 for loopback)"
+        )),
+    }
+}
+
+fn build_github_client(validated: &url::Url) -> Result<reqwest::blocking::Client, String> {
+    let initial_host = validated.host_str().unwrap_or("").to_ascii_lowercase();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        match validate_github_url(attempt.url().as_str()) {
+            Ok(parsed) if parsed.host_str().unwrap_or("").eq_ignore_ascii_case(&initial_host) => {
+                attempt.follow()
+            }
+            Ok(_) => attempt.error("refusing cross-host redirect with GitHub credentials"),
+            Err(reason) => attempt.error(reason),
+        }
+    });
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(redirect_policy)
+        .build()
+        .map_err(|e| format!("http client error: {e}"))
+}
+
 pub fn github_request(
     method: &str,
     path: &str,
@@ -248,19 +287,17 @@ pub fn github_request(
     body: Option<&Value>,
     bearer: bool,
 ) -> Result<Value, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("http client error: {e}"))?;
-    let url = if path.starts_with("http://") || path.starts_with("https://") {
+    let raw_url = if path.starts_with("http://") || path.starts_with("https://") {
         path.to_string()
     } else {
         format!("{API_BASE}{path}")
     };
+    let validated = validate_github_url(&raw_url)?;
+    let client = build_github_client(&validated)?;
     let req_method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("invalid method {method}: {e}"))?;
     let mut req = client
-        .request(req_method, &url)
+        .request(req_method, validated.as_str())
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .header("User-Agent", format!("deepmodebot-dmb-tools/{}", dmb_core::VERSION));

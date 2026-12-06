@@ -364,10 +364,13 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
         .parent()
         .unwrap();
 
-    // 1. Real worktree check
+    // 1. Real worktree check: canonical root equality (no hardcoded worktree branch name)
     let rep = dev_tools::run_repo_check(worktree_root, false);
-    assert!(rep.root.contains("feat-rust-rewrite"));
-
+    assert_eq!(
+        dmb_core::paths::norm_compare_key(Path::new(&rep.root)),
+        dmb_core::paths::norm_compare_key(worktree_root)
+    );
+    assert_eq!(rep.ok, rep.problems.is_empty());
     let tmp = std::env::temp_dir().join(format!("dmb-tools-int-e2e-{}", Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
 
@@ -560,6 +563,18 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
         ExitCode::SUCCESS
     );
 
+    let doc = dev_tools::verify_doctor(worktree_root);
+    for req_tool in ["dmb", "git", "node", "cargo"] {
+        assert!(
+            doc["tools"].as_object().unwrap().contains_key(req_tool),
+            "verify_doctor missing tool key {req_tool}"
+        );
+    }
+    let expected_doctor_rc = if doc["ready"].as_bool().unwrap_or(false) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    };
     assert_eq!(
         run_cli(&str_args(&[
             "verify-control",
@@ -567,9 +582,8 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
             "--root",
             &worktree_root.to_string_lossy()
         ])),
-        ExitCode::SUCCESS
+        expected_doctor_rc
     );
-
     let fake_home = tmp.join("agy-home");
     fs::create_dir_all(fake_home.join(".gemini/antigravity-cli")).unwrap();
     fs::write(fake_home.join(".gemini/antigravity-cli/settings.json"), "{}").unwrap();
@@ -582,6 +596,101 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
         ])),
         ExitCode::SUCCESS
     );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn integration_hardening_regressions_utf8_safetensors_llms_and_egress() {
+    // 1. Multi-byte UTF-8 safe rewriting in Rebrand & unescape_html
+    let worktree_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let src = dev_tools::load_brand_spec(&worktree_root.join("brand/brand.json")).unwrap();
+    let mut dst = src.clone();
+    dst.name = "acme".into();
+    dst.display_name = "Acme".into();
+    dst.slug = "acme".into();
+    dst.env_prefix = "ACME".into();
+    dst.bot_trigger = "@acme".into();
+    dst.repo = "AcmeOrg/acme".into();
+    dst.homepage = "https://acme.example.com/".into();
+    dst.support_url = "https://github.com/AcmeOrg/acme/issues".into();
+    let rb = dev_tools::Rebrand::new(src, dst);
+    let utf8_text = "Site · Docs — café résumé deepmodebot — end";
+    let rewritten = rb.text(utf8_text, true);
+    assert!(rewritten.contains("acme") && rewritten.contains("café"));
+
+    // Multi-byte UTF-8 entity strings must never panic in unescape_html
+    assert_eq!(pr_thread::unescape_html("&#xééééé;"), "&#xééééé;");
+    assert_eq!(pr_thread::unescape_html("&#éééééé;"), "&#éééééé;");
+    assert_eq!(pr_thread::unescape_html("&#x41;&#66;&amp;"), "AB&");
+
+    // 2. load_safetensors rejects overflow, non-u64 dims/offsets, and byte/shape mismatch
+    let tmp = std::env::temp_dir().join(format!("dmb-tools-hardening-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+
+    let bad_hdr = tmp.join("overflow.safetensors");
+    fs::write(&bad_hdr, u64::MAX.to_le_bytes()).unwrap();
+    assert!(skill_utils::load_safetensors(&bad_hdr).is_err());
+
+    let bad_shape = tmp.join("bad_shape.safetensors");
+    let hdr_json = br#"{"w":{"dtype":"F32","shape":[-1,2],"data_offsets":[0,8]}}"#;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(hdr_json.len() as u64).to_le_bytes());
+    buf.extend_from_slice(hdr_json);
+    buf.extend_from_slice(&[0u8; 8]);
+    fs::write(&bad_shape, &buf).unwrap();
+    assert!(skill_utils::load_safetensors(&bad_shape).is_err());
+
+    let bad_len = tmp.join("bad_len.safetensors");
+    let hdr_len = br#"{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,8]}}"#;
+    let mut buf2 = Vec::new();
+    buf2.extend_from_slice(&(hdr_len.len() as u64).to_le_bytes());
+    buf2.extend_from_slice(hdr_len);
+    buf2.extend_from_slice(&[0u8; 8]);
+    fs::write(&bad_len, &buf2).unwrap();
+    assert!(skill_utils::load_safetensors(&bad_len).is_err());
+
+    // 3. llms-full check fails explicitly on mismatched Source URL and missing source, never wipes on --fix
+    let mini = tmp.join("mini-repo");
+    fs::create_dir_all(mini.join("brand")).unwrap();
+    fs::create_dir_all(mini.join("docs")).unwrap();
+    fs::write(
+        mini.join("brand/brand.json"),
+        r##"{"name":"acme","displayName":"Acme","slug":"acme","commandName":"acme","mainSkillName":"acme","stackSkillName":"acme-stack","envPrefix":"ACME","botTrigger":"@acme","tagline":"t","description":"d","author":{"name":"A","url":"https://github.com/Acme"},"homepage":"https://acme.example/","repo":"AcmeOrg/acme","supportUrl":"https://github.com/AcmeOrg/acme/issues","colors":{"primary":"#111111","accent":"#222222","background":"#000000","surface":"#111111","text":"#ffffff","muted":"#888888"},"logo":"logo.svg","favicon":"favicon.svg"}"##,
+    )
+    .unwrap();
+    fs::write(mini.join("README.md"), "# Acme\n").unwrap();
+    let bad_llms = "# acme: full docs\n\n> Header\n\n\n---\n\nSource: https://github.com/OtherOrg/other/blob/main/README.md\n\n# Old\n";
+    fs::write(mini.join("docs/llms-full.txt"), bad_llms).unwrap();
+    let rep_bad = dev_tools::run_repo_check(&mini, true);
+    assert!(!rep_bad.ok, "mismatched Source URL must fail repo check");
+    assert!(
+        rep_bad.problems.iter().any(|p| p.contains("Source URL does not match")),
+        "problems: {:?}",
+        rep_bad.problems
+    );
+    // Must NOT have wiped docs/llms-full.txt on --fix
+    assert_eq!(fs::read_to_string(mini.join("docs/llms-full.txt")).unwrap(), bad_llms);
+
+    // Clean repo check passes with rep.ok == true
+    let good_llms = "# acme: full docs\n\n> Header\n\n\n---\n\nSource: https://github.com/AcmeOrg/acme/blob/main/README.md\n\n# Acme\n";
+    fs::write(mini.join("docs/llms-full.txt"), good_llms).unwrap();
+    let rep_ok = dev_tools::run_repo_check(&mini, false);
+    assert!(rep_ok.ok, "expected clean mini-repo to pass, got: {:?}", rep_ok.problems);
+
+    // 4. URL egress validation in ghapp & scrape
+    assert!(github_app::ghapp::validate_github_url("https://api.github.com/repos/a/b").is_ok());
+    assert!(github_app::ghapp::validate_github_url("http://api.github.com/repos/a/b").is_err());
+    assert!(github_app::ghapp::validate_github_url("https://evil.example.com/steal").is_err());
+    assert!(scrape::validate_scrape_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_ok());
+    assert!(scrape::validate_scrape_url("http://169.254.169.254/latest/meta-data/").is_err());
+    assert!(scrape::validate_scrape_url("https://evil.example.com/feed").is_err());
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -15,7 +15,15 @@ const STATUSES: &[&str] = &["DONE", "BLOCKED", "NEEDS_CONTRACT_CHANGE"];
 const LOOP_THRESHOLD: usize = 3;
 const MESSAGE_LIMIT: usize = 200;
 const PREFIX_PROGRAMS: &[&str] = &["time", "sudo", "env"];
-const NOOP_PROGRAMS: &[&str] = &["echo", "printf", "true", ":", "cat", "type"];
+const DRY_RUN_FLAGS: &[&str] = &[
+    "--version",
+    "--help",
+    "-h",
+    "--list",
+    "--no-run",
+    "--collect-only",
+    "--dry-run",
+];
 const PY_BENIGN_FLAGS: &[&str] = &["-B", "-u", "-s", "-S", "-E", "-I", "-O", "-OO"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,6 +110,19 @@ fn is_scratch(relative: &str) -> bool {
     norm == ".scratch" || norm.starts_with(".scratch/")
 }
 
+fn is_protected_control_plane(relative: &str) -> bool {
+    let norm = relative.replace('\\', "/").to_ascii_lowercase();
+    let norm = norm.strip_prefix("./").unwrap_or(&norm);
+    norm == ".scratch/slices"
+        || norm.starts_with(".scratch/slices/")
+        || norm == ".scratch/dmb-ci-cache.kv"
+        || norm == ".scratch/ui-gate"
+        || norm.starts_with(".scratch/ui-gate/")
+        || norm == ".scratch/spec-rubric"
+        || norm.starts_with(".scratch/spec-rubric/")
+        || norm == ".scratch/code-quality"
+        || norm.starts_with(".scratch/code-quality/")
+}
 fn slice_path(root: &Path, worker: &str) -> Result<PathBuf, String> {
     if !worker_id_re().is_match(worker) {
         return Err("worker ID must match ^[A-Za-z0-9._-]+$".to_string());
@@ -179,6 +200,11 @@ pub fn check_write_issue(root: &Path, worker: &str, target: &str) -> Result<Opti
             )));
         }
         let rel = relative_to_root(&resolved_root, cand);
+        if is_protected_control_plane(&rel) {
+            return Ok(Some(format!(
+                "{target} targets a protected control-plane path ({rel}) and cannot be modified by worker {worker:?}"
+            )));
+        }
         if !is_scratch(&rel) && !owns(&rel, &patterns) {
             return Ok(Some(format!(
                 "{target} is outside the owned slice for {worker:?} ({rel})"
@@ -527,48 +553,107 @@ fn canon_tokens(tokens: &[String]) -> Vec<String> {
     out
 }
 
-fn parse_command_segments(command: &str) -> (Vec<Vec<String>>, bool) {
+fn is_pipefail_enable(toks: &[String]) -> bool {
+    if toks.first().map(String::as_str) != Some("set") {
+        return false;
+    }
+    let mut i = 1;
+    while i < toks.len() {
+        let t = toks[i].as_str();
+        if t.starts_with('-') && t.contains('o') && toks.get(i + 1).map(String::as_str) == Some("pipefail") {
+            return true;
+        }
+        if t == "-opipefail" {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_command_segments(command: &str) -> Vec<(Vec<String>, String)> {
     let raw = split_segments(command);
-    let mut masked = false;
     let mut kept = Vec::new();
     for (seg, sep) in raw {
         let toks = segment_tokens(&seg);
         if toks.is_empty() {
             continue;
         }
-        let is_mask = sep == "||" && matches!(toks.as_slice(), [s] if s == "true" || s == ":");
-        if is_mask {
-            masked = true;
-            continue;
-        }
-        if NOOP_PROGRAMS.contains(&toks[0].as_str()) {
-            continue;
-        }
-        kept.push(toks);
+        kept.push((toks, sep));
     }
-    (kept, masked)
+    kept
 }
 
 fn seg_runs(seg: &[String], want: &[String]) -> bool {
     let cs = canon_tokens(seg);
     let cw = canon_tokens(want);
-    !cw.is_empty() && cs.len() >= cw.len() && cs[..cw.len()] == cw[..]
+    if cw.is_empty() || cs.len() < cw.len() || cs[..cw.len()] != cw[..] {
+        return false;
+    }
+    for flag in DRY_RUN_FLAGS {
+        if cs[cw.len()..].iter().any(|t| t == flag) && !cw.iter().any(|t| t == flag) {
+            return false;
+        }
+    }
+    true
 }
 
 fn match_command(claim: &str, command: &str) -> Option<CmdMatch> {
-    let (wanted, _) = parse_command_segments(claim);
-    let (ran, masked) = parse_command_segments(command);
+    let wanted = parse_command_segments(claim);
+    let ran = parse_command_segments(command);
     if wanted.is_empty() || ran.is_empty() {
         return None;
     }
     if !wanted
         .iter()
-        .all(|w| ran.iter().any(|s| seg_runs(s, w)))
+        .all(|(w, _)| ran.iter().any(|(s, _)| seg_runs(s, w)))
     {
         return None;
     }
-    let terminal = seg_runs(ran.last().expect("checked invariant"), wanted.last().expect("checked invariant"));
-    Some(CmdMatch { terminal, masked })
+    let want_last = &wanted.last().expect("checked invariant").0;
+    let last_idx = ran.iter().rposition(|(s, _)| seg_runs(s, want_last))?;
+    let trailing = &ran[last_idx + 1..];
+    if trailing.is_empty() {
+        return Some(CmdMatch {
+            terminal: true,
+            masked: false,
+        });
+    }
+    let pipefail_before = ran[..last_idx]
+        .iter()
+        .any(|(toks, _)| is_pipefail_enable(toks));
+    let next_sep = trailing[0].1.as_str();
+    if next_sep == "||" {
+        return Some(CmdMatch {
+            terminal: true,
+            masked: true,
+        });
+    }
+    if next_sep == ";" || next_sep == "\n" {
+        return Some(CmdMatch {
+            terminal: false,
+            masked: true,
+        });
+    }
+    if next_sep == "|" {
+        if pipefail_before && trailing.iter().all(|(_, sep)| sep == "|") {
+            return Some(CmdMatch {
+                terminal: true,
+                masked: false,
+            });
+        }
+        return Some(CmdMatch {
+            terminal: false,
+            masked: true,
+        });
+    }
+    let has_later_mask = trailing.iter().any(|(_, sep)| {
+        matches!(sep.as_str(), "||" | ";" | "\n") || (sep == "|" && !pipefail_before)
+    });
+    Some(CmdMatch {
+        terminal: false,
+        masked: has_later_mask,
+    })
 }
 
 fn content_text(content: Option<&Value>) -> String {
@@ -813,31 +898,56 @@ fn check_claims(events: &[TraceEvent], checks: &[(String, i64)]) -> Vec<String> 
             issues.push(format!("receipt-check-not-run: {}", clip(&claim)));
             continue;
         }
-        let terminal: Vec<(&TraceEvent, CmdMatch)> =
-            hits.into_iter().filter(|(_, m)| m.terminal).collect();
-        let unmasked: Vec<Option<i64>> = terminal
+        if let Some((_, last_m)) = hits.last() {
+            if last_m.masked {
+                issues.push(format!(
+                    "receipt-exit-masked: {} claimed {} but last matching run masks its exit code",
+                    clip(&claim),
+                    claimed
+                ));
+                continue;
+            }
+        }
+        let unmasked_terminal: Vec<(&TraceEvent, CmdMatch)> = hits
             .iter()
-            .filter(|(_, m)| !m.masked)
-            .map(|(e, _)| e.exit_code)
+            .copied()
+            .filter(|(_, m)| m.terminal && !m.masked)
             .collect();
-        let codes: Vec<Option<i64>> = if *claimed == 0 {
-            unmasked.clone()
-        } else {
-            terminal.iter().map(|(e, _)| e.exit_code).collect()
+        if unmasked_terminal.is_empty() {
+            if hits.iter().any(|(_, m)| m.masked) {
+                issues.push(format!(
+                    "receipt-exit-masked: {} claimed {} but every matching run masks its exit code",
+                    clip(&claim),
+                    claimed
+                ));
+            } else {
+                issues.push(format!(
+                    "receipt-check-non-terminal: {} never ran as a terminal unmasked command",
+                    clip(&claim)
+                ));
+            }
+            continue;
+        }
+        let Some((last_ev, _)) = unmasked_terminal.last() else {
+            continue;
         };
-        if !codes.is_empty() && codes.iter().all(|c| c.is_some_and(|v| v != *claimed)) {
-            let last = codes.last().and_then(|c| *c).unwrap_or(-1);
-            issues.push(format!(
-                "receipt-exit-mismatch: {} claimed {} saw {}",
-                clip(&claim),
-                claimed,
-                last
-            ));
-        } else if *claimed == 0 && unmasked.is_empty() && terminal.iter().any(|(_, m)| m.masked) {
-            issues.push(format!(
-                "receipt-exit-masked: {} claimed 0 but every matching run ends in || true or || :",
-                clip(&claim)
-            ));
+        match last_ev.exit_code {
+            Some(actual) if actual == *claimed => {}
+            Some(actual) => {
+                issues.push(format!(
+                    "receipt-exit-mismatch: {} claimed {} saw {}",
+                    clip(&claim),
+                    claimed,
+                    actual
+                ));
+            }
+            None => {
+                issues.push(format!(
+                    "receipt-exit-unknown: {} claimed {} but last matching run has no recorded exit code",
+                    clip(&claim),
+                    claimed
+                ));
+            }
         }
     }
     issues
@@ -1183,7 +1293,10 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             "verify-receipt" => {
                 let manifest = match worker.as_deref() {
-                    Some(w) => load_slice(&resolved, w)?,
+                    Some(w) => match load_slice(&resolved, w)? {
+                        Some(m) => Some(m),
+                        None => return Err(format!("no slice manifest for worker {w:?}")),
+                    },
                     None => None,
                 };
                 let raw = if receipt_stdin {
@@ -1302,5 +1415,104 @@ mod tests {
         let bad = verify_receipt(root, Some(&manifest), &receipt, true, Some(&masked_events)).unwrap();
         assert_eq!(bad["ok"], false);
         assert!(bad["violations"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("receipt-exit-masked")));
+    }
+
+    #[test]
+    fn blocks_protected_control_plane_paths_inside_scratch() {
+        let repo = crate::tests::TestRepo::new("worker-gate-ctrl");
+        let root = &repo.0;
+        git_output(root, &["init", "-q", "-b", "main"]).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        git_output(root, &["add", "."]).unwrap();
+        git_output(
+            root,
+            &["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "init"],
+        )
+        .unwrap();
+        init_slice(root, "w1", "src/**,.scratch/**", false, false).unwrap();
+
+        for denied in [
+            ".scratch/slices/w1.json",
+            ".scratch/slices/other.json",
+            ".scratch/dmb-ci-cache.kv",
+            ".scratch/ui-gate/ui-gate-receipt.json",
+            ".scratch/spec-rubric/spec.db",
+            ".scratch/code-quality/receipt.json",
+        ] {
+            let issue = check_write_issue(root, "w1", denied).unwrap();
+            assert!(
+                issue.as_deref().is_some_and(|s| s.contains("protected control-plane")),
+                "expected control-plane block for {denied}, got {issue:?}"
+            );
+        }
+        // Non-control-plane scratch notes remain allowed
+        assert!(check_write_issue(root, "w1", ".scratch/notes.txt").unwrap().is_none());
+    }
+
+    #[test]
+    fn check_claims_fails_closed_on_none_exit_semicolon_pipe_non_terminal_and_stale_pass() {
+        let make = |cmd: &str, code: Option<i64>| TraceEvent {
+            index: 0,
+            command: cmd.to_string(),
+            exit_code: code,
+            output_hash: None,
+        };
+        let check = vec![("cargo test -p dmb-gate".to_string(), 0)];
+
+        // 1. Exit code None must fail closed
+        let issues = check_claims(&[make("cargo test -p dmb-gate", None)], &check);
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-exit-unknown")),
+            "None exit code must fail closed: {issues:?}"
+        );
+
+        // 2. Trailing `; true` masks exit code
+        let issues = check_claims(&[make("cargo test -p dmb-gate ; true", Some(0))], &check);
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-exit-masked")),
+            "semicolon masking must fail closed: {issues:?}"
+        );
+
+        // 3. Pipe `| cat` without pipefail masks exit code
+        let issues = check_claims(&[make("cargo test -p dmb-gate | cat", Some(0))], &check);
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-exit-masked")),
+            "pipe without pipefail must fail closed: {issues:?}"
+        );
+
+        // 4. Pipe WITH `set -o pipefail` succeeds when exit code is 0
+        let issues = check_claims(
+            &[make("set -o pipefail && cargo test -p dmb-gate | cat", Some(0))],
+            &check,
+        );
+        assert!(issues.is_empty(), "pipefail pipeline should pass: {issues:?}");
+
+        // 5. Non-terminal command (`&& other`) must not pass silently
+        let issues = check_claims(&[make("cargo test -p dmb-gate && cargo clippy", Some(0))], &check);
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-check-non-terminal")),
+            "non-terminal command must fail closed: {issues:?}"
+        );
+
+        // 6. Stale pass followed by failing LAST run must fail closed
+        let issues = check_claims(
+            &[
+                make("cargo test -p dmb-gate", Some(0)),
+                make("cargo test -p dmb-gate", Some(1)),
+            ],
+            &check,
+        );
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-exit-mismatch")),
+            "stale pass before failing last run must fail closed: {issues:?}"
+        );
+
+        // 7. Dry-run flag (`--no-run`) must not satisfy claimed test run
+        let issues = check_claims(&[make("cargo test -p dmb-gate --no-run", Some(0))], &check);
+        assert!(
+            issues.iter().any(|s| s.contains("receipt-check-not-run")),
+            "--no-run must not satisfy claimed test run: {issues:?}"
+        );
     }
 }

@@ -21,7 +21,10 @@ pub struct Tensor {
 
 impl Tensor {
     pub fn zeros(shape: Vec<usize>) -> Self {
-        let n: usize = shape.iter().product();
+        let n: usize = shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+            .unwrap_or(0);
         Self {
             shape,
             data: vec![0.0; n],
@@ -93,7 +96,17 @@ impl Tensor {
             return Err(format!("transpose_2d requires 2D tensor, got {:?}", self.shape));
         }
         let (r, c) = (self.shape[0], self.shape[1]);
-        let mut out = vec![0.0f32; r * c];
+        let total = r
+            .checked_mul(c)
+            .ok_or_else(|| format!("transpose_2d shape overflow: {:?}", self.shape))?;
+        if self.data.len() != total {
+            return Err(format!(
+                "transpose_2d data length {} does not match shape {:?}",
+                self.data.len(),
+                self.shape
+            ));
+        }
+        let mut out = vec![0.0f32; total];
         for i in 0..r {
             for j in 0..c {
                 out[j * r + i] = self.data[i * c + j];
@@ -137,19 +150,141 @@ fn bf16_to_f32(bits: u16) -> f32 {
     f32::from_bits((bits as u32) << 16)
 }
 
+fn parse_safetensors_shape(name: &str, meta: &Value) -> Result<(Vec<usize>, usize), String> {
+    let shape_arr = meta
+        .get("shape")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing or invalid shape array for {name}"))?;
+    let mut shape: Vec<usize> = Vec::with_capacity(shape_arr.len());
+    for dim_v in shape_arr {
+        let dim_u64 = dim_v
+            .as_u64()
+            .ok_or_else(|| format!("non-u64 shape dimension {dim_v} for {name}"))?;
+        let dim = usize::try_from(dim_u64)
+            .map_err(|_| format!("shape dimension overflow for {name}"))?;
+        shape.push(dim);
+    }
+    let elem_count = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| format!("shape element count overflow for {name}"))?;
+    Ok((shape, elem_count))
+}
+
+fn parse_safetensors_slice<'a>(
+    name: &str,
+    meta: &Value,
+    data_base: usize,
+    bytes: &'a [u8],
+) -> Result<&'a [u8], String> {
+    let offsets = meta
+        .get("data_offsets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing data_offsets for {name}"))?;
+    if offsets.len() != 2 {
+        return Err(format!("invalid data_offsets for {name}"));
+    }
+    let rel_start = offsets[0]
+        .as_u64()
+        .ok_or_else(|| format!("non-u64 start data_offset for {name}"))
+        .and_then(|v| usize::try_from(v).map_err(|_| format!("start data_offset overflow for {name}")))?;
+    let rel_end = offsets[1]
+        .as_u64()
+        .ok_or_else(|| format!("non-u64 end data_offset for {name}"))
+        .and_then(|v| usize::try_from(v).map_err(|_| format!("end data_offset overflow for {name}")))?;
+    let start = data_base
+        .checked_add(rel_start)
+        .ok_or_else(|| format!("data_offset start addition overflow for {name}"))?;
+    let end = data_base
+        .checked_add(rel_end)
+        .ok_or_else(|| format!("data_offset end addition overflow for {name}"))?;
+    if end > bytes.len() || start > end {
+        return Err(format!("data_offsets out of bounds for {name}"));
+    }
+    Ok(&bytes[start..end])
+}
+
+fn decode_safetensors_values(name: &str, dtype: &str, slice: &[u8]) -> Result<Vec<f32>, String> {
+    match dtype {
+        "F32" => Ok(slice
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()),
+        "F64" => Ok(slice
+            .chunks_exact(8)
+            .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
+            .collect()),
+        "F16" => Ok(slice
+            .chunks_exact(2)
+            .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+            .collect()),
+        "BF16" => Ok(slice
+            .chunks_exact(2)
+            .map(|c| bf16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+            .collect()),
+        "I32" => Ok(slice
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)
+            .collect()),
+        "I64" => Ok(slice
+            .chunks_exact(8)
+            .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
+            .collect()),
+        other => Err(format!("unsupported safetensors dtype {other:?} for {name}")),
+    }
+}
+
+fn parse_safetensors_entry(
+    name: &str,
+    meta: &Value,
+    data_base: usize,
+    bytes: &[u8],
+) -> Result<Tensor, String> {
+    let dtype = meta.get("dtype").and_then(Value::as_str).unwrap_or("");
+    let elem_bytes: usize = match dtype {
+        "F32" | "I32" => 4,
+        "F64" | "I64" => 8,
+        "F16" | "BF16" => 2,
+        other => return Err(format!("unsupported safetensors dtype {other:?} for {name}")),
+    };
+    let (shape, elem_count) = parse_safetensors_shape(name, meta)?;
+    let expected_bytes = elem_count
+        .checked_mul(elem_bytes)
+        .ok_or_else(|| format!("tensor byte length overflow for {name}"))?;
+    let slice = parse_safetensors_slice(name, meta, data_base, bytes)?;
+    if slice.len() != expected_bytes {
+        return Err(format!(
+            "tensor {name} byte length {} does not match shape {:?} * {} ({})",
+            slice.len(),
+            shape,
+            elem_bytes,
+            expected_bytes
+        ));
+    }
+    let data = decode_safetensors_values(name, dtype, slice)?;
+    Ok(Tensor { shape, data })
+}
+
 pub fn load_safetensors(path: &Path) -> Result<BTreeMap<String, Tensor>, String> {
     let bytes = fs::read(path)
         .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
     if bytes.len() < 8 {
         return Err("safetensors file too short".into());
     }
-    let header_len = u64::from_le_bytes(bytes[0..8].try_into().expect("exact slice length")) as usize;
-    if 8 + header_len > bytes.len() {
+    let header_len_bytes: [u8; 8] = bytes[0..8]
+        .try_into()
+        .map_err(|_| "safetensors header prefix invalid".to_string())?;
+    let header_len_u64 = u64::from_le_bytes(header_len_bytes);
+    let header_len = usize::try_from(header_len_u64)
+        .map_err(|_| "safetensors header length exceeds platform usize".to_string())?;
+    let data_base = 8usize
+        .checked_add(header_len)
+        .ok_or_else(|| "safetensors header length overflow".to_string())?;
+    if data_base > bytes.len() {
         return Err("safetensors header exceeds file length".into());
     }
-    let header: Value = serde_json::from_slice(&bytes[8..8 + header_len])
+    let header: Value = serde_json::from_slice(&bytes[8..data_base])
         .map_err(|e| format!("invalid safetensors JSON header: {e}"))?;
-    let data_base = 8 + header_len;
     let Some(obj) = header.as_object() else {
         return Err("safetensors header is not a JSON object".into());
     };
@@ -158,57 +293,7 @@ pub fn load_safetensors(path: &Path) -> Result<BTreeMap<String, Tensor>, String>
         if name == "__metadata__" {
             continue;
         }
-        let dtype = meta.get("dtype").and_then(Value::as_str).unwrap_or("");
-        let shape: Vec<usize> = meta
-            .get("shape")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as usize))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let offsets = meta
-            .get("data_offsets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("missing data_offsets for {name}"))?;
-        if offsets.len() != 2 {
-            return Err(format!("invalid data_offsets for {name}"));
-        }
-        let start = data_base + offsets[0].as_u64().unwrap_or(0) as usize;
-        let end = data_base + offsets[1].as_u64().unwrap_or(0) as usize;
-        if end > bytes.len() || start > end {
-            return Err(format!("data_offsets out of bounds for {name}"));
-        }
-        let slice = &bytes[start..end];
-        let vals: Vec<f32> = match dtype {
-            "F32" => slice
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().expect("exact slice length")))
-                .collect(),
-            "F64" => slice
-                .chunks_exact(8)
-                .map(|c| f64::from_le_bytes(c.try_into().expect("exact slice length")) as f32)
-                .collect(),
-            "F16" => slice
-                .chunks_exact(2)
-                .map(|c| f16_to_f32(u16::from_le_bytes(c.try_into().expect("exact slice length"))))
-                .collect(),
-            "BF16" => slice
-                .chunks_exact(2)
-                .map(|c| bf16_to_f32(u16::from_le_bytes(c.try_into().expect("exact slice length"))))
-                .collect(),
-            "I32" => slice
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes(c.try_into().expect("exact slice length")) as f32)
-                .collect(),
-            "I64" => slice
-                .chunks_exact(8)
-                .map(|c| i64::from_le_bytes(c.try_into().expect("exact slice length")) as f32)
-                .collect(),
-            other => return Err(format!("unsupported safetensors dtype {other:?} for {name}")),
-        };
-        out.insert(name.clone(), Tensor { shape, data: vals });
+        out.insert(name.clone(), parse_safetensors_entry(name, meta, data_base, &bytes)?);
     }
     Ok(out)
 }
@@ -268,7 +353,10 @@ fn parse_json_tensor(val: &Value) -> Result<Tensor, String> {
     infer_shape(val, &mut shape);
     let mut data = Vec::new();
     flatten(val, &mut data)?;
-    let expected: usize = if shape.is_empty() { 1 } else { shape.iter().product() };
+    let expected: usize = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| format!("JSON tensor shape overflow: {shape:?}"))?;
     if data.len() != expected {
         return Err(format!("ragged JSON tensor: shape {shape:?} expects {expected} values, got {}", data.len()));
     }

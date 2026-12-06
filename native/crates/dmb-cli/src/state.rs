@@ -67,17 +67,29 @@ pub fn with_lock<T, F: FnOnce() -> T>(f: F) -> Option<T> {
     let _ = fs::create_dir_all(state_dir());
     let lock = state_dir().join("update.lock");
     let now = dmb_core::time::now_unix_ms();
-    if lock.exists() {
-        if let Ok(raw) = fs::read_to_string(&lock) {
-            if let Ok(ts) = raw.trim().parse::<i64>() {
-                if now.saturating_sub(ts) < 30 * 60 * 1000 {
-                    return None;
-                }
+    for attempt in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(mut file) => {
+                let _ = write!(file, "{now}");
+                drop(file);
+                let out = f();
+                let _ = fs::remove_file(&lock);
+                return Some(out);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = fs::read_to_string(&lock)
+                    .ok()
+                    .and_then(|raw| raw.trim().parse::<i64>().ok())
+                    .map(|ts| now.saturating_sub(ts) >= 30 * 60 * 1000)
+                    .unwrap_or(true);
+                if stale && attempt == 0 {
+                    let _ = fs::remove_file(&lock);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
         }
     }
-    let _ = fs::write(&lock, now.to_string());
-    let out = f();
-    let _ = fs::remove_file(&lock);
-    Some(out)
+    None
 }

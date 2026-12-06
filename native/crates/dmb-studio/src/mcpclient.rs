@@ -173,7 +173,10 @@ impl Default for Bridge {
 
 async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<Value, String> {
     let mut cmd = Command::new(&cfg.command);
-    cmd.args(&cfg.args)
+    #[cfg(windows)]
+    cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+    cmd.kill_on_drop(true)
+        .args(&cfg.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -183,6 +186,15 @@ async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<V
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("start mcp {}: {e}", cfg.name))?;
+    let job_guard = match dmb_core::windows_job::JobGuard::new_kill_on_close() {
+        Ok(job) => {
+            if let Some(pid) = child.id() {
+                let _ = job.assign_pid(pid);
+            }
+            Some(job)
+        }
+        Err(_) => None,
+    };
     let mut stdin = child
         .stdin
         .take()
@@ -276,7 +288,11 @@ async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<V
         Err(_) => Err(format!("mcp {} timed out waiting for {method}", cfg.name)),
     };
     drop(stdin);
+    if let Some(ref job) = job_guard {
+        job.terminate(1);
+    }
     let _ = child.kill().await;
-    let _ = child.wait().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    drop(job_guard);
     res
 }

@@ -16,11 +16,11 @@ A maintainer can distinguish a documented route from a workflow that an agent ac
 
 Read `evals/workflows/README.md`, choose a journey and invoke deepmodebot through the installed harness in the prepared disposable project.
 
-## Driving it with control-deepmodebot
+## Driving it with dmb verify-control
 
-Preconditions: doctor passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
+Preconditions: `dmb verify-control doctor` passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
 
-Run `python .agents/skills/verify-deepmodebot/control.py run --id workflows-help workflows --help`. Follow the documented validate/prepare/capture/collect/report sequence. Use explicit models, isolated context and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
+Run `dmb verify-control run --id workflows-help workflows --help`. Follow the documented validate/prepare/capture/collect/report sequence. Use explicit models, isolated context and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
 Inspect the newly collected `checks.json`, its capture and scenario bindings, and its retained evidence. A prewritten passing receipt must not rescue a failing artifact. The independent assessment remains required.
 Verify capture `input_snapshot` chains and schema-version-2 result metadata. Older unbound passes remain invalid.
 Inspect candidate code before executing probes; environment scrubbing is not a host sandbox.

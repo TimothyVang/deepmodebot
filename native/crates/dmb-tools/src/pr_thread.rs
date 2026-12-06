@@ -441,6 +441,32 @@ fn strip_html_comments(text: &str) -> String {
     out
 }
 
+fn decode_html_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" | "#39" | "#x27" => Some('\''),
+        "nbsp" => Some('\u{00a0}'),
+        e if e.starts_with("#x") || e.starts_with("#X") => {
+            let hex = &e[2..];
+            (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u32::from_str_radix(&hex[..hex.len().min(7)], 16).ok())
+                .flatten()
+                .and_then(char::from_u32)
+        }
+        e if e.starts_with('#') => {
+            let dec = &e[1..];
+            (!dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| dec[..dec.len().min(7)].parse::<u32>().ok())
+                .flatten()
+                .and_then(char::from_u32)
+        }
+        _ => None,
+    }
+}
+
 pub fn unescape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();
@@ -450,25 +476,7 @@ pub fn unescape_html(s: &str) -> String {
             if let Some(semi_rel) = s[i..].find(';') {
                 if semi_rel <= 12 {
                     let entity = &s[i + 1..i + semi_rel];
-                    let decoded = match entity {
-                        "amp" => Some('&'),
-                        "lt" => Some('<'),
-                        "gt" => Some('>'),
-                        "quot" => Some('"'),
-                        "apos" | "#39" | "#x27" => Some('\''),
-                        "nbsp" => Some('\u{00a0}'),
-                        e if e.starts_with("#x") || e.starts_with("#X") => {
-                            let hex = &e[2..];
-                            let cut = &hex[..hex.len().min(7)];
-                            u32::from_str_radix(cut, 16).ok().and_then(char::from_u32)
-                        }
-                        e if e.starts_with('#') => {
-                            let dec = &e[1..];
-                            let cut = &dec[..dec.len().min(7)];
-                            cut.parse::<u32>().ok().and_then(char::from_u32)
-                        }
-                        _ => None,
-                    };
+                    let decoded = decode_html_entity(entity);
                     if let Some(ch) = decoded {
                         out.push(ch);
                         i += semi_rel + 1;

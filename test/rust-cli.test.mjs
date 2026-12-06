@@ -68,3 +68,240 @@ test("Rust dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
   assert.equal(lines[0].result.serverInfo.name, "deepmodebot-omp");
   assert.deepEqual(lines[1].result.tools.map((t) => t.name), ["omp_run", "omp_task", "omp_resolve"]);
 });
+
+test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) and spec-rubric alias", () => {
+  const demo = join(tmp, "deepwork-facade-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: demo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: demo });
+  writeFileSync(join(demo, "app.ts"), "export function answer(): number { return 1; }\n");
+  execFileSync("git", ["add", "."], { cwd: demo });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: demo });
+
+  const proofCmd = `node -e "const fs=require('fs');if(!fs.readFileSync('app.ts','utf8').includes('return 42'))process.exit(1)"`;
+
+  // 1. dmb start --spec initializes board, recalls memory, and returns single valid JSON
+  const startRes = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "start",
+      "--root",
+      demo,
+      "--slug",
+      "dw-test",
+      "--title",
+      "Return 42",
+      "--session",
+      "sess-1",
+      "--spec",
+      `S1|Answer returns 42|cmd:${proofCmd}`,
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(startRes.status, 0, startRes.stdout + startRes.stderr);
+  const startData = JSON.parse(startRes.stdout);
+  assert.equal(startData.ok, true);
+  assert.equal(startData.mode, "init");
+  assert.equal(startData.board.slug, "dw-test");
+
+  // 2. dmb note logs typed entries (--hypothesis, --probe, --refuted, --pivot)
+  for (const [flagName, kind, text] of [
+    ["--hypothesis", "hypothesis", "Returning 1 fails the spec proof"],
+    ["--probe", "probe", "Checked app.ts line 1 returns 1"],
+    ["--refuted", "refuted", "Not a build cache issue"],
+    ["--pivot", "pivot", "Update answer() directly to return 42"],
+  ]) {
+    const noteRes = spawnSync(
+      process.execPath,
+      [cliBin, "note", "--root", demo, "--slug", "dw-test", "--spec-id", "S1", flagName, text, "--json"],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(noteRes.status, 0, noteRes.stdout + noteRes.stderr);
+    const noteData = JSON.parse(noteRes.stdout);
+    assert.equal(noteData.slug, "dw-test");
+    assert.equal(noteData.journal_kind, kind);
+  }
+
+  // 3. dmb checkpoint --pause pauses board, and dmb checkpoint without --pause prints status
+  const pauseRes = spawnSync(
+    process.execPath,
+    [cliBin, "checkpoint", "--root", demo, "--slug", "dw-test", "--pause", "--reason", "handoff break", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(pauseRes.status, 0, pauseRes.stdout + pauseRes.stderr);
+  assert.equal(JSON.parse(pauseRes.stdout).paused, true);
+
+  const statusChk = spawnSync(
+    process.execPath,
+    [cliBin, "checkpoint", "--root", demo, "--slug", "dw-test", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(statusChk.status, 0, statusChk.stdout + statusChk.stderr);
+  const chkData = JSON.parse(statusChk.stdout);
+  assert.equal(chkData.ok, true);
+  assert.equal(chkData.paused, true);
+
+  // 4. dmb resume re-attaches new session ID, unpauses, and emits <=10-line resume banner
+  const resumeRes = spawnSync(
+    process.execPath,
+    [cliBin, "resume", "--root", demo, "--slug", "dw-test", "--session", "sess-2"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(resumeRes.status, 0, resumeRes.stdout + resumeRes.stderr);
+  const bannerLines = resumeRes.stdout.trim().split(/\r?\n/);
+  assert.ok(bannerLines.length >= 2 && bannerLines.length <= 10, `banner lines=${bannerLines.length}`);
+  assert.match(resumeRes.stdout, /Resumed Spec-to-100 board `dw-test`/);
+
+  // 5. dmb spec-rubric alias works directly
+  const aliasRes = spawnSync(
+    process.execPath,
+    [cliBin, "spec-rubric", "status", "--root", demo, "--slug", "dw-test", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(aliasRes.status, 0, aliasRes.stdout + aliasRes.stderr);
+  assert.equal(JSON.parse(aliasRes.stdout).slug, "dw-test");
+
+  // 6. dmb prove verifies spec AND refreshes code-quality diff receipt
+  writeFileSync(join(demo, "app.ts"), "export function answer(): number { return 42; }\n");
+  const proveIdRes = spawnSync(
+    process.execPath,
+    [cliBin, "prove", "--root", demo, "--slug", "dw-test", "--id", "S1", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(proveIdRes.status, 0, proveIdRes.stdout + proveIdRes.stderr);
+  const proveIdData = JSON.parse(proveIdRes.stdout);
+  assert.equal(proveIdData.ok, true);
+  assert.equal(proveIdData.code_quality.receipt_recorded, true);
+
+  const proveAllRes = spawnSync(
+    process.execPath,
+    [cliBin, "prove", "--root", demo, "--slug", "dw-test", "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(proveAllRes.status, 0, proveAllRes.stdout + proveAllRes.stderr);
+  assert.equal(JSON.parse(proveAllRes.stdout).ok, true);
+});
+
+test("Rust dmb research forwards to gap research ledger (init-research, record-claim, record-gap, verify-research)", () => {
+  const demo = join(tmp, "research-demo");
+  mkdirSync(demo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
+  writeFileSync(join(demo, "README.md"), "# Research Demo\n");
+
+  const initRes = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "research",
+      "init-research",
+      "--root",
+      demo,
+      "--slug",
+      "r-check",
+      "--question",
+      "Does dmb research forward to dmb_gate::gap?",
+      "--sources",
+      "README.md",
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(initRes.status, 0, initRes.stdout + initRes.stderr);
+
+  const claimRes = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "research",
+      "record-claim",
+      "--root",
+      demo,
+      "--slug",
+      "r-check",
+      "--id",
+      "C1",
+      "--claim",
+      "CLI research command dispatches directly to gap research ledger",
+      "--evidence-tier",
+      "code-verified",
+      "--primary-receipt",
+      "README.md:1",
+      "--disconfirmation-probe",
+      "Inspected source code dispatch and ran runtime repro confirming unknown subcommand exits 2",
+      "--disconfirmation-result",
+      "survived",
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(claimRes.status, 0, claimRes.stdout + claimRes.stderr);
+
+  const gapRes = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "research",
+      "record-gap",
+      "--root",
+      demo,
+      "--slug",
+      "r-check",
+      "--id",
+      "G1",
+      "--capability",
+      "Direct top-level research verb",
+      "--source-ref",
+      "README.md:1",
+      "--repo-state",
+      "parity",
+      "--repo-evidence",
+      "README.md:1",
+      "--priority",
+      "P2",
+      "--leverage",
+      "Zero-friction CLI routing",
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(gapRes.status, 0, gapRes.stdout + gapRes.stderr);
+
+  const verifyRes = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "research",
+      "verify-research",
+      "--root",
+      demo,
+      "--slug",
+      "r-check",
+      "--strict",
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(verifyRes.status, 0, verifyRes.stdout + verifyRes.stderr);
+  const vdata = JSON.parse(verifyRes.stdout);
+  assert.equal(vdata.ok, true);
+});
+
+test("Rust dmb check --json emits strictly valid JSON without agents banner pollution", () => {
+  const demo = join(tmp, "check-json-demo");
+  mkdirSync(join(demo, ".omp"), { recursive: true });
+  writeFileSync(join(demo, "AGENTS.md"), "# Agents\n<!-- deepmodebot:begin -->\nok\n<!-- deepmodebot:end -->\n");
+  writeFileSync(join(demo, "CLAUDE.md"), "@AGENTS.md\n");
+  writeFileSync(join(demo, ".omp", "RULES.md"), "<!-- deepmodebot:begin -->\nok\n<!-- deepmodebot:end -->\n");
+  const res = spawnSync(
+    process.execPath,
+    [cliBin, "check", "--root", demo, "--json"],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(res.stdout.includes("dmb-gate agents [OK]"), false);
+});

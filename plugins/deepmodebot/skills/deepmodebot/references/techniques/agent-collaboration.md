@@ -22,7 +22,7 @@ Native omp `write` arguments, after substituting the actual recipient ID and evi
 ```json
 {
   "path": "agent://<returned-id>",
-  "content": "Question: does the manifest hash include failed steps? Evidence: evidence.py:<line>. Need the exact rule before wiring the consumer; no edit requested."
+  "content": "Question: does the manifest hash include failed steps? Evidence: native/crates/dmb-orchestrate/src/e2e.rs:<line>. Need the exact rule before wiring the consumer; no edit requested."
 }
 ```
 
@@ -59,7 +59,7 @@ Wire shape after initialization and session creation; replace `SESSION_FROM_NEW`
 
 This is an ACP example, not a command to paste into native `write`. ACP content is typed on the wire; a JSON string inside a text block is still application data that the caller must validate. Neither ACP `cwd` nor a well-formed message is a filesystem sandbox.
 
-The existing `assets/loop/plan.py` adapter owns bounded goal planning through acpx and `omp acp`: fresh sealed calls, explicit model/caps, retained events and validated candidate/vote shapes. Use `references/techniques/goal-review.md` for its actual CLI. It is not a generic ACP peer router or authored-skill reviewer. Do not add an undocumented message bus to bridge that gap.
+The existing `dmb plan` adapter owns bounded goal planning through acpx and `omp acp`: fresh sealed calls, explicit model/caps, retained events and validated candidate/vote shapes. Use `references/techniques/goal-review.md` for its actual CLI. It is not a generic ACP peer router or authored-skill reviewer. Do not add an undocumented message bus to bridge that gap.
 
 ## Phase boundaries and review blindness
 

@@ -4,12 +4,24 @@ pub mod pr_overlap;
 pub mod trending;
 pub mod webhook;
 
+use std::net::IpAddr;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
+use url::Url;
 
 pub const VERSION: &str = dmb_core::VERSION;
 
+pub const ALLOWED_API_HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "export.arxiv.org",
+    "arxiv.org",
+    "api.semanticscholar.org",
+    "huggingface.co",
+    "registry.npmjs.org",
+];
 pub fn print_help() {
     println!(
         "dmb-net {VERSION} — concurrent async Rust network/API engine for deepmodebot\n\
@@ -122,19 +134,190 @@ pub(crate) async fn read_bounded_body(
     Ok(buf)
 }
 
+pub fn allow_local_api_base_env() -> bool {
+    std::env::var("DMB_ALLOW_LOCAL_API_BASE")
+        .ok()
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    if h == "localhost" {
+        return true;
+    }
+    h.parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+pub fn validate_egress_url_with_opts(raw_url: &str, allow_local: bool) -> Result<Url, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("empty egress URL".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid egress URL \"{trimmed}\": {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("egress URL must not contain embedded credentials".to_string());
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return Err(format!("egress URL \"{trimmed}\" missing host"));
+    };
+    let host = raw_host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return Err(format!("egress URL \"{trimmed}\" has empty host"));
+    }
+
+    if allow_local && is_loopback_host(&host) {
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(format!(
+                "local egress URL must use http:// or https:// (got \"{}\")",
+                parsed.scheme()
+            ));
+        }
+        return Ok(parsed);
+    }
+
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "egress URL must use https:// (got \"{}\")",
+            parsed.scheme()
+        ));
+    }
+    if !ALLOWED_API_HOSTS.iter().any(|allowed| *allowed == host) {
+        return Err(format!(
+            "egress host \"{host}\" is not in the allowlist (set DMB_ALLOW_LOCAL_API_BASE=1 for loopback local tests)"
+        ));
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 {
+            return Err(format!("egress URL must use standard HTTPS port 443 (got {port})"));
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn validate_egress_url(raw_url: &str) -> Result<Url, String> {
+    validate_egress_url_with_opts(raw_url, allow_local_api_base_env())
+}
+
+pub fn is_github_api_url(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    host == "api.github.com" || host == "github.com"
+}
+
+/// Only permits sending a GitHub token to allowlisted HTTPS GitHub API hosts.
+pub fn github_token_for_url<'a>(url: &Url, token: Option<&'a str>) -> Option<&'a str> {
+    if !is_github_api_url(url) {
+        return None;
+    }
+    token.filter(|t| !t.is_empty())
+}
+
+pub fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    let allow_local = allow_local_api_base_env();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        let next_url = attempt.url().clone();
+        if let Err(reason) = validate_egress_url_with_opts(next_url.as_str(), allow_local) {
+            return attempt.error(format!("blocked redirect target: {reason}"));
+        }
+        if let Some(prev) = attempt.previous().last().cloned() {
+            let same_scheme = prev.scheme().eq_ignore_ascii_case(next_url.scheme());
+            let same_host = prev.host_str().map(|h| h.to_ascii_lowercase())
+                == next_url.host_str().map(|h| h.to_ascii_lowercase());
+            let same_port = prev.port_or_known_default() == next_url.port_or_known_default();
+            if !(same_scheme && same_host && same_port) {
+                let msg = format!(
+                    "blocked cross-origin redirect from {} to {}",
+                    prev.origin().ascii_serialization(),
+                    next_url.origin().ascii_serialization()
+                );
+                return attempt.error(msg);
+            }
+        }
+        attempt.follow()
+    });
+
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(redirect_policy)
+        .build()
+        .map_err(|e| format!("failed to construct HTTP client: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, StatusCode};
+    use axum::response::Redirect;
     use axum::routing::get;
     use axum::{Json, Router};
     use serde_json::{json, Value};
+
+    fn env_lock() -> &'static tokio::sync::Mutex<()> {
+        static ENV_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        ENV_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    struct LocalApiBaseGuard {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        prev: Option<String>,
+    }
+
+    impl LocalApiBaseGuard {
+        async fn enable() -> Self {
+            let lock = env_lock().lock().await;
+            let prev = std::env::var("DMB_ALLOW_LOCAL_API_BASE").ok();
+            std::env::set_var("DMB_ALLOW_LOCAL_API_BASE", "1");
+            Self { _lock: lock, prev }
+        }
+
+        async fn disable() -> Self {
+            let lock = env_lock().lock().await;
+            let prev = std::env::var("DMB_ALLOW_LOCAL_API_BASE").ok();
+            std::env::remove_var("DMB_ALLOW_LOCAL_API_BASE");
+            Self { _lock: lock, prev }
+        }
+    }
+
+    impl Drop for LocalApiBaseGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("DMB_ALLOW_LOCAL_API_BASE", v),
+                None => std::env::remove_var("DMB_ALLOW_LOCAL_API_BASE"),
+            }
+        }
+    }
 
     async fn spawn_mock_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -227,6 +410,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pr_overlap_mock_server() {
+        let _local = LocalApiBaseGuard::enable().await;
         let app = Router::new()
             .route(
                 "/repos/acme/demo/pulls",
@@ -384,6 +568,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_papers_mock_server_concurrent() {
+        let _local = LocalApiBaseGuard::enable().await;
         let req_count = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&req_count);
         let app = Router::new().route(
@@ -585,6 +770,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_topic_repos_mock_server() {
+        let _local = LocalApiBaseGuard::enable().await;
         let app = Router::new().route(
             "/search/repositories",
             get(|| async {
@@ -614,6 +800,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_org_repos_mock_server() {
+        let _local = LocalApiBaseGuard::enable().await;
         let app = Router::new().route(
             "/search/repositories",
             get(|| async {
@@ -648,6 +835,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_trending_concurrent_dedup_sort_and_auth() {
+        let _local = LocalApiBaseGuard::enable().await;
         #[derive(Clone)]
         struct MockState {
             seen_auth: Arc<AtomicUsize>,
@@ -743,7 +931,11 @@ mod tests {
         assert_eq!(out.repos[0].full_name, "rust-lang/rust");
         assert_eq!(out.repos[1].full_name, "cloudflare/pingora");
         assert_eq!(out.repos[2].full_name, "shared/repo");
-        assert_eq!(state.seen_auth.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            state.seen_auth.load(Ordering::SeqCst),
+            0,
+            "GITHUB_TOKEN must NEVER be sent to non-GitHub hosts (even loopback)"
+        );
 
         // Verify --orgs without explicit --topics suppresses default topics
         let json_out = trending::execute_trending(&str_args(&[
@@ -768,6 +960,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_trending_semaphore_bounds_concurrency() {
+        let _local = LocalApiBaseGuard::enable().await;
         let in_flight = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let in_flight_srv = Arc::clone(&in_flight);
@@ -849,5 +1042,200 @@ mod tests {
         assert_eq!(run_cli(&str_args(&["--version"])), ExitCode::SUCCESS);
         assert_eq!(run_cli(&str_args(&["nonexistent-sub"])), ExitCode::from(2));
         assert_eq!(run_cli(&str_args(&["fetch-papers"])), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn test_egress_url_validator_ssrf_and_allowlist() {
+        for host in ALLOWED_API_HOSTS {
+            let u = format!("https://{host}/path");
+            assert!(
+                validate_egress_url_with_opts(&u, false).is_ok(),
+                "expected allowlisted HTTPS host to pass: {u}"
+            );
+        }
+
+        // Reject plaintext HTTP even for allowlisted hosts
+        assert!(validate_egress_url_with_opts("http://api.github.com/repos", false).is_err());
+        assert!(validate_egress_url_with_opts("http://export.arxiv.org/api/query", false).is_err());
+
+        // Reject SSRF / cloud IMDS / RFC1918 / arbitrary external / non-443 / embedded creds
+        for bad in [
+            "https://evil.example/steal",
+            "https://example.com/api",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5:8080/internal",
+            "http://127.0.0.1:8765/mcp",
+            "https://127.0.0.1:8765/mcp",
+            "http://localhost:8765/mcp",
+            "http://[::1]:8765/mcp",
+            "https://user:pass@api.github.com/repos",
+            "https://api.github.com:8443/repos",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_egress_url_with_opts(bad, false).is_err(),
+                "expected SSRF/untrusted URL to be rejected: {bad}"
+            );
+        }
+
+        // Even with allow_local=true, non-loopback non-allowlisted hosts stay blocked
+        assert!(validate_egress_url_with_opts("http://169.254.169.254/latest", true).is_err());
+        assert!(validate_egress_url_with_opts("https://evil.example/", true).is_err());
+        assert!(validate_egress_url_with_opts("http://10.0.0.5/", true).is_err());
+
+        // Loopback is allowed ONLY when allow_local=true
+        assert!(validate_egress_url_with_opts("http://127.0.0.1:12345", true).is_ok());
+        assert!(validate_egress_url_with_opts("http://localhost:12345", true).is_ok());
+        assert!(validate_egress_url_with_opts("http://[::1]:12345", true).is_ok());
+
+        // GITHUB_TOKEN is ONLY ever attached for https://api.github.com and https://github.com
+        let gh = validate_egress_url_with_opts("https://api.github.com", false).expect("gh url");
+        assert_eq!(github_token_for_url(&gh, Some("ghp_123")), Some("ghp_123"));
+        let arxiv = validate_egress_url_with_opts("https://export.arxiv.org", false).expect("arxiv");
+        assert_eq!(github_token_for_url(&arxiv, Some("ghp_123")), None);
+        let local = validate_egress_url_with_opts("http://127.0.0.1:8080", true).expect("local");
+        assert_eq!(github_token_for_url(&local, Some("ghp_123")), None);
+    }
+
+    #[tokio::test]
+    async fn test_ssrf_rejected_without_local_override_and_redirects_blocked() {
+        // 1. Without DMB_ALLOW_LOCAL_API_BASE, loopback and external hosts fail closed
+        {
+            let _no_local = LocalApiBaseGuard::disable().await;
+            assert!(trending::execute_trending(&str_args(&[
+                "--api-base",
+                "http://127.0.0.1:9999",
+                "--topics",
+                "rust",
+            ]))
+            .await
+            .is_err());
+            assert!(pr_overlap::execute_pr_overlap(&str_args(&[
+                "--repo",
+                "acme/demo",
+                "--api-base",
+                "http://169.254.169.254",
+            ]))
+            .await
+            .is_err());
+            assert!(fetch_papers::execute_fetch_papers(&str_args(&[
+                "--ids",
+                "2301.05062",
+                "--api-base",
+                "https://evil.example/api/query",
+            ]))
+            .await
+            .is_err());
+        }
+
+        // 2. Cross-host / cross-port redirects are blocked by build_http_client
+        let _local = LocalApiBaseGuard::enable().await;
+        let target_app = Router::new().route("/secret", get(|| async { "leaked" }));
+        let (target_url, target_handle) = spawn_mock_server(target_app).await;
+        let target_for_redirect = format!("{target_url}/secret");
+
+        let redir_app = Router::new()
+            .route(
+                "/to-other-port",
+                get(move || {
+                    let loc = target_for_redirect.clone();
+                    async move { Redirect::temporary(&loc) }
+                }),
+            )
+            .route(
+                "/to-evil",
+                get(|| async { Redirect::temporary("https://evil.example/steal") }),
+            );
+        let (redir_url, redir_handle) = spawn_mock_server(redir_app).await;
+
+        let client = build_http_client(Duration::from_secs(5)).expect("build hardened client");
+        assert!(
+            client
+                .get(format!("{redir_url}/to-other-port"))
+                .send()
+                .await
+                .is_err(),
+            "cross-port redirect must be blocked"
+        );
+        assert!(
+            client
+                .get(format!("{redir_url}/to-evil"))
+                .send()
+                .await
+                .is_err(),
+            "cross-host redirect to non-allowlisted domain must be blocked"
+        );
+
+        target_handle.abort();
+        redir_handle.abort();
+    }
+
+    #[test]
+    fn test_pr_overlap_repo_slug_and_xml_slash_dos_hardening() {
+        assert!(pr_overlap::validate_repo_slug("acme/demo").is_ok());
+        assert!(pr_overlap::validate_repo_slug("../../orgs/victim").is_err());
+        assert!(pr_overlap::validate_repo_slug("acme/demo/extra").is_err());
+        assert!(pr_overlap::validate_repo_slug("-R/evil").is_err());
+        assert!(pr_overlap::validate_repo_slug("acme/..").is_err());
+
+        // Regression test for Finding #13.8: stray '/' inside XML tag attributes must not hang
+        assert!(fetch_papers::parse_arxiv_xml("<feed / a></feed>").is_err());
+        assert!(fetch_papers::parse_arxiv_xml("<feed><link a/b/></feed>").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_webhook_replay_and_size_limit_enforcement() {
+        let secret = "replay-secret";
+        let body = br#"{"action":"synchronize"}"#;
+        let sig = format!(
+            "sha256={}",
+            dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), body)
+        );
+
+        let (base_url, handle) = spawn_mock_server(webhook::webhook_router(secret, None)).await;
+        let client = test_client();
+
+        // First delivery accepted (202)
+        let r1 = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Event", "push")
+            .header("X-GitHub-Delivery", "unique-delivery-42")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("first webhook");
+        assert_eq!(r1.status(), reqwest::StatusCode::ACCEPTED);
+
+        // Replayed delivery with same X-GitHub-Delivery rejected (409)
+        let r2 = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Event", "push")
+            .header("X-GitHub-Delivery", "unique-delivery-42")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("replayed webhook");
+        assert_eq!(r2.status(), reqwest::StatusCode::CONFLICT);
+
+        // Exact limit accepted (or fails signature if unsigned — verify not 413)
+        let exact_body = vec![b'x'; webhook::MAX_WEBHOOK_PAYLOAD];
+        let exact_sig = format!(
+            "sha256={}",
+            dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), &exact_body)
+        );
+        let r_exact = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &exact_sig)
+            .header("X-GitHub-Delivery", "exact-limit-delivery")
+            .body(exact_body)
+            .send()
+            .await
+            .expect("exact limit webhook");
+        assert_eq!(r_exact.status(), reqwest::StatusCode::ACCEPTED);
+
+        handle.abort();
     }
 }

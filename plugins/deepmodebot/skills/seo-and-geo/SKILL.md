@@ -1,6 +1,6 @@
 ---
 name: seo-and-geo
-description: "Technical SEO, Schema.org JSON-LD, Generative/Answer Engine Optimization (GEO/AEO), llms.txt, AI crawler policy, and Agentic Browsing readiness with deterministic auditing (seo_audit.py)."
+description: "Technical SEO, Schema.org JSON-LD, Generative/Answer Engine Optimization (GEO/AEO), llms.txt, AI crawler policy, and Agentic Browsing readiness with deterministic auditing (`dmb gate seo`)."
 metadata:
   as-of: "2026-11-25"
 ---
@@ -17,7 +17,7 @@ Use when building, auditing, or shipping public web pages, documentation sites, 
 
 ## Core rules (apply on every public web surface)
 
-1. **Run the deterministic auditor before declaring done.** Execute `python -B "<this skill>/scripts/seo_audit.py" <dir-or-html-path> --json` (`py -3 -B` on Windows; also exposed as `deepmodebot gate seo`). Fix every `error` and review every `warning` on the real built HTML, not just JSX templates.
+1. **Run the deterministic auditor before declaring done.** Execute `dmb gate seo <dir-or-html-path> --json`. Fix every `error` and review every `warning` on the real built HTML, not just JSX templates.
 2. **Every indexable route needs one canonical identity.** Ship a unique `<title>` (30–60 chars), one `<meta name="description">` (70–160 chars), `<link rel="canonical" href="https://...">` with an absolute HTTPS URL, `<html lang="...">`, `<meta name="viewport">`, and matching `og:title`, `og:description`, `og:url`, `og:image`, and `twitter:card`.
 3. **One `<h1>` and semantic landmarks.** Keep exactly one `<h1>` per document, non-skipping heading levels (`h1 -> h2 -> h3`), descriptive anchor text (never bare "click here" or "read more"), and `alt` attributes plus intrinsic `width`/`height` on every `<img>` to prevent layout shift (`CLS`).
 4. **Validated JSON-LD only.** Every `<script type="application/ld+json">` block must parse as strict JSON (`<` escaped as `\u003c`), declare `"@context": "https://schema.org"` and a concrete `"@type"` (`SoftwareApplication`, `Article`, `FAQPage`, `Product`, `Organization`, `BreadcrumbList`), and reflect visible page facts (never hidden spam claims).
@@ -26,4 +26,4 @@ Use when building, auditing, or shipping public web pages, documentation sites, 
 
 ## Verification
 
-Run `seo_audit.py` against the rendered/built output directory (e.g., `dist/`, `out/`, `docs/`, or captured SSR HTML) and inspect any JSON-LD, `robots.txt`, `sitemap.xml`, and `llms.txt` files directly.
+Run `dmb gate seo` against the rendered/built output directory (e.g., `dist/`, `out/`, `docs/`, or captured SSR HTML) and inspect any JSON-LD, `robots.txt`, `sitemap.xml`, and `llms.txt` files directly.

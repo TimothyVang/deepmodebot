@@ -20,8 +20,8 @@ const HARNESS_DIRS: &[&str] = &[
     ".omp/", ".claude/", ".agents/", ".agent/", ".codex/", ".gemini/", ".cursor/rules/", ".windsurf/rules/",
     ".devin/", ".roo/rules/", ".kiro/steering/", ".continue/rules/", ".amazonq/rules/", ".github/instructions/",
 ];
-const FIX_INIT: &str = "Run `sim.py init` and record harness edits.";
-const FIX_RECORD: &str = "Run `sim.py read`, `sim.py propose` before evaluating, then `sim.py record` with the evolve-set outcome.";
+const FIX_INIT: &str = "Run `dmb sim init` and record harness edits.";
+const FIX_RECORD: &str = "Run `dmb sim read`, `dmb sim propose` before evaluating, then `dmb sim record` with the evolve-set outcome.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
@@ -489,7 +489,7 @@ fn is_problem_id(pid: &str) -> Option<u64> {
 fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
     let at = format!("{} attempt[{}]", pid, idx);
     if !matches!(att, Json::Obj(_)) {
-        out.push(finding("P0", "sim-schema-invalid", SIM_REL, format!("{} must be an object.", at), "Record attempts with `sim.py record`."));
+        out.push(finding("P0", "sim-schema-invalid", SIM_REL, format!("{} must be an object.", at), "Record attempts with `dmb sim record`."));
         return;
     }
     let split = att.get("split").filter(|v| v.truthy()).map(py_str).unwrap_or_else(|| "evolve".to_string());
@@ -542,7 +542,7 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
         if !well_formed || sha != proposal_digest(att) {
             out.push(finding("P1", "sim-proposal-digest-invalid", SIM_REL,
                 format!("{} does not match its pre-evaluation proposal digest.", at),
-                "Stage with `sim.py propose` before evaluating, then `sim.py record`; never hand-edit attempts."));
+                "Stage with `dmb sim propose` before evaluating, then `dmb sim record`; never hand-edit attempts."));
         }
     }
 }
@@ -551,7 +551,7 @@ pub fn validate_store(data: &Json) -> Vec<Finding> {
     let mut out = Vec::new();
     let next_id = data.get("next_id").and_then(Json::as_int);
     if !matches!(next_id, Some(n) if n >= 1) {
-        out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`next_id` must be a positive integer.".into(), "Run `sim.py init`."));
+        out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`next_id` must be a positive integer.".into(), "Run `dmb sim init`."));
     }
     if !matches!(data.get("aliases"), Some(Json::Obj(_))) {
         out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`aliases` must be an object.".into(), "Set `aliases` to `{}`."));

@@ -1,9 +1,14 @@
 use crate::util::{json_escape, parallel_map, walk_files};
+use dmb_core::paths::{atomic_write_text, inside, real_path};
+use dmb_core::time::now_iso8601;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
+use std::sync::OnceLock;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GapFinding {
     pub severity: &'static str,
@@ -1251,7 +1256,968 @@ pub fn scan_repo_gaps(root: &Path) -> (usize, Vec<GapFinding>) {
     (files_checked, findings)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+const EVIDENCE_TIERS: &[&str] = &["code-verified", "spec-rfc", "measured", "docs-only", "unverified"];
+const DISCONFIRM_RESULTS: &[&str] = &["survived", "qualified", "refuted"];
+const REPO_STATES: &[&str] = &["missing", "partial", "stubbed", "divergent", "parity"];
+const PRIORITIES: &[&str] = &["P0", "P1", "P2"];
+const CODE_EXTS: &[&str] = &["py", "mjs", "cjs", "js", "ts", "tsx", "jsx", "rs", "go", "sh"];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResearchClaim {
+    pub id: String,
+    pub claim: String,
+    pub evidence_tier: String,
+    pub primary_receipt: String,
+    pub receipt_kind: String,
+    pub disconfirmation_probe: String,
+    pub disconfirmation_result: String,
+    #[serde(default)]
+    pub caveat: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResearchGap {
+    pub id: String,
+    pub capability: String,
+    pub source_ref: String,
+    pub repo_state: String,
+    pub repo_evidence: String,
+    pub priority: String,
+    pub leverage: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResearchLedger {
+    pub schema_version: u32,
+    pub slug: String,
+    pub root: String,
+    pub question: String,
+    pub as_of: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub has_code_files: bool,
+    #[serde(default)]
+    pub repo_gap_baseline: Value,
+    #[serde(default)]
+    pub claims: Vec<ResearchClaim>,
+    #[serde(default)]
+    pub gaps: Vec<ResearchGap>,
+}
+
+fn slug_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)*$").expect("valid regex"))
+}
+
+fn trivial_probe_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:ok|yes|checked|done|none|n/a|na|verified|looks\s+good|true)\.?$")
+            .expect("valid regex")
+    })
+}
+
+fn universal_claim_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[^A-Za-z0-9_])(?:100%|always\s+works|never\s+fails|zero\s+(?:bugs|errors|failures|gaps)|completely\s+bug[- ]free|supports?\s+all|handles?\s+every|guaranteed\s+to)(?:$|[^A-Za-z0-9_])",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn adversarial_signal_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:issues?|bugs?|changelog|breaking|cve|advisor(?:y|ies)|source|code|line|repro|cmd:|test|benchmark|edge|limit|timeout|race|contradict|mismatch|falsif|counterexample|fail|regression)\b",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn verify_local_or_external_receipt(receipt: &str, root: &Path) -> Result<&'static str, String> {
+    let r = receipt.trim();
+    if r.is_empty() {
+        return Err("empty receipt".to_string());
+    }
+    if let Some(rest) = r.strip_prefix("https://").or_else(|| r.strip_prefix("http://")) {
+        if rest.is_empty() || rest.contains(char::is_whitespace) || !rest.contains('.') && !rest.starts_with("localhost") {
+            return Err(format!("malformed URL receipt: {receipt}"));
+        }
+        return Ok("url");
+    }
+    if r.starts_with("cmd:") && r.len() > 6 {
+        return Ok("command");
+    }
+    if let Some(rest) = r.strip_prefix("scan:").or_else(|| r.strip_prefix("missing:")) {
+        if !rest.trim().is_empty() {
+            return Ok("scan-state");
+        }
+    }
+    if let Some((left, right)) = r.split_once(':') {
+        if left.contains('@') && !left.starts_with('/') && !right.trim().is_empty() {
+            return Ok("versioned-source");
+        }
+    }
+    let (path_part, line_part) = match r.split_once(':') {
+        Some((p, rest)) if p.len() > 1 => {
+            let line_tok = rest.split(':').next().unwrap_or("").split('-').next().unwrap_or("").trim();
+            (p.trim(), line_tok)
+        }
+        _ => (r, ""),
+    };
+    let safe_root = real_path(root);
+    let cand = real_path(&safe_root.join(path_part));
+    if !inside(&cand, &safe_root) {
+        return Err(format!("receipt path escapes root: {receipt}"));
+    }
+    if !cand.exists() {
+        return Err(format!("receipt path does not exist on disk: {path_part}"));
+    }
+    if !line_part.is_empty() && line_part.bytes().all(|b| b.is_ascii_digit()) && cand.is_file() {
+        let line_no = line_part.parse::<usize>().unwrap_or(0);
+        let total = fs::read_to_string(&cand)
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        if line_no < 1 || (total > 0 && line_no > total) {
+            return Err(format!(
+                "receipt line {line_no} out of range (1..{total}) in {path_part}"
+            ));
+        }
+    }
+    Ok("local-file")
+}
+
+fn resolve_ledger_file(dir_arg: Option<&Path>, root_arg: Option<&Path>, slug_arg: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(d) = dir_arg {
+        let resolved = real_path(d);
+        if resolved.is_file() {
+            return Ok(resolved);
+        }
+        let nested = resolved.join("ledger.json");
+        if nested.is_file() {
+            return Ok(nested);
+        }
+        let flat = PathBuf::from(format!("{}.json", resolved.display()));
+        if flat.is_file() {
+            return Ok(flat);
+        }
+        return Err(format!("missing ledger.json in {}", resolved.display()));
+    }
+    if let Some(slug) = slug_arg {
+        if !slug_re().is_match(slug) {
+            return Err(format!("invalid kebab-case slug: {slug:?}"));
+        }
+        let base = real_path(root_arg.unwrap_or_else(|| Path::new(".")))
+            .join(".scratch")
+            .join("research");
+        let nested = base.join(slug).join("ledger.json");
+        if nested.is_file() {
+            return Ok(nested);
+        }
+        let flat = base.join(format!("{slug}.json"));
+        if flat.is_file() {
+            return Ok(flat);
+        }
+        return Err(format!("missing research ledger for slug `{slug}` under {}", base.display()));
+    }
+    Err("either --dir <ledger-dir> or --slug <slug> is required".to_string())
+}
+
+fn load_research_ledger(
+    dir_arg: Option<&Path>,
+    root_arg: Option<&Path>,
+    slug_arg: Option<&str>,
+) -> Result<(PathBuf, PathBuf, ResearchLedger), String> {
+    let ledger_path = resolve_ledger_file(dir_arg, root_arg, slug_arg)?;
+    let raw = fs::read_to_string(&ledger_path)
+        .map_err(|e| format!("cannot read {}: {e}", ledger_path.display()))?;
+    let ledger: ResearchLedger = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid ledger JSON in {}: {e}", ledger_path.display()))?;
+    let safe_root = real_path(Path::new(&ledger.root));
+    if !inside(&ledger_path, &safe_root) {
+        return Err(format!(
+            "ledger path {} escapes recorded root {}",
+            ledger_path.display(),
+            safe_root.display()
+        ));
+    }
+    Ok((safe_root, ledger_path, ledger))
+}
+
+fn save_research_ledger(ledger_path: &Path, ledger: &ResearchLedger) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(ledger)
+        .map_err(|e| format!("serialize ledger: {e}"))?;
+    atomic_write_text(ledger_path, &format!("{body}\n")).map_err(|e| e.to_string())
+}
+
+pub fn init_research_ledger(
+    root: &Path,
+    slug: &str,
+    question: &str,
+    sources: &[String],
+    force: bool,
+) -> Result<Value, String> {
+    let safe_root = real_path(root);
+    if !safe_root.is_dir() {
+        return Err(format!("root directory does not exist: {}", safe_root.display()));
+    }
+    if !slug_re().is_match(slug) {
+        return Err(format!("invalid kebab-case slug: {slug:?}"));
+    }
+    let q = question.trim();
+    if q.is_empty() {
+        return Err("research question cannot be empty".to_string());
+    }
+    let out_dir = safe_root.join(".scratch").join("research").join(slug);
+    if !inside(&out_dir, &safe_root) {
+        return Err(format!("research dir escapes root: {}", out_dir.display()));
+    }
+    let ledger_path = out_dir.join("ledger.json");
+    if ledger_path.exists() && !force {
+        return Err(format!(
+            "research ledger already exists at {} (pass --force to overwrite)",
+            ledger_path.display()
+        ));
+    }
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let scratch_gi = safe_root.join(".scratch").join(".gitignore");
+    if !scratch_gi.exists() {
+        let _ = atomic_write_text(&scratch_gi, "*\n");
+    }
+
+    let (files_checked, findings) = scan_repo_gaps(&safe_root);
+    let has_code_files = !walk_files(&safe_root, Some(CODE_EXTS), crate::util::SKIP_DIRS).is_empty();
+    let p0 = findings.iter().filter(|f| f.severity == "P0").count();
+    let p1 = findings.iter().filter(|f| f.severity == "P1").count();
+    let p2 = findings.iter().filter(|f| f.severity == "P2").count();
+    let top_findings: Vec<Value> = findings
+        .iter()
+        .take(10)
+        .map(|f| {
+            json!({
+                "severity": f.severity,
+                "rule": f.rule,
+                "file": f.file,
+                "line": f.line,
+                "message": f.message,
+                "fix": f.fix,
+            })
+        })
+        .collect();
+    let as_of = now_iso8601()
+        .split('T')
+        .next()
+        .unwrap_or("1970-01-01")
+        .to_string();
+    let counts = json!({"P0": p0, "P1": p1, "P2": p2});
+    let ledger = ResearchLedger {
+        schema_version: 1,
+        slug: slug.to_string(),
+        root: safe_root.to_string_lossy().into_owned(),
+        question: q.to_string(),
+        as_of,
+        sources: sources
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        has_code_files,
+        repo_gap_baseline: json!({
+            "files_checked": files_checked,
+            "counts": counts,
+            "top_findings": top_findings,
+        }),
+        claims: Vec::new(),
+        gaps: Vec::new(),
+    };
+    save_research_ledger(&ledger_path, &ledger)?;
+    Ok(json!({
+        "ok": true,
+        "slug": slug,
+        "dir": out_dir.to_string_lossy(),
+        "ledger_path": ledger_path.to_string_lossy(),
+        "repo_gap_counts": {"P0": p0, "P1": p1, "P2": p2},
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_research_claim(
+    dir_arg: Option<&Path>,
+    root_arg: Option<&Path>,
+    slug_arg: Option<&str>,
+    claim_id: &str,
+    claim: &str,
+    evidence_tier: &str,
+    primary_receipt: &str,
+    disconfirmation_probe: &str,
+    disconfirmation_result: &str,
+    caveat: &str,
+) -> Result<Value, String> {
+    if !EVIDENCE_TIERS.contains(&evidence_tier) {
+        return Err(format!(
+            "invalid --evidence-tier {evidence_tier:?} (expected one of {EVIDENCE_TIERS:?})"
+        ));
+    }
+    if !DISCONFIRM_RESULTS.contains(&disconfirmation_result) {
+        return Err(format!(
+            "invalid --disconfirmation-result {disconfirmation_result:?} (expected one of {DISCONFIRM_RESULTS:?})"
+        ));
+    }
+    let cid = claim_id.trim();
+    if cid.is_empty() || claim.trim().is_empty() {
+        return Err("record-claim requires non-empty --id and --claim".to_string());
+    }
+    let (safe_root, ledger_path, mut ledger) = load_research_ledger(dir_arg, root_arg, slug_arg)?;
+    let receipt_kind = verify_local_or_external_receipt(primary_receipt, &safe_root)
+        .map_err(|e| format!("invalid primary receipt for {cid}: {e}"))?;
+    let probe = disconfirmation_probe.trim();
+    if probe.len() < 15 || trivial_probe_re().is_match(probe) {
+        return Err(format!(
+            "disconfirmation_probe for {cid} is too shallow; record the exact issue/code/repro/limit probe run"
+        ));
+    }
+    let effective_caveat = if caveat.trim().is_empty() && evidence_tier == "docs-only" {
+        "docs-claimed only; not yet corroborated against source code or runtime probe".to_string()
+    } else {
+        caveat.trim().to_string()
+    };
+    let entry = ResearchClaim {
+        id: cid.to_string(),
+        claim: claim.trim().to_string(),
+        evidence_tier: evidence_tier.to_string(),
+        primary_receipt: primary_receipt.trim().to_string(),
+        receipt_kind: receipt_kind.to_string(),
+        disconfirmation_probe: probe.to_string(),
+        disconfirmation_result: disconfirmation_result.to_string(),
+        caveat: effective_caveat,
+    };
+    ledger.claims.retain(|c| c.id != entry.id);
+    ledger.claims.push(entry.clone());
+    let total = ledger.claims.len();
+    save_research_ledger(&ledger_path, &ledger)?;
+    Ok(json!({
+        "ok": true,
+        "recorded_claim": entry,
+        "total_claims": total,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_research_gap(
+    dir_arg: Option<&Path>,
+    root_arg: Option<&Path>,
+    slug_arg: Option<&str>,
+    gap_id: &str,
+    capability: &str,
+    source_ref: &str,
+    repo_state: &str,
+    repo_evidence: &str,
+    priority: &str,
+    leverage: &str,
+) -> Result<Value, String> {
+    if !REPO_STATES.contains(&repo_state) {
+        return Err(format!(
+            "invalid --repo-state {repo_state:?} (expected one of {REPO_STATES:?})"
+        ));
+    }
+    if !PRIORITIES.contains(&priority) {
+        return Err(format!(
+            "invalid --priority {priority:?} (expected one of {PRIORITIES:?})"
+        ));
+    }
+    let gid = gap_id.trim();
+    if gid.is_empty() || capability.trim().is_empty() {
+        return Err("record-gap requires non-empty --id and --capability".to_string());
+    }
+    let (safe_root, ledger_path, mut ledger) = load_research_ledger(dir_arg, root_arg, slug_arg)?;
+    verify_local_or_external_receipt(source_ref, &safe_root)
+        .map_err(|e| format!("invalid source_ref for {gid}: {e}"))?;
+    verify_local_or_external_receipt(repo_evidence, &safe_root)
+        .map_err(|e| format!("invalid repo_evidence for {gid}: {e}"))?;
+    let entry = ResearchGap {
+        id: gid.to_string(),
+        capability: capability.trim().to_string(),
+        source_ref: source_ref.trim().to_string(),
+        repo_state: repo_state.to_string(),
+        repo_evidence: repo_evidence.trim().to_string(),
+        priority: priority.to_string(),
+        leverage: leverage.trim().to_string(),
+    };
+    ledger.gaps.retain(|g| g.id != entry.id);
+    ledger.gaps.push(entry.clone());
+    let total = ledger.gaps.len();
+    save_research_ledger(&ledger_path, &ledger)?;
+    Ok(json!({
+        "ok": true,
+        "recorded_gap": entry,
+        "total_gaps": total,
+    }))
+}
+
+fn escape_md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+pub fn render_research_markdown(ledger: &ResearchLedger) -> String {
+    let mut lines = vec![
+        format!("# Research & Gap Brief: {}", ledger.question),
+        String::new(),
+        format!("As-of: `{}` | Slug: `{}`", ledger.as_of, ledger.slug),
+        String::new(),
+        "## Verified Claims & Disconfirmation Receipts".to_string(),
+        String::new(),
+    ];
+    for c in &ledger.claims {
+        let badge = format!("[{} / {}]", c.evidence_tier, c.disconfirmation_result);
+        let cav = if c.caveat.is_empty() {
+            String::new()
+        } else {
+            format!(" (Bound: {})", c.caveat)
+        };
+        lines.push(format!(
+            "- **{}** {}: {} — Source: `{}`; Disconfirmation probe: {}{}",
+            c.id, badge, c.claim, c.primary_receipt, c.disconfirmation_probe, cav
+        ));
+    }
+    lines.extend([
+        String::new(),
+        "## SOTA vs Target-Repo Differential Gap Matrix".to_string(),
+        String::new(),
+        "| ID | Priority | Capability / Invariant | Upstream Source | Repo State | Repo Evidence | Actionable Leverage |".to_string(),
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |".to_string(),
+    ]);
+    for g in &ledger.gaps {
+        lines.push(format!(
+            "| `{}` | `{}` | {} | `{}` | `{}` | `{}` | {} |",
+            escape_md_cell(&g.id),
+            escape_md_cell(&g.priority),
+            escape_md_cell(&g.capability),
+            escape_md_cell(&g.source_ref),
+            escape_md_cell(&g.repo_state),
+            escape_md_cell(&g.repo_evidence),
+            escape_md_cell(&g.leverage),
+        ));
+    }
+    let files_checked = ledger
+        .repo_gap_baseline
+        .get("files_checked")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let counts = ledger.repo_gap_baseline.get("counts");
+    let p0 = counts.and_then(|c| c.get("P0")).and_then(Value::as_u64).unwrap_or(0);
+    let p1 = counts.and_then(|c| c.get("P1")).and_then(Value::as_u64).unwrap_or(0);
+    let p2 = counts.and_then(|c| c.get("P2")).and_then(Value::as_u64).unwrap_or(0);
+    lines.extend([
+        String::new(),
+        "## Deterministic Repo Gap Baseline".to_string(),
+        String::new(),
+        format!("- Scanned `{files_checked}` files: `P0={p0}`, `P1={p1}`, `P2={p2}`."),
+        String::new(),
+    ]);
+    lines.join("\n")
+}
+
+fn validate_research_claims(
+    ledger: &ResearchLedger,
+    safe_root: &Path,
+    strict: bool,
+    violations: &mut Vec<String>,
+) {
+    if ledger.claims.is_empty() {
+        violations.push("zero claims recorded; record at least one primary-sourced claim".to_string());
+        return;
+    }
+    let mut has_adversarial_probe = false;
+    let mut has_non_docs_claim = false;
+    for c in &ledger.claims {
+        let tier = c.evidence_tier.as_str();
+        if !EVIDENCE_TIERS.contains(&tier) {
+            violations.push(format!("claim {}: invalid evidence_tier {:?}", c.id, tier));
+        }
+        if matches!(tier, "code-verified" | "spec-rfc" | "measured") {
+            has_non_docs_claim = true;
+        }
+        if let Err(msg) = verify_local_or_external_receipt(&c.primary_receipt, safe_root) {
+            violations.push(format!("claim {}: {msg}", c.id));
+        }
+        let probe = c.disconfirmation_probe.trim();
+        if probe.len() < 15 || trivial_probe_re().is_match(probe) {
+            violations.push(format!("claim {}: missing substantive disconfirmation_probe", c.id));
+        }
+        if adversarial_signal_re().is_match(probe)
+            || matches!(c.disconfirmation_result.as_str(), "qualified" | "refuted")
+        {
+            has_adversarial_probe = true;
+        }
+        if !DISCONFIRM_RESULTS.contains(&c.disconfirmation_result.as_str()) {
+            violations.push(format!(
+                "claim {}: invalid disconfirmation_result {:?}",
+                c.id, c.disconfirmation_result
+            ));
+        }
+        if c.disconfirmation_result == "qualified" && c.caveat.trim().is_empty() {
+            violations.push(format!("claim {}: qualified claim requires a non-empty caveat", c.id));
+        }
+        if matches!(tier, "docs-only" | "unverified") && universal_claim_re().is_match(&c.claim) {
+            violations.push(format!(
+                "claim {}: universal guarantee language is forbidden on `{tier}` evidence",
+                c.id
+            ));
+        }
+    }
+    if !has_adversarial_probe {
+        violations.push(
+            "no adversarial disconfirmation signal found across probes (check issues, source code, changelogs, CVEs, or runtime repro)".to_string(),
+        );
+    }
+    if strict && !has_non_docs_claim {
+        violations.push(
+            "strict mode requires at least one claim corroborated at `code-verified`, `spec-rfc`, or `measured` tier (never 100% docs-only)".to_string(),
+        );
+    }
+}
+
+fn validate_research_gaps(
+    ledger: &ResearchLedger,
+    safe_root: &Path,
+    require_gap_matrix: bool,
+    violations: &mut Vec<String>,
+) {
+    if (require_gap_matrix || ledger.has_code_files) && ledger.gaps.is_empty() {
+        violations.push(
+            "missing Differential Gap Matrix entries (`record-gap`); map external SOTA/spec against target repo state".to_string(),
+        );
+    }
+    for g in &ledger.gaps {
+        if !REPO_STATES.contains(&g.repo_state.as_str()) {
+            violations.push(format!("gap {}: invalid repo_state {:?}", g.id, g.repo_state));
+        }
+        if !PRIORITIES.contains(&g.priority.as_str()) {
+            violations.push(format!("gap {}: invalid priority {:?}", g.id, g.priority));
+        }
+        if let Err(msg) = verify_local_or_external_receipt(&g.source_ref, safe_root) {
+            violations.push(format!("gap {}: source_ref {msg}", g.id));
+        }
+        if let Err(msg) = verify_local_or_external_receipt(&g.repo_evidence, safe_root) {
+            violations.push(format!("gap {}: repo_evidence {msg}", g.id));
+        }
+        if g.leverage.trim().is_empty() {
+            violations.push(format!("gap {}: missing actionable leverage description", g.id));
+        }
+    }
+}
+
+pub fn verify_research_ledger(
+    dir_arg: Option<&Path>,
+    root_arg: Option<&Path>,
+    slug_arg: Option<&str>,
+    strict: bool,
+    require_gap_matrix: bool,
+    render_out: Option<&Path>,
+) -> Result<Value, String> {
+    let (safe_root, ledger_path, ledger) = load_research_ledger(dir_arg, root_arg, slug_arg)?;
+    let mut violations = Vec::new();
+    validate_research_claims(&ledger, &safe_root, strict, &mut violations);
+    validate_research_gaps(&ledger, &safe_root, require_gap_matrix, &mut violations);
+
+    let mut rendered_path: Option<String> = None;
+    let mut rendered_markdown: Option<String> = None;
+    if let Some(out_p) = render_out {
+        if violations.is_empty() {
+            let resolved_out = if out_p.is_absolute() {
+                real_path(out_p)
+            } else if out_p.as_os_str().is_empty() {
+                ledger_path
+                    .parent()
+                    .unwrap_or(&safe_root)
+                    .join("report.md")
+            } else {
+                real_path(&safe_root.join(out_p))
+            };
+            if !inside(&resolved_out, &safe_root) {
+                return Err(format!(
+                    "render output path {} escapes root {}",
+                    resolved_out.display(),
+                    safe_root.display()
+                ));
+            }
+            if let Some(parent) = resolved_out.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let md = render_research_markdown(&ledger);
+            atomic_write_text(&resolved_out, &md).map_err(|e| e.to_string())?;
+            rendered_path = Some(resolved_out.to_string_lossy().into_owned());
+            rendered_markdown = Some(md);
+        }
+    }
+
+    let ok = violations.is_empty();
+    let status = if ok { "PASS" } else { "NEEDS_WORK" };
+    Ok(json!({
+        "ok": ok,
+        "status": status,
+        "claims_count": ledger.claims.len(),
+        "gaps_count": ledger.gaps.len(),
+        "violations": violations,
+        "rendered_path": rendered_path,
+        "markdown": rendered_markdown,
+    }))
+}
+
+fn run_init_research(args: &[String]) -> ExitCode {
+    let mut root = PathBuf::from(".");
+    let mut slug = String::new();
+    let mut question = String::new();
+    let mut sources = String::new();
+    let mut force = false;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" if i + 1 < args.len() => {
+                root = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--slug" if i + 1 < args.len() => {
+                slug = args[i + 1].clone();
+                i += 2;
+            }
+            "--question" if i + 1 < args.len() => {
+                question = args[i + 1].clone();
+                i += 2;
+            }
+            "--sources" if i + 1 < args.len() => {
+                sources = args[i + 1].clone();
+                i += 2;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("dmb-gate gap init-research error: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let src_list: Vec<String> = sources
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    match init_research_ledger(&root, &slug, &question, &src_list, force) {
+        Ok(res) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()));
+            } else {
+                println!(
+                    "initialized: {}",
+                    res.get("ledger_path").and_then(Value::as_str).unwrap_or("")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dmb-gate gap init-research error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_record_claim(args: &[String]) -> ExitCode {
+    let mut dir: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
+    let mut slug: Option<String> = None;
+    let mut id = String::new();
+    let mut claim = String::new();
+    let mut tier = String::new();
+    let mut receipt = String::new();
+    let mut probe = String::new();
+    let mut result = String::new();
+    let mut caveat = String::new();
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => {
+                dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--root" if i + 1 < args.len() => {
+                root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--slug" if i + 1 < args.len() => {
+                slug = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--id" if i + 1 < args.len() => {
+                id = args[i + 1].clone();
+                i += 2;
+            }
+            "--claim" if i + 1 < args.len() => {
+                claim = args[i + 1].clone();
+                i += 2;
+            }
+            "--evidence-tier" if i + 1 < args.len() => {
+                tier = args[i + 1].clone();
+                i += 2;
+            }
+            "--primary-receipt" if i + 1 < args.len() => {
+                receipt = args[i + 1].clone();
+                i += 2;
+            }
+            "--disconfirmation-probe" if i + 1 < args.len() => {
+                probe = args[i + 1].clone();
+                i += 2;
+            }
+            "--disconfirmation-result" if i + 1 < args.len() => {
+                result = args[i + 1].clone();
+                i += 2;
+            }
+            "--caveat" if i + 1 < args.len() => {
+                caveat = args[i + 1].clone();
+                i += 2;
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("dmb-gate gap record-claim error: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    match record_research_claim(
+        dir.as_deref(),
+        root.as_deref(),
+        slug.as_deref(),
+        &id,
+        &claim,
+        &tier,
+        &receipt,
+        &probe,
+        &result,
+        &caveat,
+    ) {
+        Ok(res) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()));
+            } else {
+                println!(
+                    "recorded claim {} ({} total)",
+                    id,
+                    res.get("total_claims").and_then(Value::as_u64).unwrap_or(0)
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dmb-gate gap record-claim error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_record_gap(args: &[String]) -> ExitCode {
+    let mut dir: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
+    let mut slug: Option<String> = None;
+    let mut id = String::new();
+    let mut capability = String::new();
+    let mut source_ref = String::new();
+    let mut repo_state = String::new();
+    let mut repo_evidence = String::new();
+    let mut priority = String::new();
+    let mut leverage = String::new();
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => {
+                dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--root" if i + 1 < args.len() => {
+                root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--slug" if i + 1 < args.len() => {
+                slug = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--id" if i + 1 < args.len() => {
+                id = args[i + 1].clone();
+                i += 2;
+            }
+            "--capability" if i + 1 < args.len() => {
+                capability = args[i + 1].clone();
+                i += 2;
+            }
+            "--source-ref" if i + 1 < args.len() => {
+                source_ref = args[i + 1].clone();
+                i += 2;
+            }
+            "--repo-state" if i + 1 < args.len() => {
+                repo_state = args[i + 1].clone();
+                i += 2;
+            }
+            "--repo-evidence" if i + 1 < args.len() => {
+                repo_evidence = args[i + 1].clone();
+                i += 2;
+            }
+            "--priority" if i + 1 < args.len() => {
+                priority = args[i + 1].clone();
+                i += 2;
+            }
+            "--leverage" if i + 1 < args.len() => {
+                leverage = args[i + 1].clone();
+                i += 2;
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("dmb-gate gap record-gap error: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    match record_research_gap(
+        dir.as_deref(),
+        root.as_deref(),
+        slug.as_deref(),
+        &id,
+        &capability,
+        &source_ref,
+        &repo_state,
+        &repo_evidence,
+        &priority,
+        &leverage,
+    ) {
+        Ok(res) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()));
+            } else {
+                println!(
+                    "recorded gap {} ({} total)",
+                    id,
+                    res.get("total_gaps").and_then(Value::as_u64).unwrap_or(0)
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dmb-gate gap record-gap error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_verify_research(args: &[String]) -> ExitCode {
+    let mut dir: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
+    let mut slug: Option<String> = None;
+    let mut strict = false;
+    let mut require_gap_matrix = false;
+    let mut render_out: Option<PathBuf> = None;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => {
+                dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--root" if i + 1 < args.len() => {
+                root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--slug" if i + 1 < args.len() => {
+                slug = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--strict" => {
+                strict = true;
+                i += 1;
+            }
+            "--require-gap-matrix" => {
+                require_gap_matrix = true;
+                i += 1;
+            }
+            "--render" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    render_out = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else {
+                    render_out = Some(PathBuf::new());
+                    i += 1;
+                }
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("dmb-gate gap verify-research error: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    match verify_research_ledger(
+        dir.as_deref(),
+        root.as_deref(),
+        slug.as_deref(),
+        strict,
+        require_gap_matrix,
+        render_out.as_deref(),
+    ) {
+        Ok(res) => {
+            let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()));
+            } else {
+                println!(
+                    "research-verify [{}]: claims={}, gaps={}",
+                    res.get("status").and_then(Value::as_str).unwrap_or("NEEDS_WORK"),
+                    res.get("claims_count").and_then(Value::as_u64).unwrap_or(0),
+                    res.get("gaps_count").and_then(Value::as_u64).unwrap_or(0),
+                );
+                if let Some(arr) = res.get("violations").and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            println!("  VIOLATION: {s}");
+                        }
+                    }
+                }
+                if let Some(rp) = res.get("rendered_path").and_then(Value::as_str) {
+                    println!("  rendered: {rp}");
+                }
+            }
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(e) => {
+            eprintln!("dmb-gate gap verify-research error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_scan(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut advisory = false;
     let mut as_json = false;
@@ -1271,7 +2237,10 @@ pub fn run(args: &[String]) -> ExitCode {
                 root = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
-            _ => i += 1,
+            other => {
+                eprintln!("dmb-gate gap scan error: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
         }
     }
 
@@ -1330,6 +2299,28 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+pub fn run(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        None => run_scan(&[]),
+        Some("scan") => run_scan(&args[1..]),
+        Some("init-research") => run_init_research(&args[1..]),
+        Some("record-claim") => run_record_claim(&args[1..]),
+        Some("record-gap") => run_record_gap(&args[1..]),
+        Some("verify-research") => run_verify_research(&args[1..]),
+        Some("-h" | "--help" | "help") => {
+            println!("usage: dmb-gate gap <scan|init-research|record-claim|record-gap|verify-research> [options]");
+            ExitCode::SUCCESS
+        }
+        Some(first) if first.starts_with('-') => run_scan(args),
+        Some(other) => {
+            eprintln!(
+                "dmb-gate gap error: unknown subcommand `{other}` (expected scan|init-research|record-claim|record-gap|verify-research)"
+            );
+            ExitCode::from(2)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,5 +2376,211 @@ class SubProto(Protocol):
             "nested concrete class stub inside Protocol must be flagged, got {:?}",
             hits
         );
+    }
+
+    #[test]
+    fn research_ledger_full_lifecycle_strict_verify_render_and_unknown_subcmd() {
+        let repo = crate::tests::TestRepo::new("gap-research-ledger");
+        let root = &repo.0;
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn alpha() -> i32 {\n    42\n}\n").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+
+        // Unknown subcommand MUST fail with exit code 2 (never silent OK!)
+        assert_eq!(run(&["bogus-subcmd".into()]), ExitCode::from(2));
+        assert_eq!(run(&["scan".into(), "--unknown-flag".into()]), ExitCode::from(2));
+
+        // 1. init-research
+        let init = init_research_ledger(
+            root,
+            "ed25519-strict",
+            "How should Ed25519 verification reject small-order keys?",
+            &["https://datatracker.ietf.org/doc/html/rfc8032".into()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(init["ok"], true);
+        let ledger_dir = PathBuf::from(init["dir"].as_str().unwrap());
+        assert!(ledger_dir.join("ledger.json").is_file());
+
+        // Empty ledger fails strict verification
+        let v0 = verify_research_ledger(Some(&ledger_dir), None, None, true, false, None).unwrap();
+        assert_eq!(v0["ok"], false);
+        assert_eq!(v0["status"], "NEEDS_WORK");
+
+        // Shallow disconfirmation probe must be rejected
+        assert!(record_research_claim(
+            Some(&ledger_dir),
+            None,
+            None,
+            "C0",
+            "RFC 8032 allows cofactored verification",
+            "spec-rfc",
+            "https://datatracker.ietf.org/doc/html/rfc8032",
+            "checked",
+            "survived",
+            "",
+        )
+        .is_err());
+
+        // Path traversal receipt escaping root must be rejected
+        assert!(record_research_claim(
+            Some(&ledger_dir),
+            None,
+            None,
+            "C-esc",
+            "Escaped file",
+            "code-verified",
+            "../outside.rs:1",
+            "Checked source code lines for boundary issues",
+            "survived",
+            "",
+        )
+        .is_err());
+
+        // Docs-only claim with universal guarantee language fails verification
+        record_research_claim(
+            Some(&ledger_dir),
+            None,
+            None,
+            "C1",
+            "This implementation always works with zero bugs",
+            "docs-only",
+            "https://example.com/docs",
+            "Checked open issues and changelog for known regressions",
+            "survived",
+            "",
+        )
+        .unwrap();
+        let v_docs = verify_research_ledger(Some(&ledger_dir), None, None, true, false, None).unwrap();
+        assert_eq!(v_docs["ok"], false);
+        let viols_docs = v_docs["violations"].as_array().unwrap();
+        assert!(viols_docs.iter().any(|v| v.as_str().unwrap().contains("universal guarantee")));
+        assert!(viols_docs.iter().any(|v| v.as_str().unwrap().contains("strict mode")));
+        assert!(viols_docs.iter().any(|v| v.as_str().unwrap().contains("Differential Gap Matrix")));
+
+        // 2. Replace C1 with code-verified claim + substantive adversarial probe
+        let c1 = record_research_claim(
+            Some(&ledger_dir),
+            None,
+            None,
+            "C1",
+            "Strict verification rejects small-order torsion points where 8*A == identity",
+            "code-verified",
+            "src/lib.rs:1-3",
+            "Checked CVE advisories and ed25519-dalek issue tracker for torsion forgery counterexamples",
+            "qualified",
+            "Requires canonical y < p and non-identity 8*A and 8*R checks",
+        )
+        .unwrap();
+        assert_eq!(c1["total_claims"], 1);
+
+        // 3. Record SOTA-vs-repo gap row
+        let g1 = record_research_gap(
+            Some(&ledger_dir),
+            None,
+            None,
+            "G1",
+            "Reject 8-torsion public keys and non-canonical encodings",
+            "https://datatracker.ietf.org/doc/html/rfc8032",
+            "missing",
+            "src/lib.rs:1",
+            "P0",
+            "Enforce strict torsion check in ed25519_verify and add regression tests",
+        )
+        .unwrap();
+        assert_eq!(g1["total_gaps"], 1);
+
+        // 4. verify-research --strict --render via CLI end-to-end
+        let out_md = root.join(".scratch/research/ed25519-strict/brief.md");
+        let code = run(&[
+            "verify-research".into(),
+            "--dir".into(),
+            ledger_dir.to_string_lossy().into_owned(),
+            "--strict".into(),
+            "--render".into(),
+            out_md.to_string_lossy().into_owned(),
+            "--json".into(),
+        ]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        let md = fs::read_to_string(&out_md).unwrap();
+        assert!(md.contains("# Research & Gap Brief:"));
+        assert!(md.contains("## Verified Claims & Disconfirmation Receipts"));
+        assert!(md.contains("## SOTA vs Target-Repo Differential Gap Matrix"));
+        assert!(md.contains("| `G1` | `P0` |"));
+
+        // Also verify CLI init-research + bare --render works with --root/--slug
+        assert_eq!(
+            run(&[
+                "init-research".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "cli-demo".into(),
+                "--question".into(),
+                "CLI test".into(),
+                "--json".into(),
+            ]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(&[
+                "record-claim".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "cli-demo".into(),
+                "--id".into(),
+                "C1".into(),
+                "--claim".into(),
+                "Verified alpha return value".into(),
+                "--evidence-tier".into(),
+                "code-verified".into(),
+                "--primary-receipt".into(),
+                "src/lib.rs:2".into(),
+                "--disconfirmation-probe".into(),
+                "Checked source code edge cases and regression tests".into(),
+                "--disconfirmation-result".into(),
+                "survived".into(),
+            ]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(&[
+                "record-gap".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "cli-demo".into(),
+                "--id".into(),
+                "G1".into(),
+                "--capability".into(),
+                "Strict CLI check".into(),
+                "--source-ref".into(),
+                "https://example.com/spec".into(),
+                "--repo-state".into(),
+                "parity".into(),
+                "--repo-evidence".into(),
+                "src/lib.rs:1".into(),
+                "--priority".into(),
+                "P1".into(),
+                "--leverage".into(),
+                "Keep regression test green".into(),
+            ]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(&[
+                "verify-research".into(),
+                "--root".into(),
+                root_s,
+                "--slug".into(),
+                "cli-demo".into(),
+                "--strict".into(),
+                "--render".into(),
+            ]),
+            ExitCode::SUCCESS
+        );
+        assert!(root.join(".scratch/research/cli-demo/report.md").is_file());
     }
 }

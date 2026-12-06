@@ -10,12 +10,12 @@ For a local M feature, use this short path instead of the shipping steps below:
    - In a monorepo (`package.json` workspaces, `pnpm-workspace.yaml`, `uv`/`Cargo` workspace), read `skill://software-architecture/references/monorepos.md` and identify the owning package and direct dependents before editing.
    - On backend routes, DB queries, migrations, or hot loops, read `skill://domain-rules/references/high-scale-server-optimization.md` and `skill://domain-rules/references/data-structures-and-cache-optimization.md`.
    Done when each requirement has an observable check, package scope is named (if monorepo), and no design or trust-boundary uncertainty requires size L.
-2. Implement in the starting working tree. Reuse the existing test and CLI/app paths (in monorepos, run workspace-filtered checks on the owning package and its direct dependents unless a shared config changed).
-   - On backend/systems changes, avoid N+1 / `await`-in-loop waterfalls, sync-in-async blocking I/O, missing HTTP timeouts, per-request pools, `OFFSET` scans, and unindexed FKs; verify with `python -B "<this installed skill>/assets/perf-audit/perf_audit.py" --path "<root>" --fail-on-high`.
+2. Initialize the Deepwork ledger with `dmb start` before editing, then implement in the starting working tree. Reuse the existing test and CLI/app paths (in monorepos, run workspace-filtered checks on the owning package and its direct dependents unless a shared config changed). Record non-obvious design probes or pivots with `dmb note`.
+   - On backend/systems changes, avoid N+1 / `await`-in-loop waterfalls, sync-in-async blocking I/O, missing HTTP timeouts, per-request pools, `OFFSET` scans, and unindexed FKs; verify with `dmb gate perf --root "<root>" --fail-on-high`.
    - Add regression coverage for uncertain behavior, not for wording or wiring.
-   Done when the requested behavior works without unrelated features, policy changes, or high-severity `perf_audit` traps.
-3. Run the actual user path, including its relevant boundaries and failure cases. Review the diff against the request and existing conventions; fix findings a code read or run proves.
-   Done when the real output proves every requirement and the checked-out tree contains the result.
+   Done when the requested behavior works without unrelated features, policy changes, or high-severity `dmb gate perf` traps.
+3. Run the actual user path, including its relevant boundaries and failure cases, and close the unit with `dmb prove` (atomic tests + spec verify + code-quality receipt). Review the diff against the request and existing conventions; fix findings a code read or run proves.
+   Done when `dmb prove` and real output prove every requirement and the checked-out tree contains the result.
 4. Report the changed behavior, command and observed result. Leave the changes uncommitted for local review.
    Done when the user can inspect and run the delivered files without finding another worktree or unfinished review.
 
@@ -43,8 +43,8 @@ Escalate real design or safety uncertainty; do not turn hypothetical extreme inp
    - Done when every delegated scope reports done against its success criteria and every consumer of a changed shared primitive is verified.
 6. Verify on the matching surface (project `verify-<app>` skill in `.omp/skills/`, `.claude/skills/`, or `.agents/skills/` first; else omp `eval` `browser`, Playwright/CDP, or bash). "Inconclusive" or wrong-surface is not a pass; flag it.
    Done when captured output on that surface shows the new behavior.
-7. Sequence into small, ordered, verifiable units (`references/principles/sequence-verifiable-units.md`): build, verify, then the next. Stack follow-ups.
-   Done when each unit has its own passing verification before the next unit starts.
+7. Sequence into small, ordered, verifiable units (`references/principles/sequence-verifiable-units.md`): build, run `dmb prove`, then start the next unit (use `dmb checkpoint --pause` / `dmb resume` if pausing between units). Stack follow-ups.
+   Done when each unit has its own passing `dmb prove` verification before the next unit starts.
 8. Design contested → run one adversarial review pass by a different model family than yours, when one is available; keep only findings a run proves. Prefer empirical and formal verification.
    Done when every finding from that pass is fixed with a proving run or dismissed with a reason, or the design was not contested.
 9. For publication, run **Opening a PR** (`references/playbooks/opening-a-pr.md`), which lands through **pr-conversation** on a panel pass; a stack lands through Shipping. For local work, deliver the verified changes in the starting tree without committing to a shared branch.

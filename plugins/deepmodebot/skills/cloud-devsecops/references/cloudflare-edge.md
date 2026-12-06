@@ -8,7 +8,7 @@ Distilled from Cloudflare's official permissive engineering repositories (`cloud
 - **Prefer `wrangler.jsonc` over `wrangler.toml`** on new Wrangler projects: newer Cloudflare config fields are JSON-only while JSONC preserves inline rationale comments.
 - **Compatibility baseline:** Set `compatibility_date` to today's `YYYY-MM-DD` on new Workers and include `"compatibility_flags": ["nodejs_compat"]` whenever dependencies use `node:crypto`, `node:buffer`, or `node:stream`.
 - **Never hand-write `interface Env`:** Run `wrangler types` after every binding change and type default handlers with `satisfies ExportedHandler<Env>`. Hand-maintained `Env` interfaces drift silently from deployed bindings.
-- **Secrets never live in `vars`:** Put non-secret config in `vars`; store credentials exclusively via `wrangler secret put <NAME>` (and gitignored `.dev.vars` / `.env` locally). `static_sec_audit.py` (`wrangler-vars-secret`) blocks plaintext secret keys in `wrangler.*`.
+- **Secrets never live in `vars`:** Put non-secret config in `vars`; store credentials exclusively via `wrangler secret put <NAME>` (and gitignored `.dev.vars` / `.env` locally). `dmb gate sec` (`wrangler-vars-secret`) blocks plaintext secret keys in `wrangler.*`.
 
 ## 2. Web Frameworks and Static Assets on Workers
 
@@ -21,7 +21,7 @@ Distilled from Cloudflare's official permissive engineering repositories (`cloud
 - **128 MB isolate memory limit — stream, don't buffer:** Never call `await response.text()` or `await request.arrayBuffer()` on large or unbounded payloads. Pass `response.body` directly (`new Response(response.body, response)`) or pipe through a `TransformStream` driven inside `ctx.waitUntil(...)`.
 - **Zod >= 4.5.0 on Workers:** Older Zod releases retain substantially more heap per schema and trigger Worker OOMs; pin `zod >= 4.5.0`.
 - **Zero module-scope request state:** A single Worker isolate handles concurrent requests. Storing user IDs, auth headers, or per-request buffers in module globals leaks state across tenants. Pass state explicitly or scope via `AsyncLocalStorage`.
-- **Never destructure `ctx`:** `const { waitUntil } = ctx; waitUntil(p)` loses the `ExecutionContext` `this` binding and throws `Illegal invocation` at runtime (`slop_gate` / `dmb-gate` `workers-ctx-destructure`). Always call `ctx.waitUntil(p)`.
+- **Never destructure `ctx`:** `const { waitUntil } = ctx; waitUntil(p)` loses the `ExecutionContext` `this` binding and throws `Illegal invocation` at runtime (`dmb gate slop` `workers-ctx-destructure`). Always call `ctx.waitUntil(p)`.
 - **No floating promises:** Every async side effect must be `await`ed before returning or registered with `ctx.waitUntil(...)` (30 s post-response budget); unattached promises are dropped or swallow errors.
 - **Use in-process bindings, never the Cloudflare REST API from a Worker:** Access KV, R2, D1, Queues, Durable Objects, and Workflows via `env.<BINDING>` (zero network hop, zero bearer token). Never call `fetch("https://api.cloudflare.com/client/v4/...")` for bound resources.
 - **Regional DB placement:** Hyperdrive pools connections to Postgres (e.g. PlanetScale/Neon) but does **not** move Worker execution near the database. Configure Smart Placement or an explicit region hint when handlers issue sequential queries to a regional DB.
