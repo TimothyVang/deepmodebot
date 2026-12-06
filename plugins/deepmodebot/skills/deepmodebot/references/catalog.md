@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 74 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 75 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -57,7 +57,7 @@ Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list wit
 
 Large cross-cutting work with no clean fit, or step-away work that must be trusted later, routes to `references/techniques/figure-it-out.md` (designs a bespoke rigorous playbook). Standing multi-day programs route to `references/playbooks/run-a-goal.md` at program scale.
 
-## Full technique triggers (74)
+## Full technique triggers (75)
 
 Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`tdd`, `prototype`, `teach`, `wizard`, `retro`, `handoff`).
 
@@ -94,7 +94,7 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **GitHub App, panel & bespoke work** -> **github-app** (`references/techniques/github-app.md`, `dmb github-app`), **panel** (`references/techniques/panel.md`), **show-me-your-work** (`references/techniques/show-me-your-work.md`), **figure-it-out** (`references/techniques/figure-it-out.md`).
 - **Security, zero-downtime migrations & post-ship gates** -> **security-audit** (`references/techniques/security-audit.md` + `dmb gate sec`), **variant-analysis** (`references/techniques/variant-analysis.md`), **expand-contract** (`references/techniques/expand-contract.md`), **release-and-canary** (`references/techniques/release-and-canary.md`).
 - **Tooling & DX** -> **tdd** (`references/techniques/tdd.md`), **devex-review** (`references/techniques/devex-review.md`), **architecture-review** (`references/techniques/architecture-review.md`), **git-guardrails** (`references/techniques/git-guardrails.md`), **pre-commit** (`references/techniques/pre-commit.md`), **scrape** (`references/techniques/scrape.md`, `dmb scrape`), **wizard** (`references/techniques/wizard.md`).
-- **Instruction hygiene** -> **writing-for-agents** (`references/techniques/writing-for-agents.md`; generate/refresh `AGENTS.md`/`CLAUDE.md`/`.omp/RULES.md` via `dmb gate agents build`).
+- **Instruction hygiene** -> **writing-for-agents** (`references/techniques/writing-for-agents.md`; generate/refresh `AGENTS.md`/`CLAUDE.md`/`.omp/RULES.md` via `dmb gate agents build`), **no-prose** (`references/techniques/no-prose.md`; replace enforceable prose with code/lints/tests and prune surviving text via blinded ablation).
 - **Communication & reflection** -> **in-your-own-words** (`references/techniques/in-your-own-words.md`), **sharpen** (`references/techniques/sharpen.md`), **teach** (`references/techniques/teach.md`), **course** (`references/techniques/course.md`), **re-explain** (`references/techniques/re-explain.md`), **recall** (`references/techniques/recall.md`), **catchup-video** (`references/techniques/catchup-video.md`), **blast-radius** (`references/techniques/blast-radius.md`), **reflect** (`references/techniques/reflect.md`), **retro** (`references/techniques/retro.md`).
 
 ## Full principles directory (26)

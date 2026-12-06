@@ -1,11 +1,11 @@
 {
   "repository": "mattpocock/skills",
-  "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
+  "commit": "c31e1691f9d22911b0819d8bf8e4624fdf190a9f",
   "prefix": "",
-  "observed_date": "2026-11-25",
-  "tree_sha": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
+  "observed_date": "2026-12-06",
+  "tree_sha": "c31e1691f9d22911b0819d8bf8e4624fdf190a9f",
   "truncated": false,
-  "source_url": "https://api.github.com/repos/mattpocock/skills/git/trees/6f7f7831a625f040a8e06a0e7954826b87ce775a?recursive=1",
+  "source_url": "https://api.github.com/repos/mattpocock/skills/git/trees/c31e1691f9d22911b0819d8bf8e4624fdf190a9f?recursive=1",
   "files": [
     {
       "path": ".agents/adr/0001-explicit-setup-pointer-only-for-hard-dependencies.md",
@@ -38,6 +38,21 @@
       "size": 512
     },
     {
+      "path": ".changeset/adr-when-a-decision-changes.md",
+      "sha": "9f4c7c3960fbc3627969c86a88e5d3c039d19143",
+      "size": 388
+    },
+    {
+      "path": ".changeset/architecture-load-domain-modeling.md",
+      "sha": "0c0ee679a9a3b2668d4165ed1135b6510a2c540f",
+      "size": 199
+    },
+    {
+      "path": ".changeset/bounded-context-link.md",
+      "sha": "04544d4174b0e25f49aaede696c0a538fa7b7fe6",
+      "size": 147
+    },
+    {
       "path": ".changeset/chief-of-staff-delegate-remember.md",
       "sha": "60fd06ba12af87627f046dcd9b1f1fecb16e9da3",
       "size": 423
@@ -53,6 +68,11 @@
       "size": 477
     },
     {
+      "path": ".changeset/code-review-uncommitted.md",
+      "sha": "cd659c8401aebde67fd340c698e3cb69a2ea1389",
+      "size": 153
+    },
+    {
       "path": ".changeset/config.json",
       "sha": "06c7350518b33bdaedd0eae254f75fd887f16963",
       "size": 380
@@ -63,9 +83,79 @@
       "size": 239
     },
     {
+      "path": ".changeset/grilling-drop-dont-block.md",
+      "sha": "8c219c41bb427f183db8f89d4fcf354e5853dbcd",
+      "size": 244
+    },
+    {
+      "path": ".changeset/handoff-dated.md",
+      "sha": "fd0114b9262e26f2bfc2f47ccae8e3685d43ab08",
+      "size": 225
+    },
+    {
+      "path": ".changeset/implement-commit-before-review.md",
+      "sha": "7ddfbaea33571af72a45b4a00ddd1f6eb5c8245e",
+      "size": 159
+    },
+    {
+      "path": ".changeset/implement-fetch-spec.md",
+      "sha": "5a54d12348385c7dfb390f14a4f279c8c86679d7",
+      "size": 172
+    },
+    {
+      "path": ".changeset/implement-spec-delegate-debugging.md",
+      "sha": "6153284f5a85dba80f2f29f0fd8796ae27eea270",
+      "size": 187
+    },
+    {
+      "path": ".changeset/implement-spec-pr-body.md",
+      "sha": "c69e5e878bbd8729ddf45c88312e54af83271d2d",
+      "size": 176
+    },
+    {
+      "path": ".changeset/implement-spec-review-reports.md",
+      "sha": "5218c964b85cf5a4b7f2166f7e0bfc8e9977dc0d",
+      "size": 156
+    },
+    {
       "path": ".changeset/implementer-fresh-per-ticket.md",
       "sha": "ac08d503310bbecd29caa95b8cce05bd3f160b2d",
       "size": 181
+    },
+    {
+      "path": ".changeset/perfect-docs-quick-start.md",
+      "sha": "c953b344f597399077f6144c6bb6c76c4270f05d",
+      "size": 149
+    },
+    {
+      "path": ".changeset/perfect-docs-skill.md",
+      "sha": "82f553c6fc75286615b9da4668c80fa7f1724105",
+      "size": 449
+    },
+    {
+      "path": ".changeset/prototype-read-branch-file.md",
+      "sha": "4b1c2591b891ac12dcc9e6f568a73d049885f90e",
+      "size": 215
+    },
+    {
+      "path": ".changeset/retro-style-guide-scope.md",
+      "sha": "e29626dda2f95cddbfb2753e1e915a8da226b1a9",
+      "size": 181
+    },
+    {
+      "path": ".changeset/setup-bounded-contexts.md",
+      "sha": "a7b9c9e0eaf3e771149f67b92404082f329af17b",
+      "size": 212
+    },
+    {
+      "path": ".changeset/setup-drop-skill-list.md",
+      "sha": "ed77764b3d0ad2022a69951ef34f2806145120c6",
+      "size": 180
+    },
+    {
+      "path": ".changeset/setup-gitlab-merge-requests.md",
+      "sha": "77b738aad15810dfaa5995524795a8ae9522b2cf",
+      "size": 172
     },
     {
       "path": ".changeset/software-factory-frontmatter.md",
@@ -76,6 +166,31 @@
       "path": ".changeset/software-factory-skill.md",
       "sha": "0af455018c4e0a2deb28dcbc581a024bea93f853",
       "size": 451
+    },
+    {
+      "path": ".changeset/to-tickets-optional-parent.md",
+      "sha": "392b532b998069e45beab9dfa5274c08c3116db8",
+      "size": 265
+    },
+    {
+      "path": ".changeset/to-tickets-parent-title.md",
+      "sha": "44fadb1f4d8dfa96c284cc5517fd42fc19c067db",
+      "size": 295
+    },
+    {
+      "path": ".changeset/wayfinder-frontier-sub-issues.md",
+      "sha": "492f6afbacf3ff56e1dc4a319eb25aba78807ebb",
+      "size": 296
+    },
+    {
+      "path": ".changeset/wayfinder-prototype-tickets.md",
+      "sha": "3e5b8d4021a626062d3ad00bfd3ef7a910124aa8",
+      "size": 207
+    },
+    {
+      "path": ".changeset/wizard-tput-dim.md",
+      "sha": "f22dca5b2d04c448a04112499bb99f493345fa1d",
+      "size": 179
     },
     {
       "path": ".claude-plugin/marketplace.json",
@@ -224,8 +339,8 @@
     },
     {
       "path": "docs/engineering/code-review.md",
-      "sha": "12283d7f86d73f91030f6ff6ffe1c5ad6c5831e8",
-      "size": 10996
+      "sha": "5ffb0d182962231b82851d1c13ab421978491c87",
+      "size": 10927
     },
     {
       "path": "docs/engineering/codebase-design.md",
@@ -239,8 +354,8 @@
     },
     {
       "path": "docs/engineering/domain-modeling.md",
-      "sha": "35fba8e211ae704c4110c3ec26d81cd8d9fcf3f1",
-      "size": 10337
+      "sha": "47080f97ced6eafb73ed4cce46735ecafe80f5f6",
+      "size": 10860
     },
     {
       "path": "docs/engineering/grill-with-docs.md",
@@ -249,13 +364,13 @@
     },
     {
       "path": "docs/engineering/implement-spec.md",
-      "sha": "771a7ca285be1c474e91014d384b748b36f99709",
-      "size": 9764
+      "sha": "14334fcba8ce92ec49de62e19a8df9ab7ee61d25",
+      "size": 9835
     },
     {
       "path": "docs/engineering/implement.md",
-      "sha": "b08985c7fcc951ad3ec0812914073852e2449210",
-      "size": 10258
+      "sha": "79c81b2b795404c3c8887fd512b1242d60914a35",
+      "size": 9926
     },
     {
       "path": "docs/engineering/improve-codebase-architecture.md",
@@ -289,8 +404,8 @@
     },
     {
       "path": "docs/engineering/setup-matt-pocock-skills.md",
-      "sha": "4b255af85948cad4caab93484a186b0ed05edf4c",
-      "size": 9132
+      "sha": "794a7e9e4184ee24b9bd7db4aef4e73ec1c5f208",
+      "size": 9140
     },
     {
       "path": "docs/engineering/tdd.md",
@@ -329,13 +444,13 @@
     },
     {
       "path": "docs/productivity/grilling.md",
-      "sha": "eff7c56a3eb64285f17dd0759aadd27ca23ae82a",
-      "size": 10243
+      "sha": "599d83e79ba3d74927128a134ac7ebbdfab70ec0",
+      "size": 10051
     },
     {
       "path": "docs/productivity/handoff.md",
-      "sha": "d106b37e9fcb0ef9e7765be5a62f28451ac62fc8",
-      "size": 8794
+      "sha": "0eedf9b8b643b7fed3199cf06124387a983317a2",
+      "size": 8843
     },
     {
       "path": "docs/productivity/teach.md",
@@ -369,8 +484,8 @@
     },
     {
       "path": "scripts/check-frontmatter.mjs",
-      "sha": "f06a876757031fd65c0aea4b200183171a09535b",
-      "size": 1578
+      "sha": "18e25dec16ce467e83fb4f80c50f71d020bffad2",
+      "size": 1626
     },
     {
       "path": "scripts/link-skills.sh",
@@ -404,8 +519,8 @@
     },
     {
       "path": "skills/engineering/ask-matt/SKILL.md",
-      "sha": "4bfeeb61dae548b8b7754c4fba7bd40ab3926099",
-      "size": 12594
+      "sha": "8d6256be93d5ab480a61351c63ea23d3261dfd8a",
+      "size": 12621
     },
     {
       "path": "skills/engineering/ask-matt/agents/openai.yaml",
@@ -414,8 +529,8 @@
     },
     {
       "path": "skills/engineering/code-review/SKILL.md",
-      "sha": "83183e0ad36fd0eef25d37c7e483284b7e34c1f0",
-      "size": 6721
+      "sha": "6a5906e2d1592602aee7f72e4d36f9f52e5ad6d0",
+      "size": 6706
     },
     {
       "path": "skills/engineering/code-review/agents/openai.yaml",
@@ -459,8 +574,8 @@
     },
     {
       "path": "skills/engineering/domain-modeling/ADR-FORMAT.md",
-      "sha": "d7e61f30a9fd8ca70d9ee68f019c2a9ebf2d13f7",
-      "size": 2733
+      "sha": "274ca5e7f62aea2d3f08be4b10f2e7ebbd2295d6",
+      "size": 2981
     },
     {
       "path": "skills/engineering/domain-modeling/GLOSSARY-FORMAT.md",
@@ -469,8 +584,8 @@
     },
     {
       "path": "skills/engineering/domain-modeling/SKILL.md",
-      "sha": "a4438c6879c517d1a08e2b5fbca049b632688dfe",
-      "size": 3346
+      "sha": "310b16e0b7147a1f566921273829574c11e02b39",
+      "size": 3426
     },
     {
       "path": "skills/engineering/domain-modeling/agents/openai.yaml",
@@ -489,8 +604,8 @@
     },
     {
       "path": "skills/engineering/implement-spec/SKILL.md",
-      "sha": "73d36c23958bd04423ba3ded1c90ff0d0b858b72",
-      "size": 2835
+      "sha": "df8aaa393c2e704f10fddff348fb4699d3d31887",
+      "size": 2985
     },
     {
       "path": "skills/engineering/implement-spec/agents/openai.yaml",
@@ -499,8 +614,8 @@
     },
     {
       "path": "skills/engineering/implement/SKILL.md",
-      "sha": "bd49e472984c7b99aac40286fdae749bb955a842",
-      "size": 622
+      "sha": "0bdad7612a70fdf6f6dbd7be50eac9f6969a2318",
+      "size": 675
     },
     {
       "path": "skills/engineering/implement/agents/openai.yaml",
@@ -514,8 +629,8 @@
     },
     {
       "path": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "sha": "f1eabb568464f03ae79a3346fc1918fdde6d8285",
-      "size": 6028
+      "sha": "db3607813c0ed43f546253376f7389a091f39ca7",
+      "size": 5967
     },
     {
       "path": "skills/engineering/improve-codebase-architecture/agents/openai.yaml",
@@ -544,8 +659,8 @@
     },
     {
       "path": "skills/engineering/prototype/SKILL.md",
-      "sha": "a0044501fe0d385b4d8575b610188ede9b236ccf",
-      "size": 2931
+      "sha": "ef68f24204c3062ddf76c6450f7fa0713854f77d",
+      "size": 2603
     },
     {
       "path": "skills/engineering/prototype/UI.md",
@@ -569,8 +684,8 @@
     },
     {
       "path": "skills/engineering/retro/SKILL.md",
-      "sha": "12149acf2dd23b4514dec57b04a6293eaa1352fa",
-      "size": 4369
+      "sha": "9b22ff709f52cb435371bf75dfafca6fd4d1220d",
+      "size": 4379
     },
     {
       "path": "skills/engineering/retro/agents/openai.yaml",
@@ -579,8 +694,8 @@
     },
     {
       "path": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
-      "sha": "2df0b07981718fa5d9a51526dfbcaee87e3a543d",
-      "size": 7526
+      "sha": "1b13013a206022b37cc2dffad104834c52792777",
+      "size": 7464
     },
     {
       "path": "skills/engineering/setup-matt-pocock-skills/agents/openai.yaml",
@@ -594,8 +709,8 @@
     },
     {
       "path": "skills/engineering/setup-matt-pocock-skills/issue-tracker-github.md",
-      "sha": "dc806f5655ae34c1701170f98208e5fb5dba7045",
-      "size": 5082
+      "sha": "b23302054118ffad6000140da3980ad6c1e0c4d7",
+      "size": 5286
     },
     {
       "path": "skills/engineering/setup-matt-pocock-skills/issue-tracker-gitlab.md",
@@ -644,8 +759,8 @@
     },
     {
       "path": "skills/engineering/to-tickets/SKILL.md",
-      "sha": "9b77a01db9460c99c22d03c910c349f890f12c0e",
-      "size": 5812
+      "sha": "a31c1a46a74faf3c423578f8d5edd529f6be36d6",
+      "size": 5775
     },
     {
       "path": "skills/engineering/to-tickets/agents/openai.yaml",
@@ -674,8 +789,8 @@
     },
     {
       "path": "skills/engineering/wayfinder/SKILL.md",
-      "sha": "975d6bf9c0a49d18a651f3335e0b4dcf8650fe31",
-      "size": 12408
+      "sha": "ae9a3a3884a978e7661e65bf3b08c30699659e27",
+      "size": 12256
     },
     {
       "path": "skills/engineering/wayfinder/agents/openai.yaml",
@@ -694,13 +809,13 @@
     },
     {
       "path": "skills/engineering/wizard/template.sh",
-      "sha": "081ed3da860729c5e6fb1e7126c86b07b0ed56f0",
-      "size": 9498
+      "sha": "3373dc8f7d7b178381d58ce4b2fb48f00e2ff3e0",
+      "size": 9558
     },
     {
       "path": "skills/in-progress/README.md",
-      "sha": "456c29d0257d339a857cfeb75f70bed8a8254ee7",
-      "size": 2075
+      "sha": "58652a7267e425b4d0e780e7a8692762af75be91",
+      "size": 2367
     },
     {
       "path": "skills/in-progress/chief-of-staff/SKILL.md",
@@ -731,6 +846,46 @@
       "path": "skills/in-progress/loop-me/agents/openai.yaml",
       "sha": "1a4f4111192ff75b4771e8a248c603994d5eafdc",
       "size": 140
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/SKILL.md",
+      "sha": "bc7f1c6302bd847b8a98a7e2dc9096e3c36c9379",
+      "size": 4892
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/agents/openai.yaml",
+      "sha": "a6d282c293a381c3bcc7d76153775e42c784e53d",
+      "size": 98
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/examples.md",
+      "sha": "9fe6379de61d8e1a6cc2c1a53ba1939ecdb0fea6",
+      "size": 1034
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/guides.md",
+      "sha": "e1c56debd156dca309e2c34cef256fc4597c750b",
+      "size": 952
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/learn.md",
+      "sha": "d3a38fafeb40986f3c98579b586db42d61f4676a",
+      "size": 2505
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/links.md",
+      "sha": "0d88c1cd246bf23f0fb8f5d919332dd783ee710e",
+      "size": 1289
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/reference.md",
+      "sha": "7a09f0f040e2aa67c85d0febe49dc56e32e37a7d",
+      "size": 1442
+    },
+    {
+      "path": "skills/in-progress/perfect-docs/style.md",
+      "sha": "30e3a5d54e03495b5384987bc910a46af8af43bb",
+      "size": 973
     },
     {
       "path": "skills/in-progress/setup-ts-deep-modules/SKILL.md",
@@ -874,8 +1029,8 @@
     },
     {
       "path": "skills/productivity/grilling/SKILL.md",
-      "sha": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3",
-      "size": 2077
+      "sha": "692b3210bcb2cfc964038c543634898fd20fe0ae",
+      "size": 1899
     },
     {
       "path": "skills/productivity/grilling/agents/openai.yaml",
@@ -884,8 +1039,8 @@
     },
     {
       "path": "skills/productivity/handoff/SKILL.md",
-      "sha": "a224edc643a20ddb989f9bca1547440169159810",
-      "size": 940
+      "sha": "d71825f2bcfb10e2f60ef00866952c9d28213584",
+      "size": 1136
     },
     {
       "path": "skills/productivity/handoff/agents/openai.yaml",

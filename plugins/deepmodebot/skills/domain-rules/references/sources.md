@@ -1,6 +1,6 @@
 # Sources
 
-161 public engineering explainer videos published in 2026, current as of 2026-11-11. Upload dates are approximate and may be off by a few days.
+104 public engineering explainer videos and conference talks published in 2026, current as of 2026-12-06. Upload dates are approximate and may be off by a few days.
 
 | Key | Uploaded | Video |
 |---|---|---|
@@ -71,6 +71,7 @@
 | MCP | 2026-08-11 | [MCP Will Finally Makes Sense After This Video](https://youtu.be/9Gn3NewenYA) |
 | MCP-TEST | 2026-10-11 | [I Tested 10 MCP Servers. These Are the Ones Worth Using For Local AI](https://youtu.be/7WQ_wfE7fss) |
 | MCP-VS-API | 2026-08-11 | [MCP vs API Explained: Do We Still Need API After MCP?](https://youtu.be/7yNvsFrwpp0) |
+| MONACO-AGENT | 2026-12-01 | [Building World-Class GTM into an Agent — Mihail Eric, Monaco](https://www.youtube.com/watch?v=TI9MiZJnFSg) |
 | NCM | 2026-10-28 | [NCM Just Killed LLM: This Time, It Might Be for Real](https://youtu.be/SMYzc9FMXj0) |
 | OLLAMA | 2026-09-11 | [Ollama Explained: Run AI Models Locally for FREE 🤯](https://youtu.be/OMnxvL4bd34) |
 | OPEN-MODELS | 2026-09-11 | [$200 Claude and Codex Killers Are Here](https://youtu.be/GeJLiHf1wh8) |
@@ -100,6 +101,7 @@
 | TERRAFORM | 2026-08-11 | [Terraform in 5 Minutes (Explained Clearly)](https://youtu.be/7S9HKPwfxDM) |
 | TOP10-AWS | 2026-04-11 | [Top 10 AWS Services Explained in 7 Minutes](https://youtu.be/OgoXhRTrXzk) |
 | TRANSFORMERS | 2026-10-11 | [Transformers Explained: The "God" Architecture Behind LLM's](https://youtu.be/A_5XNd7_3to) |
+| UIPATH-SYSTEM1 | 2026-12-02 | [Your Automation Is Overthinking It — Chibi Vikram & Kevin Bernstein, UiPath](https://www.youtube.com/watch?v=L7hEflQAQeg) |
 | UNIX-LINUX | 2026-09-11 | [UNIX vs LINUX Explained: The Most Confused Topic Finally Makes Sense](https://youtu.be/LAQywjdmM6U) |
 | UUID | 2026-10-11 | [Auto Increment vs UUID: The Most Confused Topic Finally Makes Sense](https://youtu.be/NrqScxAqz44) |
 | VECTOR-DB | 2026-09-11 | [Vector Database Will Finally Makes Sense After This](https://youtu.be/-n4DglZ7Afc) |
