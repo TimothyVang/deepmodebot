@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 74 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 75 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -57,7 +57,7 @@ Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list wit
 
 Large cross-cutting work with no clean fit, or step-away work that must be trusted later, routes to `references/techniques/figure-it-out.md` (designs a bespoke rigorous playbook). Standing multi-day programs route to `references/playbooks/run-a-goal.md` at program scale.
 
-## Full technique triggers (74)
+## Full technique triggers (75)
 
 Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`tdd`, `prototype`, `teach`, `wizard`, `retro`, `handoff`).
 
@@ -89,7 +89,7 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **Before review** → **no-comments** (`references/techniques/no-comments.md`) on the diff (apply inline for diffs under ~20 lines).
 - **Repeated correction & self-prompting loops** → **correct** (`references/techniques/correct.md`) at the highest rung; for prompts, skills, goals, or loops, use Self-authoring (`references/playbooks/self-authoring.md`).
 - **Any harness edit (instructions, skills, hooks, gates, policy, loop)** -> **sim** (`references/techniques/sim.md`, `dmb sim`): read Self-Improvement Memory, `propose` before evaluating, `record` evolve-set outcome; enforced by `dmb gate slop` and `dmb loop`.
-- **Words, durable research, or issues** -> **domain-model** (`references/techniques/domain-model.md`), **research** (`references/techniques/research.md`, `dmb research`, opportunity probe, decision-brief), **tracker** (`references/techniques/tracker.md`).
+- **Words, ontology systems, durable research, or issues** -> **domain-model** (`references/techniques/domain-model.md`), **ontology-systems** (`references/techniques/ontology-systems.md` + `skill://software-architecture/references/ontology-systems-blueprint.md`), **research** (`references/techniques/research.md`, `dmb research`, opportunity probe, decision-brief), **tracker** (`references/techniques/tracker.md`).
 - **PRs, bots & merge gates** -> **pr-review** (`references/techniques/pr-review.md`), **modernize-pr** (`references/techniques/modernize-pr.md`), **pr-agent** (`references/techniques/pr-agent.md`, `dmb pr-agent`), **pr-conversation** (`references/techniques/pr-conversation.md`), **issue-conversation** (`references/techniques/issue-conversation.md`).
 - **GitHub App, panel & bespoke work** -> **github-app** (`references/techniques/github-app.md`, `dmb github-app`), **panel** (`references/techniques/panel.md`), **show-me-your-work** (`references/techniques/show-me-your-work.md`), **figure-it-out** (`references/techniques/figure-it-out.md`).
 - **Security, zero-downtime migrations & post-ship gates** -> **security-audit** (`references/techniques/security-audit.md` + `dmb gate sec`), **variant-analysis** (`references/techniques/variant-analysis.md`), **expand-contract** (`references/techniques/expand-contract.md`), **release-and-canary** (`references/techniques/release-and-canary.md`).

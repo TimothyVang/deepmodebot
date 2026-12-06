@@ -64,6 +64,8 @@ Rejected: <alternative> because <reason>. (Only when the rejection is not obviou
 
 A changed decision gets a new ADR; the old one's Status becomes `superseded by <NNNN>`. Never rewrite history in an accepted ADR.
 
+When terms must become machine-enforced agent rules, SHACL gates, operational action APIs, or post-generation output validators rather than prose definitions, escalate to **ontology-systems** (`references/techniques/ontology-systems.md`) and `skill://software-architecture/references/ontology-systems-blueprint.md`.
+
 ## Done when
 
 Every term this work introduced or disputed has one glossary entry, and every decision that passed the three tests has an ADR. Both ship in the commit of the work that needed them, or in their own commit when there is no code change.

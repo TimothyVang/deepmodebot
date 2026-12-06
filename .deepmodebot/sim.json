@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 19,
+  "next_id": 20,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -1784,6 +1784,51 @@
       ],
       "id": "P18",
       "name": "yt_transcript_relay.js short-circuited on hidden empty PAmodern_transcript_view (returning ok:0:last=undefined), never muted/paused video or closed tabs (causing YouTube autoplay drift), and lacked full-timeline storyboard diagram capture.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "repo-checks-and-autoroute",
+          "cause_key": "deepmodebot ontology guidance stopped at conceptual overviews without executable architecture blueprints (SHACL sandbox-copy-validate-commit, table-backed operational ontology 4-tool action gates, 3-layer Role>Domain>Interaction context budgets, L4 output validators, arXiv:2604.00555 L0-L5 benchmarks), and dmb autoroute failed to surface software-architecture or an ontology-systems technique on ontology build prompts",
+          "domain": "ontology-systems-and-routing",
+          "files": [
+            "native/crates/dmb-orchestrate/src/autoroute.rs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/flows.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/domain-model.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/ontology-systems.md",
+            "plugins/deepmodebot/skills/software-architecture/SKILL.md",
+            "plugins/deepmodebot/skills/software-architecture/references/ontology-systems-blueprint.md",
+            "plugins/deepmodebot/skills/software-architecture/references/ontology.md"
+          ],
+          "fixed": [
+            "ontology-blueprint-docs",
+            "ontology-autoroute-signals",
+            "repo-checks-green"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "ontology-blueprint-docs",
+            "ontology-autoroute-signals",
+            "repo-checks-green"
+          ],
+          "proposal_sha256": "83d856a984a1cb0c7d33c0bcca5a830b1b7ee18ce1203960e31e131591069ae7",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Upgrade software-architecture/references/ontology.md with Patterns A/B/C, Mermaid diagrams, L0-L5 maturity and verified arXiv:2604.00555v5 benchmarks; add executable ontology-systems-blueprint.md and deepmodebot technique ontology-systems.md; register in catalog.md, flows.md, domain-model.md, SKILL.md, references/README.md; and expand dmb-orchestrate autoroute.rs + unit tests so ontology/SHACL/RDF/LinkML/action-gate prompts surface ontology-systems and skill://software-architecture"
+        }
+      ],
+      "id": "P19",
+      "name": "deepmodebot ontology guidance stopped at conceptual overviews without executable architecture blueprints (SHACL sandbox-copy-validate-commit, table-backed operational ontology 4-tool action gates, 3-layer Role>Domain>Interaction context budgets, L4 output validators, arXiv:2604.00555 L0-L5 benchmarks), and dmb autoroute failed to surface software-architecture or an ontology-systems technique on ontology build prompts",
       "opened_round": 1
     }
   ],
