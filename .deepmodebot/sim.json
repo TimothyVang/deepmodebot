@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 20,
+  "next_id": 21,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -1829,6 +1829,60 @@
       ],
       "id": "P19",
       "name": "deepmodebot ontology guidance stopped at conceptual overviews without executable architecture blueprints (SHACL sandbox-copy-validate-commit, table-backed operational ontology 4-tool action gates, 3-layer Role>Domain>Interaction context budgets, L4 output validators, arXiv:2604.00555 L0-L5 benchmarks), and dmb autoroute failed to surface software-architecture or an ontology-systems technique on ontology build prompts",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "repo-checks-and-live-research",
+          "cause_key": "deepmodebot /research only implemented 2 live sources (arXiv XML and GitHub trending), lacked university institutional lookup, peer-reviewed vs preprint tiers, structured DOI/PMID/NCT/ROR/CVE/RFC receipts, scientific disconfirmation checks, and a multi-domain primary source catalog",
+          "domain": "multi-source-university-research",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs",
+            "native/crates/dmb-net/src/fetch_papers.rs",
+            "native/crates/dmb-net/src/lib.rs",
+            "native/crates/dmb-net/src/research_engine.rs",
+            "native/crates/dmb-net/src/research_parsers.rs",
+            "native/crates/dmb-net/src/research_sources.rs",
+            "native/crates/dmb-orchestrate/src/autoroute.rs",
+            "native/dmb-gate/src/gap.rs",
+            "plugins/deepmodebot/agents/researcher.md",
+            "plugins/deepmodebot/commands/research.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/research-sources.json",
+            "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/research-sources.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md",
+            "plugins/deepmodebot/skills/research/SKILL.md"
+          ],
+          "fixed": [
+            "161-source-catalog",
+            "34-live-rust-adapters",
+            "university-ror-filter",
+            "scholarly-ledger-tiers",
+            "repo-checks-green"
+          ],
+          "missed": [],
+          "passed": 5,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "161-source-catalog",
+            "34-live-rust-adapters",
+            "university-ror-filter",
+            "scholarly-ledger-tiers",
+            "repo-checks-green"
+          ],
+          "proposal_sha256": "9b971e9ede9277e7e253eff0efa193a23028411e4907ee9f246a00cf90fe0e96",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Add 161-source primary research catalog (assets/research-sources.json + references/research-sources.md) and concurrent Rust multi-source research engine in dmb-net (34 live zero-key adapters, 12 domain presets, OpenAlex/ROR university lineage filters, DOI dedup, retraction detection, per-source error isolation); wire dmb research search|sources and upgraded fetch-papers; expand dmb-gate gap.rs evidence tiers (peer-reviewed, preprint), scholarly/security receipt validation, and scientific disconfirmation regexes; update /research skill, researcher agent, and autoroute signals"
+        }
+      ],
+      "id": "P20",
+      "name": "deepmodebot /research only implemented 2 live sources (arXiv XML and GitHub trending), lacked university institutional lookup, peer-reviewed vs preprint tiers, structured DOI/PMID/NCT/ROR/CVE/RFC receipts, scientific disconfirmation checks, and a multi-domain primary source catalog",
       "opened_round": 1
     }
   ],

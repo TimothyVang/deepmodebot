@@ -1256,7 +1256,15 @@ pub fn scan_repo_gaps(root: &Path) -> (usize, Vec<GapFinding>) {
     (files_checked, findings)
 }
 
-const EVIDENCE_TIERS: &[&str] = &["code-verified", "spec-rfc", "measured", "docs-only", "unverified"];
+const EVIDENCE_TIERS: &[&str] = &[
+    "code-verified",
+    "peer-reviewed",
+    "spec-rfc",
+    "measured",
+    "preprint",
+    "docs-only",
+    "unverified",
+];
 const DISCONFIRM_RESULTS: &[&str] = &["survived", "qualified", "refuted"];
 const REPO_STATES: &[&str] = &["missing", "partial", "stubbed", "divergent", "parity"];
 const PRIORITIES: &[&str] = &["P0", "P1", "P2"];
@@ -1332,16 +1340,39 @@ fn adversarial_signal_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:issues?|bugs?|changelog|breaking|cve|advisor(?:y|ies)|source|code|line|repro|cmd:|test|benchmark|edge|limit|timeout|race|contradict|mismatch|falsif|counterexample|fail|regression)\b",
+            r"(?i)\b(?:issues?|bugs?|changelog|breaking|cve|advisor(?:y|ies)|source|code|line|repro|cmd:|test|benchmark|edge|limit|timeout|race|contradict|mismatch|falsif|counterexample|fail|regression|retract\w*|errat\w*|corrigendum|replicat\w*|sample\s+size|p-value|confound\w*|preprint|peer[- ]review\w*|methodolog\w*|ablation|meta[- ]analys\w*|rct|randomiz\w*|conflict|cohort|bias|generaliz\w*|effect\s+size|terminated|withdrawn)\b",
         )
         .expect("valid regex")
     })
+}
+
+fn classify_structured_receipt(r: &str) -> Option<&'static str> {
+    let (prefix, rest) = r.split_once(':')?;
+    let body = rest.trim();
+    if body.is_empty() || body.contains(char::is_whitespace) {
+        return None;
+    }
+    match prefix.to_ascii_lowercase().as_str() {
+        "doi" if body.starts_with("10.") && body.contains('/') => Some("doi"),
+        "pmid" if body.bytes().all(|b| b.is_ascii_digit()) => Some("pubmed"),
+        "pmcid" if body.starts_with("PMC") && body.len() > 3 => Some("pubmed"),
+        "arxiv" if body.len() >= 6 => Some("arxiv"),
+        "nct" if body.starts_with("NCT") && body.len() >= 7 => Some("clinical-trial"),
+        "ror" if body.len() >= 6 => Some("ror"),
+        "cve" if body.to_ascii_uppercase().starts_with("CVE-") => Some("advisory"),
+        "ghsa" if body.to_ascii_uppercase().starts_with("GHSA-") => Some("advisory"),
+        "rfc" if body.bytes().all(|b| b.is_ascii_digit()) => Some("rfc"),
+        _ => None,
+    }
 }
 
 fn verify_local_or_external_receipt(receipt: &str, root: &Path) -> Result<&'static str, String> {
     let r = receipt.trim();
     if r.is_empty() {
         return Err("empty receipt".to_string());
+    }
+    if let Some(kind) = classify_structured_receipt(r) {
+        return Ok(kind);
     }
     if let Some(rest) = r.strip_prefix("https://").or_else(|| r.strip_prefix("http://")) {
         if rest.is_empty() || rest.contains(char::is_whitespace) || !rest.contains('.') && !rest.starts_with("localhost") {
@@ -1582,6 +1613,8 @@ pub fn record_research_claim(
     }
     let effective_caveat = if caveat.trim().is_empty() && evidence_tier == "docs-only" {
         "docs-claimed only; not yet corroborated against source code or runtime probe".to_string()
+    } else if caveat.trim().is_empty() && evidence_tier == "preprint" {
+        "preprint only; not yet peer-reviewed or independently replicated".to_string()
     } else {
         caveat.trim().to_string()
     };
@@ -1738,7 +1771,7 @@ fn validate_research_claims(
         if !EVIDENCE_TIERS.contains(&tier) {
             violations.push(format!("claim {}: invalid evidence_tier {:?}", c.id, tier));
         }
-        if matches!(tier, "code-verified" | "spec-rfc" | "measured") {
+        if matches!(tier, "code-verified" | "peer-reviewed" | "spec-rfc" | "measured") {
             has_non_docs_claim = true;
         }
         if let Err(msg) = verify_local_or_external_receipt(&c.primary_receipt, safe_root) {
@@ -1762,7 +1795,7 @@ fn validate_research_claims(
         if c.disconfirmation_result == "qualified" && c.caveat.trim().is_empty() {
             violations.push(format!("claim {}: qualified claim requires a non-empty caveat", c.id));
         }
-        if matches!(tier, "docs-only" | "unverified") && universal_claim_re().is_match(&c.claim) {
+        if matches!(tier, "preprint" | "docs-only" | "unverified") && universal_claim_re().is_match(&c.claim) {
             violations.push(format!(
                 "claim {}: universal guarantee language is forbidden on `{tier}` evidence",
                 c.id
@@ -1771,12 +1804,12 @@ fn validate_research_claims(
     }
     if !has_adversarial_probe {
         violations.push(
-            "no adversarial disconfirmation signal found across probes (check issues, source code, changelogs, CVEs, or runtime repro)".to_string(),
+            "no adversarial disconfirmation signal found across probes (check issues, source code, changelogs, CVEs, retractions, replication, or runtime repro)".to_string(),
         );
     }
     if strict && !has_non_docs_claim {
         violations.push(
-            "strict mode requires at least one claim corroborated at `code-verified`, `spec-rfc`, or `measured` tier (never 100% docs-only)".to_string(),
+            "strict mode requires at least one claim corroborated at `code-verified`, `peer-reviewed`, `spec-rfc`, or `measured` tier (never 100% docs-only/preprint)".to_string(),
         );
     }
 }
@@ -2582,5 +2615,92 @@ class SubProto(Protocol):
             ExitCode::SUCCESS
         );
         assert!(root.join(".scratch/research/cli-demo/report.md").is_file());
+    }
+
+    #[test]
+    fn research_ledger_supports_peer_reviewed_scholarly_receipts_and_preprint_guards() {
+        let repo = crate::tests::TestRepo::new("gap-research-scholarly");
+        let root = &repo.0;
+        let init = init_research_ledger(
+            root,
+            "uni-study",
+            "Evaluate MIT and Stanford ontology agent studies",
+            &["openalex".into(), "pubmed".into()],
+            false,
+        )
+        .expect("init");
+        let dir = PathBuf::from(init["dir"].as_str().unwrap());
+
+        // Peer-reviewed DOI + retraction/sample-size disconfirmation passes strict verification
+        let rec = record_research_claim(
+            Some(&dir),
+            None,
+            None,
+            "C1",
+            "VLDB 2024 Agent-OM achieves 0.91 F1 on OAEI benchmark",
+            "peer-reviewed",
+            "doi:10.14778/3712221.3712222",
+            "Checked OpenAlex is_retracted=false and inspected sample size and ablation limits",
+            "survived",
+            "Evaluated on OAEI ontology alignment tracks only",
+        )
+        .expect("peer-reviewed claim");
+        assert_eq!(rec["recorded_claim"]["receipt_kind"], "doi");
+
+        // Preprint with universal guarantee language fails strict verification
+        let pre = record_research_claim(
+            Some(&dir),
+            None,
+            None,
+            "C2",
+            "Preprint method always works with 100% accuracy",
+            "preprint",
+            "arxiv:2604.00555",
+            "Checked preprint status and replication availability on GitHub",
+            "qualified",
+            "Unreviewed preprint with synthetic vertical benchmarks",
+        )
+        .expect("preprint claim");
+        assert_eq!(pre["recorded_claim"]["receipt_kind"], "arxiv");
+
+        let bad = verify_research_ledger(Some(&dir), None, None, true, false, None).expect("verify");
+        assert_eq!(bad["ok"], false);
+        assert!(bad["violations"].to_string().contains("universal guarantee language"));
+
+        // Replace C2 with bounded claim + clinical trial receipt and verify PASS
+        let fixed = record_research_claim(
+            Some(&dir),
+            None,
+            None,
+            "C2",
+            "UCSF pilot RCT NCT03969056 terminated early at n=7 enrollment",
+            "measured",
+            "nct:NCT03969056",
+            "Checked ClinicalTrials.gov overallStatus=TERMINATED and enrollment count",
+            "qualified",
+            "Pilot trial terminated early; cannot generalize clinically",
+        )
+        .expect("fixed claim");
+        assert_eq!(fixed["recorded_claim"]["receipt_kind"], "clinical-trial");
+
+        assert_eq!(
+            verify_local_or_external_receipt("pmid:39500000", root).unwrap(),
+            "pubmed"
+        );
+        assert_eq!(
+            verify_local_or_external_receipt("cve:CVE-2026-0001", root).unwrap(),
+            "advisory"
+        );
+        assert_eq!(
+            verify_local_or_external_receipt("rfc:9110", root).unwrap(),
+            "rfc"
+        );
+        assert_eq!(
+            verify_local_or_external_receipt("ror:042nb2s44", root).unwrap(),
+            "ror"
+        );
+
+        let ok = verify_research_ledger(Some(&dir), None, None, true, false, None).expect("verify ok");
+        assert_eq!(ok["ok"], true, "expected PASS, got {ok}");
     }
 }

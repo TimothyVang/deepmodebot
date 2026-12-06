@@ -23,7 +23,7 @@ fn print_help() {
            prove          Verify Spec-to-100 proof command(s) and refresh the code-quality diff receipt\n\
            checkpoint     Print Deepwork status + code-quality summary, or --pause to unblock WIP commits & Stop\n\
            resume         Attach session (if given), clear paused state, and print <=10-line resume banner\n\
-           research       Research ledger (init-research|record-claim|record-gap|verify-research)\n\
+           research       Multi-source & university research (search|sources|init-research|record-claim|record-gap|verify-research)\n\
            setup          Install the plugin into detected tools (claude, omp, codex, agy), PATH bin, auto-update, and bootstrap repo\n\
            init           Bootstrap a project (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md/CLAUDE.md)\n\
            gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
@@ -35,7 +35,7 @@ fn print_help() {
            model-setup    Inspect/plan/write model tier configs\n\
            hook <kind>    Cross-harness lifecycle hooks (agy|claude|omp|git) — zero Python/Node subprocesses\n\
            mcp <kind>     Native stdio MCP servers (omp)\n\
-           net [sub]      Async Tokio network/API engine (trending|pr-overlap|fetch-papers|webhook)\n\
+           net [sub]      Async Tokio network/API engine (research|sources|trending|pr-overlap|fetch-papers|webhook)\n\
            studio [args]  Self-hosted Deepmode Studio (LangSmith + LangGraph + Sandbox + 109 omp OAuth + Web UI)\n\
            serve [args]   Headless Deepmode Studio daemon (--addr, --stdio MCP)\n\
            providers      List or OAuth-login 109 omp / custom models.yml providers\n\
@@ -944,6 +944,18 @@ fn cmd_uninstall() -> ExitCode {
 }
 
 fn cmd_research(rest: &[String]) -> ExitCode {
+    match rest.first().map(String::as_str) {
+        Some("search") => {
+            let mut net_args = Vec::with_capacity(rest.len());
+            net_args.push("research".to_string());
+            net_args.extend(rest[1..].iter().cloned());
+            return dmb_net::run_cli(&net_args);
+        }
+        Some("sources") => {
+            return dmb_net::run_cli(rest);
+        }
+        _ => {}
+    }
     let mut forwarded = Vec::with_capacity(rest.len() + 1);
     forwarded.push("gap".to_string());
     if rest.is_empty() {
