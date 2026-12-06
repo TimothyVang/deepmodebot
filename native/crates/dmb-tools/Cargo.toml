@@ -1,0 +1,24 @@
+[package]
+name = "dmb-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust PR agent/thread tools, GitHub App bot, YouTube scraper, repo dev/whitelabel/check/media tools, and skill utilities."
+
+[dependencies]
+dmb-core = { workspace = true }
+dmb-gate = { workspace = true }
+dmb-net = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+rusqlite = { workspace = true }
+regex = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+url = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }

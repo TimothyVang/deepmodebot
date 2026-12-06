@@ -1,0 +1,660 @@
+mod autoupdate;
+mod clients;
+mod state;
+mod tree;
+mod version;
+
+use dmb_core::paths::{deepmodebot_home, find_git_root, home_dir};
+use dmb_core::process::{run_cmd, which};
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const PKG: &str = "deepmodebot";
+
+fn print_help() {
+    println!(
+        "deepmodebot {} (pure Rust multi-call binary `dmb`) — install, enforce, and run deepmodebot with minimal RAM.\n\n\
+         Usage: dmb <command> [args...]\n\n\
+           setup          Install the plugin into detected tools (claude, omp, codex, agy), auto-update, and bootstrap repo\n\
+           init           Bootstrap a project (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md/CLAUDE.md)\n\
+          gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
+           sim [sub]      Self-Improvement Memory (init|read|propose|record|transfer|status|check)\n\
+           rules [sub]    Owner rule approval ledger & watcher (init|status|review|log|approve|reject|propose|check|guard|watch)\n\
+           spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|hook-check)\n\
+           map [sub]      Workspace map SQLite index (build|overview|query|status|symbols|worktrees|prs|prune)\n\
+           memory [sub]   Project memory SQLite WAL+FTS5 (init|put|recall|compact|stats|scan)\n\
+           model-setup    Inspect/plan/write model tier configs\n\
+           hook <kind>    Cross-harness lifecycle hooks (agy|claude|omp|git) — zero Python/Node subprocesses\n\
+           mcp <kind>     Native stdio MCP servers (omp)\n\
+           net [sub]      Async Tokio network/API engine (trending|pr-overlap|fetch-papers|webhook)\n\
+           studio [args]  Self-hosted Deepmode Studio (LangSmith + LangGraph + Sandbox + 109 omp OAuth + Web UI)\n\
+           serve [args]   Headless Deepmode Studio daemon (--addr, --stdio MCP)\n\
+           providers      List or OAuth-login 109 omp / custom models.yml providers\n\
+           harnesses      Detect installed subscription CLIs (agy, claude, codex, omp, direct)\n\
+           autoroute      Semantic playbook & skill router (menu|verify|route|reroute)\n\
+           self-grill     Confession + Adaptive Hotspot Prosecutor (init|bundle|check-diff|sieve|verdict)\n\
+           prompt         Prompt & gap tools (clarify|upgrade|suggest)\n\
+           quota          Quota guard & trace-audit\n\
+           tournament     Receipt-verified tournament bracket\n\
+           loop           Goal loop, 3-stage improve-loop, planner, and scope manifest\n\
+           e2e            Full-video E2E rehearsal gate & review\n\
+           verify-proof   Lean/Rocq/TLA+/SMT/Claim-DAG proof verifier\n\
+           gen-ui         A2UI / cockpit HTML generator\n\
+           pr-agent       Local PR review & diff-coverage\n\
+           pr-thread      PR/issue bot thread viewer & arena TUI\n\
+           github-app     GitHub App bot, auth, install & workspace cleanup\n\
+           scrape         YouTube metadata & transcript enricher\n\
+           dev            Repo tools (trending|pr-overlap|sync-roadmap|check|eval-routing|whitelabel|llms-full|media|verify-control|dl|check-agy)\n\
+           build-native   Compile release Rust workspace binary & install aliases into ~/.deepmodebot/bin\n\
+           update         Upgrade & re-sync configured tools (--quiet for hourly task)\n\
+           doctor         Check each tool's installed version next to this binary\n\
+           uninstall      Remove plugin from configured tools and stop auto-update\n\
+           version        Print version",
+        dmb_core::VERSION
+    );
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    let long = format!("--{name}");
+    args.iter().any(|a| a == &long)
+}
+
+fn option(args: &[String], name: &str) -> Option<String> {
+    let long = format!("--{name}");
+    let eq = format!("--{name}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == &long {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(v) = a.strip_prefix(&eq) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn pkg_root() -> PathBuf {
+    if let Some(r) = dmb_core::env::deepmode_repo_root() {
+        return r;
+    }
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("package.json").is_file() && anc.join("plugins").join("deepmodebot").is_dir()
+            {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn pkg_version(root: &Path) -> String {
+    fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(str::to_string))
+        .unwrap_or_else(|| dmb_core::VERSION.to_string())
+}
+
+fn confirm(question: &str, auto_yes: bool) -> bool {
+    if auto_yes {
+        return true;
+    }
+    print!("{question} [Y/n] ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line).is_err() {
+        return true;
+    }
+    let ans = line.trim().to_ascii_lowercase();
+    ans.is_empty() || ans == "y" || ans == "yes"
+}
+
+fn detect_clients(only: Option<&str>) -> Result<Vec<clients::ClientMeta>, String> {
+    let wanted: Vec<&str> = match only {
+        Some(s) => s.split(',').map(str::trim).filter(|x| !x.is_empty()).collect(),
+        None => clients::CLIENTS.iter().map(|c| c.id).collect(),
+    };
+    let mut out = Vec::new();
+    let mut unknown = Vec::new();
+    for id in wanted {
+        match clients::client_by_id(id) {
+            Some(c) => {
+                if which(c.bin).is_some() {
+                    out.push(c);
+                }
+            }
+            None => unknown.push(id),
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown client(s): {} (use claude, omp, codex, agy)",
+            unknown.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
+fn sync_clients(ids: &[String], root: &Path, ver: &str) -> Vec<clients::ClientResult> {
+    let home = home_dir();
+    let mut results = Vec::new();
+    for id in ids {
+        let Some(c) = clients::client_by_id(id) else {
+            results.push(clients::ClientResult {
+                id: id.clone(),
+                ok: false,
+                detail: "unknown client".into(),
+            });
+            continue;
+        };
+        if which(c.bin).is_none() {
+            results.push(clients::ClientResult {
+                id: id.clone(),
+                ok: false,
+                detail: "not on PATH, skipped".into(),
+            });
+            continue;
+        }
+        results.push(clients::ensure_client(id, &run_cmd, root, ver, &home));
+    }
+    results
+}
+
+fn report(results: &[clients::ClientResult], quiet: bool) -> bool {
+    if !quiet {
+        for r in results {
+            let label = clients::client_by_id(&r.id).map(|c| c.label).unwrap_or(&r.id);
+            println!("  {} {label}: {}", if r.ok { "ok  " } else { "FAIL" }, r.detail);
+        }
+    }
+    results.iter().all(|r| r.ok)
+}
+
+fn cmd_setup(args: &[String]) -> ExitCode {
+    let quiet = flag(args, "quiet");
+    let root = pkg_root();
+    let ver = pkg_version(&root);
+    let detected = match detect_clients(option(args, "clients").as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("deepmodebot: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if detected.is_empty() {
+        println!("No supported tool found on PATH (claude, omp, codex, agy).");
+        return ExitCode::from(1);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let git_root = find_git_root(&cwd);
+    let do_init = git_root.is_some() && !flag(args, "no-init");
+    let auto = !flag(args, "no-auto-update");
+    if !quiet {
+        println!("deepmodebot {ver} from {}", root.display());
+        println!("Plan:");
+        for c in &detected {
+            println!("  - {}: install or update the deepmodebot plugin", c.label);
+        }
+        if auto {
+            println!("  - turn on hourly auto-update (dmb update --quiet)");
+        }
+        if let Some(ref gr) = git_root {
+            if do_init {
+                println!(
+                    "  - bootstrap {} (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md, CLAUDE.md)",
+                    gr.display()
+                );
+            }
+        }
+    }
+    if flag(args, "dry-run") {
+        return ExitCode::SUCCESS;
+    }
+    if !confirm("Apply?", flag(args, "yes")) {
+        return ExitCode::from(1);
+    }
+    let ids: Vec<String> = detected.iter().map(|c| c.id.to_string()).collect();
+    let results = sync_clients(&ids, &root, &ver);
+    let ok = report(&results, quiet);
+    let mut st = state::InstallState {
+        clients: ids,
+        auto_update: auto,
+        version: Some(ver.clone()),
+        last_result: serde_json::to_value(&results).ok(),
+        last_update: Some(dmb_core::time::now_iso8601_ms()),
+    };
+    if auto {
+        let exe = dmb_core::env::resolve_dmb_binary();
+        let (aok, detail) = autoupdate::enable_auto_update(run_cmd, &exe);
+        if !quiet {
+            println!("  {} auto-update: {detail}", if aok { "ok  " } else { "FAIL" });
+        }
+        st.auto_update = aok;
+    }
+    state::write_state(&st);
+    if do_init {
+        if let Some(gr) = git_root {
+            let init_args = vec!["--root".to_string(), gr.to_string_lossy().to_string()];
+            let _ = dmb_state::setup::run_project_setup_cli(&init_args);
+        }
+    }
+    if !quiet {
+        println!(
+            "{}",
+            if ok {
+                "Done. Restart open tools to load the new version."
+            } else {
+                "Some tools failed; the hourly update retries them."
+            }
+        );
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn cmd_init(args: &[String]) -> ExitCode {
+    let mut pass = Vec::new();
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--root" {
+            if let Some(v) = args.get(i + 1) {
+                target = Some(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if a.starts_with('-') {
+            pass.push(a.clone());
+        } else if target.is_none() {
+            target = Some(a.clone());
+        } else {
+            pass.push(a.clone());
+        }
+        i += 1;
+    }
+    let root = target.unwrap_or_else(|| {
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .to_string_lossy()
+            .to_string()
+    });
+    let mut final_args = vec!["--root".to_string(), root];
+    final_args.extend(pass);
+    dmb_state::setup::run_project_setup_cli(&final_args)
+}
+
+fn cmd_gate(args: &[String]) -> ExitCode {
+    let sub = args
+        .first()
+        .filter(|a| !a.starts_with('-'))
+        .map(String::as_str)
+        .unwrap_or("slop");
+    let rest: Vec<String> = if args.first().map(String::as_str) == Some(sub) {
+        args[1..].to_vec()
+    } else {
+        args.to_vec()
+    };
+
+    match sub {
+        "spec" => {
+            let mut forwarded = rest;
+            let known = [
+                "init",
+                "add-spec",
+                "update",
+                "verify",
+                "block",
+                "reverify-all",
+                "status",
+                "verdict",
+                "hook-check",
+            ];
+            if forwarded.first().map(|s| !known.contains(&s.as_str())).unwrap_or(true) {
+                forwarded.insert(0, "verdict".to_string());
+            }
+            dmb_state::spec_rubric::run_cli(&forwarded)
+        }
+        "rules" => {
+            let mut forwarded = rest;
+            if forwarded.first().map(String::as_str) != Some("check") {
+                forwarded.insert(0, "check".to_string());
+            }
+            dmb_state::rules::run_ledger_cli(&forwarded)
+        }
+        "perf" => {
+            let mut forwarded = Vec::with_capacity(rest.len() + 2);
+            forwarded.push("perf".to_string());
+            let mut advisory = false;
+            for a in rest {
+                if a == "--advisory" {
+                    advisory = true;
+                } else {
+                    forwarded.push(a);
+                }
+            }
+            if !advisory && !forwarded.iter().any(|a| a == "--fail-on-high") {
+                forwarded.push("--fail-on-high".to_string());
+            }
+            dmb_gate::run_cli(&forwarded)
+        }
+        "sec" => {
+            let mut forwarded = Vec::with_capacity(rest.len() + 2);
+            forwarded.push("sec".to_string());
+            let mut advisory = false;
+            for a in rest {
+                if a == "--advisory" {
+                    advisory = true;
+                } else {
+                    forwarded.push(a);
+                }
+            }
+            if !advisory && !forwarded.iter().any(|a| a == "--strict") {
+                forwarded.push("--strict".to_string());
+            }
+            dmb_gate::run_cli(&forwarded)
+        }
+        "slop" => {
+            let mut forwarded = Vec::with_capacity(rest.len() + 1);
+            forwarded.push("slop".to_string());
+            forwarded.extend(rest.iter().cloned());
+            let slop_rc = dmb_gate::run_cli(&forwarded);
+            let root = option(&rest, "root")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let ledger = root.join(".deepmodebot").join("rules").join("ledger.json");
+            if ledger.exists() {
+                let mut rule_args = vec![
+                    "check".to_string(),
+                    "--root".to_string(),
+                    root.to_string_lossy().to_string(),
+                ];
+                if flag(&rest, "staged") {
+                    rule_args.push("--staged".to_string());
+                }
+                if let Some(b) = option(&rest, "base") {
+                    rule_args.push("--base".to_string());
+                    rule_args.push(b);
+                }
+                let rule_rc = dmb_state::rules::run_ledger_cli(&rule_args);
+                if rule_rc != ExitCode::SUCCESS {
+                    return rule_rc;
+                }
+            }
+            slop_rc
+        }
+        _ => {
+            let mut forwarded = Vec::with_capacity(rest.len() + 1);
+            forwarded.push(sub.to_string());
+            forwarded.extend(rest);
+            dmb_gate::run_cli(&forwarded)
+        }
+    }
+}
+
+fn cmd_rules(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) == Some("watch") {
+        let mut forwarded = vec![
+            "check".to_string(),
+            "--cwd".to_string(),
+            env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .to_string_lossy()
+                .to_string(),
+        ];
+        forwarded.extend(args[1..].iter().cloned());
+        return dmb_state::rules::run_watch_cli(&forwarded);
+    }
+    let forwarded = if args.is_empty() {
+        vec!["status".to_string()]
+    } else {
+        args.to_vec()
+    };
+    dmb_state::rules::run_ledger_cli(&forwarded)
+}
+
+fn cmd_build_native() -> ExitCode {
+    let root = pkg_root();
+    let manifest = root.join("native").join("Cargo.toml");
+    if !manifest.exists() {
+        eprintln!("deepmodebot: native/Cargo.toml not found at {}", manifest.display());
+        return ExitCode::from(1);
+    }
+    let m_s = manifest.to_string_lossy().to_string();
+    let res = run_cmd("cargo", &["build", "--release", "--manifest-path", &m_s]);
+    if !res.out.trim().is_empty() {
+        println!("{}", res.out.trim());
+    }
+    if res.code != 0 {
+        return ExitCode::from(res.code as u8);
+    }
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let built = root
+        .join("native")
+        .join("target")
+        .join("release")
+        .join(format!("dmb{ext}"));
+    if built.is_file() {
+        let bin_dir = deepmodebot_home().join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        for alias in ["dmb", "deepmodebot", "dmb-gate", "dmb-net", "dmb-studio"] {
+            let dst = bin_dir.join(format!("{alias}{ext}"));
+            let _ = fs::copy(&built, &dst);
+        }
+        println!("Installed native Rust binaries to {}", bin_dir.display());
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_update(args: &[String]) -> ExitCode {
+    let quiet = flag(args, "quiet");
+    let st = state::read_state();
+    if st.clients.is_empty() {
+        println!("Nothing configured yet. Run: dmb setup");
+        return ExitCode::from(1);
+    }
+    let root = pkg_root();
+    let ver = pkg_version(&root);
+    let run_sync = || {
+        if !flag(args, "no-self-update") && which("npm").is_some() {
+            let view = run_cmd("npm", &["view", &format!("{PKG}@latest"), "name", "version", "bin", "--json"]);
+            if view.code == 0 {
+                if let Some(latest) = dmb_core::json::parse_value(&view.stdout) {
+                    let dec = version::upgrade_decision(&ver, &latest, PKG);
+                    if !quiet {
+                        println!("self-update check: {}", dec.reason);
+                    }
+                    if dec.install {
+                        state::log(&format!("upgrade available: {}", dec.reason));
+                    }
+                }
+            }
+        }
+        let results = sync_clients(&st.clients, &root, &ver);
+        let ok = report(&results, quiet);
+        let next = state::InstallState {
+            clients: st.clients.clone(),
+            auto_update: st.auto_update,
+            version: Some(ver.clone()),
+            last_result: serde_json::to_value(&results).ok(),
+            last_update: Some(dmb_core::time::now_iso8601_ms()),
+        };
+        state::write_state(&next);
+        let summary = results
+            .iter()
+            .map(|r| format!("{}={} ({})", r.id, if r.ok { "ok" } else { "FAIL" }, r.detail))
+            .collect::<Vec<_>>()
+            .join("; ");
+        state::log(&format!("{ver}: {summary}"));
+        let _ = dmb_state::rules::run_watch_cli(&[
+            "check".to_string(),
+            "--notify".to_string(),
+            "toast,orca".to_string(),
+        ]);
+        if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    };
+    if flag(args, "no-self-update") && env::var("DEEPMODEBOT_LOCK_HELD").as_deref() == Ok("1") {
+        return run_sync();
+    }
+    match state::with_lock(run_sync) {
+        Some(rc) => rc,
+        None => {
+            if !quiet {
+                println!("Another update is running; skipped.");
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn cmd_doctor() -> ExitCode {
+    let st = state::read_state();
+    let root = pkg_root();
+    let ver = pkg_version(&root);
+    println!("deepmodebot {} (pure Rust) at {}", ver, root.display());
+    println!(
+        "auto-update: {}{}",
+        if st.auto_update { "on" } else { "off" },
+        st.last_update
+            .as_deref()
+            .map(|u| format!(", last run {u}"))
+            .unwrap_or_default()
+    );
+    let mut ok = true;
+    for c in clients::CLIENTS {
+        if which(c.bin).is_none() {
+            println!("  -    {}: not on PATH", c.label);
+            continue;
+        }
+        let v = clients::installed_version(c.id, &run_cmd);
+        let managed = st.clients.iter().any(|x| x == c.id);
+        let good = v.as_deref() == Some(ver.as_str());
+        if managed && !good {
+            ok = false;
+        }
+        let tag = if good {
+            "ok  "
+        } else if managed {
+            "FAIL"
+        } else {
+            "-   "
+        };
+        println!(
+            "  {tag} {}: {}{}",
+            c.label,
+            v.as_deref().unwrap_or("not installed"),
+            if managed { "" } else { " (not managed by setup)" }
+        );
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn cmd_uninstall() -> ExitCode {
+    let st = state::read_state();
+    for id in &st.clients {
+        if let Some(c) = clients::client_by_id(id) {
+            if which(c.bin).is_some() {
+                let r = clients::uninstall_client(id, &run_cmd);
+                println!("  {}: {}", c.label, r.detail);
+            }
+        }
+    }
+    autoupdate::disable_auto_update(run_cmd);
+    state::clear_state();
+    println!("Removed. To remove the package itself: npm uninstall -g {PKG}");
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    // BusyBox-style multi-call dispatch based on argv[0] basename so ONE shared binary
+    // serves dmb, deepmodebot, dmb-gate, dmb-net, and dmb-studio with shared OS text pages.
+    let argv0 = env::args().next().unwrap_or_default();
+    let stem = Path::new(&argv0)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dmb")
+        .to_ascii_lowercase();
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    if stem == "dmb-gate" {
+        return dmb_gate::run_cli(&args);
+    }
+    if stem == "dmb-net" {
+        return dmb_net::run_cli(&args);
+    }
+    if stem == "dmb-studio" {
+        return dmb_studio::run_cli(&args);
+    }
+
+    if args.is_empty() {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+    let first = args[0].as_str();
+    let rest = &args[1..];
+
+    match first {
+        "-V" | "--version" | "version" => {
+            println!("{}", pkg_version(&pkg_root()));
+            ExitCode::SUCCESS
+        }
+        "-h" | "--help" | "help" => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        "setup" => cmd_setup(rest),
+        "init" => cmd_init(rest),
+        "gate" => cmd_gate(rest),
+        "sim" => {
+            let mut forwarded = vec!["sim".to_string()];
+            if rest.is_empty() {
+                forwarded.push("status".to_string());
+            } else {
+                forwarded.extend(rest.iter().cloned());
+            }
+            dmb_gate::run_cli(&forwarded)
+        }
+        "rules" => cmd_rules(rest),
+        "spec" => dmb_state::spec_rubric::run_cli(rest),
+        "quality" | "codequality" | "code-quality" => {
+            let mut forwarded = vec!["quality".to_string()];
+            forwarded.extend(rest.iter().cloned());
+            dmb_gate::run_cli(&forwarded)
+        }
+        "map" | "workspace-map" => dmb_state::workspace_map::run_cli(rest),
+        "memory" | "project-memory" => dmb_state::memory::run_cli(rest),
+        "project-setup" => dmb_state::setup::run_project_setup_cli(rest),
+        "model-setup" => dmb_state::setup::run_model_setup_cli(rest),
+        "hook" => dmb_hooks::run_cli(rest),
+        "mcp" => {
+            if rest.first().map(String::as_str) == Some("studio") {
+                dmb_studio::run_cli(&["serve".to_string(), "--stdio".to_string()])
+            } else {
+                dmb_mcp::run_omp_mcp_stdio()
+            }
+        }
+        "net" => dmb_net::run_cli(rest),
+        "studio" | "serve" | "providers" | "harnesses" | "run" | "threads" | "autostart"
+        | "env" => dmb_studio::run_cli(&args),
+        "autoroute" | "self-grill" | "grill" | "prompt" | "quota" | "trace-audit"
+        | "tournament" | "loop" | "improve-loop" | "plan" | "e2e" | "verify-proof" | "proof"
+        | "gen-ui" => dmb_orchestrate::run_cli(&args),
+        "pr-agent" | "diff-coverage" | "pr-thread" | "show-thread" | "arena-tui" | "github-app"
+        | "scrape" | "yt-meta" | "yt-enrich" | "trending" | "pr-overlap" | "sync-roadmap"
+        | "check" | "eval-routing" | "whitelabel" | "llms-full" | "media" | "verify-control"
+        | "dl" | "check-agy" => dmb_tools::run_cli(&args),
+        "dev" => dmb_tools::run_cli(rest),
+        "build-native" => cmd_build_native(),
+        "update" => cmd_update(rest),
+        "doctor" => cmd_doctor(),
+        "uninstall" => cmd_uninstall(),
+        other => {
+            eprintln!("Unknown command: {other}\n");
+            print_help();
+            ExitCode::from(2)
+        }
+    }
+}

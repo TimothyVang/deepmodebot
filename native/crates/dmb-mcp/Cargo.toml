@@ -1,0 +1,12 @@
+[package]
+name = "dmb-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native low-RAM stdio JSON-RPC 2.0 MCP server for deepmodebot-omp (omp_run, omp_task, omp_resolve)."
+
+[dependencies]
+dmb-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }

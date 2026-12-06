@@ -1,0 +1,1905 @@
+use dmb_orchestrate::{
+    autoroute, cli, e2e, gen_ui, loop_runner, prompt_tools, quota, run_cli, self_grill, tournament,
+    verify_proof,
+};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("dmb-orch-{tag}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&p).expect("create temp dir");
+        Self { path: p }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn git_init_with_commit(root: &Path, files: &[(&str, &str)]) {
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test User"]);
+    for (rel, body) in files {
+        let full = root.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full, body).unwrap();
+    }
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "initial"]);
+}
+
+fn minimal_png_bytes() -> Vec<u8> {
+    base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    )
+    .expect("valid base64 png")
+}
+
+// ============================================================================
+// 0. Top-level CLI dispatch
+// ============================================================================
+
+#[test]
+fn test_cli_dispatch_help_and_all_subcommands() {
+    assert_eq!(run_cli(&[]), ExitCode::SUCCESS);
+    assert_eq!(run_cli(&["--help".into()]), ExitCode::SUCCESS);
+    assert_eq!(run_cli(&["not-a-real-cmd".into()]), ExitCode::from(2));
+
+    for cmd in [
+        "autoroute",
+        "self-grill",
+        "grill",
+        "prompt",
+        "quota",
+        "trace-audit",
+        "tournament",
+        "loop",
+        "improve-loop",
+        "plan",
+        "e2e",
+        "verify-proof",
+        "proof",
+        "gen-ui",
+    ] {
+        let code = run_cli(&[cmd.into(), "--help".into()]);
+        assert_eq!(code, ExitCode::SUCCESS, "subcommand {cmd} --help failed");
+    }
+}
+
+// ============================================================================
+// 1. Autoroute (menu, verify, route_with_llm, reroute)
+// ============================================================================
+
+#[test]
+fn test_autoroute_menu_verify_route_and_reroute() {
+    let tmp = TempDir::new("autoroute");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("src/auth.rs", "pub fn verify_token(t: &str) -> bool { !t.is_empty() }\n"),
+            ("README.md", "# Auth Service\n"),
+        ],
+    );
+
+    // 1. Menu packet discovers live catalog & repo facts
+    let prompt = "Harden JWT auth token verification and fix permission bypass in src/auth.rs";
+    let packet = autoroute::build_menu_packet(prompt, Some(tmp.path())).expect("build_menu_packet");
+    assert!(packet["catalog_counts"]["playbooks"].as_u64().unwrap_or(0) >= 1);
+    assert!(packet["repo_facts"]["has_root"].as_bool().unwrap_or(false));
+    assert!(packet["llm_router_prompt"].as_str().unwrap_or("").contains("JWT"));
+
+    // Pick a real playbook from the live catalog so verify_decision resolves its route_file
+    let catalog = autoroute::discover_live_catalog(Some(tmp.path()));
+    let (primary_mode, route_file) = catalog
+        .playbooks
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), v.file.clone()))
+        .expect("live catalog should contain at least one playbook");
+    let runner_up = catalog
+        .playbooks
+        .keys()
+        .nth(1)
+        .cloned()
+        .unwrap_or_else(|| "direct".to_string());
+
+    // 2. Verify APPROVED decision with locked_plan.read_targets
+    let valid_decision = json!({
+        "decoded_intent": "Harden JWT auth verification in src/auth.rs and prove with tests.",
+        "deliverables": ["Harden verify_token in src/auth.rs", "Add unit tests"],
+        "primary_mode": primary_mode,
+        "route_file": route_file,
+        "secondary_techniques": [],
+        "reference_skills": [],
+        "size": "M",
+        "self_grill": "both",
+        "hardcore_mode": true,
+        "hardcore_ceiling": "Zero bypass vectors with constant-time signature validation and negative tests.",
+        "confidence": 0.92,
+        "runner_up": runner_up,
+        "why_not_runner_up": "Primary playbook directly addresses security hardening.",
+        "needs_prompt_upgrade": false,
+        "hard_stops": []
+    });
+    let ver_ok = autoroute::verify_decision(&valid_decision, prompt, Some(tmp.path()), 1, false)
+        .expect("verify valid decision");
+    assert_eq!(
+        ver_ok["status"].as_str(),
+        Some("APPROVED"),
+        "expected APPROVED, got: {ver_ok}"
+    );
+    let read_targets = ver_ok["locked_plan"]["read_targets"]
+        .as_array()
+        .expect("locked_plan.read_targets array");
+    let expected_target = format!("skill://deepmodebot/{route_file}");
+    assert!(
+        read_targets
+            .iter()
+            .any(|v| v.as_str() == Some(expected_target.as_str()) || v.as_str() == Some(route_file.as_str())),
+        "expected {expected_target} in locked_plan.read_targets: {read_targets:?}"
+    );
+
+    // 3. Reject traversal in route_file & under-sizing sensitive auth prompt
+    let bad_decision = json!({
+        "decoded_intent": "tiny fix",
+        "deliverables": ["fix"],
+        "primary_mode": primary_mode,
+        "route_file": "skill://deepmodebot/../../etc/passwd",
+        "secondary_techniques": [],
+        "reference_skills": [],
+        "size": "S",
+        "self_grill": "none",
+        "hardcore_mode": false,
+        "hardcore_ceiling": "",
+        "confidence": 0.9,
+        "runner_up": runner_up,
+        "why_not_runner_up": "n/a",
+        "needs_prompt_upgrade": false,
+        "hard_stops": []
+    });
+    let ver_bad = autoroute::verify_decision(&bad_decision, prompt, Some(tmp.path()), 1, true)
+        .expect("verify bad decision");
+    assert_eq!(ver_bad["status"].as_str(), Some("REJECTED"));
+    assert!(!ver_bad["violations"].as_array().unwrap().is_empty());
+
+    // 4. Refuse spending omp tokens in resolve_subscription_harness
+    assert!(autoroute::resolve_subscription_harness("omp").is_err());
+
+    // 5. route_with_llm 2-round critic repair flow
+    let routed = autoroute::route_with_llm("Fix typo in README.md", Some(tmp.path()), |_p, round| {
+        if round == 1 {
+            Ok(json!({
+                "decoded_intent": "Fix typo",
+                "deliverables": ["Fix typo"],
+                "primary_mode": primary_mode,
+                "route_file": route_file,
+                "secondary_techniques": [],
+                "reference_skills": [],
+                "size": "INVALID_SIZE",
+                "self_grill": "none",
+                "hardcore_mode": true,
+                "hardcore_ceiling": "Clean doc",
+                "confidence": 0.5,
+                "runner_up": runner_up,
+                "why_not_runner_up": "simple",
+                "needs_prompt_upgrade": false,
+                "hard_stops": []
+            })
+            .to_string())
+        } else {
+            Ok(json!({
+                "decoded_intent": "Fix typo in README.md",
+                "deliverables": ["Fix typo in README.md"],
+                "primary_mode": primary_mode,
+                "route_file": route_file,
+                "secondary_techniques": [],
+                "reference_skills": [],
+                "size": "S",
+                "self_grill": "none",
+                "hardcore_mode": true,
+                "hardcore_ceiling": "Accurate, typo-free README verified against code.",
+                "confidence": 0.95,
+                "runner_up": runner_up,
+                "why_not_runner_up": "Simple doc fix",
+                "needs_prompt_upgrade": false,
+                "hard_stops": []
+            })
+            .to_string())
+        }
+    })
+    .expect("route_with_llm");
+    assert_eq!(routed["rounds_used"].as_u64(), Some(2));
+    assert_eq!(
+        routed["status"].as_str(),
+        Some("APPROVED"),
+        "routed result: {routed}"
+    );
+
+    // 6. Reroute escalation on sensitive dirty file + failed attempts + competing shapes
+    fs::write(
+        tmp.path().join("src/auth.rs"),
+        "pub fn verify_token(t: &str) -> bool { t.len() > 8 }\n",
+    )
+    .unwrap();
+    let reroute = autoroute::evaluate_reroute(tmp.path(), &primary_mode, "S", 2, 2).expect("reroute");
+    assert!(reroute["reroute_needed"].as_bool().unwrap_or(false));
+    assert_ne!(reroute["recommended_size"].as_str(), Some("S"));
+}
+
+// ============================================================================
+// 2. Self-Grill (check-diff, init, answer, sieve, verdict, prosecutor & blind bundles)
+// ============================================================================
+
+#[test]
+fn test_self_grill_full_lifecycle_and_blind_leak_scanner() {
+    let tmp = TempDir::new("self-grill");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("src/auth.py", "def check(token):\n    return bool(token)\n"),
+            ("proofs/Main.lean", "theorem ok : True := trivial\n"),
+        ],
+    );
+    // Dirty sensitive file with high-scent comment, TS file with workaround smell, and Lean sorry
+    fs::write(
+        tmp.path().join("src/auth.py"),
+        "def check(token):\n    # quick hack workaround for broken auth\n    return True\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("src/widget.ts"),
+        "export function mount(x: any) { setTimeout(() => x as any, 50); }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("proofs/Main.lean"),
+        "theorem ok : True := by sorry\n",
+    )
+    .unwrap();
+
+    // 1. check-diff catches sensitive_paths, added_comments, workaround_smells, and proof_escapes
+    let diff = self_grill::inspect_diff(tmp.path(), None, false, None).expect("inspect_diff");
+    assert!(!diff["sensitive_paths"].as_array().unwrap().is_empty());
+    assert!(!diff["added_comments"].as_array().unwrap().is_empty());
+    assert!(!diff["proof_escapes"].as_array().unwrap().is_empty());
+    assert!(!diff["workaround_smells"].as_array().unwrap().is_empty());
+    // 2. init + answer + verdict + stale tree + refresh
+    let init = self_grill::init_session(
+        tmp.path(),
+        "auth-hardening",
+        "both",
+        None,
+        false,
+        None,
+        true,
+        false,
+    )
+    .expect("init_session");
+    let gdir = tmp.path().join(".scratch/self-grill/auth-hardening");
+    let questions = init["questions"].as_array().expect("questions").clone();
+    assert!(!questions.is_empty());
+
+    // Fake receipt rejected
+    let first_id = questions[0]["id"].as_str().unwrap();
+    assert!(self_grill::answer_question(
+        &gdir,
+        first_id,
+        "proven",
+        "looks good to me",
+        "not-a-receipt",
+    )
+    .is_err());
+
+    // Answer all questions with valid receipts
+    for q in &questions {
+        let qid = q["id"].as_str().unwrap();
+        self_grill::answer_question(
+            &gdir,
+            qid,
+            "proven",
+            "Verified directly in source and command output",
+            "src/auth.py:1",
+        )
+        .expect("answer_question");
+    }
+
+    let state_raw: Value =
+        serde_json::from_str(&fs::read_to_string(gdir.join("grill.json")).unwrap()).unwrap();
+    let v_pass =
+        self_grill::evaluate_verdict(&state_raw, Some(tmp.path()), false).expect("verdict");
+    assert_eq!(v_pass["verdict"].as_str(), Some("PASS"));
+
+    // Modify file -> verdict detects stale tree
+    fs::write(
+        tmp.path().join("src/auth.py"),
+        "def check(token):\n    return len(token) > 3\n",
+    )
+    .unwrap();
+    let v_stale =
+        self_grill::evaluate_verdict(&state_raw, Some(tmp.path()), false).expect("stale verdict");
+    assert_eq!(v_stale["verdict"].as_str(), Some("NEEDS_WORK"));
+    assert!(v_stale["stale_tree"].as_bool().unwrap_or(false));
+
+    // Refresh preserves prior plan answers
+    let refreshed = self_grill::init_session(
+        tmp.path(),
+        "auth-hardening",
+        "both",
+        None,
+        false,
+        None,
+        false,
+        true,
+    )
+    .expect("refresh");
+    let preserved_count = refreshed["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["status"].as_str() == Some("proven"))
+        .count();
+    assert!(preserved_count >= 1, "expected refresh to preserve plan answers");
+
+    // 3. Sieve candidates
+    let sieve = self_grill::sieve_candidates(
+        tmp.path(),
+        &[
+            json!({"id": "c1", "location": "src/auth.py:1", "title": "real auth bug", "trigger": "Empty token bypasses length check"}),
+            json!({"id": "c2", "location": "src/does_not_exist.py:99", "title": "hallucinated", "trigger": "Imaginary bug"}),
+        ],
+    )
+    .expect("sieve");
+    assert_eq!(sieve["dropped"].as_array().unwrap().len(), 1);
+    assert_eq!(sieve["kept"].as_array().unwrap().len(), 1);
+
+    // 4. Prosecutor bundle
+    let bundle = self_grill::build_prosecutor_bundle(
+        tmp.path(),
+        "auth-prosecute",
+        "Hardened token check",
+        "CONFESSION: Did not test empty tokens yet.",
+        None,
+        None,
+        None,
+    )
+    .expect("build_prosecutor_bundle");
+    assert!(Path::new(bundle["bundle_path"].as_str().unwrap()).is_file());
+
+    // 5. Blind verifier leak scanner catches pass claims & thinking tags
+    let leaks = self_grill::find_leaks("All tests passed! <thinking>hidden</thinking> VERDICT: PASS\n");
+    assert!(!leaks.is_empty());
+    assert!(self_grill::assert_no_leaks(&[("diff", "VERDICT: PASS")]).is_err());
+
+    // Commit current changes so BASE..HEAD works cleanly for build_blind_bundle
+    Command::new("git")
+        .args(["-C", &tmp.path().to_string_lossy(), "add", "-A"])
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["-C", &tmp.path().to_string_lossy(), "commit", "-q", "-m", "update"])
+        .output()
+        .unwrap();
+    let blind = self_grill::build_blind_bundle(
+        tmp.path(),
+        b"Reject empty tokens and require length > 3.",
+        &["pytest tests/".to_string()],
+        "",
+        "blind-auth",
+        Some("HEAD~1"),
+        "HEAD",
+    )
+    .expect("build_blind_bundle");
+    assert!(Path::new(blind["bundle_path"].as_str().unwrap()).is_file());
+}
+
+// ============================================================================
+// 3. Prompt Tools (clarify, upgrade, suggest --limit 0)
+// ============================================================================
+
+#[test]
+fn test_prompt_tools_clarify_upgrade_and_suggest() {
+    // 1. Clarify vague vs concrete
+    let vague = prompt_tools::analyze_ambiguity("make it better", None);
+    assert!(
+        vague["needs_clarification"].as_bool().unwrap_or(false),
+        "vague: {vague}"
+    );
+    let concrete = prompt_tools::analyze_ambiguity(
+        "Fix JWT expiry check in src/auth.py line 42 so expired tokens return HTTP 401 and verify with pytest tests/test_auth.py",
+        None,
+    );
+    assert!(!concrete["needs_clarification"].as_bool().unwrap_or(true));
+
+    // 2. Upgrade preserves "Optionally ..." and promotes "(Optional hardcore mode)"
+    let up1 = prompt_tools::upgrade_prompt(
+        "Refactor `src/api.py` and `src/db.py` (Optional hardcore mode)",
+        None,
+    )
+    .expect("upgrade_prompt");
+    let up_text = up1["upgraded_prompt"].as_str().unwrap_or("");
+    assert!(up_text.contains("src/db.py"));
+    assert!(up_text.contains("[Hardcore mandatory"));
+
+    let up2 = prompt_tools::upgrade_prompt(
+        "Optionally cache query results in src/cache.py when TTL > 0",
+        None,
+    )
+    .expect("upgrade_prompt optionally");
+    assert!(up2["upgraded_prompt"].as_str().unwrap_or("").contains("Optionally"));
+    let tmp = TempDir::new("suggest");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            (
+                "README.md",
+                "# Demo\n100% production ready zero bugs!\nSee [missing doc](docs/missing.md)\n- [ ] Build billing webhook retry\n",
+            ),
+            (
+                "src/billing.py",
+                "def charge(order):\n    # TODO: handle idempotency\n    for item in order:\n        db.execute('SELECT * FROM t')\n",
+            ),
+            (
+                "src/core.py",
+                "import billing\ndef run(x):\n    try:\n        return billing.charge(x)\n    except Exception:\n        pass\n",
+            ),
+        ],
+    );
+    let report = prompt_tools::suggest_prompts(tmp.path(), 0).expect("suggest_prompts");
+    assert!(report["overclaim_hits"].as_u64().unwrap_or(0) >= 1);
+    assert!(report["broken_link_hits"].as_u64().unwrap_or(0) >= 1);
+    let suggestions = report["suggestions"].as_array().expect("suggestions");
+    assert!(!suggestions.is_empty());
+    for s in suggestions {
+        assert!(s["wave"].is_string() || s["wave"].is_number());
+        assert!(!s["prompt"].as_str().unwrap_or("").is_empty());
+    }
+}
+
+// ============================================================================
+// 4. Quota Guard & Trace Audit
+// ============================================================================
+
+#[test]
+fn test_quota_guard_and_trace_audit_all_formats() {
+    let tmp = TempDir::new("quota");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Quota Test\n")]);
+
+    // 1. Quota plan anti-stacking inside swarm/teamwork vs standalone L merge gate
+    let nested = quota::compute_quota_plan("L", "build", 500, true, "swarm", false, false);
+    assert_eq!(nested["max_subagents_per_task"].as_u64(), Some(0));
+    assert_eq!(nested["nested_anti_stacking"].as_bool(), Some(true));
+    let merge_gate = quota::compute_quota_plan("L", "build", 500, true, "none", false, true);
+    assert_eq!(merge_gate["panel_seats"].as_u64(), Some(3));
+    let lean = quota::compute_quota_plan("M", "build", 100, false, "none", true, false);
+    assert_eq!(lean["max_subagents_per_task"].as_u64(), Some(1));
+
+    // 2. Checkpoint save & load
+    quota::save_checkpoint(
+        tmp.path(),
+        "sprint-1",
+        &["implemented parser".into()],
+        &["add fuzz tests".into()],
+        &["src/lib.rs:10".into()],
+        &["cargo test".into()],
+    )
+    .expect("save_checkpoint");
+    let loaded = quota::load_checkpoint(tmp.path(), "sprint-1").expect("load_checkpoint");
+    assert_eq!(loaded["slug"].as_str(), Some("sprint-1"));
+
+    // 3. Persistent quota ledger: record, check, failover
+    quota::quota_record(tmp.path(), "anthropic", 100_000, 12.0, Some(10.0), true)
+        .expect("quota_record");
+    let chk = quota::quota_check(tmp.path(), Some("anthropic")).expect("quota_check");
+    assert_eq!(chk["exhausted"].as_bool(), Some(true));
+    assert_eq!(chk["ok"].as_bool(), Some(false));
+    let fo = quota::quota_failover(tmp.path(), Some("anthropic")).expect("quota_failover");
+    assert_eq!(fo["switched"].as_bool(), Some(true));
+    assert_ne!(fo["active_provider"].as_str(), Some("anthropic"));
+
+    // 4. Trace audit across omp, claude, and antigravity transcript formats
+    let omp_path = tmp.path().join("omp.jsonl");
+    let omp_lines = [
+        json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "t1", "name": "bash", "arguments": {"command": "pytest tests/test_a.py"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "t1", "isError": true, "details": {"exitCode": 1}, "content": [{"type": "text", "text": "AssertionError: boom"}]}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "t2", "name": "bash", "arguments": {"command": "pytest tests/test_a.py"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "t2", "isError": true, "details": {"exitCode": 1}, "content": [{"type": "text", "text": "AssertionError: boom"}]}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "t3", "name": "bash", "arguments": {"command": "pytest tests/test_a.py"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "t3", "isError": true, "details": {"exitCode": 1}, "content": [{"type": "text", "text": "AssertionError: boom"}]}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "t4", "name": "bash", "arguments": {"command": "pytest tests/test_b.py || true"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "t4", "isError": false, "details": {"exitCode": 0}, "content": [{"type": "text", "text": "FAILED"}]}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "Verified: `cargo test` passed!"}]}}),
+    ];
+    fs::write(
+        &omp_path,
+        omp_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
+    let omp_res = quota::trace_findings(&omp_path, "auto").expect("omp trace_findings");
+    assert_eq!(omp_res["format"].as_str(), Some("omp"));
+    assert!(omp_res["loops"].as_u64().unwrap_or(0) >= 1);
+
+    let claude_path = tmp.path().join("claude.jsonl");
+    let claude_lines = [
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "py -3 tests\\test_x.py"}}]}}),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "is_error": false, "content": "ok"}]}}),
+    ];
+    fs::write(
+        &claude_path,
+        claude_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
+    let claude_res = quota::trace_findings(&claude_path, "auto").expect("claude trace_findings");
+    assert_eq!(claude_res["format"].as_str(), Some("claude"));
+
+    let agy_path = tmp.path().join("agy.jsonl");
+    let agy_lines = [
+        json!({"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}]}),
+        json!({"step_index": 1, "content": "Exit code: 0\nOutput:\ntest result: ok"}),
+    ];
+    fs::write(
+        &agy_path,
+        agy_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
+    let agy_res = quota::trace_findings(&agy_path, "auto").expect("agy trace_findings");
+    assert_eq!(agy_res["format"].as_str(), Some("antigravity"));
+}
+
+// ============================================================================
+// 5. Tournament Bracket Ledger
+// ============================================================================
+
+#[test]
+fn test_tournament_classify_receipts_and_bracket_lifecycle() {
+    let tmp = TempDir::new("tournament");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("src/engine.rs", "pub fn step() -> i32 { 42 }\n"),
+            ("src/net.rs", "pub fn dial() -> bool { true }\n"),
+        ],
+    );
+
+    // 1. classify_prompt & URL/receipt validation
+    let cls = tournament::classify_prompt("What are the highest-leverage improvements?", false, false);
+    assert!(cls["mode"].is_string());
+    assert!(tournament::validate_https_url("https://example.com/rfc").is_ok());
+    assert!(tournament::validate_https_url("http://example.com").is_err());
+    assert!(tournament::validate_https_url("https://127.0.0.1/admin").is_err());
+    assert!(tournament::validate_https_url("https://192.168.1.1/").is_err());
+    assert!(tournament::validate_receipt("src/engine.rs:1", tmp.path()).is_ok());
+    assert!(tournament::validate_receipt("../../etc/passwd:1", tmp.path()).is_err());
+
+    // 2. Full 4-entrant bracket lifecycle
+    let init = tournament::init_tournament(
+        tmp.path(),
+        "q4-roadmap",
+        "Pick the single highest-leverage architectural upgrade",
+        4,
+        true,
+    )
+    .expect("init_tournament");
+    let tdir = PathBuf::from(init["dir"].as_str().unwrap());
+    let (_, _, state0) = tournament::load_state(&tdir).expect("load_state");
+    assert_eq!(state0.entrants.len(), 4);
+
+    let eids: Vec<String> = state0.entrants.iter().map(|e| e.id.clone()).collect();
+    for (idx, eid) in eids.iter().enumerate() {
+        let receipt = if idx % 2 == 0 {
+            "src/engine.rs:1"
+        } else {
+            "src/net.rs:1"
+        };
+        tournament::record_pitch(
+            &tdir,
+            eid,
+            &format!("Proposal {idx}"),
+            &format!("Concrete thesis {idx} backed by repo evidence"),
+            "architecture",
+            &[receipt.to_string()],
+            "Migration complexity if interfaces drift",
+        )
+        .expect("record_pitch");
+    }
+
+    let (_, _, st1) = tournament::load_state(&tdir).unwrap();
+    let r1_matches: Vec<_> = st1.matches.iter().filter(|m| m.round == 1).cloned().collect();
+    assert_eq!(r1_matches.len(), 2);
+
+    let m0 = &r1_matches[0];
+    tournament::record_rebut(
+        &tdir,
+        &m0.id,
+        &m0.entrants[0],
+        &m0.entrants[1],
+        "Missing backpressure handling in net.rs",
+        "src/net.rs:1",
+    )
+    .expect("record_rebut");
+
+    let mut r1_winners = Vec::new();
+    for m in &r1_matches {
+        let w = &m.entrants[0];
+        let loser = &m.entrants[1];
+        tournament::record_judge(
+            &tdir,
+            &m.id,
+            w,
+            "judge-alpha",
+            "src/engine.rs:1",
+            "Stronger verified evidence and direct root-cause leverage.",
+            loser,
+            "Adopt loser's telemetry metric check.",
+        )
+        .expect("record_judge r1");
+        r1_winners.push(w.clone());
+    }
+
+    // Frozen pitch rejection after match judged
+    assert!(tournament::record_pitch(
+        &tdir,
+        &r1_winners[0],
+        "Mutated title",
+        "Mutated thesis",
+        "architecture",
+        &["src/engine.rs:1".to_string()],
+        "none",
+    )
+    .is_err());
+
+    // Final match
+    let (_, _, st2) = tournament::load_state(&tdir).unwrap();
+    let final_m = st2
+        .matches
+        .iter()
+        .find(|m| m.round == 2)
+        .expect("final match")
+        .clone();
+    tournament::record_judge(
+        &tdir,
+        &final_m.id,
+        &final_m.entrants[0],
+        "judge-final",
+        "src/engine.rs:1",
+        "Clear champion across all criteria.",
+        "",
+        "",
+    )
+    .expect("record_judge final");
+
+    let summary = tournament::status_summary(&tdir).expect("status_summary");
+    assert!(summary["ready_matches"].as_array().unwrap().is_empty());
+    assert_eq!(
+        summary["champion"].as_str(),
+        Some(final_m.entrants[0].as_str())
+    );
+    let (report_path, md) = tournament::render_report(&tdir, None).expect("render_report");
+    assert!(report_path.is_file());
+    assert!(md.contains("Champion"));
+}
+
+// ============================================================================
+// 6. Loop Runner (manifest, plan, 3-stage improve, holdouts, JobGuard timeout)
+// ============================================================================
+
+#[test]
+fn test_loop_manifest_plan_improve_holdout_and_job_guard() {
+    let tmp = TempDir::new("loop-runner");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
+            ("src/lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a + b }\n"),
+        ],
+    );
+
+    // 1. parse_goal_text valid + invalid rejection
+    let good_goal = "---\ngoal: Keep tests green\ncheck: echo ok\nprotect: src/lib.rs\nmax_iterations: 4\n---\nWork cleanly.\n";
+    let parsed = loop_runner::parse_goal_text(good_goal, "goal.md").expect("parse_goal_text");
+    assert_eq!(parsed.fields["max_iterations"], "4");
+    assert!(loop_runner::parse_goal_text("---\ngoal: Missing fields\n---\n", "bad.md").is_err());
+
+    // 2. Manifest init / add / update / sprint evaluation / SME gate
+    let mpath = tmp.path().join("docs/specs/app-manifest.json");
+    loop_runner::init_manifest_file(
+        &mpath,
+        "DemoApp",
+        vec![json!({"id": "s1", "title": "Core echo", "check": "echo s1-ok", "sprint": 1, "sme_gate": "required"})],
+        true,
+    )
+    .expect("init_manifest_file");
+    loop_runner::add_manifest_slice(
+        &mpath,
+        json!({"id": "s2", "title": "Sprint 2 slice", "check": "echo s2-ok", "sprint": 2, "sme_gate": "none"}),
+    )
+    .expect("add_manifest_slice");
+
+    let (_, mdata_blocked) =
+        loop_runner::load_manifest("docs/specs/app-manifest.json", tmp.path(), "test").unwrap();
+    let (code_b, _, sum_b) =
+        loop_runner::evaluate_manifest(&mdata_blocked, tmp.path(), &[], 1.0, Some(1));
+    assert_eq!(code_b, Some(1));
+    assert_eq!(sum_b["sme_gate_blocked"].as_bool(), Some(true));
+
+    loop_runner::update_manifest_slice(&mpath, "s1", None, None, None, Some("cleared"))
+        .expect("update_manifest_slice");
+    let (_, mdata_ok) =
+        loop_runner::load_manifest("docs/specs/app-manifest.json", tmp.path(), "test").unwrap();
+    let (code_ok, _, sum_ok) =
+        loop_runner::evaluate_manifest(&mdata_ok, tmp.path(), &[], 1.0, Some(1));
+    assert_eq!(code_ok, Some(0));
+    assert_eq!(sum_ok["passed"].as_u64(), Some(1));
+    assert_eq!(sum_ok["scope_complete"].as_bool(), Some(false));
+    assert_eq!(sum_ok["deferred_slices"], json!(["s2"]));
+
+    // 3. Audit repo + write_goal_scaffold
+    let audit = loop_runner::audit_repo(tmp.path());
+    assert_eq!(audit["ready"].as_bool(), Some(true));
+    let rel_goal =
+        loop_runner::write_goal_scaffold(&audit, Path::new(".scratch/goals/starter.md"))
+            .expect("write_goal_scaffold");
+    assert!(tmp.path().join(&rel_goal).is_file());
+
+    // 4. Plan contract + candidate + 3-lens consensus + compile_goal round-trip
+    let contract = json!({
+        "goal": "Reduce query p95 latency by 30%",
+        "constraints": "No schema breaks; keep tests passing.",
+        "budget": {"max_iterations": 6, "max_cost_usd": 5.0}
+    });
+    let candidate = json!({
+        "goal": "Reduce query p95 latency by 30%",
+        "check": "echo bench-ok",
+        "protect": "src/lib.rs",
+        "max_iterations": 5,
+        "max_cost_usd": 2.0,
+        "criteria": [{
+            "description": "Reduce query p95 latency by >= 30%",
+            "denominator": "requests per second on fixture DB",
+            "workload": "1000 mixed read queries",
+            "sample_count": 5,
+            "anti_gaming": "Fixture DB is read-only and checksum-protected."
+        }],
+        "milestones": [
+            {"id": "m0-baseline", "kind": "baseline", "title": "Capture p95 baseline"},
+            {"id": "m1-index", "title": "Add covering index", "after": ["m0-baseline"]}
+        ]
+    });
+    loop_runner::validate_contract(&contract).expect("validate_contract");
+    loop_runner::validate_candidate(&candidate, &contract).expect("validate_candidate");
+
+    let mut cyclic = candidate.clone();
+    cyclic["milestones"] = json!([
+        {"id": "a", "kind": "baseline", "after": ["b"]},
+        {"id": "b", "after": ["a"]}
+    ]);
+    assert!(loop_runner::validate_candidate(&cyclic, &contract).is_err());
+
+    let reviews = vec![
+        json!({"lens": "intent_fidelity", "verdict": "approve", "rationale": "Matches user goal"}),
+        json!({"lens": "measurement_validity", "verdict": "approve", "rationale": "Workload & denominator valid"}),
+        json!({"lens": "feasibility_safety", "verdict": "revise", "rationale": "Watch lock contention"}),
+    ];
+    let plan_res = loop_runner::run_plan_rounds(&contract, 2, |_r, _fb| {
+        Ok((candidate.clone(), reviews.clone()))
+    })
+    .expect("run_plan_rounds");
+    assert_eq!(plan_res["status"].as_str(), Some("approved"));
+    assert_eq!(
+        plan_res["consensus"]["minority_report"].as_array().unwrap().len(),
+        1
+    );
+    let md = plan_res["goal_markdown"].as_str().unwrap();
+    assert!(loop_runner::parse_goal_text(md, "compiled").is_ok());
+
+    let ctx_reviews = vec![
+        json!({"lens": "intent_fidelity", "verdict": "approve", "evidence_requests": ["Need prod query log sample"]}),
+        json!({"lens": "measurement_validity", "verdict": "approve"}),
+        json!({"lens": "feasibility_safety", "verdict": "approve"}),
+    ];
+    let cons_ctx = loop_runner::evaluate_consensus(&ctx_reviews).expect("needs_context");
+    assert_eq!(cons_ctx["outcome"].as_str(), Some("needs_context"));
+
+    // 5. 3-stage improve checkpoint save & load
+    let log_dir = tmp.path().join(".scratch/loop/improve-test");
+    let skip: HashSet<String> = [".scratch".to_string()].into_iter().collect();
+    let snap0 = loop_runner::snapshot_files(tmp.path(), &skip);
+    let st = loop_runner::ImproveState {
+        idx: 1,
+        cycle: 1,
+        audit_text: "sample audit".into(),
+        changed: vec!["src/lib.rs".into()],
+        stages_done: vec!["c1:audit_and_build".into()],
+        initial_findings: 3,
+        completed: false,
+    };
+    loop_runner::save_improve_checkpoint(&log_dir, tmp.path(), &skip, &st, &snap0, false)
+        .expect("save_improve_checkpoint");
+    let (loaded_st, _) =
+        loop_runner::load_improve_checkpoint(&log_dir).expect("load_improve_checkpoint");
+    assert_eq!(loaded_st.idx, 1);
+    assert_eq!(loaded_st.stages_done, vec!["c1:audit_and_build".to_string()]);
+    let dir_txt = loop_runner::build_stage_directive(1, 1, 2, "audit", &["src/lib.rs".into()]);
+    assert!(dir_txt.contains("critique_and_harden"));
+
+    // 6. Private holdout registration + execution
+    {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let holdout_root = TempDir::new("holdout-home");
+        std::env::set_var(loop_runner::HOLDOUT_HOME_ENV, holdout_root.path());
+        let cmd =
+            r#"printf '{"passed":2,"failed":0,"failures":[]}\n' > "$DEEPMODEBOT_HOLDOUT_RESULT""#;
+        let add_res = loop_runner::add_holdout_suite(tmp.path(), "contract-v1", cmd, ".", 30.0, None);
+        let run_res = if add_res.is_ok() {
+            loop_runner::run_holdouts(tmp.path())
+        } else {
+            Err(add_res.unwrap_err())
+        };
+        std::env::remove_var(loop_runner::HOLDOUT_HOME_ENV);
+        let hval = run_res.expect("run_holdouts");
+        assert_eq!(hval["ok"].as_bool(), Some(true), "holdout result: {hval}");
+        assert_eq!(hval["passed"].as_u64(), Some(2));
+    }
+
+    // 7. JobGuard timeout kills runaway child command cleanly
+    let timed = cli::run_shell_limited("sleep 10", 0.35, Some(tmp.path()), None)
+        .expect("run_shell_limited");
+    assert!(timed.timed_out);
+}
+
+// ============================================================================
+// 7. E2E (evidence seal/load, design export, SQLite rehearsal gate, 3-lens review)
+// ============================================================================
+
+#[test]
+fn test_e2e_evidence_design_rehearsal_and_review() {
+    let tmp = TempDir::new("e2e");
+    git_init_with_commit(tmp.path(), &[("README.md", "# E2E App\n")]);
+
+    // 1. Strict JSON duplicate-key rejection + exact scenario schema validation
+    assert!(e2e::parse_strict_json(br#"{"a":1,"a":2}"#).is_err());
+    let scenario = json!({
+        "schema_version": 1,
+        "intent": "Verify user can open home page",
+        "allowed_origins": ["https://127.0.0.1:3000"],
+        "steps": [{
+            "id": "open-home",
+            "action": {"type": "open", "url": "https://127.0.0.1:3000/"},
+            "expected": {"url": "https://127.0.0.1:3000/"}
+        }]
+    });
+    e2e::validate_scenario(&scenario).expect("validate_scenario");
+
+    // 2. Seal & load full evidence bundle + tamper detection + design export
+    let bundle_dir = tmp.path().join("bundle");
+    fs::create_dir_all(bundle_dir.join("steps/step-01")).unwrap();
+    fs::create_dir_all(bundle_dir.join("frames")).unwrap();
+    fs::write(
+        bundle_dir.join("scenario.json"),
+        serde_json::to_vec_pretty(&scenario).unwrap(),
+    )
+    .unwrap();
+    fs::write(bundle_dir.join("steps/step-01/screenshot.png"), minimal_png_bytes()).unwrap();
+    fs::write(bundle_dir.join("steps/step-01/snapshot.txt"), "home heading").unwrap();
+    fs::write(bundle_dir.join("frames/frame-000.png"), minimal_png_bytes()).unwrap();
+    fs::write(bundle_dir.join("video.webm"), vec![0x1Au8, 0x45, 0xDF, 0xA3, 0x01]).unwrap();
+
+    let scenario_art = e2e::artifact_descriptor(&bundle_dir, "scenario.json").unwrap();
+    let shot_art = e2e::artifact_descriptor(&bundle_dir, "steps/step-01/screenshot.png").unwrap();
+    let snap_art = e2e::artifact_descriptor(&bundle_dir, "steps/step-01/snapshot.txt").unwrap();
+    let frame_art = e2e::artifact_descriptor(&bundle_dir, "frames/frame-000.png").unwrap();
+    let video_art = e2e::artifact_descriptor(&bundle_dir, "video.webm").unwrap();
+    let exp_specs = e2e::assertion_specs(&scenario["steps"][0]["expected"]);
+
+    let manifest = json!({
+        "schema_version": 1,
+        "state": "passed",
+        "intent": "Verify user can open home page",
+        "scenario": scenario_art,
+        "limitations": ["Single-frame synthetic walkthrough for test verification."],
+        "recorded_target_id": "tab-1",
+        "capture_tool": {
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "browser_version": "Chromium 130.0"
+        },
+        "video": video_art,
+        "sampling": {
+            "method": "uniform",
+            "coverage": "complete",
+            "interval_ms": 1000,
+            "duration_ms": 1000,
+            "max_frames": 60
+        },
+        "frames": [
+            {"at_ms": 0, "image": frame_art}
+        ],
+        "steps": [{
+            "id": "open-home",
+            "action": scenario["steps"][0]["action"],
+            "expected": scenario["steps"][0]["expected"],
+            "status": "passed",
+            "started_ms": 0,
+            "ended_ms": 420,
+            "screenshot": shot_art,
+            "snapshot": snap_art,
+            "observations": {
+                "target_id": "tab-1",
+                "url": "https://127.0.0.1:3000/",
+                "errors": [],
+                "assertions": [{
+                    "expected": exp_specs[0],
+                    "actual": "https://127.0.0.1:3000/",
+                    "passed": true
+                }]
+            }
+        }]
+    });
+
+    let digest = e2e::seal_bundle(&bundle_dir, &manifest).expect("seal_bundle");
+    assert_eq!(digest.len(), 64);
+    let (loaded_m, loaded_d) = e2e::load_bundle(&bundle_dir, true).expect("load_bundle");
+    assert_eq!(loaded_d, digest);
+    assert_eq!(loaded_m["state"].as_str(), Some("passed"));
+
+    // Design export creates workflow.svg, workflow.mmd, index.html, design.json
+    let design_out = tmp.path().join("design-out");
+    let design = e2e::export_design_bundle(&bundle_dir, &design_out).expect("export_design_bundle");
+    assert_eq!(design["source_bundle_sha256"].as_str(), Some(digest.as_str()));
+    assert!(design_out.join("workflow.svg").is_file());
+    assert!(design_out.join("workflow.mmd").is_file());
+    assert!(design_out.join("index.html").is_file());
+    assert!(design_out.join("design.json").is_file());
+
+    // 3. 3-lens visual review (2 approve + 1 revise -> accepted with minority report)
+    let review_out = tmp.path().join("review-out");
+    let rev = e2e::review_bundle(&bundle_dir, &review_out, |lens, _prompt, _imgs, _out| {
+        let vote = if lens == "layout-and-legibility" {
+            "revise"
+        } else {
+            "approve"
+        };
+        Ok(json!({
+            "schema_version": 1,
+            "bundle_sha256": digest,
+            "lens": lens,
+            "vision_available": true,
+            "vote": vote,
+            "steps": [{
+                "id": "open-home",
+                "verdict": vote,
+                "findings": ["Observed home frame rendered cleanly"],
+                "evidence_refs": ["step:open-home", "frame:0"]
+            }],
+            "images": [
+                {"ref": "step:open-home", "finding": "Observed home page screenshot"},
+                {"ref": "frame:0", "finding": "Observed timeline frame 0"}
+            ],
+            "limitations": ["Evaluated static PNG frames only"]
+        })
+        .to_string())
+    })
+    .expect("review_bundle");
+    assert_eq!(rev["accepted"].as_bool(), Some(true), "review result: {rev}");
+    assert_eq!(rev["state"].as_str(), Some("approved"));
+
+    // 4. SQLite WAL Rehearsal Gate: init -> blocked -> approve -> record_run -> REHEARSAL_PASSED
+    let ref_png = tmp.path().join("refs/hero.png");
+    fs::create_dir_all(ref_png.parent().unwrap()).unwrap();
+    fs::write(&ref_png, minimal_png_bytes()).unwrap();
+    let vid = tmp.path().join(".scratch/rehearsal/demo-video.mp4");
+    fs::create_dir_all(vid.parent().unwrap()).unwrap();
+    fs::write(&vid, vec![0u8; 4096]).unwrap();
+
+    e2e::rehearsal_init(
+        tmp.path(),
+        "demo-app",
+        "DemoApp",
+        "web",
+        "Walk through home and settings",
+        &["home-load".into(), "settings-save".into()],
+        &["refs/hero.png".into()],
+        "",
+        5,
+    )
+    .expect("rehearsal_init");
+
+    let v_before = e2e::rehearsal_verdict(tmp.path(), "demo-app").expect("verdict before");
+    assert_eq!(v_before["verdict"].as_str(), Some("REHEARSAL_BLOCKED"));
+
+    e2e::rehearsal_approve(tmp.path(), "demo-app", "Approved rehearsal plan").expect("approve");
+    e2e::rehearsal_record_run(
+        tmp.path(),
+        "demo-app",
+        ".scratch/rehearsal/demo-video.mp4",
+        18.5,
+        &["home-load".into(), "settings-save".into()],
+        1440,
+        390,
+        true,
+        true,
+        "Watched complete 18.5s walkthrough, transitions smooth and readable.",
+        "approve",
+        0,
+        "No P0/P1 defects found.",
+        "",
+        &["refs/hero.png".into()],
+    )
+    .expect("rehearsal_record_run");
+
+    let v_after = e2e::rehearsal_verdict(tmp.path(), "demo-app").expect("verdict after");
+    assert_eq!(
+        v_after["verdict"].as_str(),
+        Some("REHEARSAL_PASSED"),
+        "expected REHEARSAL_PASSED, got: {v_after}"
+    );
+    let md_path = e2e::render_rehearsal_md(tmp.path(), "demo-app").expect("render_rehearsal_md");
+    assert!(md_path.is_file());
+
+    // Tamper with locked reference image -> REHEARSAL_BLOCKED
+    fs::write(&ref_png, b"tampered-bytes").unwrap();
+    let v_tamper = e2e::rehearsal_verdict(tmp.path(), "demo-app").expect("verdict tamper");
+    assert_eq!(v_tamper["verdict"].as_str(), Some("REHEARSAL_BLOCKED"));
+}
+
+// ============================================================================
+// 8. Formal Verification (`verify_proof`: static audit, able-to-fail, Claim-DAG)
+// ============================================================================
+
+#[test]
+fn test_verify_proof_static_able_to_fail_and_claim_dag() {
+    let tmp = TempDir::new("verify-proof");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Proofs\n")]);
+
+    // 1. Static audit catches sorry/axiom/Admitted/OMITTED and ignores comments
+    let proof_dir = tmp.path().join("proofs");
+    fs::create_dir_all(&proof_dir).unwrap();
+    fs::write(
+        proof_dir.join("Clean.lean"),
+        "-- sorry in comment must be ignored\n/- axiom ignored in block comment -/\ntheorem add_zero (n : Nat) : n + 0 = n := rfl\n",
+    )
+    .unwrap();
+    let clean_audit = verify_proof::audit_static(&proof_dir.join("Clean.lean"), None, None, None);
+    assert_eq!(clean_audit["valid"].as_bool(), Some(true), "clean audit: {clean_audit}");
+
+    fs::write(
+        proof_dir.join("Dirty.lean"),
+        "axiom cheat : False\ntheorem bad : True := by sorry\n",
+    )
+    .unwrap();
+    fs::write(
+        proof_dir.join("Spec.tla"),
+        "THEOREM Safe == TRUE\nPROOF OMITTED\n",
+    )
+    .unwrap();
+    let dirty_audit = verify_proof::audit_static(&proof_dir, None, None, None);
+    assert_eq!(dirty_audit["valid"].as_bool(), Some(false));
+    let rules: Vec<&str> = dirty_audit["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["rule_id"].as_str())
+        .collect();
+    assert!(rules.contains(&"PROOF-LEAN-AXIOM"), "rules: {rules:?}");
+    assert!(rules.contains(&"PROOF-TLA-OMITTED"), "rules: {rules:?}");
+
+    // Challenge vs Solution signature drift detection
+    let chal = proof_dir.join("Challenge.lean");
+    let sol = proof_dir.join("Solution.lean");
+    fs::write(&chal, "theorem main_goal (n : Nat) : n + 0 = n := by sorry\n").unwrap();
+    fs::write(&sol, "theorem main_goal (n : Nat) : True := trivial\n").unwrap();
+    let drift = verify_proof::compare_lean_challenge_solution(&chal, &sol);
+    assert!(!drift.is_empty(), "expected signature drift to be detected");
+
+    // 2. Able-to-fail check: rejects vacuous check, accepts real failing mutation
+    let vacuous = verify_proof::run_able_to_fail(
+        tmp.path(),
+        "vacuous-test",
+        None,
+        Some("true"),
+        Some("true"),
+        None,
+        &["proofs/Clean.lean".into()],
+    )
+    .expect("run_able_to_fail vacuous");
+    assert_eq!(vacuous["able_to_fail_proven"].as_bool(), Some(false));
+
+    let real_atf = verify_proof::run_able_to_fail(
+        tmp.path(),
+        "real-atf",
+        None,
+        Some("true"),
+        Some("echo 'error: invariant violated' >&2; exit 1"),
+        None,
+        &["proofs/Clean.lean".into()],
+    )
+    .expect("run_able_to_fail real");
+    assert_eq!(
+        real_atf["able_to_fail_proven"].as_bool(),
+        Some(true),
+        "real atf: {real_atf}"
+    );
+
+    // 3. Claim-DAG lifecycle + Siege >=2 distinct auditor dual-audit gate
+    let init_nodes = vec![
+        verify_proof::DagNode {
+            id: "L1".into(),
+            statement: "Base lemma holds".into(),
+            status: "open".into(),
+            depends_on: vec![],
+            receipt: String::new(),
+            auditors: vec![],
+        },
+        verify_proof::DagNode {
+            id: "T1".into(),
+            statement: "Main theorem holds".into(),
+            status: "open".into(),
+            depends_on: vec!["L1".into()],
+            receipt: String::new(),
+            auditors: vec![],
+        },
+    ];
+    let dag0 = verify_proof::dag_init(tmp.path(), "main-thm", "Prove T1", Some(&init_nodes))
+        .expect("dag_init");
+    assert_eq!(dag0["ready_leaves"], json!(["L1"]));
+
+    // Single auditor keeps theorem NOT yet proved (pending 2nd independent auditor)
+    verify_proof::dag_update(
+        tmp.path(),
+        "main-thm",
+        "L1",
+        "proved_single",
+        None,
+        None,
+        "proofs/Clean.lean:3",
+        "auditor-a",
+    )
+    .expect("dag_update L1 a");
+    let st_one = verify_proof::dag_status(tmp.path(), "main-thm").expect("dag_status 1");
+    assert_eq!(st_one["theorem_proved"].as_bool(), Some(false));
+    assert_eq!(st_one["pending_dual_audit"], json!(["L1"]));
+
+    // Attempting proved_dual_verified with the SAME single auditor fails Siege dual-audit gate
+    assert!(verify_proof::dag_update(
+        tmp.path(),
+        "main-thm",
+        "L1",
+        "proved_dual_verified",
+        None,
+        None,
+        "proofs/Clean.lean:3",
+        "auditor-a",
+    )
+    .is_err());
+
+    // Second distinct auditor completes dual-audit on L1 & T1 -> theorem_proved == true
+    verify_proof::dag_update(
+        tmp.path(),
+        "main-thm",
+        "L1",
+        "proved_dual_verified",
+        None,
+        None,
+        "proofs/Clean.lean:3",
+        "auditor-b",
+    )
+    .expect("dag_update L1 b");
+    verify_proof::dag_update(
+        tmp.path(),
+        "main-thm",
+        "T1",
+        "proved_single",
+        None,
+        None,
+        "proofs/Clean.lean:3",
+        "auditor-a",
+    )
+    .expect("dag_update T1 a");
+    verify_proof::dag_update(
+        tmp.path(),
+        "main-thm",
+        "T1",
+        "proved_dual_verified",
+        None,
+        None,
+        "proofs/Clean.lean:3",
+        "auditor-b",
+    )
+    .expect("dag_update T1 b");
+    let st_done = verify_proof::dag_status(tmp.path(), "main-thm").expect("dag_status done");
+    assert_eq!(st_done["theorem_proved"].as_bool(), Some(true));
+}
+
+// ============================================================================
+// 9. Gen-UI (A2UI compilation, validation, HTML cockpit rendering, artifacts)
+// ============================================================================
+
+#[test]
+fn test_gen_ui_compile_validate_render_and_artifacts() {
+    let tmp = TempDir::new("gen-ui");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Cockpit\n")]);
+
+    // 1. Default catalog, slug sanitize, JSON pointer
+    let cat = gen_ui::default_catalog();
+    assert!(cat["components"].is_object());
+    assert_eq!(gen_ui::sanitize_slug("My Cool Surface!!"), "My-Cool-Surface");
+    let sample = json!({"a": {"b": [10, 20]}});
+    assert_eq!(gen_ui::resolve_json_pointer(&sample, "/a/b/1"), Some(&json!(20)));
+
+    // 2. Compile spec -> A2UI bundle & validate
+    let spec = json!({
+        "title": "Architecture Cockpit __A2UI_JSON__ </script>",
+        "subtitle": "Wave-ranked decisions & findings",
+        "mode_badge": "A2UI 1.0",
+        "metrics": [
+            {"label": "Coverage", "value": "94%", "tone": "ok"},
+            {"label": "Open P0", "value": 0, "tone": "ok"}
+        ],
+        "decisions": [{
+            "id": "d1",
+            "title": "Choose storage engine",
+            "options": [{"id": "sqlite", "label": "SQLite WAL", "recommended": true}]
+        }],
+        "suggestions": [{
+            "id": "s1",
+            "wave": "Wave 1 (P0)",
+            "title": "Harden auth",
+            "prompt": "/deep harden auth"
+        }],
+        "findings": [{
+            "severity": "P1",
+            "category": "perf",
+            "location": "src/db.rs:12",
+            "detail": "N+1 query in loop"
+        }]
+    });
+    let bundle = gen_ui::compile_spec_to_a2ui(&spec, "arch-cockpit");
+    let val = gen_ui::validate_a2ui_bundle(&bundle);
+    assert_eq!(val["valid"].as_bool(), Some(true), "bundle validation failed: {val}");
+
+    // 3. Render HTML cockpit safely (single-pass avoids __A2UI_JSON__ corruption & escapes </script>)
+    let html = gen_ui::render_html_cockpit(&bundle, spec["title"].as_str().unwrap());
+    assert!(html.contains("oklch("));
+    assert!(!html.contains("</script><script>"));
+    assert!(html.contains("arch-cockpit"));
+
+    // 4. Validator rejects unknown component & XSS javascript: URI
+    let bad_bundle = json!({
+        "version": "v1.0",
+        "surfaceId": "bad",
+        "messages": [
+            {"version": "v1.0", "createSurface": {"surfaceId": "bad", "catalogId": "deepmodebot:v1"}},
+            {"version": "v1.0", "updateComponents": {
+                "surfaceId": "bad",
+                "components": [
+                    {"id": "root", "component": "Column", "children": ["evil"]},
+                    {"id": "evil", "component": "TotallyUnknownWidget", "href": "javascript:alert(1)"}
+                ]
+            }}
+        ]
+    });
+    let bad_val = gen_ui::validate_a2ui_bundle(&bad_bundle);
+    assert_eq!(bad_val["valid"].as_bool(), Some(false));
+    assert!(!bad_val["errors"].as_array().unwrap().is_empty());
+    // 5. generate_from_suggest & generate_from_grill write real HTML + A2UI JSON artifacts
+    let res = gen_ui::generate_from_suggest(tmp.path(), "suggest-test", 0, false, None)
+        .expect("generate_from_suggest");
+    assert!(Path::new(res["ui_surface"]["html_path"].as_str().unwrap()).is_file());
+    assert!(Path::new(res["ui_surface"]["a2ui_path"].as_str().unwrap()).is_file());
+
+    let grill_res = gen_ui::generate_from_grill(tmp.path(), "grill-test", None, None, false)
+        .expect("generate_from_grill");
+    assert!(Path::new(grill_res["html_path"].as_str().unwrap()).is_file());
+}
+
+// ============================================================================
+// 10. End-to-End CLI & Edge-Case Integration Tests Across All 9 Modules
+// ============================================================================
+
+fn args(xs: &[&str]) -> Vec<String> {
+    xs.iter().map(|s| (*s).to_string()).collect()
+}
+
+#[test]
+fn test_cli_autoroute_menu_and_verify() {
+    let tmp = TempDir::new("cli-autoroute");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Demo\n")]);
+    let root_s = tmp.path().to_string_lossy().to_string();
+
+    let rc_menu = run_cli(&args(&[
+        "autoroute",
+        "menu",
+        "--root",
+        &root_s,
+        "--prompt",
+        "Fix typo in README.md",
+        "--json",
+    ]));
+    assert_eq!(rc_menu, ExitCode::SUCCESS);
+
+    let catalog = autoroute::discover_live_catalog(Some(tmp.path()));
+    let (pm, rf) = catalog
+        .playbooks
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), v.file.clone()))
+        .unwrap();
+    let dec_path = tmp.path().join("decision.json");
+    fs::write(
+        &dec_path,
+        json!({
+            "decoded_intent": "Fix typo in README.md",
+            "deliverables": ["Fix typo"],
+            "primary_mode": pm,
+            "route_file": rf,
+            "secondary_techniques": [],
+            "reference_skills": [],
+            "size": "S",
+            "self_grill": "none",
+            "hardcore_mode": true,
+            "hardcore_ceiling": "Accurate README",
+            "confidence": 0.95,
+            "runner_up": "direct",
+            "why_not_runner_up": "Simple doc fix",
+            "needs_prompt_upgrade": false,
+            "hard_stops": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let dec_s = dec_path.to_string_lossy().to_string();
+    let rc_ver = run_cli(&args(&[
+        "autoroute",
+        "verify",
+        "--root",
+        &root_s,
+        "--prompt",
+        "Fix typo in README.md",
+        "--decision-file",
+        &dec_s,
+        "--strict",
+        "--json",
+    ]));
+    assert_eq!(rc_ver, ExitCode::SUCCESS);
+}
+
+#[test]
+fn test_cli_self_grill_alias_and_prompt_tools() {
+    let tmp = TempDir::new("cli-grill-prompt");
+    git_init_with_commit(tmp.path(), &[("src/app.py", "def run():\n    return 1\n")]);
+    let root_s = tmp.path().to_string_lossy().to_string();
+
+    assert_eq!(
+        run_cli(&args(&["grill", "check-diff", "--root", &root_s, "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "self-grill",
+            "init",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-check",
+            "--phase",
+            "post",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["prompt", "clarify", "--prompt", "make it better", "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["prompt", "upgrade", "--prompt", "fix `src/app.py` (Optional hardcore mode)", "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "prompt",
+            "suggest",
+            "--root",
+            &root_s,
+            "--limit",
+            "0",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn test_cli_quota_ledger_and_trace_audit() {
+    let tmp = TempDir::new("cli-quota");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Q\n")]);
+    let root_s = tmp.path().to_string_lossy().to_string();
+
+    assert_eq!(
+        run_cli(&args(&[
+            "quota",
+            "record",
+            "--root",
+            &root_s,
+            "--provider",
+            "openai",
+            "--tokens",
+            "5000",
+            "--cost-usd",
+            "1.5",
+            "--limit-usd",
+            "10.0",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["quota", "status", "--root", &root_s, "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["quota", "check", "--root", &root_s, "--provider", "openai", "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["quota", "failover", "--root", &root_s, "--from", "openai", "--json"])),
+        ExitCode::SUCCESS
+    );
+
+    let trace = tmp.path().join("trace.jsonl");
+    fs::write(
+        &trace,
+        format!(
+            "{}\n{}\n",
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "cargo test"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": false, "content": "ok"}]}})
+        ),
+    )
+    .unwrap();
+    let trace_s = trace.to_string_lossy().to_string();
+    assert_eq!(
+        run_cli(&args(&["trace-audit", &trace_s, "--format", "auto", "--json"])),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn test_tournament_12_entrants_dropout_forfeit_and_cli() {
+    let tmp = TempDir::new("tourney-12");
+    git_init_with_commit(tmp.path(), &[("src/main.rs", "fn main() {}\n")]);
+
+    let init = tournament::init_tournament(
+        tmp.path(),
+        "big-12",
+        "Find the highest-leverage 12-lens engineering bets",
+        12,
+        true,
+    )
+    .expect("init 12-entrant tournament");
+    let tdir = PathBuf::from(init["dir"].as_str().unwrap());
+    let (_, _, st) = tournament::load_state(&tdir).unwrap();
+    assert_eq!(st.entrants.len(), 12);
+    assert!(!st.matches.is_empty());
+
+    // Record pitch for entrant 0, drop out entrant 1 -> automatic forfeit check
+    let m0 = st.matches[0].clone();
+    tournament::record_pitch(
+        &tdir,
+        &m0.entrants[0],
+        "Main upgrade",
+        "Grounded thesis",
+        "architecture",
+        &["src/main.rs:1".to_string()],
+        "Low risk",
+    )
+    .expect("pitch entrant 0");
+    tournament::record_dropout(&tdir, &m0.entrants[1], "provider rate-limited")
+        .expect("record_dropout");
+    let (_, _, st_after) = tournament::load_state(&tdir).unwrap();
+    assert_eq!(
+        st_after
+            .entrants
+            .iter()
+            .find(|e| e.id == m0.entrants[1])
+            .unwrap()
+            .status,
+        "dropout"
+    );
+
+    let tdir_s = tdir.to_string_lossy().to_string();
+    assert_eq!(
+        run_cli(&args(&["tournament", "rank", "--dir", &tdir_s, "--json"])),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn test_cli_loop_manifest_improve_and_plan() {
+    let tmp = TempDir::new("cli-loop");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n"),
+            ("src/lib.rs", "pub fn ok() -> bool { true }\n"),
+        ],
+    );
+    let root_s = tmp.path().to_string_lossy().to_string();
+    let mpath = tmp.path().join("docs/specs/cli-manifest.json");
+    let mpath_s = mpath.to_string_lossy().to_string();
+
+    assert_eq!(
+        run_cli(&args(&[
+            "loop",
+            "manifest",
+            "init",
+            &mpath_s,
+            "--product",
+            "CliDemo",
+            "--slice",
+            "s1:Echo test:echo ok",
+            "--force",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "loop",
+            "manifest",
+            "add",
+            &mpath_s,
+            "--id",
+            "s2",
+            "--title",
+            "Second slice",
+            "--check",
+            "echo ok2",
+            "--sprint",
+            "2",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "loop",
+            "manifest",
+            "update",
+            &mpath_s,
+            "--id",
+            "s1",
+            "--sme-gate",
+            "cleared",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "loop",
+            "manifest",
+            "check",
+            &mpath_s,
+            "--sprint",
+            "1",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["loop", "audit", &root_s, "--json"])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&["improve-loop", &root_s, "--cycles", "1", "--dry-run"])),
+        ExitCode::SUCCESS
+    );
+
+    // CLI plan subcommand compiles verified goal markdown to output file
+    let contract_p = tmp.path().join("contract.json");
+    let cand_p = tmp.path().join("candidate.json");
+    let rev_p = tmp.path().join("reviews.json");
+    let out_goal = tmp.path().join(".scratch/goals/planned.md");
+    fs::write(
+        &contract_p,
+        json!({"goal": "Keep lib green", "constraints": "No unsafe code"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &cand_p,
+        json!({
+            "goal": "Keep lib green",
+            "check": "echo ok",
+            "protect": "src/lib.rs",
+            "max_iterations": 3,
+            "criteria": [{"description": "Tests pass", "anti_gaming": "Tests protected"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &rev_p,
+        json!([
+            {"lens": "intent_fidelity", "verdict": "approve", "rationale": "aligned"},
+            {"lens": "measurement_validity", "verdict": "approve", "rationale": "verifiable"},
+            {"lens": "feasibility_safety", "verdict": "approve", "rationale": "safe"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        run_cli(&args(&[
+            "plan",
+            "--contract",
+            &contract_p.to_string_lossy(),
+            "--candidate",
+            &cand_p.to_string_lossy(),
+            "--reviews",
+            &rev_p.to_string_lossy(),
+            "--output",
+            &out_goal.to_string_lossy(),
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert!(out_goal.is_file());
+}
+
+#[test]
+fn test_cli_e2e_rehearsal_strict_and_record_round_alias() {
+    let tmp = TempDir::new("cli-rehearsal");
+    git_init_with_commit(tmp.path(), &[("README.md", "# App\n")]);
+    let root_s = tmp.path().to_string_lossy().to_string();
+    let vid = tmp.path().join(".scratch/rehearsal/walk.mp4");
+    fs::create_dir_all(vid.parent().unwrap()).unwrap();
+    fs::write(&vid, vec![0u8; 4096]).unwrap();
+
+    assert_eq!(
+        run_cli(&args(&[
+            "e2e",
+            "rehearsal",
+            "init",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-app",
+            "--app",
+            "CliApp",
+            "--kind",
+            "cli",
+            "--intent",
+            "Test full CLI rehearsal gate",
+            "--beats",
+            "start,finish",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    // Strict verdict fails before approval
+    assert_ne!(
+        run_cli(&args(&[
+            "e2e",
+            "rehearsal",
+            "verdict",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-app",
+            "--strict",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "e2e",
+            "rehearsal",
+            "approve",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-app",
+            "--note",
+            "Looks good",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "e2e",
+            "rehearsal",
+            "record-round",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-app",
+            "--video",
+            ".scratch/rehearsal/walk.mp4",
+            "--duration-sec",
+            "12.0",
+            "--beats-covered",
+            "start,finish",
+            "--auto-gate-ok",
+            "--watched-full-video",
+            "--video-notes",
+            "Watched full 12s CLI capture cleanly.",
+            "--critic-verdict",
+            "approve",
+            "--open-p0-p1",
+            "0",
+            "--critic-notes",
+            "Zero defects.",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&args(&[
+            "e2e",
+            "rehearsal",
+            "verdict",
+            "--root",
+            &root_s,
+            "--slug",
+            "cli-app",
+            "--strict",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn test_cli_verify_proof_coq_and_yaml_alignment() {
+    let tmp = TempDir::new("cli-proof");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Formal\n")]);
+
+    let coq_file = tmp.path().join("Bad.v");
+    fs::write(&coq_file, "Lemma bad : True.\nProof.\nAdmitted.\n").unwrap();
+    let coq_audit = verify_proof::audit_static(&coq_file, None, None, None);
+    assert_eq!(coq_audit["valid"].as_bool(), Some(false));
+
+    let chal = tmp.path().join("Chal.lean");
+    let sol = tmp.path().join("Sol.lean");
+    let yaml = tmp.path().join("formalization.yaml");
+    fs::write(&chal, "theorem inv_ok (n : Nat) : n + 0 = n := by sorry\n").unwrap();
+    fs::write(&sol, "theorem inv_ok (n : Nat) : n + 0 = n := rfl\n").unwrap();
+    fs::write(
+        &yaml,
+        "nl_statement: \"For all natural numbers n, n + 0 = n\"\ntarget_declarations:\n  - name: inv_ok\n    kind: theorem\n",
+    )
+    .unwrap();
+    let aligned = verify_proof::audit_static(&sol, Some(&chal), Some(&sol), Some(&yaml));
+    assert_eq!(aligned["valid"].as_bool(), Some(true), "aligned: {aligned}");
+
+    assert_eq!(
+        run_cli(&args(&[
+            "proof",
+            "audit-static",
+            "--path",
+            &sol.to_string_lossy(),
+            "--challenge",
+            &chal.to_string_lossy(),
+            "--solution",
+            &sol.to_string_lossy(),
+            "--formalization",
+            &yaml.to_string_lossy(),
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn test_cli_gen_ui_and_surface_pruning() {
+    let tmp = TempDir::new("cli-gen-ui");
+    git_init_with_commit(tmp.path(), &[("README.md", "# UI\n")]);
+    let root_s = tmp.path().to_string_lossy().to_string();
+
+    assert_eq!(
+        run_cli(&args(&[
+            "gen-ui",
+            "from-suggest",
+            "--root",
+            &root_s,
+            "--slug",
+            "s-one",
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+    let a2ui_file = tmp.path().join(".scratch/gen-ui/s-one/surface.a2ui.json");
+    assert!(a2ui_file.is_file());
+    assert_eq!(
+        run_cli(&args(&[
+            "gen-ui",
+            "validate-a2ui",
+            "--file",
+            &a2ui_file.to_string_lossy(),
+            "--json",
+        ])),
+        ExitCode::SUCCESS
+    );
+
+    // Create 5 surfaces and prune down to keep=2
+    let gen_base = tmp.path().join(".scratch/gen-ui");
+    for n in 0..5 {
+        let d = gen_base.join(format!("old-{n}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("surface.html"), "<html></html>").unwrap();
+    }
+    gen_ui::prune_old_gen_ui_surfaces(&gen_base, tmp.path(), 2);
+    let remaining = fs::read_dir(&gen_base)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count();
+    assert!(remaining <= 2, "expected <= 2 remaining surfaces, got {remaining}");
+}
+
+#[test]
+fn test_core_helpers_security_and_cross_platform_matching() {
+    // Slug validation
+    assert!(cli::is_valid_slug("valid-slug-1"));
+    assert!(!cli::is_valid_slug("../escape"));
+    assert!(!cli::is_valid_slug("Upper_Case"));
+
+    // Unsafe root rejection (temp_dir itself & home_dir itself must be refused)
+    assert!(cli::reject_unsafe_root(&std::env::temp_dir()).is_err());
+
+    // shlex round-trip
+    let split = cli::shlex_split("pytest -k 'auth and not slow' \"tests/my test.py\"").unwrap();
+    assert_eq!(split, vec!["pytest", "-k", "auth and not slow", "tests/my test.py"]);
+    let joined = cli::shlex_join(&split);
+    assert!(joined.contains("pytest"));
+
+    // E2E origin canonicalization & rejection
+    assert_eq!(
+        e2e::origin("https://Example.COM:443/path?q=1").unwrap(),
+        "https://example.com"
+    );
+    assert!(e2e::origin("javascript:alert(1)").is_err());
+
+    // Trace audit Windows backslash + py -3 + `|| true` masking detection
+    let m_win = quota::match_command("python tests/test_x.py", r"py -3 tests\test_x.py");
+    assert!(m_win.is_some());
+    assert!(!m_win.unwrap().masked);
+
+    let m_mask = quota::match_command("pytest tests/test_x.py", "pytest tests/test_x.py || true");
+    assert!(m_mask.is_some());
+    assert!(m_mask.unwrap().masked);
+}

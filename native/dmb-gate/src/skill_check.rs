@@ -82,11 +82,21 @@ pub fn check_one_skill(skill_dir: &Path, siblings: &HashSet<String>) -> Vec<Stri
             let sub = parts.next();
             if siblings.contains(target_skill) {
                 if let Some(sub_path) = sub {
+                    let mut found = false;
                     if let Some(parent) = skill_dir.parent() {
-                        let full = parent.join(target_skill).join(sub_path);
-                        if !full.exists() {
-                            problems.push(format!("{}: missing sibling target `{}`", name, tok));
+                        if parent.join(target_skill).join(sub_path).exists() {
+                            found = true;
                         }
+                        if !found {
+                            if let Some(plugin_root) = parent.parent().and_then(|p| p.parent()) {
+                                if plugin_root.join("skills").join(target_skill).join(sub_path).exists() {
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
+                        problems.push(format!("{}: missing sibling target `{}`", name, tok));
                     }
                 }
             }

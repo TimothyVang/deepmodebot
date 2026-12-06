@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "dmb-gate",
+    "crates/dmb-core",
+    "crates/dmb-state",
+    "crates/dmb-hooks",
+    "crates/dmb-mcp",
+    "crates/dmb-orchestrate",
+    "crates/dmb-tools",
+    "crates/dmb-net",
+    "crates/dmb-studio",
+    "crates/dmb-cli",
+]
+
+[workspace.package]
+version = "0.12.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+dmb-core = { path = "crates/dmb-core" }
+dmb-gate = { path = "dmb-gate" }
+dmb-state = { path = "crates/dmb-state" }
+dmb-hooks = { path = "crates/dmb-hooks" }
+dmb-mcp = { path = "crates/dmb-mcp" }
+dmb-orchestrate = { path = "crates/dmb-orchestrate" }
+dmb-tools = { path = "crates/dmb-tools" }
+dmb-net = { path = "crates/dmb-net" }
+dmb-studio = { path = "crates/dmb-studio" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["unbounded_depth"] }
+serde_yaml = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
+regex = "1"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4", "fast-rng"] }
+chrono = { version = "0.4", features = ["serde", "clock"] }
+url = "2"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "process", "signal", "sync", "fs"] }
+axum = { version = "0.7", features = ["ws", "json", "query", "macros"] }
+tower-http = { version = "0.6", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "blocking"] }
+futures-util = "0.3"
+tokio-stream = "0.1"
+rand = "0.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

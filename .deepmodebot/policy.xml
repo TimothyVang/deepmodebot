@@ -1,12 +1,13 @@
-<deepmode-policy version="1.0" repo="deepmodebot">
+<deepmode-policy version="2.0" repo="deepmodebot">
+  <runtime language="rust" no-python="true" binary="dmb"/>
   <enforcement>
-    <ci file=".deepmodebot/ci.yml" runner="plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py" mode="local-only" required="true">
-      Run `python -B plugins/deepmodebot/skills/deepmodebot/assets/local-ci/local_ci.py run --cached` before reporting done or opening a PR.
+    <ci file=".deepmodebot/ci.yml" runner="dmb gate ci" mode="local-only" required="true">
+      Run `dmb gate ci run --cached` before reporting done or opening a PR.
     </ci>
-    <slop-gate runner="plugins/deepmodebot/skills/deepmodebot/assets/local-ci/slop_gate.py" native="native/dmb-gate/target/release/dmb-gate" tokens="0"/>
-    <instructions source="AGENTS.md" claude="CLAUDE.md" sync="plugins/deepmodebot/skills/deepmodebot/assets/agents-md/agents_md.py"/>
-    <sim required="true" file=".deepmodebot/sim.json" paper="https://arxiv.org/abs/2611.18856" runner="plugins/deepmodebot/skills/deepmodebot/assets/sim/sim.py" paths="plugins/*/skills/*,plugins/*/.antigravity-plugin/*,plugins/*/agents/*,plugins/*/commands/*,plugins/*/hooks/*,plugins/*/hooks.json,plugins/*/scripts/*,native/dmb-gate/src/*,native/dmb-net/*.go,bin/*"/>
-    <ui-gate audit="plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py" viewports="1440x900,390x844" rounds="2"/>
+    <slop-gate runner="dmb gate slop" native="native/target/release/dmb" tokens="0"/>
+    <instructions source="AGENTS.md" claude="CLAUDE.md" sync="dmb gate agents"/>
+    <sim required="true" file=".deepmodebot/sim.json" paper="https://arxiv.org/abs/2611.18856" runner="dmb sim" paths="plugins/*/skills/*,plugins/*/.antigravity-plugin/*,plugins/*/agents/*,plugins/*/commands/*,plugins/*/hooks/*,plugins/*/hooks.json,plugins/*/mcp_config.json,native/dmb-gate/src/*,native/crates/*/src/*,bin/*"/>
+    <ui-gate audit="dmb gate ui" viewports="1440x900,390x844" rounds="2"/>
   </enforcement>
   <budgets>
     <file path="plugins/deepmodebot/skills/deepmodebot/SKILL.md" max-bytes="24000"/>
@@ -18,6 +19,7 @@
   <hard-stops>
     <stop>force-push or history rewrite on shared/default branch</stop>
     <stop>writes outside project root</stop>
+    <stop>adding Python runtime scripts under Rust-only policy (no-python="true")</stop>
     <stop>hosted GitHub Actions CI or billing API keys</stop>
     <stop>deleting other users branches, worktrees, or data</stop>
   </hard-stops>

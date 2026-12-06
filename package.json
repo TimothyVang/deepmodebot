@@ -1,14 +1,14 @@
 {
   "name": "deepmodebot",
   "version": "0.11.2",
-  "description": "Install and auto-update the deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
+  "description": "Install and auto-update the pure-Rust deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/TimothyVang/deepmodebot.git"
   },
-  "homepage": "https://github.com/TimothyVang/deepmodebot#readme",
+  "homepage": "https://timothyvang.github.io/deepmodebot#readme",
   "bugs": {
     "url": "https://github.com/TimothyVang/deepmodebot/issues"
   },
@@ -18,32 +18,28 @@
     "codex",
     "antigravity",
     "omp",
-    "plugin"
+    "plugin",
+    "rust"
   ],
   "bin": {
     "deepmodebot": "bin/deepmodebot.mjs"
   },
   "files": [
     "bin",
-    "lib",
     ".claude-plugin",
     ".omp-plugin",
     ".agents/plugins",
     "plugins/deepmodebot",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
     "native/dmb-gate/Cargo.toml",
     "native/dmb-gate/src",
-    "native/dmb-net/go.mod",
-    "native/dmb-net/main.go",
-    "native/dmb-net/main_test.go",
-    "native/dmb-studio/go.mod",
-    "native/dmb-studio/go.sum",
-    "native/dmb-studio/main.go",
-    "native/dmb-studio/internal",
+    "native/dmb-gate/data",
+    "native/crates",
+    "!**/target",
     "!**/__pycache__",
     "!**/*.pyc",
     "!**/.pytest_cache",
-    "!**/test_*.py",
-    "!**/*_test.py",
     "!**/bun.lock",
     "!**/*.bak*"
   ],

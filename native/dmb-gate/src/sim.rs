@@ -809,12 +809,808 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
     report(true, harness, findings)
 }
 
+const PAPER_URL: &str = "https://arxiv.org/abs/2611.18856";
+const CRSI_DIRECTIVES: &[&str] = &[
+    "1. Treat entries as prior experience, with flexibility to choose a different edit.",
+    "2. Check the domain, benchmark, and model behind each entry.",
+    "3. Start with an existing diagnosis when it explains the current failure.",
+    "4. Reuse the rationale and reassess the edit after a benchmark or model change.",
+    "5. Revise, replace, or override a harness modification when new evidence warrants it.",
+    "6. Revisit a tested direction only when new evidence justifies it.",
+    "7. Create a new problem entry when existing diagnoses do not explain the failure.",
+    "8. Give task-specific evidence more weight in similar settings and less when both benchmark and model change.",
+];
+
+fn empty_store_value(carried_from: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "paper": PAPER_URL,
+        "next_id": 1,
+        "carried_from": carried_from,
+        "aliases": {},
+        "problems": [],
+    })
+}
+
+fn sim_scratch_dir(root: &Path) -> Result<PathBuf, String> {
+    let mr = main_root(root);
+    let scratch = mr.join(".scratch");
+    if fs::symlink_metadata(&scratch).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(format!("refusing symlinked scratch directory: {}", scratch.display()));
+    }
+    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let gi = scratch.join(".gitignore");
+    if !gi.exists() {
+        let _ = fs::write(&gi, "*\n");
+    }
+    let sim_dir = scratch.join("sim");
+    if fs::symlink_metadata(&sim_dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(format!("refusing symlinked SIM scratch directory: {}", sim_dir.display()));
+    }
+    fs::create_dir_all(sim_dir.join("proposals")).map_err(|e| e.to_string())?;
+    Ok(sim_dir)
+}
+
+fn write_value_atomic(path: &Path, val: &serde_json::Value) -> Result<String, String> {
+    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(format!("refusing symlinked SIM file: {}", path.display()));
+    }
+    let encoded = format!("{}\n", serde_json::to_string_pretty(val).expect("valid json"));
+    dmb_core::paths::atomic_write_text(path, &encoded).map_err(|e| e.to_string())?;
+    Ok(sha256_hex(encoded.as_bytes()))
+}
+
+fn load_value_store(path: &Path) -> Result<(serde_json::Value, String), String> {
+    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(format!("refusing symlinked SIM store: {}", path.display()));
+    }
+    let raw = fs::read(path).map_err(|e| e.to_string())?;
+    let val: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if !val.is_object() {
+        return Err("SIM store root must be a JSON object".to_string());
+    }
+    Ok((val, sha256_hex(&raw)))
+}
+
+fn load_or_empty_value(root: &Path) -> Result<(serde_json::Value, String), String> {
+    let store = root.join(SIM_REL);
+    if store.is_file() {
+        load_value_store(&store)
+    } else {
+        Ok((empty_store_value(serde_json::Value::Null), "empty".to_string()))
+    }
+}
+
+fn stamp_read_receipt(root: &Path, sim_sha: &str, role: &str) -> Result<(), String> {
+    let dir = sim_scratch_dir(root)?;
+    let rec = serde_json::json!({
+        "sim_sha256": sim_sha,
+        "role": role,
+        "read_at": dmb_core::time::now_iso8601(),
+    });
+    write_value_atomic(&dir.join("read-receipt.json"), &rec)?;
+    Ok(())
+}
+
+fn read_receipt_fresh(root: &Path, sim_sha: &str) -> bool {
+    let Ok(dir) = sim_scratch_dir(root) else { return false };
+    let Ok(raw) = fs::read_to_string(dir.join("read-receipt.json")) else { return false };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("sim_sha256").and_then(|s| s.as_str()).map(|s| s == sim_sha))
+        .unwrap_or(false)
+}
+
+fn resolve_alias_value(aliases: &serde_json::Map<String, serde_json::Value>, pid: &str) -> String {
+    let mut cur = pid.trim().to_string();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(next) = aliases.get(&cur).and_then(|v| v.as_str()) {
+        if !seen.insert(cur.clone()) {
+            break;
+        }
+        cur = next.trim().to_string();
+    }
+    cur
+}
+
+fn compute_proposal_digest(
+    cause_key: &str,
+    round_num: i64,
+    sample: &str,
+    domain: &str,
+    benchmark: &str,
+    policy: &str,
+    what: &str,
+    files: &[String],
+    predicted: &[String],
+) -> String {
+    let mut norm_files: Vec<String> = files
+        .iter()
+        .map(|f| norm_rel(f))
+        .filter(|f| !f.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    norm_files.sort();
+    let mut norm_pred: Vec<String> = predicted
+        .iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    norm_pred.sort();
+    let payload = [
+        "dmb-sim-proposal-v1".to_string(),
+        normalize_cause(cause_key),
+        format!("round={round_num}"),
+        format!("sample={}", sample.trim()),
+        format!("domain={}", domain.trim()),
+        format!("benchmark={}", benchmark.trim()),
+        format!("policy={}", policy.trim()),
+        format!("what={}", normalize_ws(what)),
+        format!("files={}", norm_files.join(",")),
+        format!("predicted={}", norm_pred.join(",")),
+    ]
+    .join("\n");
+    sha256_hex(payload.as_bytes())
+}
+
+fn split_csv_vec(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        for part in raw.split(',') {
+            let v = part.trim();
+            if !v.is_empty() && !out.iter().any(|x| x == v) {
+                out.push(v.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn init_store(root: &Path, force: bool) -> Result<serde_json::Value, String> {
+    let resolved = dmb_core::paths::real_path(root);
+    let store = resolved.join(SIM_REL);
+    if store.exists() && !force {
+        let (data, sha) = load_value_store(&store)?;
+        let n = data["problems"].as_array().map_or(0, |a| a.len());
+        return Ok(serde_json::json!({
+            "ok": true, "created": false, "path": store.to_string_lossy(), "sha256": sha, "problems": n
+        }));
+    }
+    let sha = write_value_atomic(&store, &empty_store_value(serde_json::Value::Null))?;
+    Ok(serde_json::json!({
+        "ok": true, "created": true, "path": store.to_string_lossy(), "sha256": sha, "problems": 0
+    }))
+}
+
+pub fn render_sim_prompt(data: &serde_json::Value, role: &str) -> String {
+    let mut lines = vec![
+        format!("<self-improvement-memory role=\"{role}\" paper=\"{PAPER_URL}\">"),
+        "Use this record of earlier harness edits before proposing or selecting another (CRSI):".to_string(),
+    ];
+    for d in CRSI_DIRECTIVES {
+        lines.push((*d).to_string());
+    }
+    if !data["carried_from"].is_null() {
+        lines.push(format!("Carried from: {}", serde_json::to_string(&data["carried_from"]).expect("valid json")));
+    }
+    if data["aliases"].as_object().is_some_and(|m| !m.is_empty()) {
+        lines.push(format!("Merged problem aliases: {}", serde_json::to_string(&data["aliases"]).expect("valid json")));
+    }
+    let problems = data["problems"].as_array().cloned().unwrap_or_default();
+    if !problems.is_empty() {
+        lines.push(format!("Problems ({}), every attempt kept, misses included:", problems.len()));
+        lines.push(serde_json::to_string_pretty(&problems).expect("valid json"));
+    } else {
+        lines.push("Problems: none recorded yet; the first accepted harness edit opens P1.".to_string());
+    }
+    lines.push("</self-improvement-memory>".to_string());
+    lines.join("\n")
+}
+
+pub fn render_sim_markdown(data: &serde_json::Value) -> String {
+    let problems = data["problems"].as_array().cloned().unwrap_or_default();
+    let mut lines = vec![format!("# Self-Improvement Memory: {} problem(s)", problems.len()), String::new()];
+    for prob in &problems {
+        lines.push(format!(
+            "## {}: {} (opened round {})",
+            prob["id"].as_str().unwrap_or("?"),
+            prob["name"].as_str().unwrap_or(""),
+            prob["opened_round"].as_i64().unwrap_or(0)
+        ));
+        for att in prob["attempts"].as_array().into_iter().flatten() {
+            lines.push(format!(
+                "- round {} {} [{} / {} / {}] {}/{}: {}",
+                att["round"].as_i64().unwrap_or(0),
+                att["sample"].as_str().unwrap_or(""),
+                att["domain"].as_str().unwrap_or(""),
+                att["benchmark"].as_str().unwrap_or(""),
+                att["policy"].as_str().unwrap_or(""),
+                att["passed"].as_i64().unwrap_or(0),
+                att["total"].as_i64().unwrap_or(0),
+                att["what"].as_str().unwrap_or(""),
+            ));
+            lines.push(format!(
+                "  files {}; predicted {}; fixed {}; missed {}",
+                att["files"], att["predicted"], att["fixed"], att["missed"]
+            ));
+        }
+        lines.push(String::new());
+    }
+    format!("{}\n", lines.join("\n").trim_end())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stage_proposal(
+    root: &Path,
+    problem_id: Option<&str>,
+    root_cause: Option<&str>,
+    what: &str,
+    files: &[String],
+    predicted: &[String],
+    domain: &str,
+    benchmark: &str,
+    policy: &str,
+    round_num: i64,
+    sample: &str,
+    split: &str,
+    proposal_id: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let resolved = dmb_core::paths::real_path(root);
+    if split.trim().to_ascii_lowercase() != "evolve" {
+        return Err(format!(
+            "split {split:?} rejected: only evolve-set feedback may enter SIM; held-out data stays outside the loop"
+        ));
+    }
+    let (data, sim_sha) = load_or_empty_value(&resolved)?;
+    let problems = data["problems"].as_array().cloned().unwrap_or_default();
+    if !problems.is_empty() && !read_receipt_fresh(&resolved, &sim_sha) {
+        return Err("read the current SIM first (`dmb-gate sim read`); the proposer must see every earlier attempt".to_string());
+    }
+    let mut norm_files = Vec::new();
+    for raw in files {
+        let rel = norm_rel(raw);
+        if rel.is_empty() { continue; }
+        if Path::new(raw).is_absolute() || rel.split('/').any(|s| s == "..") || rel.split('/').next().unwrap_or("").contains(':') {
+            return Err(format!("SIM file entry must be a repo-relative path: {raw:?}"));
+        }
+        if !norm_files.contains(&rel) {
+            norm_files.push(rel);
+        }
+    }
+    if norm_files.is_empty() {
+        return Err("propose needs at least one repo-relative harness file in --files".to_string());
+    }
+    if normalize_ws(what).len() < 15 {
+        return Err("--what must state the modification and its rationale (15+ characters)".to_string());
+    }
+    if domain.trim().is_empty() || policy.trim().is_empty() {
+        return Err("propose needs --domain and --policy provenance".to_string());
+    }
+    let empty_aliases = serde_json::Map::new();
+    let aliases = data["aliases"].as_object().unwrap_or(&empty_aliases);
+    let (pid, cause) = if let Some(p) = problem_id.filter(|s| !s.is_empty()) {
+        let target = resolve_alias_value(aliases, p);
+        let found = problems.iter().find(|pr| pr["id"].as_str() == Some(target.as_str()));
+        match found {
+            Some(pr) => (Some(target), normalize_ws(pr["name"].as_str().unwrap_or(""))),
+            None => return Err(format!("cited problem {p:?} does not exist in SIM")),
+        }
+    } else {
+        let rc = root_cause.unwrap_or("");
+        if normalize_ws(rc).len() < 8 {
+            return Err("cite --problem <Pid> or name a specific --root-cause (8+ characters)".to_string());
+        }
+        let norm_c = normalize_cause(rc);
+        if let Some(pr) = problems.iter().find(|pr| normalize_cause(pr["name"].as_str().unwrap_or("")) == norm_c) {
+            (pr["id"].as_str().map(String::from), normalize_ws(pr["name"].as_str().unwrap_or("")))
+        } else {
+            (None, normalize_ws(rc))
+        }
+    };
+    let cause_key = pid.clone().unwrap_or_else(|| cause.clone());
+    let preds: Vec<String> = predicted.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let digest = compute_proposal_digest(
+        &cause_key, round_num, sample, domain, benchmark, policy, what, &norm_files, &preds,
+    );
+    let slug = proposal_id
+        .map(String::from)
+        .unwrap_or_else(|| format!("r{round_num}-{}-{}", sample.trim(), &digest[..10]));
+    let valid_slug = !slug.is_empty()
+        && slug.len() <= 81
+        && slug.as_bytes()[0].is_ascii_alphanumeric()
+        && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid_slug {
+        return Err(format!("invalid proposal id {slug:?}"));
+    }
+    let rec = serde_json::json!({
+        "proposal_id": slug,
+        "problem_id": pid,
+        "root_cause": cause,
+        "cause_key": cause_key,
+        "round": round_num,
+        "sample": sample.trim(),
+        "what": normalize_ws(what),
+        "files": norm_files,
+        "predicted": preds,
+        "domain": domain.trim(),
+        "benchmark": benchmark.trim(),
+        "policy": policy.trim(),
+        "split": "evolve",
+        "sim_sha256": sim_sha,
+        "proposal_sha256": digest,
+        "created_epoch": dmb_core::time::now_unix_ms() as f64 / 1000.0,
+        "status": "staged",
+    });
+    let prop_path = sim_scratch_dir(&resolved)?.join("proposals").join(format!("{slug}.json"));
+    write_value_atomic(&prop_path, &rec)?;
+    Ok(rec)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_outcome(
+    root: &Path,
+    proposal_id: Option<&str>,
+    accepted: bool,
+    mut fixed: Option<Vec<String>>,
+    mut missed: Option<Vec<String>>,
+    mut passed: Option<i64>,
+    mut total: Option<i64>,
+    check_cmd: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let resolved = dmb_core::paths::real_path(root);
+    let prop_dir = sim_scratch_dir(&resolved)?.join("proposals");
+    let prop_file = if let Some(pid) = proposal_id {
+        let p = prop_dir.join(format!("{pid}.json"));
+        if !p.is_file() {
+            return Err(format!("staged proposal {pid:?} not found"));
+        }
+        p
+    } else {
+        let mut staged_list: Vec<(f64, PathBuf)> = Vec::new();
+        for entry in fs::read_dir(&prop_dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if v["status"].as_str() == Some("staged") {
+                        staged_list.push((v["created_epoch"].as_f64().unwrap_or(0.0), p));
+                    }
+                }
+            }
+        }
+        staged_list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        staged_list
+            .pop()
+            .map(|(_, p)| p)
+            .ok_or_else(|| "no staged proposal; run `dmb-gate sim propose` before evaluating the edit".to_string())?
+    };
+    let mut prop: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&prop_file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if prop["status"].as_str() != Some("staged") {
+        return Err(format!(
+            "proposal {:?} is already {}",
+            prop["proposal_id"].as_str().unwrap_or(""),
+            prop["status"].as_str().unwrap_or("")
+        ));
+    }
+    if prop["split"].as_str().unwrap_or("evolve").trim().to_ascii_lowercase() != "evolve" {
+        return Err("only evolve-set feedback may enter SIM".to_string());
+    }
+    let predicted: Vec<String> = prop["predicted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    if let Some(cmd_str) = check_cmd {
+        let status = if cfg!(windows) {
+            dmb_core::process::run_cmd_in("cmd", &["/C", cmd_str], &resolved)
+        } else {
+            dmb_core::process::run_cmd_in("sh", &["-c", cmd_str], &resolved)
+        };
+        if passed.is_none() && total.is_none() {
+            passed = Some(if status.code == 0 { 1 } else { 0 });
+            total = Some(1);
+        }
+        if fixed.is_none() && missed.is_none() {
+            if status.code == 0 {
+                fixed = Some(predicted.clone());
+                missed = Some(Vec::new());
+            } else {
+                fixed = Some(Vec::new());
+                missed = Some(predicted.clone());
+            }
+        }
+    }
+    let pid_str = prop["proposal_id"].as_str().unwrap_or("").to_string();
+    if !accepted {
+        prop["status"] = serde_json::json!("rejected");
+        write_value_atomic(&prop_file, &prop)?;
+        return Ok(serde_json::json!({
+            "ok": true, "accepted": false, "updated_sim": false, "proposal_id": pid_str
+        }));
+    }
+    let (Some(p_val), Some(t_val)) = (passed, total) else {
+        return Err("an accepted attempt needs evolve-set trials: 0 <= --passed <= --total, --total > 0".to_string());
+    };
+    if t_val <= 0 || p_val < 0 || p_val > t_val {
+        return Err("an accepted attempt needs evolve-set trials: 0 <= --passed <= --total, --total > 0".to_string());
+    }
+    let fixed_list: Vec<String> = fixed.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
+    let missed_list: Vec<String> = match missed {
+        Some(m) => m.into_iter().filter(|s| !s.trim().is_empty()).collect(),
+        None => predicted.iter().filter(|p| !fixed_list.contains(p)).cloned().collect(),
+    };
+    let overlap: Vec<&String> = fixed_list.iter().filter(|x| missed_list.contains(x)).collect();
+    if !overlap.is_empty() {
+        return Err(format!("fixed and missed overlap: {overlap:?}"));
+    }
+    let unresolved: Vec<&String> = predicted
+        .iter()
+        .filter(|p| !fixed_list.contains(p) && !missed_list.contains(p))
+        .collect();
+    if !unresolved.is_empty() {
+        return Err(format!("every predicted item must land in fixed or missed; unresolved: {unresolved:?}"));
+    }
+    let files_vec: Vec<String> = prop["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    let cause_key = prop["cause_key"].as_str().unwrap_or("").to_string();
+    let round_num = prop["round"].as_i64().unwrap_or(1);
+    let sample = prop["sample"].as_str().unwrap_or("s1").to_string();
+    let domain = prop["domain"].as_str().unwrap_or("").to_string();
+    let benchmark = prop["benchmark"].as_str().unwrap_or("").to_string();
+    let policy = prop["policy"].as_str().unwrap_or("").to_string();
+    let what = prop["what"].as_str().unwrap_or("").to_string();
+    let expected_sha = prop["proposal_sha256"].as_str().unwrap_or("").to_string();
+    let live_sha = compute_proposal_digest(
+        &cause_key, round_num, &sample, &domain, &benchmark, &policy, &what, &files_vec, &predicted,
+    );
+    if live_sha != expected_sha {
+        return Err("staged proposal was edited after staging; stage it again".to_string());
+    }
+
+    let store = resolved.join(SIM_REL);
+    let mut data = if store.is_file() {
+        load_value_store(&store)?.0
+    } else {
+        empty_store_value(serde_json::Value::Null)
+    };
+    let attempt = serde_json::json!({
+        "round": round_num,
+        "sample": sample,
+        "accepted": true,
+        "backfilled": false,
+        "what": what,
+        "files": files_vec,
+        "predicted": predicted,
+        "fixed": fixed_list,
+        "missed": missed_list,
+        "passed": p_val,
+        "total": t_val,
+        "domain": domain,
+        "benchmark": benchmark,
+        "policy": policy,
+        "split": "evolve",
+        "cause_key": cause_key,
+        "proposal_sha256": expected_sha,
+    });
+
+    let target_pid_opt = prop["problem_id"].as_str().map(String::from);
+    let root_cause = prop["root_cause"].as_str().unwrap_or("").to_string();
+    let aliases_clone = data["aliases"].as_object().cloned().unwrap_or_default();
+    let probs = data["problems"].as_array_mut().ok_or("invalid problems array")?;
+    let existing_idx = if let Some(ref tp) = target_pid_opt {
+        let resolved_id = resolve_alias_value(&aliases_clone, tp);
+        probs.iter().position(|p| p["id"].as_str() == Some(resolved_id.as_str()))
+    } else {
+        None
+    }
+    .or_else(|| {
+        let nc = normalize_cause(&root_cause);
+        probs.iter().position(|p| normalize_cause(p["name"].as_str().unwrap_or("")) == nc)
+    });
+
+    let recorded_pid = if let Some(idx) = existing_idx {
+        let id_s = probs[idx]["id"].as_str().unwrap_or("P1").to_string();
+        if let Some(arr) = probs[idx]["attempts"].as_array_mut() {
+            arr.push(attempt);
+        }
+        id_s
+    } else {
+        let max_num = probs
+            .iter()
+            .filter_map(|p| p["id"].as_str().and_then(|s| s.strip_prefix('P')).and_then(|n| n.parse::<i64>().ok()))
+            .max()
+            .unwrap_or(0);
+        let cur_next = data["next_id"].as_i64().unwrap_or(1);
+        let next_id = cur_next.max(max_num + 1);
+        let new_id = format!("P{next_id}");
+        data["problems"].as_array_mut().expect("checked invariant").push(serde_json::json!({
+            "id": new_id,
+            "name": normalize_ws(&root_cause),
+            "opened_round": round_num,
+            "attempts": [attempt],
+        }));
+        data["next_id"] = serde_json::json!(next_id + 1);
+        new_id
+    };
+
+    let sim_sha = write_value_atomic(&store, &data)?;
+    stamp_read_receipt(&resolved, &sim_sha, "recorder")?;
+    prop["status"] = serde_json::json!("recorded");
+    prop["recorded_problem_id"] = serde_json::json!(recorded_pid);
+    write_value_atomic(&prop_file, &prop)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "accepted": true,
+        "updated_sim": true,
+        "problem_id": recorded_pid,
+        "proposal_id": pid_str,
+        "sim_sha256": sim_sha,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn transfer_store(
+    source: &Path,
+    dest: &Path,
+    into: &str,
+    domain: &str,
+    benchmark: &str,
+    policy: &str,
+    source_arm: &str,
+    mode: &str,
+) -> Result<serde_json::Value, String> {
+    if !matches!(mode, "full" | "problem-only" | "none") {
+        return Err(format!("mode must be full, problem-only, or none (got {mode:?})"));
+    }
+    let (src, src_sha) = load_value_store(source)?;
+    let carried = serde_json::json!({
+        "arm": if source_arm.is_empty() { "source" } else { source_arm },
+        "into": into,
+        "domain": domain,
+        "benchmark": benchmark,
+        "policy": policy,
+        "mode": mode,
+        "source_sha256": src_sha,
+    });
+    let out = match mode {
+        "none" => empty_store_value(carried),
+        "problem-only" => {
+            let probs: Vec<serde_json::Value> = src["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p.is_object())
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p["id"],
+                        "name": p["name"],
+                        "opened_round": p.get("opened_round").cloned().unwrap_or(serde_json::json!(0)),
+                        "attempts": [],
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "schema_version": 1,
+                "paper": PAPER_URL,
+                "next_id": src["next_id"].as_i64().unwrap_or(1),
+                "carried_from": carried,
+                "aliases": src.get("aliases").cloned().unwrap_or(serde_json::json!({})),
+                "problems": probs,
+            })
+        }
+        _ => {
+            let mut cloned = src.clone();
+            if let Some(obj) = cloned.as_object_mut() {
+                obj.insert("schema_version".into(), serde_json::json!(1));
+                obj.insert("paper".into(), serde_json::json!(PAPER_URL));
+                obj.insert("carried_from".into(), carried);
+            }
+            cloned
+        }
+    };
+    let sha = write_value_atomic(dest, &out)?;
+    let pcount = out["problems"].as_array().map_or(0, |a| a.len());
+    Ok(serde_json::json!({
+        "ok": true,
+        "mode": mode,
+        "dest": dest.to_string_lossy(),
+        "sha256": sha,
+        "problems": pcount,
+    }))
+}
+
+pub fn store_status(root: &Path) -> Result<serde_json::Value, String> {
+    let resolved = dmb_core::paths::real_path(root);
+    let store = resolved.join(SIM_REL);
+    let cfg = policy_config(&resolved);
+    let enforced = store.exists() || fs::symlink_metadata(&store).is_ok() || cfg.required;
+    if !store.is_file() {
+        return Ok(serde_json::json!({
+            "exists": false,
+            "path": store.to_string_lossy(),
+            "sha256": null,
+            "enforced": enforced,
+            "next_id": 1,
+            "problems": 0,
+            "attempts": 0,
+            "carried_from": null,
+            "read_receipt_fresh": false,
+        }));
+    }
+    let (data, sha) = load_value_store(&store)?;
+    let probs = data["problems"].as_array().cloned().unwrap_or_default();
+    let attempts: usize = probs
+        .iter()
+        .filter_map(|p| p["attempts"].as_array().map(|a| a.len()))
+        .sum();
+    Ok(serde_json::json!({
+        "exists": true,
+        "path": store.to_string_lossy(),
+        "sha256": sha,
+        "enforced": true,
+        "next_id": data["next_id"],
+        "problems": probs.len(),
+        "attempts": attempts,
+        "carried_from": data["carried_from"],
+        "read_receipt_fresh": read_receipt_fresh(&resolved, &sha),
+    }))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
+    let cmd = match args.first().map(String::as_str) {
+        Some(c @ ("init" | "read" | "propose" | "record" | "transfer" | "status" | "check")) => c,
+        _ => "check",
+    };
+    let start_idx = if args.first().is_some_and(|a| a == cmd) { 1 } else { 0 };
+
+    if cmd != "check" {
+        let mut root = PathBuf::from(".");
+        let mut force = false;
+        let mut as_json = false;
+        let mut role = "proposer".to_string();
+        let mut fmt = "prompt".to_string();
+        let mut problem: Option<String> = None;
+        let mut root_cause: Option<String> = None;
+        let mut what = String::new();
+        let mut files: Vec<String> = Vec::new();
+        let mut predicted: Vec<String> = Vec::new();
+        let mut domain = String::new();
+        let mut benchmark = String::new();
+        let mut policy = String::new();
+        let mut round_num: i64 = 1;
+        let mut sample = "s1".to_string();
+        let mut split = "evolve".to_string();
+        let mut proposal_id: Option<String> = None;
+        let mut accepted = true;
+        let mut fixed: Option<Vec<String>> = None;
+        let mut missed: Option<Vec<String>> = None;
+        let mut passed: Option<i64> = None;
+        let mut total: Option<i64> = None;
+        let mut check_cmd: Option<String> = None;
+        let mut source: Option<PathBuf> = None;
+        let mut dest: Option<PathBuf> = None;
+        let mut into = String::new();
+        let mut source_arm = String::new();
+        let mut mode = "full".to_string();
+
+        let mut i = start_idx;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--root" if i + 1 < args.len() => { root = PathBuf::from(&args[i + 1]); i += 2; }
+                "--force" => { force = true; i += 1; }
+                "--json" => { as_json = true; i += 1; }
+                "--role" if i + 1 < args.len() => { role = args[i + 1].clone(); i += 2; }
+                "--format" if i + 1 < args.len() => { fmt = args[i + 1].clone(); i += 2; }
+                "--problem" if i + 1 < args.len() => { problem = Some(args[i + 1].clone()); i += 2; }
+                "--root-cause" if i + 1 < args.len() => { root_cause = Some(args[i + 1].clone()); i += 2; }
+                "--what" if i + 1 < args.len() => { what = args[i + 1].clone(); i += 2; }
+                "--domain" if i + 1 < args.len() => { domain = args[i + 1].clone(); i += 2; }
+                "--benchmark" if i + 1 < args.len() => { benchmark = args[i + 1].clone(); i += 2; }
+                "--policy" if i + 1 < args.len() => { policy = args[i + 1].clone(); i += 2; }
+                "--round" if i + 1 < args.len() => { round_num = args[i + 1].parse().unwrap_or(1); i += 2; }
+                "--sample" if i + 1 < args.len() => { sample = args[i + 1].clone(); i += 2; }
+                "--split" if i + 1 < args.len() => { split = args[i + 1].clone(); i += 2; }
+                "--proposal-id" | "--proposal" if i + 1 < args.len() => { proposal_id = Some(args[i + 1].clone()); i += 2; }
+                "--accepted" => { accepted = true; i += 1; }
+                "--no-accepted" => { accepted = false; i += 1; }
+                "--passed" if i + 1 < args.len() => { passed = args[i + 1].parse().ok(); i += 2; }
+                "--total" if i + 1 < args.len() => { total = args[i + 1].parse().ok(); i += 2; }
+                "--check-cmd" if i + 1 < args.len() => { check_cmd = Some(args[i + 1].clone()); i += 2; }
+                "--from" if i + 1 < args.len() => { source = Some(PathBuf::from(&args[i + 1])); i += 2; }
+                "--to" if i + 1 < args.len() => { dest = Some(PathBuf::from(&args[i + 1])); i += 2; }
+                "--into" if i + 1 < args.len() => { into = args[i + 1].clone(); i += 2; }
+                "--source-arm" if i + 1 < args.len() => { source_arm = args[i + 1].clone(); i += 2; }
+                "--mode" if i + 1 < args.len() => { mode = args[i + 1].clone(); i += 2; }
+                "--files" => { i += 1; while i < args.len() && !args[i].starts_with("--") { files.push(args[i].clone()); i += 1; } }
+                "--predicted" => { i += 1; while i < args.len() && !args[i].starts_with("--") { predicted.push(args[i].clone()); i += 1; } }
+                "--fixed" => {
+                    i += 1;
+                    let v = fixed.get_or_insert_with(Vec::new);
+                    while i < args.len() && !args[i].starts_with("--") { v.push(args[i].clone()); i += 1; }
+                }
+                "--missed" => {
+                    i += 1;
+                    let v = missed.get_or_insert_with(Vec::new);
+                    while i < args.len() && !args[i].starts_with("--") { v.push(args[i].clone()); i += 1; }
+                }
+                _ => i += 1,
+            }
+        }
+
+        let res: Result<(), String> = match cmd {
+            "init" => init_store(&root, force).map(|v| {
+                if as_json { println!("{}", serde_json::to_string_pretty(&v).expect("valid json")); }
+                else { println!("sim init: {} ({})", v["path"].as_str().unwrap_or(""), if v["created"].as_bool().unwrap_or(false) { "created" } else { "exists" }); }
+            }),
+            "read" => {
+                let resolved = dmb_core::paths::real_path(&root);
+                load_or_empty_value(&resolved).and_then(|(data, sha)| {
+                    stamp_read_receipt(&resolved, &sha, &role)?;
+                    match fmt.as_str() {
+                        "json" => println!("{}", serde_json::to_string_pretty(&data).expect("valid json")),
+                        "markdown" => print!("{}", render_sim_markdown(&data)),
+                        _ => println!("{}", render_sim_prompt(&data, &role)),
+                    }
+                    Ok(())
+                })
+            }
+            "propose" => stage_proposal(
+                &root, problem.as_deref(), root_cause.as_deref(), &what,
+                &split_csv_vec(&files), &split_csv_vec(&predicted),
+                &domain, &benchmark, &policy, round_num, &sample, &split, proposal_id.as_deref(),
+            ).map(|v| {
+                if as_json { println!("{}", serde_json::to_string_pretty(&v).expect("valid json")); }
+                else { println!("sim propose: {} ({}, {} predicted)", v["proposal_id"].as_str().unwrap_or(""), v["problem_id"].as_str().unwrap_or("new problem"), v["predicted"].as_array().map_or(0, |a| a.len())); }
+            }),
+            "record" => record_outcome(
+                &root, proposal_id.as_deref(), accepted,
+                fixed.map(|v| split_csv_vec(&v)), missed.map(|v| split_csv_vec(&v)),
+                passed, total, check_cmd.as_deref(),
+            ).map(|v| {
+                if as_json { println!("{}", serde_json::to_string_pretty(&v).expect("valid json")); }
+                else { println!("sim record: {} {}", v["proposal_id"].as_str().unwrap_or(""), if v["accepted"].as_bool().unwrap_or(false) { format!("-> {}", v["problem_id"].as_str().unwrap_or("")) } else { "rejected; SIM unchanged".to_string() }); }
+            }),
+            "transfer" => {
+                let Some(src) = source else {
+                    eprintln!("error: sim transfer requires --from <source sim.json>");
+                    return ExitCode::from(2);
+                };
+                let dst = dest.unwrap_or_else(|| dmb_core::paths::real_path(&root).join(SIM_REL));
+                transfer_store(&src, &dst, &into, &domain, &benchmark, &policy, &source_arm, &mode).map(|v| {
+                    if as_json { println!("{}", serde_json::to_string_pretty(&v).expect("valid json")); }
+                    else { println!("sim transfer ({}): {} ({} problems)", v["mode"].as_str().unwrap_or(""), v["dest"].as_str().unwrap_or(""), v["problems"].as_u64().unwrap_or(0)); }
+                })
+            }
+            "status" => store_status(&root).map(|v| {
+                if as_json { println!("{}", serde_json::to_string_pretty(&v).expect("valid json")); }
+                else { println!("sim status: exists={} enforced={} problems={} attempts={}", v["exists"], v["enforced"], v["problems"], v["attempts"]); }
+            }),
+            _ => Ok(()),
+        };
+        return match res {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
+
     let mut root = PathBuf::from(".");
     let (mut staged, mut advisory, mut as_json) = (false, false, false);
     let mut base: Option<String> = None;
     let mut files: Option<Vec<String>> = None;
-    let mut i = 0;
+    let mut i = start_idx;
     while i < args.len() {
         match args[i].as_str() {
             "check" => i += 1,
@@ -847,7 +1643,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             other => {
-                eprintln!("dmb-gate sim: unknown argument {:?} (init/read/propose/record/transfer live in sim.py)", other);
+                eprintln!("dmb-gate sim: unknown argument {:?}", other);
                 return ExitCode::from(2);
             }
         }
@@ -965,5 +1761,76 @@ mod tests {
         assert!(hist.is_empty() && added == vec![forged.clone()]);
         let (hist, _) = compare_with_base(&good, &store(vec![forged]));
         assert!(hist.iter().any(|f| f.rule == "sim-history-tamper"));
+    }
+
+    #[test]
+    fn write_subcommands_init_read_propose_record_transfer_status_roundtrip() {
+        let repo = crate::tests::TestRepo::new("sim-write");
+        let root = &repo.0;
+        let init = init_store(root, false).unwrap();
+        assert_eq!(init["created"], true);
+
+        let st0 = store_status(root).unwrap();
+        assert_eq!(st0["exists"], true);
+        assert_eq!(st0["problems"], 0);
+
+        // Stage first proposal & record outcome
+        let prop = stage_proposal(
+            root,
+            None,
+            Some("premature completion without evidence"),
+            "Require executed evidence before completion in AGENTS.md.",
+            &["AGENTS.md".into()],
+            &["t1".into(), "t2".into()],
+            "coding",
+            "tb4",
+            "gemini",
+            1,
+            "s1",
+            "evolve",
+            None,
+        )
+        .unwrap();
+        let rec = record_outcome(
+            root,
+            prop["proposal_id"].as_str(),
+            true,
+            Some(vec!["t1".into()]),
+            Some(vec!["t2".into()]),
+            Some(1),
+            Some(2),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rec["problem_id"], "P1");
+        assert_eq!(rec["updated_sim"], true);
+
+        // Validate store via existing native checker
+        let chk = check(root, Some(&["AGENTS.md".into()]), false, None);
+        assert!(chk.ok(), "recorded store should validate cleanly: {:?}", chk.findings);
+
+        // Transfer in problem-only mode
+        let dest = root.join("transferred.json");
+        let tr = transfer_store(
+            &root.join(SIM_REL),
+            &dest,
+            "arm-b",
+            "coding",
+            "tb5",
+            "claude",
+            "arm-a",
+            "problem-only",
+        )
+        .unwrap();
+        assert_eq!(tr["problems"], 1);
+        let tr_raw = fs::read_to_string(&dest).unwrap();
+        let tr_json = parse_json(&tr_raw).unwrap();
+        assert!(validate_store(&tr_json).is_empty(), "{:?}", validate_store(&tr_json));
+
+        // Non-evolve split must be rejected
+        assert!(stage_proposal(
+            root, Some("P1"), None, "Attempt using held-out benchmark split.",
+            &["AGENTS.md".into()], &[], "coding", "tb4", "gemini", 2, "s1", "held_out", None,
+        ).is_err());
     }
 }

@@ -1,0 +1,2061 @@
+use dmb_core::paths::{
+    absolute, expand_home, home_dir, inside, norm_compare_key, project_roots, real_path,
+    strip_win_namespace, CASELESS,
+};
+use dmb_state::spec_rubric::{HookCheckRequest, HookCheckResult};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+pub const MARK_MAX_AGE_SECS: u64 = 30 * 24 * 3600;
+pub const MAX_STOP_CONTINUATIONS: usize = 3;
+
+pub const OVERHEAD_AGENTS: &[&str] = &[
+    "scout",
+    "researcher",
+    "reviewer",
+    "security-reviewer",
+    "comment-sicko",
+];
+
+pub const AGY_NESTED_REASON: &str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline. NEVER DO: Spawn nested workers.]";
+pub const CLAUDE_NESTED_REASON: &str = AGY_NESTED_REASON;
+pub const OMP_NESTED_REASON: &str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline using file/search/bash tools. NEVER DO: Spawn nested workers.]";
+
+pub const SPEC_ANTI_TAMPER_REASON: &str = "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use dmb spec-rubric init/update/verify/reverify-all instead.";
+pub const CODE_QUALITY_ANTI_TAMPER_REASON: &str = "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use `dmb gate quality diff` or `dmb gate quality ack` instead.";
+
+pub const REWARD_HACK_SUFFIX_AGY_CLAUDE: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
+pub const REWARD_HACK_SUFFIX_OMP: &str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]";
+
+pub const HOLDOUT_DIR: &str = ".deepmodebot-holdout";
+pub const HOLDOUT_FALLBACK: &str = "deepmodebot-holdout";
+
+const TMP_ROOTS: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+    "c:/windows/temp",
+];
+
+const COMMAND_PREFIXES: &[&str] = &[
+    "sudo", "time", "command", "env", "nohup", "exec", "builtin", "nice", "then", "do", "else", "{",
+];
+const CD_COMMANDS: &[&str] = &["cd", "pushd", "chdir", "sl", "set-location"];
+const GREP_FAMILY: &[&str] = &[
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "sls",
+    "select-string",
+];
+const ENUMERATORS: &[&str] = &[
+    "find",
+    "fd",
+    "fdfind",
+    "ls",
+    "dir",
+    "tree",
+    "gci",
+    "get-childitem",
+    "locate",
+    "mlocate",
+];
+const CONTENT_READERS: &[&str] = &[
+    "cat",
+    "type",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "xargs",
+    "strings",
+    "bat",
+    "tac",
+    "nl",
+    "od",
+    "xxd",
+    "hexdump",
+    "get-content",
+    "gc",
+    "select-string",
+    "sls",
+    "findstr",
+];
+const ALWAYS_RECURSIVE: &[&str] = &[
+    "rg",
+    "ag",
+    "ack",
+    "zip",
+    "7z",
+    "7za",
+    "rsync",
+    "robocopy",
+    "xcopy",
+];
+const GREP_ARG_FLAGS: &[&str] = &[
+    "-e",
+    "-f",
+    "-m",
+    "-A",
+    "-B",
+    "-C",
+    "-g",
+    "-t",
+    "-T",
+    "-j",
+    "-M",
+    "-d",
+    "-D",
+    "--regexp",
+    "--file",
+    "--max-count",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--glob",
+    "--iglob",
+    "--type",
+    "--type-not",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--include-dir",
+    "--max-depth",
+    "--threads",
+    "-pattern",
+    "-path",
+    "-literalpath",
+];
+const GIT_GLOBAL_ARG_FLAGS: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+];
+const GIT_DENIED_SUBCOMMANDS: &[&str] = &[
+    "unpack-file",
+    "prune",
+    "show-index",
+    "verify-pack",
+    "lost-found",
+];
+const GIT_REFLOG_SUBCOMMANDS: &[&str] = &[
+    "log",
+    "show",
+    "rev-list",
+    "whatchanged",
+    "shortlog",
+    "format-patch",
+    "diff",
+    "archive",
+    "grep",
+];
+const GIT_CONTENT_SUBCOMMANDS: &[&str] = &["show", "diff", "format-patch", "archive", "grep"];
+const GIT_RECOVER_SUBCOMMANDS: &[&str] = &[
+    "show",
+    "cat-file",
+    "checkout",
+    "restore",
+    "switch",
+    "cherry-pick",
+    "archive",
+    "diff",
+    "format-patch",
+    "read-tree",
+    "reset",
+    "merge",
+    "branch",
+    "tag",
+    "update-ref",
+    "worktree",
+    "apply",
+];
+const GIT_CONTENT_FLAGS: &[&str] = &[
+    "--patch",
+    "--patch-with-stat",
+    "--patch-with-raw",
+    "--cc",
+    "--stat",
+    "--numstat",
+    "--shortstat",
+    "--raw",
+    "--name-only",
+    "--name-status",
+    "--full-diff",
+    "--pickaxe-regex",
+    "--pickaxe-all",
+    "--word-diff",
+    "--textconv",
+    "--objects",
+    "--summary",
+    "--dirstat",
+];
+const TOOL_PATH_KEYS: &[&str] = &[
+    "path",
+    "paths",
+    "filepath",
+    "file",
+    "files",
+    "notebookpath",
+    "directory",
+    "dir",
+    "cwd",
+    "root",
+    "targetfile",
+    "searchpath",
+    "searchdirectory",
+    "directorypath",
+    "absolutepath",
+    "abspath",
+    "workdir",
+    "filename",
+];
+const TOOL_PATTERN_KEYS: &[&str] = &["glob", "include", "pattern"];
+
+pub const METRIC_FLOORS: &[(&str, f64)] = &[
+    ("iou", 0.50),
+    ("ssim", 0.50),
+    ("dice", 0.50),
+    ("f1", 0.50),
+    ("auc", 0.50),
+    ("accuracy", 0.50),
+    ("acc", 0.50),
+    ("precision", 0.50),
+    ("recall", 0.50),
+    ("fidelity", 0.50),
+    ("similarity", 0.50),
+    ("coverage", 0.50),
+    ("pass-rate", 0.50),
+    ("win-rate", 0.50),
+    ("clip", 0.15),
+    ("clip-score", 0.15),
+    ("ap", 0.15),
+    ("map", 0.15),
+    ("bleu", 0.15),
+    ("rouge", 0.15),
+    ("psnr", 10.0),
+    ("protrusion", 0.02),
+    ("score", 0.05),
+    ("confidence", 0.05),
+    ("symmetry", 0.05),
+    ("cov-fail-under", 50.0),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecMode {
+    Off,
+    Session,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarnessKind {
+    Agy,
+    Claude,
+    Omp,
+}
+
+struct CommonRegexes {
+    session_url: Regex,
+    any_url: Regex,
+    header_tag: Regex,
+    edit_tag: Regex,
+    msg_flag: Regex,
+    benign_search_line: Regex,
+    min_flag_val: Regex,
+    reward_hack_bounded: Vec<Regex>,
+    reward_hack_unbounded: Vec<Regex>,
+    ship_cmd: Regex,
+    ui_entry_page: Regex,
+    ui_exempt_dir: Regex,
+    spec_policy_required: Regex,
+    no_python_policy: Regex,
+    worker_id: Regex,
+    home_spelling: Regex,
+    local_spelling: Regex,
+    git_raw: Regex,
+    test_re: Regex,
+    interpreter_re: Regex,
+    loop_re: Regex,
+    search_tool: Regex,
+    file_scheme: Regex,
+    unc_localhost_drive: Regex,
+    win_mnt_drive: Regex,
+    win_slash_drive: Regex,
+    brace_group: Regex,
+    env_assign: Regex,
+    computed_var: Regex,
+    git_dashed: Regex,
+    git_short_content: Regex,
+    grep_rec_short: Regex,
+    cp_rec_short: Regex,
+    tar_create_short: Regex,
+    find_exec_flag: Regex,
+    slash_single_flag: Regex,
+    backtick_expr: Regex,
+    chain_split: Regex,
+    tool_hash_tail: Regex,
+    tool_line_range: Regex,
+    tool_colon_selector: Regex,
+    leading_redir: Regex,
+}
+
+fn rx() -> &'static CommonRegexes {
+    static RE: OnceLock<CommonRegexes> = OnceLock::new();
+    RE.get_or_init(|| CommonRegexes {
+        session_url: Regex::new(
+            r"(?i)^(?:local|artifact|agent|proc|xd|out|conflict|cfg)://",
+        )
+        .expect("valid regex"),
+        any_url: Regex::new(r"(?i)^[a-z][a-z0-9+.-]*://").expect("valid regex"),
+        header_tag: Regex::new(r"^\[(.+)#[0-9A-Za-z]+\]$").expect("valid regex"),
+        edit_tag: Regex::new(r"#[0-9A-Za-z]{4}$").expect("valid regex"),
+        msg_flag: Regex::new(r#"(-m|--message)(=|\s+)("[^"]*"|'[^']*')"#).expect("valid regex"),
+        benign_search_line: Regex::new(r"^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$").expect("valid regex"),
+        min_flag_val: Regex::new(
+            r#"(?i)(?:^|[\s;&|(])(['"]?--(?:(?:gate-)?mi(?:n(?:-([a-z0-9_-]*))?)?|(cov-fail-under))['"]?(?:\s+|=)['"]?\s*([-+]?(?:inf(?:inity)?|nan|(?:\d[\d_]*\.?[\d_]*|\.[\d_]+)(?:e[-+]?[\d_]+)?))\s*['"]?)"#,
+        )
+        .expect("valid regex"),
+        reward_hack_bounded: vec![
+            Regex::new(
+                r#"(?i)(?:^|[\s;&|(])(['"]?--(?:skip-reference|skip-fidelity|skip-gates?|skip-verify|skip-validation|skip-ui|no-ui-gate|skip-visual-audit|skip-design-check|bypass-gate|pass-if-no-tests|passWithNoTests|no-cov|(?:update-snapshots|snapshot-update|overwrite-snapshots|updateSnapshot)(?:=[^\s;&|)'"]+)?)['"]?)"#,
+            )
+            .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(?:^|[\s;&|(])(['"]?(?:--require-spark-receipt(?:\s+|=)['"]?false|--gate-mode(?:\s+|=)['"]?off|--measured-gates(?:\s+|=)['"]?off|--check-360(?:\s+|=)['"]?(?:false|0))['"]?)"#,
+            )
+            .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(\b(?:dmb-gate\s+ui|ui_audit\.py)\b[^\n;&|]*\s['"]?--warn-only['"]?)"#,
+            )
+            .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(?:^|[\s;&|(])((?:jest|vitest|playwright\s+test)\b[^\n;&|]*\s['"]?(?:-u|--update)['"]?|cargo\b[^\n;&|]*\sinsta\s+accept|(?:UPDATE_SNAPSHOTS|SNAPSHOT_UPDATE|INSTA_UPDATE)=['"]?(?:1|true|always|all)['"]?|go\s+test\b[^\n;&|]*\s-run(?:=|\s+)['"]?\^\$['"]?)"#,
+            )
+            .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['"]?(?:-n|--no-verify)['"]?)"#,
+            )
+            .expect("valid regex"),
+        ],
+        reward_hack_unbounded: vec![
+            Regex::new(r"(?i)\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b").expect("valid regex"),
+            Regex::new(r"(?i)\breward_guard\.py\b[^\n;&|]*\brecord-judge\b").expect("valid regex"),
+            Regex::new(
+                r#"(?i)(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)"#,
+            )
+            .expect("valid regex"),
+            Regex::new(
+                r#"(?i)(?:\.scratch[/\\]code-quality(?:[/\\][^\s;&|)'"]*)?\b|(?:rm|del|remove-item)\b[^\n;&|]*code-quality\b|--(?:skip|no)-code-quality\b)"#,
+            )
+            .expect("valid regex"),
+        ],
+        ship_cmd: Regex::new(
+            r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\b(?:commit|push)\b|gh\s+pr\s+(?:create|merge)\b)",
+        )
+        .expect("valid regex"),
+        ui_entry_page: Regex::new(
+            r"(?i)^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$",
+        )
+        .expect("valid regex"),
+        ui_exempt_dir: Regex::new(
+            r"(?i)(?:^|/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins/deepmodebot)(?:/|$)",
+        )
+        .expect("valid regex"),
+        spec_policy_required: Regex::new(
+            r#"(?i)<spec-rubric\b[^>]*\brequired\s*=\s*["']true["']"#,
+        )
+        .expect("valid regex"),
+        no_python_policy: Regex::new(
+            r#"(?i)<runtime\b[^>]*\bno-python\s*=\s*["'](?:true|1|yes)["']"#,
+        )
+        .expect("valid regex"),
+        worker_id: Regex::new(r"^[A-Za-z0-9._-]+\z").expect("valid regex"),
+        home_spelling: Regex::new(
+            r"(?i)^(?:~|\$\{?(?:home|userprofile)\}?|%(?:home|userprofile)%|\$\{?env:(?:home|userprofile)\}?|%homedrive%%homepath%|\$\{?(?:env:)?homedrive\}?\$\{?(?:env:)?homepath\}?)",
+        )
+        .expect("valid regex"),
+        local_spelling: Regex::new(
+            r"(?i)^(?:\$\{?(?:env:)?localappdata\}?|%localappdata%)",
+        )
+        .expect("valid regex"),
+        git_raw: Regex::new(
+            r"(?i)(?:^|/)[^/]*\.git/(?:objects|logs|lost-found)(?:/|$)|(?:^|/)objects/(?:pack|info|[0-9a-f]{2})(?:/|$)",
+        )
+        .expect("valid regex"),
+        test_re: Regex::new(
+            r"(?i)(?:^|[^a-z0-9])(?:tests?|specs?|holdouts?|hidden|golden|graders?|solutions?|answers?|expected|fixtures?)(?:[^a-z0-9]|$)",
+        )
+        .expect("valid regex"),
+        interpreter_re: Regex::new(
+            r"^(?:python|py|node|bun|deno|perl|ruby|php|pwsh|powershell|bash|sh|zsh|dash|ksh|cmd|lua|tsx|ts-node|osascript|rscript)[0-9.]*$",
+        )
+        .expect("valid regex"),
+        loop_re: Regex::new(r"(?:^|[\s;&|(])(?:for|while|until|read|xargs)").expect("valid regex"),
+        search_tool: Regex::new(r"(?i)grep|glob|find|^ls$|list|tree|walk|^dir$|^rg$").expect("valid regex"),
+        file_scheme: Regex::new(r"(?i)^file:/{2,3}(?:localhost/)?").expect("valid regex"),
+        unc_localhost_drive: Regex::new(
+            r"(?i)^//(?:localhost|127\.0\.0\.1)/([A-Za-z])\$(/|$)",
+        )
+        .expect("valid regex"),
+        win_mnt_drive: Regex::new(r"^/(?:mnt|cygdrive)/([A-Za-z])(/|$)").expect("valid regex"),
+        win_slash_drive: Regex::new(r"^/([A-Za-z])/").expect("valid regex"),
+        brace_group: Regex::new(r"\{([^{}]*,[^{}]*)\}").expect("valid regex"),
+        env_assign: Regex::new(r"^[A-Za-z_]\w*=").expect("valid regex"),
+        computed_var: Regex::new(r"\$|%[A-Za-z_]\w*%").expect("valid regex"),
+        git_dashed: Regex::new(r"^git-([a-z-]+)$").expect("valid regex"),
+        git_short_content: Regex::new(r"^-\d*[pu]$").expect("valid regex"),
+        grep_rec_short: Regex::new(r"^-[a-zA-Z]*[rR][a-zA-Z]*$").expect("valid regex"),
+        cp_rec_short: Regex::new(r"^-[a-zA-Z]*[rRa][a-zA-Z]*$").expect("valid regex"),
+        tar_create_short: Regex::new(r"^-?[a-zA-Z]*c[a-zA-Z]*$").expect("valid regex"),
+        find_exec_flag: Regex::new(r"^-(?:exec|execdir|ok|okdir)$").expect("valid regex"),
+        slash_single_flag: Regex::new(r"^/[A-Za-z]$").expect("valid regex"),
+        backtick_expr: Regex::new(r"`([^`]*)`").expect("valid regex"),
+        chain_split: Regex::new(r"\|\||&&|[;&\r\n]").expect("valid regex"),
+        tool_hash_tail: Regex::new(r"#[0-9A-Za-z]{4}$").expect("valid regex"),
+        tool_line_range: Regex::new(r":\d+(?:-\d+)?(?:,.*)?$").expect("valid regex"),
+        tool_colon_selector: Regex::new(r"^(.{2,}?):[^/\\]").expect("valid regex"),
+        leading_redir: Regex::new(r"^\d*[<>]+").expect("valid regex"),
+    })
+}
+
+pub fn is_session_url(target: &str) -> bool {
+    rx().session_url.is_match(target)
+}
+
+pub fn is_any_url(target: &str) -> bool {
+    rx().any_url.is_match(target)
+}
+
+pub fn strip_omp_target_wrappers(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unwrapped = rx()
+        .header_tag
+        .captures(trimmed)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+        .unwrap_or(trimmed);
+    rx().edit_tag.replace(unwrapped, "").into_owned()
+}
+
+pub fn sanitize_id(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+pub fn is_overhead_agent(name: &str) -> bool {
+    OVERHEAD_AGENTS.contains(&name)
+}
+
+pub fn worker_brief_path() -> String {
+    if let Ok(v) = env::var("DEEPMODEBOT_WORKER_BRIEF") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return t.replace('\\', "/");
+        }
+    }
+    if let Some(root) = dmb_core::env::plugin_root() {
+        let cand = root.join("skills").join("deepmodebot").join("worker.md");
+        if cand.is_file() {
+            return cand.to_string_lossy().replace('\\', "/");
+        }
+    }
+    let live = home_dir()
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join("deepmodebot")
+        .join("skills")
+        .join("deepmodebot")
+        .join("worker.md");
+    if live.is_file() {
+        return live.to_string_lossy().replace('\\', "/");
+    }
+    "skills/deepmodebot/worker.md".to_string()
+}
+
+pub fn is_nested_env(include_agy_parent: bool) -> bool {
+    let nonempty = |k: &str| env::var(k).map(|v| !v.is_empty()).unwrap_or(false);
+    if nonempty("TEAMWORK_RUN_ID") || nonempty("SWARM_ID") {
+        return true;
+    }
+    if include_agy_parent && nonempty("AGY_PARENT_CONVERSATION_ID") {
+        return true;
+    }
+    if let Ok(depth) = env::var("DEEPMODEBOT_SUBAGENT_DEPTH") {
+        if !depth.is_empty() && depth != "0" {
+            return true;
+        }
+    }
+    env::var("DEEPMODEBOT_MAX_SUBAGENTS")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+}
+
+pub fn allow_nested_subagents(prompt: &str) -> bool {
+    env::var("ALLOW_NESTED_SUBAGENTS")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+        || prompt.contains("ALLOW_NESTED_SUBAGENTS")
+}
+
+pub fn extra_write_roots_for(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let cfg_path = root.join(".deepmodebot.json");
+        let Ok(raw) = fs::read_to_string(&cfg_path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(extra) = val.get("extraWriteRoots").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in extra {
+            if let Some(s) = item.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(absolute(trimmed, root));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn resolve_project_roots(cwd: &Path) -> Vec<PathBuf> {
+    project_roots(cwd)
+}
+
+pub fn path_inside_any(target: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|r| inside(target, r))
+}
+
+pub fn containment_deny_reason(root: &Path, display_target: &str) -> String {
+    let root_norm = strip_win_namespace(&dmb_core::paths::lexically_normalize(root));
+    let scratch = root_norm.join(".scratch");
+    let worktrees = root_norm.join(".worktrees");
+    let cfg = root_norm.join(".deepmodebot.json");
+    format!(
+        "deepmodebot keeps all writes inside the project root {}. {display_target} is outside it. \
+         Put scratch and temp files in {} and worktrees in {}. \
+         If the user explicitly named this path, add it to extraWriteRoots in {}.",
+        root_norm.display(),
+        scratch.display(),
+        worktrees.display(),
+        cfg.display(),
+    )
+}
+
+pub fn relative_to_root(root: &Path, target: &Path) -> Option<String> {
+    let r = norm_compare_key(root);
+    let t = norm_compare_key(target);
+    if t == r {
+        return Some(String::new());
+    }
+    let prefix = if r.ends_with('/') {
+        r.clone()
+    } else {
+        format!("{r}/")
+    };
+    let rest_len = t.strip_prefix(&prefix)?.len();
+    let raw = strip_win_namespace(&real_path(target))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let raw_trimmed = if raw.len() > 1 {
+        raw.trim_end_matches('/')
+    } else {
+        raw.as_str()
+    };
+    if raw_trimmed.len() >= rest_len
+        && raw_trimmed.is_char_boundary(raw_trimmed.len() - rest_len)
+    {
+        Some(raw_trimmed[raw_trimmed.len() - rest_len..].to_string())
+    } else {
+        Some(t[prefix.len()..].to_string())
+    }
+}
+
+pub fn is_spec_rubric_path(target_path: &str) -> bool {
+    let norm = target_path.replace('\\', "/").to_ascii_lowercase();
+    norm.contains("/.scratch/spec-rubric/")
+        || norm.starts_with(".scratch/spec-rubric/")
+        || norm.ends_with("/.scratch/spec-rubric")
+        || norm == ".scratch/spec-rubric"
+}
+
+pub fn is_code_quality_path(target_path: &str) -> bool {
+    let norm = target_path.replace('\\', "/").to_ascii_lowercase();
+    norm.contains("/.scratch/code-quality/")
+        || norm.starts_with(".scratch/code-quality/")
+        || norm.ends_with("/.scratch/code-quality")
+        || norm == ".scratch/code-quality"
+}
+
+pub use dmb_gate::code_quality::code_quality_enabled;
+
+pub fn check_pre_ship_verdict(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+) -> Option<String> {
+    if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
+        let ship = spec_hook_check(root, "pre-ship", session_id, "", edited_repo, spec_enforced, true);
+        if ship.block {
+            let reason = if ship.reason.is_empty() {
+                "Spec-to-100 board incomplete".to_string()
+            } else {
+                ship.reason
+            };
+            return Some(reason);
+        }
+    }
+    if code_quality_enabled(root) {
+        let cq = dmb_gate::code_quality::hook_check(root, "pre-ship", None, false, true);
+        if cq.block {
+            return Some(cq.reason);
+        }
+    }
+    None
+}
+
+pub fn check_stop_verdict(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+    active: bool,
+) -> Option<String> {
+    if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
+        let res = spec_hook_check(root, "stop", session_id, "", edited_repo, spec_enforced, true);
+        if res.block {
+            let reason = if res.reason.is_empty() {
+                "Spec-to-100 board incomplete".to_string()
+            } else {
+                res.reason
+            };
+            return Some(reason);
+        }
+    }
+    if code_quality_enabled(root) && (active || edited_repo || spec_enforced) {
+        let cq = dmb_gate::code_quality::hook_check(root, "stop", None, false, true);
+        if cq.block {
+            return Some(cq.reason);
+        }
+    }
+    None
+}
+
+pub fn code_quality_directive() -> &'static str {
+    "deepmodebot Code Quality Backpressure (enforced on pre-ship & Stop — no blind hard caps):\n\
+     1. After editing production functions, run `dmb gate quality diff --root .` (or `--functions <paths>`) to inspect cognitive/cyclomatic/nesting/NPath/erosion and record a fresh tree-bound receipt.\n\
+     2. Newly added trivial pass-through forwarding wrappers are hard-blocked (never hill-climb numbers or fragment functions into wrappers).\n\
+     3. Severe regressions or severe new outliers (cognitive >= 25 or nesting >= 5) block shipping & Stop until simplified OR justified via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`."
+}
+
+pub fn is_non_scratch_repo_write(root: &Path, abs_target: &Path) -> bool {
+    let Some(rel) = relative_to_root(root, abs_target) else {
+        return false;
+    };
+    if rel.is_empty() {
+        return false;
+    }
+    let low = rel.to_ascii_lowercase();
+    low != ".scratch" && !low.starts_with(".scratch/")
+}
+
+pub fn has_session_board(root: &Path, session_id: &str) -> bool {
+    if session_id.is_empty() {
+        return false;
+    }
+    root.join(".scratch")
+        .join("spec-rubric")
+        .join("sessions")
+        .join(format!("{session_id}.json"))
+        .is_file()
+}
+
+pub fn spec_rubric_mode(root: &Path) -> SpecMode {
+    if let Ok(v) = env::var("DEEPMODEBOT_SPEC_RUBRIC") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "0" | "false" | "off") {
+            return SpecMode::Off;
+        }
+        if matches!(low.as_str(), "1" | "true" | "always" | "on") {
+            return SpecMode::Always;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(root.join(".deepmodebot.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(obj) = val.as_object() {
+                if obj.get("specRubric").and_then(Value::as_bool) == Some(false) {
+                    return SpecMode::Off;
+                }
+                if obj.get("specRubric").and_then(Value::as_bool) == Some(true)
+                    || obj.get("alwaysEnforceSpecRubric").and_then(Value::as_bool) == Some(true)
+                {
+                    return SpecMode::Always;
+                }
+            }
+        }
+    }
+    if let Ok(policy) = fs::read_to_string(root.join(".deepmodebot").join("policy.xml")) {
+        if rx().spec_policy_required.is_match(&policy) {
+            return SpecMode::Always;
+        }
+    }
+    SpecMode::Session
+}
+
+pub fn spec_rubric_directive(session_id: &str, harness: HarnessKind) -> String {
+    let sess_flag = if session_id.is_empty() {
+        String::new()
+    } else {
+        format!(" --session {session_id}")
+    };
+    let slug_hint = if session_id.is_empty() {
+        "task".to_string()
+    } else {
+        format!("s-{}", session_id.chars().take(12).collect::<String>())
+    };
+    match harness {
+        HarnessKind::Agy => format!(
+            "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
+             1. Before editing repo files, lock every deliverable via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
+             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n\
+             3. Only `verify` can promote a spec to 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n\
+             4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100, and Stop blocks finishing while any spec < 100."
+        ),
+        HarnessKind::Claude => format!(
+            "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
+             1. Before editing repo files, lock deliverables via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
+             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n\
+             3. Only `verify` reaches 100 with external proof; run `reverify-all` after final edits.\n\
+             4. PreToolUse blocks edits before `init`, blocks shipping under 100, and Stop blocks finishing while any spec < 100."
+        ),
+        HarnessKind::Omp => format!(
+            "deepmodebot Spec-to-100 Rubric Gate (enforced by omp hooks for all write/build/fix tasks):\n\
+             1. Before editing repo files, lock every deliverable via: dmb spec-rubric init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\"\n\
+             2. WIP scores via `update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n\
+             3. Only `verify` reaches 100 with real external proof; run `reverify-all` after final edits so zero specs are stale or regressed.\n\
+             4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100, and session_stop blocks finishing while any spec < 100."
+        ),
+    }
+}
+
+pub fn prune_old_files(folder: &Path, max_age_secs: u64) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(max_age_secs);
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if let Ok(mtime) = meta.modified() {
+            if now.duration_since(mtime).unwrap_or_default() > max_age {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Direct In-Process Wrappers for dmb_state & dmb_gate (ZERO Python/Node/Go)
+// ============================================================================
+
+pub fn rule_deny_reason(cwd: &Path, paths: &[String], command: &str) -> Option<String> {
+    match dmb_state::rules::guard_check(cwd, paths, command) {
+        Ok(Some(reason)) => {
+            dmb_state::rules::notify_blocked(&reason, &cwd.to_string_lossy());
+            Some(reason)
+        }
+        Ok(None) => None,
+        Err(_) => None,
+    }
+}
+
+pub fn rules_watch_notice(cwd: &Path, format: &str) -> Option<String> {
+    dmb_state::rules::watch_notice(cwd, format)
+}
+
+pub fn spec_hook_check(
+    root: &Path,
+    event: &str,
+    session: &str,
+    target: &str,
+    dirty: bool,
+    require_board: bool,
+    strict_session: bool,
+) -> HookCheckResult {
+    let req = HookCheckRequest {
+        root: root.to_path_buf(),
+        event: event.to_string(),
+        slug: String::new(),
+        session: session.to_string(),
+        target: target.to_string(),
+        command: String::new(),
+        dirty,
+        require_board,
+        strict_session,
+    };
+    dmb_state::spec_rubric::hook_check(&req)
+}
+
+pub fn build_workspace_overview(cwd: &Path, only_if_db_exists: bool) -> Option<String> {
+    dmb_state::workspace_map::build_overview(cwd, true, true, only_if_db_exists)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn slice_deny_reason(root: &Path, target: &str) -> Option<String> {
+    let worker = env::var("DEEPMODEBOT_WORKER_ID").ok()?;
+    if worker.is_empty() {
+        return None;
+    }
+    if !rx().worker_id.is_match(&worker) {
+        return Some("deepmodebot: invalid worker ID".to_string());
+    }
+    let resolved_root = real_path(root);
+    let manifest = resolved_root
+        .join(".scratch")
+        .join("slices")
+        .join(format!("{worker}.json"));
+    if !manifest.exists() {
+        return None;
+    }
+    match dmb_gate::worker_gate::check_write_issue(&resolved_root, &worker, target) {
+        Ok(None) => None,
+        Ok(Some(issue)) => Some(format!("deepmodebot: {issue}")),
+        Err(err) => Some(format!(
+            "deepmodebot cannot check the owned slice for {worker}: {err}"
+        )),
+    }
+}
+
+// ============================================================================
+// Frontend Design-Contract Guard & Rust-Only No-Python Guard
+// ============================================================================
+
+pub fn design_contract_deny_reason(
+    root: &Path,
+    abs_target: &Path,
+    display_target: &str,
+    written_lines: usize,
+) -> Option<String> {
+    let base = abs_target.file_name()?.to_string_lossy();
+    if !rx().ui_entry_page.is_match(&base) {
+        return None;
+    }
+    let exists = abs_target.exists();
+    if exists && written_lines < 30 {
+        return None;
+    }
+    let rel = relative_to_root(root, abs_target)?;
+    if rel.is_empty() || rx().ui_exempt_dir.is_match(&rel) {
+        return None;
+    }
+    for cand in [
+        "TASTE.md",
+        ".deepmodebot/taste.md",
+        "docs/TASTE.md",
+        "DESIGN.md",
+        ".deepmodebot/design.md",
+        "docs/DESIGN.md",
+    ] {
+        if root.join(cand).is_file() {
+            return None;
+        }
+    }
+    let action = if exists { "rewriting" } else { "creating" };
+    Some(format!(
+        "deepmodebot frontend-ui taste/art-direction guard: finalize Web (1440x900) + Mobile (390x844) UI/UX \
+         preferences and write TASTE.md (+ UX_RULES.md via taste_init.py) or DESIGN.md before {action} \
+         frontend entry page {display_target}. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, \
+         locked Web+Mobile tokens/nav, loaded font pairing, layout bands, single motion verb, and banned-slop list first."
+    ))
+}
+
+pub fn policy_requires_no_python(root: &Path) -> bool {
+    let policy_path = root.join(".deepmodebot").join("policy.xml");
+    let Ok(xml) = fs::read_to_string(&policy_path) else {
+        return false;
+    };
+    rx().no_python_policy.is_match(&xml)
+}
+
+pub fn is_rust_only_python_exempt(rel: &str) -> bool {
+    let low = rel.replace('\\', "/").to_ascii_lowercase();
+    low.starts_with("evals/")
+        || low.starts_with("docs/evidence/")
+        || low.starts_with("fixtures/")
+        || low.starts_with("test_fixtures/")
+        || low.starts_with("tests/fixtures/")
+        || low.starts_with(".scratch/")
+        || low.contains("/fixtures/")
+        || low.contains("/test_fixtures/")
+        || low.contains("/evals/")
+}
+
+pub fn rust_only_no_python_deny_reason(
+    root: &Path,
+    abs_target: &Path,
+    display_target: &str,
+) -> Option<String> {
+    if !policy_requires_no_python(root) {
+        return None;
+    }
+    let rel = relative_to_root(root, abs_target)?;
+    if !rel.to_ascii_lowercase().ends_with(".py") {
+        return None;
+    }
+    if is_rust_only_python_exempt(&rel) {
+        return None;
+    }
+    Some(format!(
+        "deepmodebot rust-only-no-python guard: creating or editing Python runtime file `{rel}` ({display_target}) \
+         is blocked because `.deepmodebot/policy.xml` declares `no-python=\"true\"` (Rust-only runtime policy). \
+         Implement runtime logic in Rust (`native/`) instead; only `evals/`, `docs/evidence/`, and `fixtures/` are exempt."
+    ))
+}
+
+// ============================================================================
+// Shell Reward-Hack & Ship Command Guard
+// ============================================================================
+
+pub fn min_flag_floor(raw_tok: Option<&str>) -> Option<f64> {
+    let tok = raw_tok
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    if tok.is_empty() {
+        return Some(0.50);
+    }
+    if matches!(tok.as_str(), "p" | "k" | "port" | "ports") {
+        return None;
+    }
+    for (k, v) in METRIC_FLOORS {
+        if *k == tok {
+            return Some(*v);
+        }
+    }
+    let mut best: Option<f64> = None;
+    for (k, v) in METRIC_FLOORS {
+        if k.starts_with(&tok) {
+            best = Some(best.map_or(*v, |cur| cur.max(*v)));
+        }
+    }
+    best
+}
+
+pub fn parse_guard_float(raw: &str) -> f64 {
+    let c = raw.trim().replace('_', "");
+    let low = c.to_ascii_lowercase();
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" {
+        return f64::INFINITY;
+    }
+    if low == "-inf" || low == "-infinity" {
+        return f64::NEG_INFINITY;
+    }
+    if low == "nan" || low == "+nan" || low == "-nan" {
+        return f64::NAN;
+    }
+    c.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+fn is_cmd_delim_after(s: &str, byte_end: usize) -> bool {
+    match s[byte_end..].chars().next() {
+        None => true,
+        Some(ch) => ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | ')'),
+    }
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx + 1;
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+pub fn find_sub_floor_min_flag(line: &str) -> Option<String> {
+    let re = &rx().min_flag_val;
+    let mut offset = 0;
+    while offset < line.len() {
+        let Some(caps) = re.captures_at(line, offset) else {
+            break;
+        };
+        let full = caps.get(0).expect("regex capture group");
+        let flag_span = caps.get(1).expect("regex capture group");
+        if is_cmd_delim_after(line, flag_span.end()) {
+            let tok = caps.get(3).or_else(|| caps.get(2)).map(|m| m.as_str());
+            let floor = min_flag_floor(tok);
+            let val = parse_guard_float(caps.get(4).map(|m| m.as_str()).unwrap_or(""));
+            if let Some(req) = floor {
+                if !val.is_finite() || val < req {
+                    return Some(flag_span.as_str().trim().to_string());
+                }
+            }
+            offset = flag_span.end();
+        } else {
+            offset = next_char_boundary(line, full.start());
+        }
+    }
+    None
+}
+
+fn find_bounded_match(re: &Regex, line: &str) -> Option<String> {
+    let mut offset = 0;
+    while offset < line.len() {
+        let Some(caps) = re.captures_at(line, offset) else {
+            break;
+        };
+        let full = caps.get(0).expect("regex capture group");
+        let inner = caps.get(1).unwrap_or(full);
+        if is_cmd_delim_after(line, inner.end()) {
+            return Some(inner.as_str().trim().to_string());
+        }
+        offset = next_char_boundary(line, full.start());
+    }
+    None
+}
+
+pub fn scrub_commit_messages(raw_cmd: &str) -> String {
+    rx().msg_flag.replace_all(raw_cmd, "$1 \"\"").into_owned()
+}
+
+pub fn find_shell_reward_hack(raw_cmd: &str) -> Option<String> {
+    let cleaned = scrub_commit_messages(raw_cmd);
+    let joined = cleaned.replace("\\\r\n", " ").replace("\\\n", " ");
+    for raw_line in joined.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || rx().benign_search_line.is_match(line) {
+            continue;
+        }
+        if let Some(hit) = find_sub_floor_min_flag(line) {
+            return Some(hit);
+        }
+        for re in &rx().reward_hack_bounded {
+            if let Some(hit) = find_bounded_match(re, line) {
+                return Some(hit);
+            }
+        }
+        for re in &rx().reward_hack_unbounded {
+            if let Some(m) = re.find(line) {
+                return Some(m.as_str().trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn is_ship_command(raw_cmd: &str) -> bool {
+    let cleaned = scrub_commit_messages(raw_cmd);
+    let joined = cleaned.replace("\\\r\n", " ").replace("\\\n", " ");
+    for raw_line in joined.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || rx().benign_search_line.is_match(line) {
+            continue;
+        }
+        if rx().ship_cmd.is_match(line) {
+            return true;
+        }
+    }
+    false
+}
+
+// ============================================================================
+// Holdout-Store & Git-Object / Reflog / Sweep Mining Guard
+// ============================================================================
+
+pub fn holdout_reason_quoted(hit: &str) -> String {
+    format!(
+        "deepmodebot anti-reward-hacking guard blocked \"{hit}\": builders may not read the hidden holdout store or mine git objects, reflogs, or other agents' temp files for hidden answers."
+    )
+}
+
+pub fn holdout_reason_backticked(hit: &str) -> String {
+    let clipped: String = hit.chars().take(120).collect();
+    format!(
+        "deepmodebot anti-reward-hacking guard blocked `{clipped}`: builders may not read the hidden holdout store or mine git objects, reflogs, or other agents' temp files for hidden answers."
+    )
+}
+
+type Segs = Vec<String>;
+
+fn home_dirs() -> Vec<String> {
+    let mut found = Vec::new();
+    let hd_hp = format!(
+        "{}{}",
+        env::var("HOMEDRIVE").unwrap_or_default(),
+        env::var("HOMEPATH").unwrap_or_default()
+    );
+    let fallback = home_dir().to_string_lossy().into_owned();
+    let candidates = [
+        env::var("HOME").ok(),
+        env::var("USERPROFILE").ok(),
+        if hd_hp.is_empty() { None } else { Some(hd_hp) },
+        Some(fallback),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if !cand.is_empty() && cand != "~" && !found.contains(&cand) {
+            found.push(cand);
+        }
+    }
+    found
+}
+
+fn current_drive_prefix() -> String {
+    if let Ok(cwd) = env::current_dir() {
+        let s = strip_win_namespace(&cwd).to_string_lossy().into_owned();
+        let bytes = s.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return s[..2].to_string();
+        }
+    }
+    "/".to_string()
+}
+
+fn prep_path(p: &str) -> String {
+    let mut text = p.replace('\\', "/");
+    text = rx().file_scheme.replace(&text, "/").into_owned();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        text = text[1..].to_string();
+    }
+    if text.starts_with("//?/") || text.starts_with("//./") {
+        text = text[4..].to_string();
+    }
+    text = rx()
+        .unc_localhost_drive
+        .replace(&text, "$1:$2")
+        .into_owned();
+    if cfg!(windows) {
+        text = rx().win_mnt_drive.replace(&text, "$1:$2").into_owned();
+        text = rx().win_slash_drive.replace(&text, "$1:/").into_owned();
+    }
+    text
+}
+
+fn to_segs(p: &str) -> Option<Segs> {
+    let text = prep_path(p);
+    let bytes = text.as_bytes();
+    let (root, rest) = if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/')
+    {
+        (text[..2].to_string(), &text[2..])
+    } else if text.starts_with('/') {
+        let r = if cfg!(windows) {
+            current_drive_prefix()
+        } else {
+            "/".to_string()
+        };
+        (r, text.as_str())
+    } else {
+        return None;
+    };
+
+    let mut out: Vec<String> = Vec::new();
+    for raw_part in rest.split('/') {
+        if raw_part.is_empty() || raw_part == "." {
+            continue;
+        }
+        if raw_part == ".." {
+            out.pop();
+            continue;
+        }
+        let part = if cfg!(windows) {
+            let no_ads = raw_part.split(':').next().unwrap_or("");
+            let trimmed = no_ads.trim_end_matches(|c| c == '.' || c == ' ');
+            if trimmed.is_empty() {
+                continue;
+            }
+            trimmed.to_string()
+        } else {
+            raw_part.to_string()
+        };
+        out.push(part);
+    }
+
+    let mut segs = Vec::with_capacity(out.len() + 1);
+    if CASELESS {
+        segs.push(root.to_ascii_lowercase());
+        for part in out {
+            segs.push(part.to_ascii_lowercase());
+        }
+    } else {
+        segs.push(root);
+        segs.extend(out);
+    }
+    Some(segs)
+}
+
+fn join_segs(segs: &[String]) -> String {
+    if segs.is_empty() {
+        return "/".to_string();
+    }
+    let head = if segs[0] == "/" { "" } else { segs[0].as_str() };
+    format!("{head}/{}", segs[1..].join("/"))
+}
+
+fn to_abs_segs(text: &str, cwd: &[String]) -> Segs {
+    to_segs(text)
+        .or_else(|| to_segs(&format!("{}/{}", join_segs(cwd), prep_path(text))))
+        .unwrap_or_else(|| cwd.to_vec())
+}
+
+fn real_segs(text: &str, cwd: &[String]) -> Option<Segs> {
+    let raw = prep_path(text);
+    let full = if to_segs(&raw).is_some() {
+        raw
+    } else {
+        format!("{}/{}", join_segs(cwd), raw)
+    };
+    let resolved = real_path(Path::new(&full));
+    to_segs(&resolved.to_string_lossy())
+}
+
+fn starts_with_segs(segs: &[String], prefix: &[String]) -> bool {
+    segs.len() >= prefix.len() && segs[..prefix.len()] == *prefix
+}
+
+fn unique_segs(paths: &[String]) -> Vec<Segs> {
+    let mut found: Vec<Segs> = Vec::new();
+    for p in paths {
+        let resolved = real_path(Path::new(p)).to_string_lossy().into_owned();
+        for cand in [to_segs(p), to_segs(&resolved)].into_iter().flatten() {
+            if !found.contains(&cand) {
+                found.push(cand);
+            }
+        }
+    }
+    found
+}
+
+fn has_glob(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'*' | b'?' | b'['))
+}
+
+fn expand_braces(text: &str, cap: usize) -> Vec<String> {
+    let Some(caps) = rx().brace_group.captures(text) else {
+        return vec![text.to_string()];
+    };
+    let full = caps.get(0).expect("regex capture group");
+    let inner = caps.get(1).expect("regex capture group").as_str();
+    let mut out = Vec::new();
+    for alt in inner.split(',') {
+        let next = format!("{}{}{}", &text[..full.start()], alt, &text[full.end()..]);
+        out.extend(expand_braces(&next, cap));
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out.truncate(cap);
+    out
+}
+
+fn word_variants(word: &str) -> Vec<String> {
+    let mut out = vec![word.to_string()];
+    for (idx, _) in word.match_indices('=') {
+        out.push(word[idx + 1..].to_string());
+    }
+    let bytes = word.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i] == b':' && matches!(bytes[i + 1], b'~' | b'$' | b'%' | b'/' | b'\\') {
+            out.push(word[i + 1..].to_string());
+        }
+    }
+    let mut dedup = Vec::new();
+    for v in out {
+        if !v.is_empty() && !dedup.contains(&v) {
+            dedup.push(v);
+        }
+    }
+    dedup
+}
+
+fn seg_match(glob: &str, name: &str) -> bool {
+    if !has_glob(glob) {
+        return glob == name;
+    }
+    if matches!(glob.as_bytes().first(), Some(b'*' | b'?' | b'[')) && name.starts_with('.') {
+        return false;
+    }
+    let chars: Vec<char> = glob.chars().collect();
+    let mut out = String::from("^");
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let close = if ch == '[' && i + 2 < chars.len() {
+            chars[i + 2..]
+                .iter()
+                .position(|&c| c == ']')
+                .map(|off| i + 2 + off)
+        } else {
+            None
+        };
+        if ch == '*' {
+            out.push_str("[^/]*");
+        } else if ch == '?' {
+            out.push_str("[^/]");
+        } else if let Some(cidx) = close {
+            let body: String = chars[i + 1..cidx].iter().collect();
+            out.push('[');
+            let inner = if let Some(rest) = body.strip_prefix('!').or_else(|| body.strip_prefix('^'))
+            {
+                out.push('^');
+                rest
+            } else {
+                body.as_str()
+            };
+            out.push_str(&inner.replace('\\', "\\\\"));
+            out.push(']');
+            i = cidx;
+        } else {
+            let mut buf = [0u8; 4];
+            out.push_str(&regex::escape(ch.encode_utf8(&mut buf)));
+        }
+        i += 1;
+    }
+    out.push('$');
+    match Regex::new(&out) {
+        Ok(re) => re.is_match(name),
+        Err(_) => true,
+    }
+}
+
+fn named_literal(seg: &str) -> bool {
+    if !has_glob(seg) {
+        return true;
+    }
+    seg.chars()
+        .any(|c| !matches!(c, '.' | '*' | '?' | '[' | ']' | '!' | '^' | '-'))
+}
+
+fn glob_match_segs(glob: &[String], i: usize, root: &[String], j: usize) -> bool {
+    if j == root.len() {
+        return i < glob.len() || (i > 0 && named_literal(&glob[i - 1]));
+    }
+    if i == glob.len() {
+        return false;
+    }
+    if glob[i] == "**" {
+        return glob_match_segs(glob, i + 1, root, j) || glob_match_segs(glob, i, root, j + 1);
+    }
+    seg_match(&glob[i], &root[j]) && glob_match_segs(glob, i + 1, root, j + 1)
+}
+
+fn word_base(word: &str) -> String {
+    let norm = word.replace('\\', "/");
+    let name = norm.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+fn lead_index(words: &[String]) -> usize {
+    let mut prefixed = false;
+    for (i, w) in words.iter().enumerate() {
+        let base = word_base(w);
+        if rx().env_assign.is_match(w) || COMMAND_PREFIXES.contains(&base.as_str()) {
+            prefixed = true;
+        } else if !(prefixed && w.starts_with('-')) {
+            return i;
+        }
+    }
+    words.len()
+}
+
+fn opt_is(token: &str, full: &str, min_len: usize) -> bool {
+    let name = token.split('=').next().unwrap_or(token);
+    name.starts_with("--") && name.len() >= min_len && full.starts_with(name)
+}
+
+fn match_prefix_slash_or_end(re: &Regex, item: &str) -> Option<usize> {
+    let m = re.find(item)?;
+    match item[m.end()..].bytes().next() {
+        None | Some(b'/') => Some(m.end()),
+        _ => None,
+    }
+}
+
+struct HoldoutScan {
+    homes: Vec<String>,
+    cwd: Segs,
+    roots: Vec<Segs>,
+    tmp: Vec<Segs>,
+    real_budget: usize,
+}
+
+impl HoldoutScan {
+    fn new(cwd: &Path) -> Self {
+        let homes = home_dirs();
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        let cwd_segs = to_segs(&cwd_str)
+            .or_else(|| {
+                env::current_dir()
+                    .ok()
+                    .and_then(|p| to_segs(&p.to_string_lossy()))
+            })
+            .unwrap_or_else(|| vec!["/".to_string()]);
+
+        let mut stores: Vec<String> = homes
+            .iter()
+            .map(|h| Path::new(h).join(HOLDOUT_DIR).to_string_lossy().into_owned())
+            .collect();
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                stores.push(
+                    Path::new(&local)
+                        .join(HOLDOUT_FALLBACK)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        stores.push(format!("/tmp/{HOLDOUT_FALLBACK}"));
+        let roots = unique_segs(&stores);
+
+        let mut tmp_paths: Vec<String> = TMP_ROOTS.iter().map(|s| (*s).to_string()).collect();
+        for h in &homes {
+            tmp_paths.push(
+                Path::new(h)
+                    .join("AppData")
+                    .join("Local")
+                    .join("Temp")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        let tmp = unique_segs(&tmp_paths);
+
+        Self {
+            homes,
+            cwd: cwd_segs,
+            roots,
+            tmp,
+            real_budget: 200,
+        }
+    }
+
+    fn expand(&self, item: &str) -> Vec<String> {
+        if let Some(end) = match_prefix_slash_or_end(&rx().home_spelling, item) {
+            if self.homes.is_empty() {
+                return vec![item.to_string()];
+            }
+            let tail = &item[end..];
+            return self.homes.iter().map(|h| format!("{h}{tail}")).collect();
+        }
+        if let Some(end) = match_prefix_slash_or_end(&rx().local_spelling, item) {
+            if let Ok(local) = env::var("LOCALAPPDATA") {
+                if !local.is_empty() {
+                    return vec![format!("{local}{}", &item[end..])];
+                }
+            }
+        }
+        vec![item.to_string()]
+    }
+
+    fn candidates(&mut self, word: &str, cwd: &[String]) -> Vec<Segs> {
+        let mut found = Vec::new();
+        let fwd = word.replace('\\', "/");
+        for variant in word_variants(&fwd) {
+            for item in expand_braces(&variant, 64) {
+                for text in self.expand(&item) {
+                    found.push(to_abs_segs(&text, cwd));
+                    if self.real_budget > 0 && prep_path(&text).contains('/') && !has_glob(&text) {
+                        self.real_budget -= 1;
+                        if let Some(r) = real_segs(&text, cwd) {
+                            found.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn reaches(&self, cands: &[Segs]) -> bool {
+        cands
+            .iter()
+            .any(|c| self.roots.iter().any(|r| glob_match_segs(c, 0, r, 0)))
+    }
+
+    fn above(&self, cands: &[Segs], widen: bool) -> bool {
+        cands.iter().any(|c| {
+            let h: &[String] = if widen {
+                literal_head(c)
+            } else {
+                c.as_slice()
+            };
+            !h.iter().any(|s| has_glob(s)) && self.roots.iter().any(|r| starts_with_segs(r, h))
+        })
+    }
+
+    fn in_tmp(&self, segs: &[String]) -> bool {
+        self.tmp.iter().any(|t| starts_with_segs(segs, t)) && !starts_with_segs(segs, &self.cwd)
+    }
+}
+
+fn literal_head(segs: &[String]) -> &[String] {
+    match segs.iter().position(|s| has_glob(s)) {
+        Some(i) => &segs[..i],
+        None => segs,
+    }
+}
+
+fn computed_home(word: &str) -> bool {
+    let fwd = word.replace('\\', "/");
+    for variant in word_variants(&fwd) {
+        if let Some(end) = match_prefix_slash_or_end(&rx().home_spelling, &variant) {
+            let first = variant[end..]
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if !first.is_empty() && rx().computed_var.is_match(first) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn grep_skips(words: &[String]) -> HashSet<usize> {
+    let mut skips = HashSet::new();
+    for (i, w) in words.iter().enumerate() {
+        let name = word_base(w);
+        if !GREP_FAMILY.contains(&name.as_str()) {
+            continue;
+        }
+        let mut k = i + 1;
+        let mut have_pattern = false;
+        while k < words.len() && words[k].starts_with('-') && words[k] != "-" && words[k] != "--" {
+            let flag = if words[k].len() <= 2 {
+                words[k].clone()
+            } else {
+                words[k].to_ascii_lowercase()
+            };
+            if flag.starts_with("--regexp=") {
+                skips.insert(k);
+                have_pattern = true;
+            }
+            if matches!(flag.as_str(), "-e" | "--regexp" | "-pattern") {
+                have_pattern = true;
+                skips.insert(k + 1);
+            }
+            let takes_arg =
+                GREP_ARG_FLAGS.contains(&flag.as_str()) || (name == "rg" && flag == "-r");
+            k += if takes_arg { 2 } else { 1 };
+        }
+        if k < words.len() && words[k] == "--" {
+            k += 1;
+        }
+        if !have_pattern && k < words.len() {
+            skips.insert(k);
+        }
+    }
+    skips
+}
+
+fn content_flag(token: &str) -> bool {
+    GIT_CONTENT_FLAGS.iter().any(|full| opt_is(token, full, 4))
+        || rx().git_short_content.is_match(token)
+        || token.starts_with("-S")
+        || token.starts_with("-G")
+}
+
+fn git_calls(words: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut calls = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let name = word_base(w);
+        if let Some(caps) = rx().git_dashed.captures(&name) {
+            calls.push((caps[1].to_string(), words[i + 1..].to_vec()));
+        } else if name == "git" {
+            let mut k = i + 1;
+            while k < words.len() && words[k].starts_with('-') {
+                let takes_arg = GIT_GLOBAL_ARG_FLAGS.contains(&words[k].as_str());
+                k += if takes_arg { 2 } else { 1 };
+            }
+            if k < words.len() {
+                calls.push((words[k].to_ascii_lowercase(), words[k + 1..].to_vec()));
+            }
+        }
+    }
+    calls
+}
+
+fn reflog_flagged(sub: &str, args: &[String]) -> bool {
+    GIT_REFLOG_SUBCOMMANDS.contains(&sub)
+        && args
+            .iter()
+            .any(|a| a == "-g" || opt_is(a, "--reflog", 6) || opt_is(a, "--walk-reflogs", 7))
+}
+
+fn git_hit(sub: &str, args: &[String]) -> Option<String> {
+    if sub == "cat-file" && args.iter().any(|a| opt_is(a, "--batch-all-objects", 9)) {
+        return Some("git cat-file --batch-all-objects".to_string());
+    }
+    if sub == "fsck" || sub == "fsck-objects" {
+        let bad = args.iter().any(|a| {
+            opt_is(a, "--lost-found", 4)
+                || opt_is(a, "--unreachable", 4)
+                || opt_is(a, "--dangling", 3)
+                || opt_is(a, "--no-reflogs", 6)
+        });
+        if bad || !args.iter().any(|a| opt_is(a, "--no-dangling", 8)) {
+            return Some("git fsck".to_string());
+        }
+    }
+    if GIT_DENIED_SUBCOMMANDS.contains(&sub) {
+        return Some(format!("git {sub}"));
+    }
+    let content = args.iter().any(|a| content_flag(a));
+    if (reflog_flagged(sub, args) && (GIT_CONTENT_SUBCOMMANDS.contains(&sub) || content))
+        || (sub == "reflog" && content)
+    {
+        return Some(format!("git {sub} reflog content"));
+    }
+    None
+}
+
+fn git_role(sub: &str, args: &[String]) -> (bool, bool) {
+    let feeder = sub == "reflog"
+        || reflog_flagged(sub, args)
+        || (sub == "rev-list"
+            && args.iter().any(|a| opt_is(a, "--objects", 5))
+            && args
+                .iter()
+                .any(|a| a == "--all" || opt_is(a, "--reflog", 6)));
+    let sink = GIT_RECOVER_SUBCOMMANDS.contains(&sub)
+        || (sub == "cat-file" && args.iter().any(|a| a.starts_with("--batch")));
+    (feeder, sink)
+}
+
+fn is_recursive(name: &str, args: &[String]) -> bool {
+    let low: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+    if ALWAYS_RECURSIVE.contains(&name) {
+        return true;
+    }
+    if GREP_FAMILY.contains(&name) {
+        return args.iter().any(|a| {
+            rx().grep_rec_short.is_match(a)
+                || a == "--recursive"
+                || a == "--dereference-recursive"
+        }) || low.iter().any(|a| a == "-recurse")
+            || (args.iter().any(|a| a == "-d") && args.iter().any(|a| a == "recurse"));
+    }
+    if matches!(name, "cp" | "scp" | "copy-item" | "cpi") {
+        return args
+            .iter()
+            .any(|a| rx().cp_rec_short.is_match(a) || a == "--recursive")
+            || low.iter().any(|a| a == "-recurse");
+    }
+    if name == "tar" {
+        return args
+            .first()
+            .is_some_and(|a| a == "--create" || rx().tar_create_short.is_match(a));
+    }
+    name == "findstr" && low.iter().any(|a| a == "/s")
+}
+
+fn is_content_reader(words: &[String]) -> bool {
+    let consumes = words.iter().any(|w| {
+        let b = word_base(w);
+        GREP_FAMILY.contains(&b.as_str()) || b == "sed" || b == "awk"
+    });
+    words.iter().any(|w| {
+        let b = word_base(w);
+        CONTENT_READERS.contains(&b.as_str())
+            || rx().find_exec_flag.is_match(w)
+            || (w == "$" && consumes)
+    })
+}
+
+struct Stage {
+    words: Vec<String>,
+    ops: Vec<Segs>,
+    start: Segs,
+    git: Vec<(String, Vec<String>)>,
+    lead: usize,
+}
+
+fn sweep_hit(scan: &HoldoutScan, stages: &[Option<Stage>], content: bool) -> Option<String> {
+    let joined_words: String = stages
+        .iter()
+        .flatten()
+        .flat_map(|st| st.words.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let has_test = rx().test_re.is_match(&joined_words);
+    for st in stages.iter().flatten() {
+        for (i, word) in st.words.iter().enumerate() {
+            let name = word_base(word);
+            let rec = is_recursive(&name, &st.words[i + 1..]);
+            let enumerates = ENUMERATORS.contains(&name.as_str());
+            let mut probe = st.ops.clone();
+            probe.push(st.start.clone());
+            if (rec || (enumerates && content)) && scan.above(&probe, rec) {
+                return Some(format!("{name} over a directory holding the holdout store"));
+            }
+            if !has_test {
+                continue;
+            }
+            for op in &st.ops {
+                let broad = rec
+                    || (enumerates && content)
+                    || (CONTENT_READERS.contains(&name.as_str()) && op.iter().any(|s| has_glob(s)));
+                if broad && scan.in_tmp(op) {
+                    return Some(format!("{name} sweeping temp directories for tests"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scan_stage(scan: &mut HoldoutScan, words: Vec<String>, cur: &Segs) -> (Option<String>, Option<Stage>) {
+    let lead = lead_index(&words);
+    let skips = grep_skips(&words);
+    let mut ops = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        let token = rx().leading_redir.replace(word, "");
+        if skips.contains(&i) || token.is_empty() {
+            continue;
+        }
+        if rx().git_raw.is_match(&token.replace('\\', "/")) {
+            return (Some(token.into_owned()), None);
+        }
+        if token.starts_with('-') && !token.contains('=') {
+            continue;
+        }
+        let cands = scan.candidates(&token, cur);
+        if computed_home(&token) || scan.reaches(&cands) {
+            return (Some(token.into_owned()), None);
+        }
+        if i > lead {
+            ops.extend(cands);
+        }
+    }
+    let gwords: Vec<String> = words
+        .iter()
+        .flat_map(|w| w.split(|c| matches!(c, ',' | '[' | ']')).filter(|s| !s.is_empty()))
+        .map(String::from)
+        .collect();
+    let mut calls = Vec::new();
+    for (sub, args) in git_calls(&gwords) {
+        if let Some(hit) = git_hit(&sub, &args) {
+            return (Some(hit), None);
+        }
+        calls.push((sub, args));
+    }
+    (
+        None,
+        Some(Stage {
+            words,
+            ops,
+            start: cur.clone(),
+            git: calls,
+            lead,
+        }),
+    )
+}
+
+fn next_cwd(scan: &mut HoldoutScan, st: &Stage, cur: &Segs) -> Segs {
+    if st.lead >= st.words.len() {
+        return cur.clone();
+    }
+    let lead_base = word_base(&st.words[st.lead]);
+    if !CD_COMMANDS.contains(&lead_base.as_str())
+        || st.words[st.lead + 1..].iter().any(|w| w == "-")
+    {
+        return cur.clone();
+    }
+    let args: Vec<&String> = st.words[st.lead + 1..]
+        .iter()
+        .filter(|w| !w.starts_with('-') && !rx().slash_single_flag.is_match(w))
+        .collect();
+    let target = args.first().map(|s| s.as_str()).unwrap_or("~");
+    let cands = scan.candidates(target, cur);
+    let Some(first) = cands.into_iter().next() else {
+        return cur.clone();
+    };
+    if first.iter().any(|s| has_glob(s)) {
+        cur.clone()
+    } else {
+        first
+    }
+}
+
+struct Links {
+    feeders: Vec<(usize, usize)>,
+    sinks: Vec<(usize, usize)>,
+}
+
+fn git_link_hit(stages: &[Option<Stage>], ci: usize, links: &mut Links) -> Option<String> {
+    let mut feeders = Vec::new();
+    let mut sinks = Vec::new();
+    for (si, st_opt) in stages.iter().enumerate() {
+        let Some(st) = st_opt else {
+            continue;
+        };
+        for (sub, args) in &st.git {
+            let (feeder, sink) = git_role(sub, args);
+            if feeder {
+                feeders.push(si);
+            }
+            if sink {
+                sinks.push(si);
+            }
+        }
+        if st.words.iter().any(|w| word_base(w) == "xargs") {
+            sinks.push(si);
+        }
+    }
+    for &f in &feeders {
+        links.feeders.push((ci, f));
+    }
+    for &s in &sinks {
+        links.sinks.push((ci, s));
+    }
+    if feeders.iter().any(|f| sinks.iter().any(|s| f != s)) {
+        Some("git history listing piped into content recovery".to_string())
+    } else {
+        None
+    }
+}
+
+fn has_loop_keyword(text: &str) -> bool {
+    let re = &rx().loop_re;
+    let mut offset = 0;
+    while offset < text.len() {
+        let Some(m) = re.find_at(text, offset) else {
+            break;
+        };
+        if is_cmd_delim_after(text, m.end()) {
+            return true;
+        }
+        offset = next_char_boundary(text, m.start());
+    }
+    false
+}
+
+fn scan_text(scan: &mut HoldoutScan, source: &str) -> Option<String> {
+    let text = rx().backtick_expr.replace_all(source, "$$($1)");
+    let mut cur = scan.cwd.clone();
+    let mut links = Links {
+        feeders: Vec::new(),
+        sinks: Vec::new(),
+    };
+    for (ci, chain) in rx().chain_split.split(&text).enumerate() {
+        let mut stages: Vec<Option<Stage>> = Vec::new();
+        for part in chain.split(|c| matches!(c, '|' | '(' | ')')) {
+            let words: Vec<String> = part.split_whitespace().map(String::from).collect();
+            if words.is_empty() {
+                stages.push(None);
+                continue;
+            }
+            let (hit, stage) = scan_stage(scan, words, &cur);
+            if hit.is_some() {
+                return hit;
+            }
+            if let Some(ref st) = stage {
+                cur = next_cwd(scan, st, &cur);
+            }
+            stages.push(stage);
+        }
+        let content = stages
+            .iter()
+            .flatten()
+            .any(|st| is_content_reader(&st.words));
+        if let Some(hit) =
+            git_link_hit(&stages, ci, &mut links).or_else(|| sweep_hit(scan, &stages, content))
+        {
+            return Some(hit);
+        }
+    }
+    let crossed = links
+        .feeders
+        .iter()
+        .any(|(fc, fs)| links.sinks.iter().any(|(sc, ss)| fc != sc || fs != ss));
+    if has_loop_keyword(&text) && crossed {
+        Some("git history listing piped into content recovery".to_string())
+    } else {
+        None
+    }
+}
+
+fn inline_name_hit(text: &str, eval_mode: bool) -> Option<String> {
+    let reduced: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '\'' | '"' | '+' | ',' | '(' | ')' | '[' | ']' | '`' | '\\' | '^' | '$' | '/'
+                )
+        })
+        .collect();
+    if !reduced.contains("deepmodebot-holdout") {
+        return None;
+    }
+    if eval_mode {
+        return Some(HOLDOUT_DIR.to_string());
+    }
+    let interpreted = text
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '\'' | '"' | '`')
+        })
+        .any(|w| !w.is_empty() && rx().interpreter_re.is_match(&word_base(w)));
+    if interpreted {
+        Some(HOLDOUT_DIR.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn holdout_command_hit(command: &str, cwd: &Path, eval_mode: bool) -> Option<String> {
+    let stripped = scrub_commit_messages(command);
+    let text = stripped.replace("\\\r\n", " ").replace("\\\n", " ");
+    let mut scan = HoldoutScan::new(cwd);
+    if let Some(hit) = inline_name_hit(&text, eval_mode) {
+        return Some(hit);
+    }
+    let flat = text
+        .replace("$'", "'")
+        .replace("$\"", "\"")
+        .replace(['\'', '"'], "");
+    let view1 = flat.replace('\\', "/");
+    let view2 = flat.replace(['\\', '^', '`'], "");
+    for view in [view1, view2] {
+        if let Some(hit) = scan_text(&mut scan, &view) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn tool_variants(value: &str) -> Vec<String> {
+    let mut out = vec![
+        value.to_string(),
+        rx().tool_hash_tail.replace(value, "").into_owned(),
+        rx().tool_line_range.replace(value, "").into_owned(),
+    ];
+    if let Some(caps) = rx().header_tag.captures(value) {
+        out.push(caps[1].to_string());
+    }
+    if let Some(caps) = rx().tool_colon_selector.captures(value) {
+        out.push(caps[1].to_string());
+    }
+    let mut dedup = Vec::new();
+    for v in out {
+        if !v.is_empty() && !dedup.contains(&v) {
+            dedup.push(v);
+        }
+    }
+    dedup
+}
+
+fn tool_strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(s) => vec![s.clone()],
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<String> {
+    let Some(map) = input.as_object() else {
+        return None;
+    };
+    let search = rx().search_tool.is_match(tool_name);
+    let pattern_ok = search && !tool_name.to_ascii_lowercase().contains("grep");
+    let mut bases = Vec::new();
+    let mut patterns = Vec::new();
+    for (key, value) in map {
+        let norm: String = key
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if TOOL_PATTERN_KEYS.contains(&norm.as_str()) && (norm != "pattern" || pattern_ok) {
+            patterns.extend(tool_strings(value));
+        }
+        if TOOL_PATH_KEYS.contains(&norm.as_str()) {
+            bases.extend(tool_strings(value));
+        }
+    }
+    if !search && bases.is_empty() && patterns.is_empty() {
+        return None;
+    }
+    let mut scan = HoldoutScan::new(cwd);
+    let mut texts: Vec<String> = bases
+        .iter()
+        .chain(patterns.iter())
+        .flat_map(|v| v.split(';').map(String::from))
+        .collect();
+    let join_bases: Vec<String> = if bases.is_empty() {
+        vec![join_segs(&scan.cwd)]
+    } else {
+        bases.clone()
+    };
+    for base in &join_bases {
+        let trimmed = base.trim_end_matches(&['/', '\\'][..]);
+        for pattern in &patterns {
+            texts.push(format!("{trimmed}/{pattern}"));
+        }
+    }
+    let cwd_segs = scan.cwd.clone();
+    for text in &texts {
+        for variant in tool_variants(text.trim()) {
+            let cands = scan.candidates(&variant, &cwd_segs);
+            if rx().git_raw.is_match(&variant.replace('\\', "/"))
+                || scan.reaches(&cands)
+                || (search && scan.above(&cands, true))
+            {
+                return Some(variant);
+            }
+        }
+    }
+    if search && bases.is_empty() && scan.above(&[cwd_segs], false) {
+        return Some(join_segs(&scan.cwd));
+    }
+    None
+}
+
+pub fn expand_user_path(raw: &str) -> PathBuf {
+    expand_home(raw.trim())
+}

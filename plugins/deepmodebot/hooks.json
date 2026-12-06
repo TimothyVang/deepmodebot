@@ -4,7 +4,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node ./scripts/antigravity-guard.mjs",
+        "command": "dmb hook agy",
         "timeout": 10
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/antigravity-guard.mjs",
+            "command": "dmb hook agy",
             "timeout": 10
           }
         ]
@@ -23,8 +23,8 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./scripts/antigravity-guard.mjs",
-        "timeout": 15
+        "command": "dmb hook agy",
+        "timeout": 10
       }
     ]
   }

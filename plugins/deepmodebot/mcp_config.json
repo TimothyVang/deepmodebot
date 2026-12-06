@@ -1,9 +1,10 @@
 {
   "mcpServers": {
     "omp": {
-      "command": "node",
+      "command": "dmb",
       "args": [
-        "${PLUGIN_ROOT}/scripts/omp-mcp-server.mjs"
+        "mcp",
+        "omp"
       ],
       "timeoutSeconds": 3600
     }
