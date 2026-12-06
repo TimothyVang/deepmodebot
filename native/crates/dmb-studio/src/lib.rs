@@ -180,10 +180,8 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
             .map_err(|e| format!("build current_thread runtime: {e}"))?;
         let repo_owned = repo;
         return rt.block_on(async move {
-            let stdin = std::io::stdin();
-            let stdout = std::io::stdout();
-            let reader = std::io::BufReader::new(stdin.lock());
-            let writer = stdout.lock();
+            let reader = tokio::io::BufReader::new(tokio::io::stdin());
+            let writer = tokio::io::stdout();
             api::sandbox_mcp::serve_stdio_mcp_lazy(reader, writer, move || boot(&repo_owned)).await
         });
     }

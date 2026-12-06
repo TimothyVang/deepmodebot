@@ -44,10 +44,10 @@ pub struct RunInput {
 }
 
 pub struct Subscription {
-    pub rx: mpsc::Receiver<ThreadEvent>,
+    pub rx: mpsc::Receiver<Arc<ThreadEvent>>,
     thread_id: String,
     sub_id: u64,
-    subs: Arc<Mutex<HashMap<String, HashMap<u64, mpsc::Sender<ThreadEvent>>>>>,
+    subs: Arc<Mutex<HashMap<String, HashMap<u64, mpsc::Sender<Arc<ThreadEvent>>>>>>,
 }
 
 impl Drop for Subscription {
@@ -70,7 +70,7 @@ pub struct Engine {
     pub sandbox: Arc<sandbox::Manager>,
 
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
-    subs: Arc<Mutex<HashMap<String, HashMap<u64, mpsc::Sender<ThreadEvent>>>>>,
+    subs: Arc<Mutex<HashMap<String, HashMap<u64, mpsc::Sender<Arc<ThreadEvent>>>>>>,
     next_sub_id: AtomicU64,
     thread_mu: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -122,11 +122,43 @@ impl Engine {
 
     pub fn emit(&self, mut ev: ThreadEvent) {
         ev.timestamp = now_iso();
-        let map = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-        for key in [ev.thread_id.as_str(), "*"] {
-            if let Some(set) = map.get(key) {
-                for tx in set.values() {
-                    let _ = tx.try_send(ev.clone());
+        let ev = Arc::new(ev);
+        let targets: Vec<(bool, u64, mpsc::Sender<Arc<ThreadEvent>>)> = {
+            let map = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            if let Some(set) = map.get(ev.thread_id.as_str()) {
+                for (&sub_id, tx) in set {
+                    out.push((false, sub_id, tx.clone()));
+                }
+            }
+            if ev.thread_id != "*" {
+                if let Some(set) = map.get("*") {
+                    for (&sub_id, tx) in set {
+                        out.push((true, sub_id, tx.clone()));
+                    }
+                }
+            }
+            out
+        };
+        let mut closed: Vec<(bool, u64)> = Vec::new();
+        for (is_wildcard, sub_id, tx) in targets {
+            if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(Arc::clone(&ev)) {
+                closed.push((is_wildcard, sub_id));
+            }
+        }
+        if !closed.is_empty() {
+            let mut map = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            for (is_wildcard, sub_id) in closed {
+                let key = if is_wildcard {
+                    "*"
+                } else {
+                    ev.thread_id.as_str()
+                };
+                if let Some(set) = map.get_mut(key) {
+                    set.remove(&sub_id);
+                    if set.is_empty() {
+                        map.remove(key);
+                    }
                 }
             }
         }
@@ -621,16 +653,20 @@ impl Engine {
                 &t.worktree_path,
                 &format!("deepmode-studio checkpoint {}", &run_id[..8.min(run_id.len())]),
             );
-            let cps = self.store.list_checkpoints(thread_id).unwrap_or_default();
-            let parent_cp = cps
-                .first()
-                .map(|c| c.checkpoint_id.clone())
-                .unwrap_or_default();
+            let (parent_cp, next_turn) = match self
+                .store
+                .latest_checkpoint_meta(thread_id)
+                .ok()
+                .flatten()
+            {
+                Some(meta) => (meta.checkpoint_id, meta.turn_index + 1),
+                None => (String::new(), 1),
+            };
             let mut cp = CheckpointRecord {
                 checkpoint_id: String::new(),
                 thread_id: thread_id.to_string(),
                 parent_checkpoint_id: parent_cp,
-                turn_index: (cps.len() + 1) as i32,
+                turn_index: next_turn,
                 git_commit,
                 harness: resolved_harness,
                 model: root_run.model.clone(),
@@ -864,5 +900,55 @@ mod tests {
         assert!(cron_matches("*/15 8-10 * * *", t));
         assert!(!cron_matches("*/10 * * * *", t));
         assert!(!cron_matches("invalid", t));
+    }
+
+    #[test]
+    fn emit_shares_arc_events_and_prunes_closed_subscribers() {
+        let cfg = Arc::new(RwLock::new(RuntimeConfig::load(".")));
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        let hm = Arc::new(harness::Manager::new(cfg.clone(), None));
+        let ge = Arc::new(guard::Engine::new(".", 2, 2));
+        let sm = Arc::new(sandbox::Manager::new("."));
+        let eng = Engine::new(cfg, store, hm, ge, sm);
+
+        let mut sub_live = eng.subscribe("t-1");
+        let mut sub_closed = eng.subscribe("t-1");
+        let mut sub_wild = eng.subscribe("*");
+        sub_closed.rx.close();
+
+        eng.emit(ThreadEvent {
+            event: "updates".to_string(),
+            thread_id: "t-1".to_string(),
+            run_id: "r-1".to_string(),
+            data: json!({"ok": true}),
+            timestamp: String::new(),
+        });
+
+        let ev_live = sub_live.rx.try_recv().unwrap();
+        let ev_wild = sub_wild.rx.try_recv().unwrap();
+        assert!(
+            Arc::ptr_eq(&ev_live, &ev_wild),
+            "subscribers must share a single Arc<ThreadEvent> without deep cloning"
+        );
+        let map = eng.subs.lock().unwrap();
+        assert_eq!(
+            map.get("t-1").map(HashMap::len).unwrap_or(0),
+            1,
+            "closed subscriber must be pruned on emit"
+        );
+        drop(map);
+
+        // Closing the last subscriber and emitting removes the empty bucket
+        sub_live.rx.close();
+        sub_wild.rx.close();
+        eng.emit(ThreadEvent {
+            event: "end".to_string(),
+            thread_id: "t-1".to_string(),
+            run_id: "r-1".to_string(),
+            data: json!({}),
+            timestamp: String::new(),
+        });
+        let map = eng.subs.lock().unwrap();
+        assert!(map.is_empty(), "empty subscriber buckets must be pruned");
     }
 }

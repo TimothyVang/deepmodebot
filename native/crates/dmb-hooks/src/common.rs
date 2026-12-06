@@ -4,6 +4,7 @@ use dmb_core::paths::{
 };
 use dmb_state::spec_rubric::{HookCheckRequest, HookCheckResult};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::env;
@@ -314,6 +315,7 @@ struct CommonRegexes {
     tool_line_range: Regex,
     tool_colon_selector: Regex,
     leading_redir: Regex,
+    verify_cmd: Regex,
 }
 
 fn rx() -> &'static CommonRegexes {
@@ -431,6 +433,10 @@ fn rx() -> &'static CommonRegexes {
         tool_line_range: Regex::new(r":\d+(?:-\d+)?(?:,.*)?$").expect("valid regex"),
         tool_colon_selector: Regex::new(r"^(.{2,}?):[^/\\]").expect("valid regex"),
         leading_redir: Regex::new(r"^\d*[<>]+").expect("valid regex"),
+        verify_cmd: Regex::new(
+            r"(?i)(?:^|[\s;&|(])(?:(?:cargo|go|npm|pnpm|yarn|bun|deno|dotnet|mvn|gradle|make|just|mix|zig|swift|flutter|dart)\s+(?:test|check|clippy|build|lint|vet|bench)\b|(?:pytest|jest|vitest|playwright|mocha|rspec|phpunit|ctest|unittest|tsc|eslint|mypy|ruff|flake8|pyright|shellcheck)\b|python3?\s+-m\s+(?:pytest|unittest|mypy)\b|py\s+-3\s+-m\s+(?:pytest|unittest|mypy)\b|dmb\s+(?:prove|verify|gate|spec\s+(?:verify|reverify-all))\b)",
+        )
+        .expect("valid regex"),
     })
 }
 
@@ -746,6 +752,106 @@ pub fn has_session_board(root: &Path, session_id: &str) -> bool {
         .join("sessions")
         .join(format!("{session_id}.json"))
         .is_file()
+}
+
+pub fn unfinished_board_resume_message(root: &Path, session_id: &str) -> Option<String> {
+    if has_session_board(root, session_id) {
+        return None;
+    }
+    let (slug, _board, banner) = dmb_state::spec_rubric::find_unfinished_board(root)?;
+    let sess_part = if session_id.is_empty() {
+        String::new()
+    } else {
+        format!(" --session {session_id}")
+    };
+    Some(format!(
+        "{banner}\nTo resume this board in this session: dmb resume --root . --slug {slug}{sess_part}"
+    ))
+}
+
+pub const THRASH_EDIT_STREAK_LIMIT: usize = 5;
+pub const THRASH_SHELL_STREAK_LIMIT: usize = 3;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThrashState {
+    #[serde(default)]
+    pub last_edit_target: String,
+    #[serde(default)]
+    pub same_file_edit_streak: usize,
+    #[serde(default)]
+    pub last_shell_cmd: String,
+    #[serde(default)]
+    pub same_shell_streak: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThrashSignal<'a> {
+    Edit(&'a str),
+    Shell(&'a str),
+}
+
+pub fn is_verification_shell_cmd(cmd: &str) -> bool {
+    rx().verify_cmd.is_match(cmd)
+}
+
+pub fn record_thrash_signal(state: &mut ThrashState, signal: ThrashSignal<'_>) -> Option<String> {
+    match signal {
+        ThrashSignal::Edit(raw_target) => {
+            state.last_shell_cmd.clear();
+            state.same_shell_streak = 0;
+            let norm = raw_target.trim().replace('\\', "/");
+            let key = if CASELESS {
+                norm.to_ascii_lowercase()
+            } else {
+                norm.clone()
+            };
+            if key.is_empty() {
+                return None;
+            }
+            if state.last_edit_target == key {
+                state.same_file_edit_streak += 1;
+            } else {
+                state.last_edit_target = key;
+                state.same_file_edit_streak = 1;
+            }
+            if state.same_file_edit_streak >= THRASH_EDIT_STREAK_LIMIT {
+                return Some(format!(
+                    "deepmodebot Deepwork anti-thrash directive: `{norm}` was edited {} consecutive times without running a verification/test command. \
+                     Pause blind edits, inspect the real failing output, and record your new hypothesis via: \
+                     dmb note --pivot \"<what failed and new hypothesis>\"",
+                    state.same_file_edit_streak
+                ));
+            }
+            None
+        }
+        ThrashSignal::Shell(raw_cmd) => {
+            let norm: String = raw_cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+            if norm.is_empty() {
+                return None;
+            }
+            if is_verification_shell_cmd(&norm) {
+                state.last_edit_target.clear();
+                state.same_file_edit_streak = 0;
+            }
+            if state.last_shell_cmd == norm {
+                state.same_shell_streak += 1;
+            } else {
+                state.last_shell_cmd = norm.clone();
+                state.same_shell_streak = 1;
+            }
+            if state.same_shell_streak >= THRASH_SHELL_STREAK_LIMIT {
+                let preview: String = norm.chars().take(120).collect();
+                return Some(format!(
+                    "deepmodebot Deepwork anti-thrash directive: identical shell command `{preview}` ran {} consecutive times without a code edit. \
+                     Stop re-running the same failing command — diagnose the root cause and record your pivot via: \
+                     dmb note --pivot \"<what failed and new hypothesis>\"",
+                    state.same_shell_streak
+                ));
+            }
+            None
+        }
+    }
 }
 
 pub fn spec_rubric_mode(root: &Path) -> SpecMode {
@@ -1102,6 +1208,21 @@ pub fn rust_only_no_python_deny_reason(
 // Shell Reward-Hack & Ship Command Guard
 // ============================================================================
 
+fn prefix_metric_floor(tok: &str) -> Option<f64> {
+    let mut matched: Option<f64> = None;
+    for (k, v) in METRIC_FLOORS {
+        if *k == "cov-fail-under" || !k.starts_with(tok) {
+            continue;
+        }
+        match matched {
+            None => matched = Some(*v),
+            Some(prev) if (prev - *v).abs() <= f64::EPSILON => {}
+            Some(_) => return None,
+        }
+    }
+    matched
+}
+
 pub fn min_flag_floor(raw_tok: Option<&str>) -> Option<f64> {
     let tok = raw_tok
         .unwrap_or("")
@@ -1113,18 +1234,10 @@ pub fn min_flag_floor(raw_tok: Option<&str>) -> Option<f64> {
     if matches!(tok.as_str(), "p" | "k" | "port" | "ports") {
         return None;
     }
-    for (k, v) in METRIC_FLOORS {
-        if *k == tok {
-            return Some(*v);
-        }
+    if let Some((_, v)) = METRIC_FLOORS.iter().find(|(k, _)| *k == tok) {
+        return Some(*v);
     }
-    let mut best: Option<f64> = None;
-    for (k, v) in METRIC_FLOORS {
-        if k.starts_with(&tok) {
-            best = Some(best.map_or(*v, |cur| cur.max(*v)));
-        }
-    }
-    best
+    prefix_metric_floor(&tok)
 }
 
 pub fn parse_guard_float(raw: &str) -> f64 {
@@ -1819,20 +1932,50 @@ fn named_literal(seg: &str) -> bool {
         .any(|c| !matches!(c, '.' | '*' | '?' | '[' | ']' | '!' | '^' | '-'))
 }
 
-fn glob_match_segs(glob: &[String], i: usize, root: &[String], j: usize) -> bool {
-    if j == root.len() {
-        return i < glob.len() || (i > 0 && named_literal(&glob[i - 1]));
+fn collapse_double_stars<'a>(glob: &'a [String]) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::with_capacity(glob.len());
+    for seg in glob {
+        if seg != "**" || out.last().copied() != Some("**") {
+            out.push(seg.as_str());
+        }
     }
-    if i == glob.len() {
-        return false;
-    }
-    if glob[i] == "**" {
-        return glob_match_segs(glob, i + 1, root, j) || glob_match_segs(glob, i, root, j + 1);
-    }
-    seg_match(&glob[i], &root[j]) && glob_match_segs(glob, i + 1, root, j + 1)
+    out
 }
 
-fn word_base(word: &str) -> String {
+fn step_glob_reach(pat: &str, root: &[String], reach: &[bool]) -> Vec<bool> {
+    let n = root.len();
+    if pat == "**" {
+        let mut next = reach.to_vec();
+        for j in 0..n {
+            next[j + 1] |= next[j];
+        }
+        return next;
+    }
+    let mut next = vec![false; n + 1];
+    for j in 0..n {
+        next[j + 1] = reach[j] && seg_match(pat, &root[j]);
+    }
+    next
+}
+
+pub fn glob_match_segs(glob: &[String], root: &[String]) -> bool {
+    let collapsed = collapse_double_stars(glob);
+    let n = root.len();
+    let mut reach = vec![false; n + 1];
+    reach[0] = true;
+    for &pat in &collapsed {
+        if reach[n] {
+            return true;
+        }
+        reach = step_glob_reach(pat, root, &reach);
+        if pat == "**" && reach[n] {
+            return true;
+        }
+    }
+    reach[n] && collapsed.last().is_some_and(|s| named_literal(s))
+}
+
+pub(crate) fn word_base(word: &str) -> String {
     let norm = word.replace('\\', "/");
     let name = norm.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_string()
@@ -1963,7 +2106,7 @@ impl HoldoutScan {
     fn reaches(&self, cands: &[Segs]) -> bool {
         cands
             .iter()
-            .any(|c| self.roots.iter().any(|r| glob_match_segs(c, 0, r, 0)))
+            .any(|c| self.roots.iter().any(|r| glob_match_segs(c, r)))
     }
 
     fn above(&self, cands: &[Segs], widen: bool) -> bool {

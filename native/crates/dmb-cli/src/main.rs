@@ -82,19 +82,72 @@ fn option(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-fn pkg_root() -> PathBuf {
-    if let Some(r) = dmb_core::env::deepmode_repo_root() {
-        return r;
+fn is_valid_pkg_root(path: &Path) -> bool {
+    path.join("package.json").is_file() && path.join("plugins").join("deepmodebot").is_dir()
+}
+
+fn resolve_verified_pkg_root_from(
+    env_root: Option<PathBuf>,
+    exe: Option<PathBuf>,
+    state_root: Option<&str>,
+    cwd: Option<PathBuf>,
+    npm_root: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    if let Some(r) = env_root {
+        if is_valid_pkg_root(&r) {
+            return Ok(dmb_core::paths::real_path(&r));
+        }
     }
-    if let Ok(exe) = env::current_exe() {
-        for anc in exe.ancestors() {
-            if anc.join("package.json").is_file() && anc.join("plugins").join("deepmodebot").is_dir()
-            {
-                return anc.to_path_buf();
+    if let Some(exe_p) = exe {
+        for anc in exe_p.ancestors() {
+            if is_valid_pkg_root(anc) {
+                return Ok(dmb_core::paths::real_path(anc));
             }
         }
     }
-    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    if let Some(sr) = state_root.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(sr);
+        if is_valid_pkg_root(&p) {
+            return Ok(dmb_core::paths::real_path(&p));
+        }
+    }
+    if let Some(cwd_p) = cwd {
+        if is_valid_pkg_root(&cwd_p) {
+            return Ok(dmb_core::paths::real_path(&cwd_p));
+        }
+        if let Some(gr) = find_git_root(&cwd_p) {
+            if is_valid_pkg_root(&gr) {
+                return Ok(dmb_core::paths::real_path(&gr));
+            }
+        }
+    }
+    if let Some(nr) = npm_root {
+        if is_valid_pkg_root(&nr) {
+            return Ok(dmb_core::paths::real_path(&nr));
+        }
+    }
+    Err(
+        "cannot locate a verified deepmodebot package root containing plugins/deepmodebot; \
+         run `dmb setup` from a deepmodebot checkout or set DEEPMODE_REPO_ROOT"
+            .to_string(),
+    )
+}
+
+fn resolve_verified_pkg_root(st: Option<&state::InstallState>) -> Result<PathBuf, String> {
+    let state_root = st.and_then(|s| s.pkg_root.as_deref());
+    let env_root = dmb_core::env::deepmode_repo_root();
+    let exe = env::current_exe().ok();
+    let cwd = env::current_dir().ok();
+    if let Ok(found) = resolve_verified_pkg_root_from(env_root.clone(), exe.clone(), state_root, cwd.clone(), None) {
+        return Ok(found);
+    }
+    resolve_verified_pkg_root_from(env_root, exe, state_root, cwd, discover_global_npm_pkg_root())
+}
+
+fn pkg_root() -> PathBuf {
+    let st = state::read_state();
+    resolve_verified_pkg_root(Some(&st))
+        .unwrap_or_else(|_| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 fn pkg_version(root: &Path) -> String {
@@ -180,19 +233,84 @@ fn report(results: &[clients::ClientResult], quiet: bool) -> bool {
     results.iter().all(|r| r.ok)
 }
 
+fn copy_binary_file(src: &Path, dst: &Path) -> Result<(), String> {
+    let src_key = dmb_core::paths::norm_compare_key(src);
+    if dmb_core::paths::norm_compare_key(dst) == src_key {
+        return Ok(());
+    }
+    if fs::copy(src, dst).is_ok() {
+        return Ok(());
+    }
+    if cfg!(windows) && dst.exists() {
+        let old = dst.with_extension("exe.old");
+        let _ = fs::remove_file(&old);
+        if fs::rename(dst, &old).is_ok() {
+            match fs::copy(src, dst) {
+                Ok(_) => {
+                    let _ = fs::remove_file(&old);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let _ = fs::rename(&old, dst);
+                    return Err(format!("failed copying {} -> {}: {e}", src.display(), dst.display()));
+                }
+            }
+        }
+    }
+    fs::copy(src, dst)
+        .map(|_| ())
+        .map_err(|e| format!("failed copying {} -> {}: {e}", src.display(), dst.display()))
+}
+
 fn install_bin_aliases(bin_dir: &Path) -> Result<PathBuf, String> {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let cur = env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
     fs::create_dir_all(bin_dir)
         .map_err(|e| format!("failed creating {}: {e}", bin_dir.display()))?;
-    let cur_key = dmb_core::paths::norm_compare_key(&cur);
     for alias in ["dmb", "deepmodebot", "dmb-gate", "dmb-net", "dmb-studio"] {
         let dst = bin_dir.join(format!("{alias}{ext}"));
-        if dmb_core::paths::norm_compare_key(&dst) != cur_key {
-            let _ = fs::copy(&cur, &dst);
-        }
+        let _ = copy_binary_file(&cur, &dst);
     }
     Ok(bin_dir.join(format!("dmb{ext}")))
+}
+
+fn find_active_user_path_bin_dir(
+    home: &Path,
+    path_env: Option<&std::ffi::OsStr>,
+    primary_bin_dir: &Path,
+) -> Option<PathBuf> {
+    let path_val = path_env?;
+    let primary_key = dmb_core::paths::norm_compare_key(primary_bin_dir);
+    let active_keys: std::collections::HashSet<String> = env::split_paths(path_val)
+        .map(|entry| dmb_core::paths::norm_compare_key(&entry))
+        .collect();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(cargo_home) = env::var_os("CARGO_HOME") {
+        candidates.push(PathBuf::from(cargo_home).join("bin"));
+    }
+    candidates.push(home.join(".cargo").join("bin"));
+    candidates.push(home.join(".local").join("bin"));
+    candidates.push(home.join("bin"));
+    for cand in candidates {
+        if !cand.is_dir() {
+            continue;
+        }
+        let key = dmb_core::paths::norm_compare_key(&cand);
+        if key == primary_key {
+            continue;
+        }
+        if active_keys.contains(&key) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn mirror_dmb_binary(src: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let dst = target_dir.join(format!("dmb{ext}"));
+    copy_binary_file(src, &dst)?;
+    Ok(dst)
 }
 
 fn ensure_bin_dir_on_user_path(bin_dir: &Path) -> (bool, String) {
@@ -261,11 +379,28 @@ fn setup_user_bin_and_path(quiet: bool) -> bool {
     let bin_dir = deepmodebot_home().join("bin");
     match install_bin_aliases(&bin_dir) {
         Ok(p) => {
+            let mut mirror_note = String::new();
+            if let Ok(cur) = env::current_exe() {
+                if let Some(active_dir) =
+                    find_active_user_path_bin_dir(&home_dir(), env::var_os("PATH").as_deref(), &bin_dir)
+                {
+                    match mirror_dmb_binary(&cur, &active_dir) {
+                        Ok(mirrored) => {
+                            mirror_note = format!("; mirrored {}", mirrored.display());
+                        }
+                        Err(e) => {
+                            if !quiet {
+                                println!("  WARN active-PATH mirror ({}): {e}", active_dir.display());
+                            }
+                        }
+                    }
+                }
+            }
             let (path_ok, path_detail) = ensure_bin_dir_on_user_path(&bin_dir);
             let reachable = p.is_file() || which("dmb").is_some();
             if !quiet {
                 println!(
-                    "  {} PATH / bin: {path_detail} (dmb binary {})",
+                    "  {} PATH / bin: {path_detail}{mirror_note} (dmb binary {})",
                     if path_ok && reachable { "ok  " } else { "WARN" },
                     if reachable { "verified" } else { "not found" }
                 );
@@ -284,7 +419,14 @@ fn setup_user_bin_and_path(quiet: bool) -> bool {
 
 fn cmd_setup(args: &[String]) -> ExitCode {
     let quiet = flag(args, "quiet");
-    let root = pkg_root();
+    let prev_state = state::read_state();
+    let root = match resolve_verified_pkg_root(Some(&prev_state)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("deepmodebot setup: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let ver = pkg_version(&root);
     let detected = match detect_clients(option(args, "clients").as_deref()) {
         Ok(c) => c,
@@ -340,6 +482,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         version: Some(ver.clone()),
         last_result: serde_json::to_value(&results).ok(),
         last_update: Some(dmb_core::time::now_iso8601_ms()),
+        pkg_root: Some(dmb_core::paths::real_path(&root).to_string_lossy().into_owned()),
     };
     if auto {
         let exe = dmb_core::env::resolve_dmb_binary();
@@ -662,6 +805,15 @@ fn execute_update_sync(
             }
         }
     }
+    if !is_valid_pkg_root(&effective_root) {
+        if !quiet {
+            eprintln!(
+                "deepmodebot update: refusing to sync from invalid package root {} (missing plugins/deepmodebot)",
+                effective_root.display()
+            );
+        }
+        return ExitCode::from(1);
+    }
     if dry_run {
         if !quiet {
             println!("dry-run: would sync clients {:?}", st.clients);
@@ -676,6 +828,7 @@ fn execute_update_sync(
         version: Some(effective_ver.clone()),
         last_result: serde_json::to_value(&results).ok(),
         last_update: Some(dmb_core::time::now_iso8601_ms()),
+        pkg_root: Some(dmb_core::paths::real_path(&effective_root).to_string_lossy().into_owned()),
     };
     state::write_state(&next);
     let summary = results
@@ -701,7 +854,15 @@ fn cmd_update(args: &[String]) -> ExitCode {
         println!("Nothing configured yet. Run: dmb setup");
         return ExitCode::from(1);
     }
-    let root = pkg_root();
+    let root = match resolve_verified_pkg_root(Some(&st)) {
+        Ok(r) => r,
+        Err(e) => {
+            if !quiet {
+                eprintln!("deepmodebot update: {e}");
+            }
+            return ExitCode::from(1);
+        }
+    };
     let ver = pkg_version(&root);
     let run_sync = || execute_update_sync(&st, &root, &ver, no_self_update, quiet, dry_run);
     if no_self_update && env::var("DEEPMODEBOT_LOCK_HELD").as_deref() == Ok("1") {
@@ -720,7 +881,13 @@ fn cmd_update(args: &[String]) -> ExitCode {
 
 fn cmd_doctor() -> ExitCode {
     let st = state::read_state();
-    let root = pkg_root();
+    let root = match resolve_verified_pkg_root(Some(&st)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("deepmodebot doctor: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let ver = pkg_version(&root);
     println!("deepmodebot {} (pure Rust) at {}", ver, root.display());
     println!(
@@ -890,5 +1057,63 @@ fn main() -> ExitCode {
             print_help();
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_pkg_root_rejects_cwd_without_plugin_and_uses_state() {
+        let tmp = std::env::temp_dir().join(format!("dmb-cli-pkgroot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let bad_cwd = tmp.join("unrelated-repo");
+        let good_root = tmp.join("deepmodebot-checkout");
+        fs::create_dir_all(&bad_cwd).unwrap();
+        fs::create_dir_all(good_root.join("plugins").join("deepmodebot")).unwrap();
+        fs::write(good_root.join("package.json"), r#"{"name":"deepmodebot","version":"1.0.0"}"#).unwrap();
+
+        let rejected = resolve_verified_pkg_root_from(None, None, None, Some(bad_cwd.clone()), None);
+        assert!(rejected.is_err(), "must refuse fallback cwd lacking plugins/deepmodebot");
+
+        let good_s = good_root.to_string_lossy().to_string();
+        let from_state =
+            resolve_verified_pkg_root_from(None, None, Some(&good_s), Some(bad_cwd), None).unwrap();
+        assert_eq!(
+            dmb_core::paths::norm_compare_key(&from_state),
+            dmb_core::paths::norm_compare_key(&good_root)
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn active_user_path_bin_mirror_selects_active_dir_and_copies_binary() {
+        let tmp = std::env::temp_dir().join(format!("dmb-cli-pathmirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let primary = home.join(".deepmodebot").join("bin");
+        let local_bin = home.join(".local").join("bin");
+        fs::create_dir_all(&primary).unwrap();
+        fs::create_dir_all(&local_bin).unwrap();
+        let fake_src = tmp.join("dmb-src.bin");
+        fs::write(&fake_src, b"fake-dmb-binary").unwrap();
+
+        let path_env = env::join_paths([local_bin.as_path()]).unwrap();
+        let found = find_active_user_path_bin_dir(&home, Some(path_env.as_os_str()), &primary);
+        assert_eq!(
+            found.as_deref().map(dmb_core::paths::norm_compare_key),
+            Some(dmb_core::paths::norm_compare_key(&local_bin))
+        );
+
+        let mirrored = mirror_dmb_binary(&fake_src, &local_bin).unwrap();
+        assert!(mirrored.is_file());
+        assert_eq!(fs::read(&mirrored).unwrap(), b"fake-dmb-binary");
+
+        let only_primary = env::join_paths([primary.as_path()]).unwrap();
+        assert!(
+            find_active_user_path_bin_dir(&home, Some(only_primary.as_os_str()), &primary).is_none()
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

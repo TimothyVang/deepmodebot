@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Notify};
 
-use super::{config_dir, load_brand, Brand};
+use super::{config_dir, load_brand, validate_repo_slug, Brand};
 
 pub const API_BASE: &str = "https://api.github.com";
 
@@ -364,6 +364,7 @@ pub fn installations(config: &AppConfig) -> Result<Vec<Value>, String> {
 }
 
 pub fn installation_for(config: &AppConfig, repo: &str) -> Result<u64, String> {
+    validate_repo_slug(repo)?;
     let token = app_jwt(config)?;
     let reply = github_request(
         "GET",
@@ -581,6 +582,10 @@ pub fn run_cli(args: &[String]) -> ExitCode {
             }
             if repo.is_empty() {
                 eprintln!("ghapp token: --repo OWNER/REPO is required");
+                return ExitCode::from(2);
+            }
+            if let Err(e) = validate_repo_slug(&repo) {
+                eprintln!("ghapp token: {e}");
                 return ExitCode::from(2);
             }
             let cfg = match load_config(&brand) {

@@ -20,7 +20,7 @@ pub const VALID_THINKING: &[&str] = &[
 
 pub const DEFAULT_TIMEOUT_SECONDS: f64 = 540.0;
 pub const MIN_TIMEOUT_SECONDS: f64 = 0.05;
-pub const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
+pub const MAX_TIMEOUT_SECONDS: f64 = 3300.0;
 
 pub const MAX_STDIN_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
@@ -146,7 +146,7 @@ pub fn tools_schema() -> Value {
                     },
                     "timeoutSeconds": {
                         "type": "number",
-                        "description": "Optional wall-clock timeout in seconds before killing the `omp` process tree (default: 540, max: 3600)."
+                        "description": "Optional wall-clock timeout in seconds before killing the `omp` process tree (default: 540, max: 3300)."
                     }
                 },
                 "required": ["prompt", "cwd"]
@@ -190,7 +190,7 @@ pub fn tools_schema() -> Value {
                     },
                     "timeoutSeconds": {
                         "type": "number",
-                        "description": "Optional wall-clock timeout in seconds before killing the `omp` process tree (default: 540, max: 3600)."
+                        "description": "Optional wall-clock timeout in seconds before killing the `omp` process tree (default: 540, max: 3300)."
                     }
                 },
                 "required": ["agent", "task", "cwd"]

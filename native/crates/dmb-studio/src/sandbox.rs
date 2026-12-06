@@ -273,31 +273,20 @@ impl Manager {
                 let _ = std::fs::create_dir_all(&ws_dir);
                 let ws_str = ws_dir.to_string_lossy().to_string();
                 sb.root_path = ws_str.clone();
-                let mut args = vec![
-                    "run".to_string(),
-                    "-d".to_string(),
-                    "--rm".to_string(),
-                    "--name".to_string(),
-                    format!("dmb-sb-{name}"),
-                    "-v".to_string(),
-                    format!("{ws_str}:/workspace"),
-                    "-w".to_string(),
-                    "/workspace".to_string(),
-                ];
+                let mut proxy_cfg: Option<(u16, String)> = None;
                 if let Some(rules) = proxy_rules.as_ref().filter(|m| !m.is_empty()) {
                     if let Ok((port, tok, shut)) = start_secret_proxy(rules.clone()).await {
                         sb.proxy_port = port;
                         sb.proxy_token = tok.clone();
                         proxy_shutdown = Some(shut);
-                        args.push("-e".to_string());
-                        args.push(format!("HTTP_PROXY=http://host.docker.internal:{port}"));
-                        args.push("-e".to_string());
-                        args.push(format!("DMB_SECRET_PROXY_TOKEN={tok}"));
+                        proxy_cfg = Some((port, tok));
                     }
                 }
-                args.push("python:3.12-slim".to_string());
-                args.push("sleep".to_string());
-                args.push("3600".to_string());
+                let args = build_docker_run_args(
+                    &name,
+                    &ws_str,
+                    proxy_cfg.as_ref().map(|(p, t)| (*p, t.as_str())),
+                );
                 let out = tokio::process::Command::new("docker")
                     .args(&args)
                     .output()
@@ -829,6 +818,34 @@ pub fn git_head(dir: &str) -> String {
     }
 }
 
+fn build_docker_run_args(name: &str, ws_str: &str, proxy: Option<(u16, &str)>) -> Vec<String> {
+    let mut args = vec![
+        "run".to_string(),
+        "-d".to_string(),
+        "--rm".to_string(),
+        "--cap-drop=ALL".to_string(),
+        "--security-opt=no-new-privileges:true".to_string(),
+        "--pids-limit=256".to_string(),
+        "--memory=2g".to_string(),
+        "--name".to_string(),
+        format!("dmb-sb-{name}"),
+        "-v".to_string(),
+        format!("{ws_str}:/workspace"),
+        "-w".to_string(),
+        "/workspace".to_string(),
+    ];
+    if let Some((port, tok)) = proxy {
+        args.push("-e".to_string());
+        args.push(format!("HTTP_PROXY=http://host.docker.internal:{port}"));
+        args.push("-e".to_string());
+        args.push(format!("DMB_SECRET_PROXY_TOKEN={tok}"));
+    }
+    args.push("python:3.12-slim".to_string());
+    args.push("sleep".to_string());
+    args.push("3600".to_string());
+    args
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
@@ -850,5 +867,26 @@ mod tests {
         assert!(is_blocked_proxy_ip(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))));
         assert!(is_blocked_proxy_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(!is_blocked_proxy_ip(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
+    }
+
+    #[test]
+    fn docker_tier2_run_args_are_hardened() {
+        let args = build_docker_run_args("sb1", "/tmp/ws", Some((8123, "tok-xyz")));
+        let image_pos = args
+            .iter()
+            .position(|a| a == "python:3.12-slim")
+            .expect("image arg present");
+        for flag in [
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--pids-limit=256",
+            "--memory=2g",
+        ] {
+            let pos = args
+                .iter()
+                .position(|a| a == flag)
+                .unwrap_or_else(|| panic!("missing docker hardening flag {flag}"));
+            assert!(pos < image_pos, "{flag} must precede container image");
+        }
     }
 }

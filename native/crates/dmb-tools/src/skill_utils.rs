@@ -900,6 +900,9 @@ impl Budget {
     }
 
     pub fn refund(&mut self, reason: &str) -> Result<(), String> {
+        if self.state.used <= 0 {
+            return Err("cannot refund: budget used is already 0".into());
+        }
         self.state.used -= 1;
         self.state.log.push(json!({"refund": reason}));
         atomic_write_text(&self.path, &dmb_core::json::to_pretty(&self.state))
@@ -923,6 +926,9 @@ pub fn paired_stats(original: &[f64], edited: &[f64]) -> Result<Value, String> {
     let n = original.len();
     if n == 0 {
         return Err("empty sample list".into());
+    }
+    if original.iter().any(|v| !v.is_finite()) || edited.iter().any(|v| !v.is_finite()) {
+        return Err("sample values must be finite numbers".into());
     }
     let o_mean = original.iter().sum::<f64>() / n as f64;
     let e_mean = edited.iter().sum::<f64>() / n as f64;
@@ -1163,12 +1169,38 @@ pub fn run_dl(args: &[String]) -> ExitCode {
                             _ => i += 1,
                         }
                     }
-                    let parse_vec = |s: &str| -> Vec<f64> {
-                        s.split(',')
-                            .filter_map(|p| p.trim().parse::<f64>().ok())
-                            .collect()
+                    let parse_vec = |s: &str, flag: &str| -> Result<Vec<f64>, String> {
+                        let mut out = Vec::new();
+                        for raw in s.split(',') {
+                            let t = raw.trim();
+                            if t.is_empty() {
+                                continue;
+                            }
+                            let v = t
+                                .parse::<f64>()
+                                .map_err(|_| format!("invalid float {t:?} in {flag}"))?;
+                            if !v.is_finite() {
+                                return Err(format!("non-finite float {t:?} in {flag}"));
+                            }
+                            out.push(v);
+                        }
+                        Ok(out)
                     };
-                    match paired_stats(&parse_vec(&orig_s), &parse_vec(&edit_s)) {
+                    let orig_v = match parse_vec(&orig_s, "--orig") {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("dl wsp stats: {e}");
+                            return ExitCode::from(2);
+                        }
+                    };
+                    let edit_v = match parse_vec(&edit_s, "--edited") {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("dl wsp stats: {e}");
+                            return ExitCode::from(2);
+                        }
+                    };
+                    match paired_stats(&orig_v, &edit_v) {
                         Ok(v) => {
                             println!("{}", dmb_core::json::to_pretty(&v));
                             ExitCode::SUCCESS

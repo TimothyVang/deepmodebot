@@ -486,6 +486,27 @@ fn is_problem_id(pid: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+fn is_wildcard_only_pattern(raw: &str) -> bool {
+    let rel = norm_rel(raw);
+    let trimmed = rel.trim();
+    trimmed.is_empty() || trimmed.chars().all(|c| matches!(c, '*' | '?' | '/' | '.'))
+}
+
+fn validate_proposal_id(id: &str) -> Result<(), String> {
+    let valid = !id.is_empty()
+        && id.len() <= 81
+        && !id.contains("..")
+        && !id.contains('/')
+        && !id.contains('\\')
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("invalid proposal id {id:?}"))
+    }
+}
+
 fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
     let at = format!("{} attempt[{}]", pid, idx);
     if !matches!(att, Json::Obj(_)) {
@@ -505,12 +526,16 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} lacks the modification and rationale (`what`).", at),
             "State what changed and why."));
     }
-    let files_ok = att.get("files").and_then(Json::as_arr).map(|fs| {
+    let files_arr = att.get("files").and_then(Json::as_arr);
+    let files_ok = files_arr.map(|fs| {
         !fs.is_empty() && fs.iter().all(|f| matches!(f, Json::Str(s) if !norm_rel(s).is_empty()))
     });
     if files_ok != Some(true) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} needs a non-empty `files` list.", at),
             "List the harness files the edit changed."));
+    } else if files_arr.is_some_and(|fs| fs.iter().any(|f| matches!(f, Json::Str(s) if is_wildcard_only_pattern(s)))) {
+        out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} uses wildcard-only `files` entry.", at),
+            "List specific harness files or scoped paths, not `*`, `**`, or `./*`."));
     }
     let (passed, total) = (att.get("passed").and_then(Json::as_int), att.get("total").and_then(Json::as_int));
     let trials_ok = matches!((passed, total), (Some(p), Some(t)) if 0 <= p && p <= t && t > 0);
@@ -617,6 +642,42 @@ fn resolve_alias(aliases: Option<&Json>, pid: &str) -> String {
 }
 
 /// Committed attempts are immutable; returns history findings and the attempts the current store adds.
+fn reconcile_problem_attempts(
+    pid: &str,
+    prob: &Json,
+    mut pending: Vec<&Json>,
+    out: &mut Vec<Finding>,
+    new_attempts: &mut Vec<Json>,
+) {
+    for att in prob.get("attempts").and_then(Json::as_arr).into_iter().flatten() {
+        if !matches!(att, Json::Obj(_)) {
+            continue;
+        }
+        if let Some(i) = pending.iter().position(|p| *p == att) {
+            pending.remove(i);
+        } else if att.get("backfilled").map(Json::truthy).unwrap_or(false) {
+            out.push(finding(
+                "P0",
+                "sim-history-tamper",
+                SIM_REL,
+                format!("Newly added attempt under {} cannot set `backfilled: true`.", pid),
+                "Stage new attempts with `dmb sim propose` and `dmb sim record`; `backfilled` is reserved for committed history.",
+            ));
+        } else {
+            new_attempts.push(att.clone());
+        }
+    }
+    if !pending.is_empty() {
+        out.push(finding(
+            "P0",
+            "sim-history-tamper",
+            SIM_REL,
+            format!("Committed attempts under {} were deleted or rewritten.", pid),
+            "Restore them; record a new attempt to revise, replace, or remove an edit.",
+        ));
+    }
+}
+
 pub fn compare_with_base(base: &Json, cur: &Json) -> (Vec<Finding>, Vec<Json>) {
     let mut out = Vec::new();
     if let (Some(b), Some(c)) = (base.get("next_id").and_then(Json::as_int), cur.get("next_id").and_then(Json::as_int)) {
@@ -652,22 +713,8 @@ pub fn compare_with_base(base: &Json, cur: &Json) -> (Vec<Finding>, Vec<Json>) {
     }
     let mut new_attempts = Vec::new();
     for (pid, prob) in &cur_by_id {
-        let mut pending = expected.get(pid).cloned().unwrap_or_default();
-        for att in prob.get("attempts").and_then(Json::as_arr).into_iter().flatten() {
-            if !matches!(att, Json::Obj(_)) {
-                continue;
-            }
-            match pending.iter().position(|p| *p == att) {
-                Some(i) => {
-                    pending.remove(i);
-                }
-                None => new_attempts.push(att.clone()),
-            }
-        }
-        if !pending.is_empty() {
-            out.push(finding("P0", "sim-history-tamper", SIM_REL, format!("Committed attempts under {} were deleted or rewritten.", pid),
-                "Restore them; record a new attempt to revise, replace, or remove an edit."));
-        }
+        let pending = expected.get(pid).cloned().unwrap_or_default();
+        reconcile_problem_attempts(pid, prob, pending, &mut out, &mut new_attempts);
     }
     (out, new_attempts)
 }
@@ -781,7 +828,7 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
             !new_attempts.iter().any(|att| {
                 att.get("files").and_then(Json::as_arr).into_iter().flatten().any(|p| {
                     let pat = norm_rel(&py_str(p));
-                    **f == pat || fnmatch(f, &pat)
+                    !is_wildcard_only_pattern(&pat) && (**f == pat || fnmatch(f, &pat))
                 })
             })
         }).collect();
@@ -1076,6 +1123,9 @@ pub fn stage_proposal(
         if Path::new(raw).is_absolute() || rel.split('/').any(|s| s == "..") || rel.split('/').next().unwrap_or("").contains(':') {
             return Err(format!("SIM file entry must be a repo-relative path: {raw:?}"));
         }
+        if is_wildcard_only_pattern(&rel) {
+            return Err(format!("SIM file entry must not be wildcard-only: {raw:?}"));
+        }
         if !norm_files.contains(&rel) {
             norm_files.push(rel);
         }
@@ -1118,13 +1168,7 @@ pub fn stage_proposal(
     let slug = proposal_id
         .map(String::from)
         .unwrap_or_else(|| format!("r{round_num}-{}-{}", sample.trim(), &digest[..10]));
-    let valid_slug = !slug.is_empty()
-        && slug.len() <= 81
-        && slug.as_bytes()[0].is_ascii_alphanumeric()
-        && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !valid_slug {
-        return Err(format!("invalid proposal id {slug:?}"));
-    }
+    validate_proposal_id(&slug)?;
     let rec = serde_json::json!({
         "proposal_id": slug,
         "problem_id": pid,
@@ -1163,6 +1207,7 @@ pub fn record_outcome(
     let resolved = dmb_core::paths::real_path(root);
     let prop_dir = sim_scratch_dir(&resolved)?.join("proposals");
     let prop_file = if let Some(pid) = proposal_id {
+        validate_proposal_id(pid)?;
         let p = prop_dir.join(format!("{pid}.json"));
         if !p.is_file() {
             return Err(format!("staged proposal {pid:?} not found"));
@@ -1832,5 +1877,78 @@ mod tests {
             root, Some("P1"), None, "Attempt using held-out benchmark split.",
             &["AGENTS.md".into()], &[], "coding", "tb4", "gemini", 2, "s1", "held_out", None,
         ).is_err());
+    }
+
+    #[test]
+    fn rejects_new_backfilled_attempts_wildcard_files_and_traversal_proposal_ids() {
+        let mk_att = |files: &str, backfilled: bool| {
+            let raw = format!(
+                r#"{{"round":1,"sample":"s1","accepted":true,"backfilled":{backfilled},"what":"Gate completion on executed evidence.",
+                "files":{files},"predicted":["t1"],"fixed":["t1"],"missed":[],"passed":1,"total":1,"domain":"coding",
+                "benchmark":"","policy":"m","split":"evolve","cause_key":"completion without evidence","proposal_sha256":"SHA"}}"#
+            );
+            let mut a = obj(&raw);
+            let sha = proposal_digest(&a);
+            if let Json::Obj(m) = &mut a {
+                m.insert("proposal_sha256".into(), Json::Str(sha));
+            }
+            a
+        };
+        let store = |atts: Vec<Json>| {
+            let mut root = BTreeMap::new();
+            let mut prob = BTreeMap::new();
+            prob.insert("id".into(), Json::Str("P1".into()));
+            prob.insert("name".into(), Json::Str("completion without evidence".into()));
+            prob.insert("opened_round".into(), Json::Int(1));
+            prob.insert("attempts".into(), Json::Arr(atts));
+            root.insert("next_id".into(), Json::Int(2));
+            root.insert("aliases".into(), Json::Obj(BTreeMap::new()));
+            root.insert("problems".into(), Json::Arr(vec![Json::Obj(prob)]));
+            Json::Obj(root)
+        };
+
+        // Already-committed backfilled attempt is preserved, but adding a NEW backfilled attempt is forbidden.
+        let old_backfilled = mk_att(r#"["AGENTS.md"]"#, true);
+        let new_backfilled = mk_att(r#"["CLAUDE.md"]"#, true);
+        let base = store(vec![old_backfilled.clone()]);
+        let cur = store(vec![old_backfilled, new_backfilled]);
+        let (hist, added) = compare_with_base(&base, &cur);
+        assert!(
+            hist.iter().any(|f| f.severity == "P0" && f.rule == "sim-history-tamper" && f.message.contains("backfilled")),
+            "expected P0 tamper finding for new backfilled attempt, got {hist:?}"
+        );
+        assert!(added.is_empty(), "new backfilled attempt must not count toward harness coverage");
+
+        // Wildcard-only files entries must be rejected in validate_store.
+        for bad_files in [r#"["*"]"#, r#"["**"]"#, r#"["./*"]"#, r#"["**/*"]"#] {
+            let bad_store = store(vec![mk_att(bad_files, false)]);
+            let findings = validate_store(&bad_store);
+            assert!(
+                findings.iter().any(|f| f.rule == "sim-schema-invalid" && f.message.contains("wildcard-only")),
+                "expected wildcard-only rejection for {bad_files}, got {findings:?}"
+            );
+        }
+
+        // Wildcard-only files and path-traversal proposal_id must be rejected in stage_proposal / record_outcome.
+        let repo = crate::tests::TestRepo::new("sim-sec");
+        init_store(&repo.0, false).unwrap();
+        for bad_file in ["*", "**", "./*"] {
+            let err = stage_proposal(
+                &repo.0, None, Some("wildcard file test cause"), "Attempt wildcard harness file bypass.",
+                &[bad_file.into()], &[], "coding", "tb4", "gemini", 1, "s1", "evolve", None,
+            ).unwrap_err();
+            assert!(err.contains("wildcard-only"), "unexpected error for {bad_file}: {err}");
+        }
+        for bad_pid in ["../escape", "sub/id", r"sub\id", "a..b"] {
+            assert!(
+                stage_proposal(
+                    &repo.0, None, Some("proposal traversal cause"), "Attempt proposal path traversal.",
+                    &["AGENTS.md".into()], &[], "coding", "tb4", "gemini", 1, "s1", "evolve", Some(bad_pid),
+                ).is_err(),
+                "stage_proposal must reject traversal proposal_id {bad_pid:?}"
+            );
+            let err = record_outcome(&repo.0, Some(bad_pid), false, None, None, None, None, None).unwrap_err();
+            assert!(err.contains("invalid proposal id"), "record_outcome must reject {bad_pid:?}, got {err}");
+        }
     }
 }

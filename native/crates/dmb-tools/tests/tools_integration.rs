@@ -694,3 +694,231 @@ fn integration_hardening_regressions_utf8_safetensors_llms_and_egress() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn integration_p5_polish_hardening_all_tools() {
+    let tmp = std::env::temp_dir().join(format!("dmb-tools-p5-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. pr_agent: diff-coverage hunk count tracking handles added `++` lines & rejects invalid --min-pct
+    let diff_plus_plus = concat!(
+        "diff --git a/src/counter.cpp b/src/counter.cpp\n",
+        "--- a/src/counter.cpp\n",
+        "+++ b/src/counter.cpp\n",
+        "@@ -1,2 +1,4 @@\n",
+        " int inc(int x) {\n",
+        "+++ x;\n",
+        "+++count;\n",
+        "   return x;\n",
+        " }\n",
+    );
+    let parsed = pr_agent::parse_unified_diff_added_lines(diff_plus_plus);
+    let lines = parsed.get("src/counter.cpp").expect("counter.cpp added lines");
+    assert!(lines.contains(&2), "added `++ x;` line must not terminate hunk: {lines:?}");
+    assert!(lines.contains(&3), "added `++count;` line must be tracked: {lines:?}");
+
+    let diff_file = tmp.join("p5.diff");
+    let lcov_file = tmp.join("p5.info");
+    fs::write(&diff_file, diff_plus_plus).unwrap();
+    fs::write(&lcov_file, "SF:src/counter.cpp\nDA:2,1\nDA:3,1\nend_of_record\n").unwrap();
+    for bad_pct in ["foo", "NaN", "inf", "-1", "101"] {
+        assert_eq!(
+            run_cli(&str_args(&[
+                "diff-coverage",
+                "report",
+                "--diff",
+                &diff_file.to_string_lossy(),
+                "--lcov",
+                &lcov_file.to_string_lossy(),
+                "--min-pct",
+                bad_pct,
+            ])),
+            ExitCode::from(2),
+            "--min-pct {bad_pct:?} must fail with exit 2"
+        );
+    }
+
+    // 2. pr_thread: BattleTurn retains full body so --full prints actual comment body without dropping line 1
+    let meta = pr_thread::ThreadMeta {
+        url: "https://github.com/acme/demo/pull/9".into(),
+        repo: "acme/demo".into(),
+        number: 9,
+        kind: "pr".into(),
+        title: "Full body test".into(),
+        state: "open".into(),
+    };
+    let raw_body = "**deepmodebot reviewer · security** · head `abc1234`\n\nLine one of real body\nLine two of real body";
+    let comments = vec![json!({
+        "id": 42,
+        "html_url": "https://github.com/acme/demo/pull/9#issuecomment-42",
+        "created_at": "2026-12-06T07:00:00Z",
+        "body": raw_body,
+        "user": {"login": "deepmodebot[bot]", "type": "Bot"},
+        "author_association": "NONE"
+    })];
+    let found_voices: Vec<pr_thread::Voice> = comments
+        .iter()
+        .filter_map(|c| pr_thread::voice(c, None))
+        .collect();
+    let b = pr_thread::battle(meta, &found_voices);
+    assert_eq!(b.turns.len(), 1);
+    assert_eq!(b.turns[0].body, raw_body);
+    let turn = &b.turns[0];
+    let reconstructed = vec![pr_thread::Voice {
+        id: turn.id,
+        html_url: turn.html_url.clone(),
+        time: turn.time.clone(),
+        role: turn.role.clone(),
+        voice: turn.voice.clone(),
+        kind: turn.kind.clone(),
+        number: turn.number,
+        lens: turn.lens.clone(),
+        agent: turn.agent.clone(),
+        model: turn.model.clone(),
+        head: turn.head.clone(),
+        gist: turn.gist.clone(),
+        findings: BTreeMap::new(),
+        body: turn.body.clone(),
+    }];
+    let full_lines = pr_thread::digest(&reconstructed, true);
+    assert!(full_lines.iter().any(|l| l.contains("Line one of real body")));
+    assert!(full_lines.iter().any(|l| l.contains("Line two of real body")));
+
+    // 3. skill_utils: Budget::refund rejects used <= 0 and dl wsp stats rejects non-finite floats
+    let bdir = tmp.join("budget-zero");
+    let mut budget = skill_utils::Budget::open(&bdir, 5).unwrap();
+    assert!(budget.refund("spurious").is_err());
+    assert_eq!(budget.state.used, 0);
+    assert!(skill_utils::paired_stats(&[f64::NAN], &[1.0]).is_err());
+    assert!(skill_utils::paired_stats(&[1.0], &[f64::INFINITY]).is_err());
+    assert_eq!(
+        run_cli(&str_args(&["dl", "wsp", "stats", "--orig", "1,NaN", "--edited", "1,1"])),
+        ExitCode::from(2)
+    );
+
+    // 4. github_app: strict owner/repo slug, Brand configDirName/autostartId, GIT_SSH_COMMAND/GIT_CONFIG_* strip
+    assert!(github_app::is_valid_repo_slug("acme/demo-app.1"));
+    for bad_repo in ["../evil", "acme/..", "./demo", "acme/sub/repo", "acme/bad repo", ""] {
+        assert!(!github_app::is_valid_repo_slug(bad_repo), "must reject {bad_repo:?}");
+    }
+    assert!(github_app::derive_brand("acme", Some(&json!({"configDirName": "../../etc"}))).is_err());
+    assert!(github_app::derive_brand("acme", Some(&json!({"autostartId": "BAD_ID"}))).is_err());
+    assert!(github_app::derive_brand("acme", Some(&json!({"repo": "../evil"}))).is_err());
+    assert!(github_app::derive_brand("acme", Some(&json!({"configDirName": "acme-cfg", "autostartId": "acme-bot-1", "repo": "acme/demo"}))).is_ok());
+    assert_eq!(
+        run_cli(&str_args(&["github-app", "token", "--repo", "../evil"])),
+        ExitCode::from(2)
+    );
+    assert!(github_app::workspace_cleanup::claim_clone(&tmp, "../evil").is_err());
+
+    let cleaned = github_app::workspace_cleanup::clean_git_env_map(
+        [
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("GIT_SSH_COMMAND".to_string(), "evil".to_string()),
+            ("GIT_CONFIG_GLOBAL".to_string(), "/tmp/evil".to_string()),
+            ("GIT_CONFIG_PARAMETERS".to_string(), "'core.sshCommand=evil'".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "core.fsmonitor".to_string()),
+            ("GIT_CONFIG".to_string(), "/tmp/evil".to_string()),
+        ]
+        .into_iter(),
+    );
+    assert!(!cleaned.contains_key("GIT_SSH_COMMAND"));
+    assert!(!cleaned.contains_key("GIT_CONFIG_GLOBAL"));
+    assert!(!cleaned.contains_key("GIT_CONFIG_PARAMETERS"));
+    assert!(!cleaned.contains_key("GIT_CONFIG_KEY_0"));
+    assert!(!cleaned.contains_key("GIT_CONFIG"));
+    assert_eq!(cleaned.get("PATH").map(String::as_str), Some("/usr/bin"));
+
+    // 5. scrape: render_items rejects path-traversal video_id
+    let bad_items = tmp.join("bad_items.jsonl");
+    fs::write(
+        &bad_items,
+        serde_json::to_string(&json!({"id": "../../escape", "title": "Evil"})).unwrap(),
+    )
+    .unwrap();
+    assert!(scrape::render_items(&bad_items, &tmp.join("render_out"), None, None).is_err());
+
+    // 6. dev_tools: agy.rs slash-command parity check catches missing commands
+    let fake_repo = tmp.join("parity-repo");
+    fs::create_dir_all(fake_repo.join("plugins/deepmodebot/skills/deepmodebot/references")).unwrap();
+    fs::create_dir_all(fake_repo.join("plugins/deepmodebot/commands")).unwrap();
+    fs::create_dir_all(fake_repo.join("native/crates/dmb-hooks/src")).unwrap();
+    fs::write(
+        fake_repo.join("plugins/deepmodebot/skills/deepmodebot/SKILL.md"),
+        "---\nname: deepmodebot\ndescription: test\n---\n# Test\n\n## Routes\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_repo.join("plugins/deepmodebot/skills/deepmodebot/references/catalog.md"),
+        "# Catalog\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_repo.join("plugins/deepmodebot/commands/missing-cmd.md"),
+        "# Missing\n",
+    )
+    .unwrap();
+    fs::write(
+        fake_repo.join("native/crates/dmb-hooks/src/agy.rs"),
+        r#"activation: Regex::new(r"^\s*/(?:deepmodebot:)?(?:deep|suggest)\b")"#,
+    )
+    .unwrap();
+    let parity_rep = dev_tools::run_repo_check(&fake_repo, false);
+    assert!(
+        parity_rep.problems.iter().any(|p| p.contains("agy.rs") && p.contains("/missing-cmd")),
+        "expected agy.rs parity error, got: {:?}",
+        parity_rep.problems
+    );
+
+    // 7. dev_tools: verify-control run --id <slug> without positional target defaults to "check"
+    let vc_repo = tmp.join("vc-repo");
+    fs::create_dir_all(&vc_repo).unwrap();
+    let vc_rc = run_cli(&str_args(&[
+        "verify-control",
+        "run",
+        "--id",
+        "default-check-run",
+        "--root",
+        &vc_repo.to_string_lossy(),
+    ]));
+    assert_ne!(vc_rc, ExitCode::from(2), "omitted target should default to check, not exit 2");
+    assert!(vc_repo.join(".scratch/evidence/default-check-run/result.json").is_file());
+
+    // 8. dev_tools: whitelabel --json returns ExitCode::FAILURE when leftovers remain
+    let wl_src = tmp.join("wl-src");
+    let wl_out = tmp.join("wl-out");
+    fs::create_dir_all(wl_src.join("brand")).unwrap();
+    fs::write(
+        wl_src.join("brand/brand.json"),
+        r##"{"name":"srcbrand","displayName":"SrcBrand","slug":"srcbrand","commandName":"srcbrand","mainSkillName":"srcbrand","stackSkillName":"srcbrand-stack","envPrefix":"SRCBRAND","botTrigger":"@srcbrand","tagline":"t","description":"d","author":{"name":"SrcAuthor","url":"https://github.com/SrcOrg"},"homepage":"https://srcbrand.example/","repo":"SrcOrg/srcbrand","supportUrl":"https://github.com/SrcOrg/srcbrand/issues","colors":{"primary":"#111111","accent":"#222222","background":"#000000","surface":"#111111","text":"#ffffff","muted":"#888888"},"logo":"logo.svg","favicon":"favicon.svg"}"##,
+    )
+    .unwrap();
+    fs::write(wl_src.join("brand/logo.svg"), "<svg/>").unwrap();
+    fs::write(wl_src.join("brand/favicon.svg"), "<svg/>").unwrap();
+    fs::write(wl_src.join("README.md"), "Hello srcbrand; see PR #19 real run of demo\n").unwrap();
+    let dst_brand_dir = tmp.join("dst-brand");
+    fs::create_dir_all(&dst_brand_dir).unwrap();
+    fs::write(dst_brand_dir.join("logo.svg"), "<svg/>").unwrap();
+    fs::write(dst_brand_dir.join("favicon.svg"), "<svg/>").unwrap();
+    let dst_brand_file = dst_brand_dir.join("brand.json");
+    fs::write(
+        &dst_brand_file,
+        r##"{"name":"dstbrand","displayName":"DstBrand","slug":"dstbrand","commandName":"dstbrand","mainSkillName":"dstbrand","stackSkillName":"dstbrand-stack","envPrefix":"DSTBRAND","botTrigger":"@dstbrand","tagline":"t","description":"d","author":{"name":"DstAuthor","url":"https://github.com/DstOrg"},"homepage":"https://dstbrand.example/","repo":"DstOrg/dstbrand","supportUrl":"https://github.com/DstOrg/dstbrand/issues","colors":{"primary":"#111111","accent":"#222222","background":"#000000","surface":"#111111","text":"#ffffff","muted":"#888888"},"logo":"logo.svg","favicon":"favicon.svg"}"##,
+    )
+    .unwrap();
+    let wl_rc = run_cli(&str_args(&[
+        "whitelabel",
+        "--brand",
+        &dst_brand_file.to_string_lossy(),
+        "--src",
+        &wl_src.to_string_lossy(),
+        "--out",
+        &wl_out.to_string_lossy(),
+        "--apply",
+        "--no-media",
+        "--json",
+    ]));
+    assert_eq!(wl_rc, ExitCode::FAILURE, "whitelabel --json must fail when leftovers exist");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

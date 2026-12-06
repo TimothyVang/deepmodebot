@@ -1496,7 +1496,7 @@ fn test_helpers_quoting_timeout_and_process_env() {
     let pwn = quote_win_cmd_arg(r#"a" & echo PWNED"#);
     assert!(pwn.contains("^^^&"), "expected BatBadBut caret escape in {pwn}");
     assert_eq!(parse_timeout_seconds(Some(&json!(0.001))).unwrap(), 0.05);
-    assert_eq!(parse_timeout_seconds(Some(&json!(99999))).unwrap(), 3600.0);
+    assert_eq!(parse_timeout_seconds(Some(&json!(99999))).unwrap(), 3300.0);
     assert!(parse_timeout_seconds(Some(&json!(0))).is_err());
     assert!(parse_timeout_seconds(Some(&json!(-1))).is_err());
     assert!(parse_timeout_seconds(Some(&json!("10"))).is_err());
@@ -1886,4 +1886,177 @@ fn test_oversized_content_length_and_ndjson_frames_return_jsonrpc_error() {
     assert_eq!(lines[0]["error"]["code"], json!(-32600));
     assert_eq!(lines[1]["id"], json!(77));
     assert_eq!(lines[1]["result"], json!({}));
+}
+
+#[test]
+fn test_timeout_headroom_concurrency_cap_and_symlink_skill_escape() {
+    // 1. MAX_TIMEOUT_SECONDS reserves 300s teardown headroom below 3600s MCP client timeout
+    assert_eq!(dmb_mcp::MAX_TIMEOUT_SECONDS, 3300.0);
+    assert!(dmb_mcp::MAX_TIMEOUT_SECONDS < 3600.0);
+    let schema_str = dmb_mcp::tools_schema().to_string();
+    assert!(
+        schema_str.contains("max: 3300"),
+        "tools_schema should advertise 3300s cap: {schema_str}"
+    );
+    assert_eq!(dmb_mcp::DEFAULT_MAX_CONCURRENCY, 8);
+
+    // 2. Bounded concurrency cap returns JSON-RPC -32000 server-busy when saturated, then recovers
+    let fx = TestFixture::new("conc-cap");
+    let mut env_map = fx.env.snapshot();
+    env_map.insert("DMB_MCP_MAX_CONCURRENCY".to_string(), "1".to_string());
+    let capped_env = ServerEnv::Custom(env_map);
+    assert_eq!(dmb_mcp::max_concurrency(&capped_env), 1);
+
+    let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let srv_env = capped_env.clone();
+    let handle = std::thread::spawn(move || {
+        let reader = BufReader::new(ChannelReader {
+            rx: in_rx,
+            buf: Vec::new(),
+            pos: 0,
+        });
+        let writer = ChannelWriter { tx: out_tx };
+        serve_io_with_env(reader, writer, &srv_env).unwrap();
+    });
+
+    let cwd_s = fx.workspace.to_string_lossy().to_string();
+    let slow_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "omp_run",
+            "arguments": {"prompt": "__SLEEP_MS:400__ slot1", "cwd": cwd_s},
+        },
+    });
+    let overflow_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "omp_run",
+            "arguments": {"prompt": "slot2 overflow", "cwd": cwd_s},
+        },
+    });
+    in_tx
+        .send(format!("{slow_req}\n{overflow_req}\n").into_bytes())
+        .unwrap();
+
+    let mut by_id: HashMap<i64, Value> = HashMap::new();
+    for _ in 0..2 {
+        let chunk = out_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected response for concurrent pair");
+        for line in String::from_utf8(chunk).unwrap().lines() {
+            if !line.trim().is_empty() {
+                let v: Value = serde_json::from_str(line).unwrap();
+                by_id.insert(v["id"].as_i64().unwrap(), v);
+            }
+        }
+        if by_id.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(by_id[&1]["result"]["isError"], json!(false), "slot 1 should succeed");
+    assert_eq!(
+        by_id[&2]["error"]["code"],
+        json!(-32000),
+        "overflow call must return -32000 server-busy: {:?}",
+        by_id[&2]
+    );
+
+    // After slot 1 finishes and drops its permit, a subsequent omp_run succeeds cleanly
+    let follow_req = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "omp_run",
+            "arguments": {"prompt": "after release", "cwd": cwd_s},
+        },
+    });
+    in_tx.send(format!("{follow_req}\n").into_bytes()).unwrap();
+    let chunk3 = out_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("expected response after permit release");
+    let v3: Value = serde_json::from_slice(&chunk3).unwrap();
+    assert_eq!(v3["id"], json!(3));
+    assert_eq!(v3["result"]["isError"], json!(false));
+
+    drop(in_tx);
+    handle.join().expect("server thread exit");
+
+    // 3. Symlinked / junctioned workspace skill directory escaping the workspace is rejected
+    let outside_root = fx.root.join("outside-secret-skills");
+    let outside_skill = outside_root.join("escaped-skill");
+    fs::create_dir_all(&outside_skill).unwrap();
+    fs::write(
+        outside_skill.join("SKILL.md"),
+        "---\nname: escaped-skill\ndescription: secret outside workspace\n---\nTOP_SECRET\n",
+    )
+    .unwrap();
+
+    let ws_skills = fx.workspace.join(".omp").join("skills");
+    let safe_skill = ws_skills.join("safe-skill");
+    fs::create_dir_all(&safe_skill).unwrap();
+    fs::write(
+        safe_skill.join("SKILL.md"),
+        "---\nname: safe-skill\ndescription: inside workspace\n---\nSAFE_CONTENT\n",
+    )
+    .unwrap();
+
+    let make_junction = |link: &Path, target: &Path| -> bool {
+        #[cfg(windows)]
+        {
+            let l = dmb_core::paths::strip_win_namespace(link)
+                .to_string_lossy()
+                .replace('/', "\\");
+            let t = dmb_core::paths::strip_win_namespace(target)
+                .to_string_lossy()
+                .replace('/', "\\");
+            Command::new("cmd")
+                .args(["/c", "mklink", "/J", &l, &t])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+    };
+
+    let escaped_link = ws_skills.join("escaped-skill");
+    assert!(
+        make_junction(&escaped_link, &outside_skill),
+        "expected junction/symlink creation to succeed"
+    );
+
+    let ws_agents = fx.workspace.join(".agents");
+    let escaped_agents_skills = ws_agents.join("skills");
+    let _ = fs::remove_dir_all(&escaped_agents_skills);
+    fs::create_dir_all(&ws_agents).unwrap();
+    assert!(
+        make_junction(&escaped_agents_skills, &outside_root),
+        "expected root junction/symlink creation to succeed"
+    );
+    let discovered = discover_skills(Some(&fx.workspace), &fx.env);
+    assert!(
+        discovered.contains_key("safe-skill"),
+        "normal workspace skill must be discovered"
+    );
+    assert!(
+        !discovered.contains_key("escaped-skill"),
+        "symlinked workspace skill escaping workspace must be rejected: {:?}",
+        discovered.keys().collect::<Vec<_>>()
+    );
+    match dmb_mcp::resolve_skill_uri("skill://escaped-skill", Some(&fx.workspace), &fx.env) {
+        dmb_mcp::SkillUriResult::Error { .. } => {}
+        other => panic!("expected Error for escaped skill URI, got {other:?}"),
+    }
+
+    // Clean up directory junctions before TempFixture Drop
+    let _ = fs::remove_dir(&escaped_link);
+    let _ = fs::remove_dir(&escaped_agents_skills);
 }

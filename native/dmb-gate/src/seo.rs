@@ -200,7 +200,7 @@ fn inspect_html(text: &str) -> HtmlInspector {
             // Inside <script type="application/ld+json">, only look for </script>
             if in_ld_json {
                 let rem = &text[i..];
-                if rem.len() >= 9 && rem[..9].eq_ignore_ascii_case("</script>") {
+                if rem.as_bytes().get(..9).is_some_and(|b| b.eq_ignore_ascii_case(b"</script>")) {
                     in_ld_json = false;
                     ins.ld_blocks.push(std::mem::take(&mut cur_ld));
                     i += 9;
@@ -888,5 +888,13 @@ mod tests {
         ] {
             assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
         }
+    }
+
+    #[test]
+    fn json_ld_with_multibyte_utf8_near_lt_does_not_panic() {
+        let html = r#"<!doctype html><html lang="en"><head><title>UTF-8 JSON-LD Boundary Test Page</title><meta name="description" content="Verifies UTF-8 char-boundary safety inside JSON-LD script tags." /><meta name="viewport" content="width=device-width, initial-scale=1" /><script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","name":"<1234567é"}</script></head><body><h1>Title</h1></body></html>"#;
+        let ins = inspect_html(html);
+        assert_eq!(ins.ld_blocks.len(), 1);
+        assert!(ins.ld_blocks[0].contains("<1234567é"));
     }
 }

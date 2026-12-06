@@ -1,4 +1,4 @@
-use crate::util::{json_escape, normalize_rel, parallel_map, walk_files, SKIP_DIRS};
+use crate::util::{advance_c_like_scanner, json_escape, normalize_rel, parallel_map, walk_files, CScanState, SKIP_DIRS};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,43 +16,13 @@ pub struct UiFinding {
 
 fn strip_comments_preserve_lines(text: &str, strip_line_comments: bool) -> String {
     let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut state = CScanState::Normal;
     let mut i = 0;
-    let mut in_block = false;
     while i < bytes.len() {
-        if in_block {
-            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                in_block = false;
-                out.push_str("  ");
-                i += 2;
-            } else {
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                } else {
-                    out.push(' ');
-                }
-                i += 1;
-            }
-        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            in_block = true;
-            out.push_str("  ");
-            i += 2;
-        } else if strip_line_comments
-            && i + 1 < bytes.len()
-            && bytes[i] == b'/'
-            && bytes[i + 1] == b'/'
-            && (i == 0 || bytes[i - 1] != b':')
-        {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else {
-            let ch = text[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
+        i = advance_c_like_scanner(bytes, i, &mut state, strip_line_comments, false, &mut out);
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn extract_css_decl_values<'a>(low: &'a str, props: &[&str]) -> Vec<&'a str> {
@@ -1388,5 +1358,24 @@ export function Header() {
         let borders = ".c { border: 1px solid #ccc; }\n".repeat(12);
         let rules: Vec<&str> = scan_ui("soup.css", &borders).into_iter().map(|f| f.rule).collect();
         assert!(rules.contains(&"ui-border-budget"), "missing ui-border-budget in {rules:?}");
+    }
+
+    #[test]
+    fn string_literal_url_with_slash_star_does_not_blind_ui_scanner() {
+        let tsx = concat!(
+            "const a = \"https://example.com/*\";\n",
+            "const b = 'https://example.com/*';\n",
+            "const c = `https://example.com/*`;\n",
+            "const d = \"escaped \\\" quote https://example.com/*\";\n",
+            "/* real comment: cursor-none */\n",
+            "export function Page() { return <section className=\"cursor-none\">Don't hide</section>; }\n",
+        );
+        let findings = scan_ui("Page.tsx", tsx);
+        let cursor_lines: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.rule == "ui-cursor-none")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(cursor_lines, vec![6], "string-embedded `/*` must not blind line 6: {findings:?}");
     }
 }

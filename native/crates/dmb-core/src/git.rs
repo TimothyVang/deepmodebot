@@ -1,13 +1,36 @@
-use crate::process::{run_cmd, CmdResult};
+use crate::process::{new_command, CmdResult};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub fn git(root: &Path, args: &[&str]) -> CmdResult {
-    let mut full = Vec::with_capacity(args.len() + 2);
-    full.push("-C");
-    let root_s = root.to_string_lossy().to_string();
-    full.push(&root_s);
-    full.extend_from_slice(args);
-    run_cmd("git", &full)
+    let mut cmd = new_command("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotePath=false"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    match cmd.output() {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
+            let out = if stderr.is_empty() {
+                stdout.clone()
+            } else if stdout.is_empty() {
+                stderr.clone()
+            } else {
+                format!("{stdout}{stderr}")
+            };
+            CmdResult {
+                code: o.status.code().unwrap_or(1),
+                stdout,
+                stderr,
+                out,
+            }
+        }
+        Err(e) => CmdResult::err(e.to_string()),
+    }
 }
 
 pub fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
@@ -120,4 +143,26 @@ pub fn git_worktrees(root: &Path) -> Vec<WorktreeInfo> {
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_handles_non_ascii_paths_without_octal_quoting() {
+        let dir = std::env::temp_dir().join(format!(
+            "dmb-core-git-caf\u{00e9}-{}",
+            crate::crypto::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(git(&dir, &["init", "-q", "-b", "main"]).code, 0);
+        std::fs::write(dir.join("caf\u{00e9}.txt"), "hello\n").unwrap();
+        let status = git_status_porcelain(&dir);
+        assert!(
+            status.iter().any(|l| l.contains("caf\u{00e9}.txt") && !l.contains("\\303")),
+            "expected unquoted UTF-8 path in status: {status:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

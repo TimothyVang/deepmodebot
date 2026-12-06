@@ -645,6 +645,148 @@ pub fn build_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, Str
     }))
 }
 
+const CORE_PLAYBOOKS: &[&str] = &[
+    "feature",
+    "bug-fix",
+    "refactoring",
+    "investigation",
+    "perf-issue",
+    "runtime-forensics",
+    "spec",
+    "phased-build",
+];
+
+pub fn build_compact_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, String> {
+    let cleaned = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Err("prompt cannot be empty".to_string());
+    }
+    let repo_facts = gather_repo_facts(root)?;
+    let safe_root = repo_facts["root"].as_str().map(PathBuf::from);
+    let catalog = discover_live_catalog(safe_root.as_deref());
+    let prior = classify_prompt(
+        &cleaned,
+        repo_facts["has_factory"].as_bool().unwrap_or(false),
+        repo_facts["empty_dir"].as_bool().unwrap_or(false),
+    );
+    let ref_hints = detect_expected_reference_skills(&cleaned, Some(&catalog.sibling_skills));
+    let spec_hints = detect_specialized_signals(&cleaned);
+    let hardcore_default = !has_minimal_opt_out(&cleaned);
+
+    let mut seen_core: HashSet<String> = HashSet::new();
+    let mut tier1_core: Vec<Value> = Vec::new();
+    for &name in CORE_PLAYBOOKS {
+        if let Some(entry) = catalog.playbooks.get(name) {
+            seen_core.insert(name.to_string());
+            tier1_core.push(json!({ "mode": name, "route_file": entry.file }));
+        }
+    }
+    if tier1_core.is_empty() {
+        for (k, v) in catalog.playbooks.iter().take(8) {
+            seen_core.insert(k.clone());
+            tier1_core.push(json!({ "mode": k, "route_file": v.file }));
+        }
+    }
+
+    let mut seen_matched: HashSet<String> = HashSet::new();
+    let mut tier2_matched: Vec<Value> = Vec::new();
+    fn push_match(
+        tier2_matched: &mut Vec<Value>,
+        seen_matched: &mut HashSet<String>,
+        mode: &str,
+        entry: &CatalogEntry,
+    ) {
+        if tier2_matched.len() < 6 && seen_matched.insert(mode.to_string()) {
+            tier2_matched.push(json!({
+                "mode": mode,
+                "kind": entry.kind,
+                "route_file": entry.file,
+            }));
+        }
+    }
+    if let Some(pm) = prior["mode"].as_str() {
+        if let Some(entry) = catalog.local_modes.get(pm) {
+            push_match(&mut tier2_matched, &mut seen_matched, pm, entry);
+        }
+    }
+    for hint in &spec_hints {
+        if let Some(entry) = catalog.local_modes.get(hint) {
+            push_match(&mut tier2_matched, &mut seen_matched, hint, entry);
+        }
+    }
+    for rhint in &ref_hints {
+        let sname = rhint.strip_prefix("skill://").unwrap_or(rhint);
+        if let Some(entry) = catalog.sibling_skills.get(sname) {
+            push_match(&mut tier2_matched, &mut seen_matched, rhint, entry);
+        }
+    }
+    let prompt_tokens: HashSet<String> = cleaned
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|t| t.len() >= 4)
+        .map(String::from)
+        .collect();
+    if tier2_matched.len() < 6 && !prompt_tokens.is_empty() {
+        let mut scored: Vec<(usize, String, &CatalogEntry)> = Vec::new();
+        for (k, v) in &catalog.local_modes {
+            if seen_core.contains(k) || seen_matched.contains(k) {
+                continue;
+            }
+            let hay = format!("{} {}", k, v.summary).to_ascii_lowercase();
+            let score = prompt_tokens.iter().filter(|t| hay.contains(t.as_str())).count();
+            if score > 0 {
+                scored.push((score, k.clone(), v));
+            }
+        }
+        for (k, v) in &catalog.sibling_skills {
+            let qualified = format!("skill://{k}");
+            if seen_matched.contains(&qualified) {
+                continue;
+            }
+            let hay = format!("{} {}", k, v.summary).to_ascii_lowercase();
+            let score = prompt_tokens.iter().filter(|t| hay.contains(t.as_str())).count();
+            if score > 0 {
+                scored.push((score, qualified, v));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, mode, entry) in scored {
+            push_match(&mut tier2_matched, &mut seen_matched, &mode, entry);
+        }
+    }
+
+    let prompt_preview: String = cleaned.chars().take(200).collect();
+    Ok(json!({
+        "prompt": prompt_preview,
+        "routing_engine": "llm-semantic-compact",
+        "compact": true,
+        "hardcore_mode": hardcore_default,
+        "repo": {
+            "has_root": repo_facts["has_root"],
+            "is_git": repo_facts.get("is_git").cloned().unwrap_or(json!(false)),
+            "empty_dir": repo_facts.get("empty_dir").cloned().unwrap_or(json!(false)),
+            "has_factory": repo_facts.get("has_factory").cloned().unwrap_or(json!(false)),
+        },
+        "advisory_prior": {
+            "mode": prior["mode"],
+            "size": prior["size"],
+            "self_grill": prior["self_grill"],
+            "specialized_hints": spec_hints.into_iter().take(4).collect::<Vec<_>>(),
+            "reference_skill_hints": ref_hints.into_iter().take(4).collect::<Vec<_>>(),
+        },
+        "tier1_core_playbooks": tier1_core,
+        "tier2_matched_signals": tier2_matched,
+        "catalog_ref": "references/catalog.md",
+        "full_menu_cmd": "dmb autoroute menu --json",
+        "catalog_counts": {
+            "playbooks": catalog.playbooks.len(),
+            "techniques": catalog.techniques.len(),
+            "references": catalog.references.len(),
+            "sibling_skills": catalog.sibling_skills.len(),
+        },
+    }))
+}
+
 fn validate_route_file(route_file: &str, primary: &str, mode: &CatalogEntry) -> Option<String> {
     let expected = &mode.file;
     if route_file == expected {
@@ -1544,6 +1686,7 @@ fn cli_menu(args: &[String]) -> ExitCode {
     let mut prompt = String::new();
     let mut root: Option<PathBuf> = None;
     let mut as_json = false;
+    let mut compact = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1563,6 +1706,7 @@ fn cli_menu(args: &[String]) -> ExitCode {
                 }
             },
             "--json" => as_json = true,
+            "--compact" => compact = true,
             other => {
                 eprintln!("autoroute menu: unknown arg {other:?}");
                 return ExitCode::from(2);
@@ -1581,6 +1725,24 @@ fn cli_menu(args: &[String]) -> ExitCode {
     } else {
         prompt
     };
+    if compact {
+        return match build_compact_menu_packet(&raw, root.as_deref()) {
+            Ok(packet) => {
+                let pretty = serde_json::to_string_pretty(&packet).unwrap_or_default();
+                let rendered = if as_json && pretty.len() <= 2400 {
+                    pretty
+                } else {
+                    serde_json::to_string(&packet).unwrap_or_default()
+                };
+                println!("{rendered}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("autoroute menu: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match build_menu_packet(&raw, root.as_deref()) {
         Ok(packet) => {
             if as_json {

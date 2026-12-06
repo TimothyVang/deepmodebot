@@ -335,6 +335,12 @@ impl OAuthManager {
             let Some(s) = sessions.get(session_id) else {
                 return Err(format!("oauth session \"{session_id}\" not found"));
             };
+            if s.public.status != "pending" && s.public.status != "awaiting" {
+                return Err(format!(
+                    "oauth session \"{session_id}\" is not pending/awaiting (status: {})",
+                    s.public.status
+                ));
+            }
             (
                 s.public.provider_id.clone(),
                 s.state.clone(),
@@ -348,28 +354,7 @@ impl OAuthManager {
             .get_rule(&provider_id)
             .ok_or_else(|| format!("unknown provider \"{provider_id}\""))?;
 
-        let mut code = pasted.trim().to_string();
-        if code.contains("://") {
-            if let Ok(u) = Url::parse(&code) {
-                let pairs: HashMap<String, String> = u.query_pairs().into_owned().collect();
-                if let Some(st) = pairs.get("state") {
-                    if !st.is_empty()
-                        && !state.is_empty()
-                        && !dmb_core::crypto::constant_time_eq(st.as_bytes(), state.as_bytes())
-                    {
-                        return Err("oauth state mismatch in pasted redirect URL".to_string());
-                    }
-                }
-                if let Some(c) = pairs.get("code") {
-                    if !c.is_empty() {
-                        code = c.clone();
-                    }
-                }
-            }
-        }
-        if let Some(idx) = code.find('#') {
-            code.truncate(idx);
-        }
+        let code = parse_and_verify_manual_code(pasted, &state)?;
         exchange_code_inner(&self.pool, &rule, &state, &verifier, &redirect_uri, &code).await?;
         mark_complete_map(&self.sessions, session_id);
         Ok(())
@@ -967,4 +952,158 @@ pub fn map_credential_json(
         out.expires = dmb_core::time::now_unix_ms() + (sec * 1000.0) as i64 - skew_ms;
     }
     out
+}
+
+fn parse_and_verify_manual_code(pasted: &str, expected_state: &str) -> Result<String, String> {
+    let trimmed = pasted.trim();
+    let (raw_code, raw_state) = if trimmed.contains("://") {
+        let u = Url::parse(trimmed).map_err(|e| format!("invalid pasted redirect URL: {e}"))?;
+        let pairs: HashMap<String, String> = u.query_pairs().into_owned().collect();
+        let c = pairs.get("code").cloned().unwrap_or_default();
+        let st = pairs.get("state").cloned().unwrap_or_default();
+        (c, st)
+    } else if let Some((c, st)) = trimmed.split_once('#') {
+        (c.to_string(), st.to_string())
+    } else {
+        (trimmed.to_string(), String::new())
+    };
+    let code = raw_code.trim().to_string();
+    let provided_state = raw_state.trim();
+    if code.is_empty() {
+        return Err("authorization code is required".to_string());
+    }
+    if !expected_state.is_empty()
+        && (provided_state.is_empty()
+            || !dmb_core::crypto::constant_time_eq(
+                provided_state.as_bytes(),
+                expected_state.as_bytes(),
+            ))
+    {
+        return Err("oauth state missing or mismatched".to_string());
+    }
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Registry;
+
+    fn insert_test_session(mgr: &OAuthManager, sid: &str, status: &str, state: &str) {
+        let mut sessions = mgr.sessions.lock().unwrap();
+        sessions.insert(
+            sid.to_string(),
+            SessionState {
+                public: OAuthSession {
+                    session_id: sid.to_string(),
+                    provider_id: "anthropic".to_string(),
+                    provider_name: "Anthropic".to_string(),
+                    flow_kind: "oauth-code".to_string(),
+                    auth_url: "https://claude.ai/oauth/authorize".to_string(),
+                    user_code: String::new(),
+                    instructions: String::new(),
+                    status: status.to_string(),
+                    error: String::new(),
+                    created_at: Utc::now(),
+                },
+                state: state.to_string(),
+                verifier: "test-verifier".to_string(),
+                redirect_uri: "http://127.0.0.1:54545/callback".to_string(),
+                shutdown: None,
+            },
+        );
+    }
+
+    #[test]
+    fn parse_and_verify_manual_code_enforces_state() {
+        let expected = "state-abc-123";
+        assert_eq!(
+            parse_and_verify_manual_code(
+                "http://localhost:54545/callback?code=auth-code-1&state=state-abc-123",
+                expected
+            )
+            .unwrap(),
+            "auth-code-1"
+        );
+        assert_eq!(
+            parse_and_verify_manual_code("auth-code-2#state-abc-123", expected).unwrap(),
+            "auth-code-2"
+        );
+        assert!(parse_and_verify_manual_code("auth-code-only", expected).is_err());
+        assert!(parse_and_verify_manual_code(
+            "http://localhost:54545/callback?code=auth-code-1",
+            expected
+        )
+        .is_err());
+        assert!(parse_and_verify_manual_code(
+            "http://localhost:54545/callback?code=auth-code-1&state=",
+            expected
+        )
+        .is_err());
+        assert!(parse_and_verify_manual_code(
+            "http://localhost:54545/callback?code=auth-code-1&state=wrong-state",
+            expected
+        )
+        .is_err());
+        assert!(parse_and_verify_manual_code("auth-code-2#wrong-state", expected).is_err());
+        assert!(parse_and_verify_manual_code("auth-code-2#", expected).is_err());
+        assert!(parse_and_verify_manual_code("#state-abc-123", expected).is_err());
+        // When expected state is empty, bare code is permitted
+        assert_eq!(
+            parse_and_verify_manual_code("bare-code", "").unwrap(),
+            "bare-code"
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_manual_code_rejects_bad_state_and_non_pending_sessions() {
+        let reg = Arc::new(Registry::load("").unwrap());
+        let pool = Arc::new(Pool::new(reg, None, "", reqwest::Client::new()));
+        let mgr = OAuthManager::new(pool);
+
+        insert_test_session(&mgr, "s-pending", "pending", "expected-state-xyz");
+        insert_test_session(&mgr, "s-complete", "complete", "expected-state-xyz");
+        insert_test_session(&mgr, "s-error", "error", "expected-state-xyz");
+        insert_test_session(&mgr, "s-awaiting", "awaiting", "expected-state-xyz");
+
+        // Non-pending / non-awaiting sessions must be rejected even with matching state
+        let err_done = mgr
+            .complete_manual_code(
+                "s-complete",
+                "http://localhost:54545/callback?code=c1&state=expected-state-xyz",
+            )
+            .await
+            .expect_err("completed session must reject manual completion");
+        assert!(err_done.contains("not pending/awaiting"), "got: {err_done}");
+
+        let err_failed = mgr
+            .complete_manual_code("s-error", "c1#expected-state-xyz")
+            .await
+            .expect_err("errored session must reject manual completion");
+        assert!(
+            err_failed.contains("not pending/awaiting"),
+            "got: {err_failed}"
+        );
+
+        // Pending and awaiting sessions reject missing, empty, or mismatched state
+        for sid in ["s-pending", "s-awaiting"] {
+            for bad_input in [
+                "bare-code-without-state",
+                "http://localhost:54545/callback?code=c1",
+                "http://localhost:54545/callback?code=c1&state=",
+                "http://localhost:54545/callback?code=c1&state=wrong-state",
+                "c1#wrong-state",
+                "c1#",
+            ] {
+                let err = mgr
+                    .complete_manual_code(sid, bad_input)
+                    .await
+                    .expect_err("missing/mismatched state must be rejected");
+                assert!(
+                    err.contains("state"),
+                    "expected state error for {sid}/{bad_input:?}, got: {err}"
+                );
+            }
+        }
+    }
 }

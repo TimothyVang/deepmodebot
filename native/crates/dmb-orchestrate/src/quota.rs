@@ -286,19 +286,46 @@ fn segment_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
+fn is_masking_tail(toks: &[String], sep: &str) -> bool {
+    let Some(first) = toks.first() else {
+        return false;
+    };
+    let head = first
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let head = head.strip_suffix(".exe").unwrap_or(&head);
+    let is_exit_zero = head == "exit" && toks.get(1).map(String::as_str).unwrap_or("0") == "0";
+    match sep {
+        "||" => matches!(head, "true" | ":" | "echo" | "printf" | "cat" | "type") || is_exit_zero,
+        ";" | "\n" => matches!(head, "true" | ":" | "echo" | "printf") || is_exit_zero,
+        "|" => matches!(
+            head,
+            "cat" | "tee" | "head" | "tail" | "true" | ":" | "wc" | "type" | "more" | "less"
+        ),
+        _ => false,
+    }
+}
+
 pub fn parse_command(command: &str) -> (Vec<Vec<String>>, bool) {
     let mut parsed: Vec<(Vec<String>, String)> = split_segments(command)
         .into_iter()
         .map(|(text, sep)| (segment_tokens(&text), sep))
         .collect();
-    let masked = parsed
-        .last()
-        .map(|(toks, sep)| {
-            sep == "||" && toks.len() == 1 && matches!(toks[0].as_str(), "true" | ":")
-        })
-        .unwrap_or(false);
-    if masked {
-        parsed.pop();
+    let mut masked = false;
+    while parsed.len() > 1 {
+        let should_pop = parsed
+            .last()
+            .map(|(toks, sep)| is_masking_tail(toks, sep))
+            .unwrap_or(false);
+        if should_pop {
+            masked = true;
+            parsed.pop();
+        } else {
+            break;
+        }
     }
     let segs = parsed
         .into_iter()
@@ -738,25 +765,37 @@ pub fn check_claims(events: &[TraceEvent], checks: &[ReceiptCheck]) -> Vec<Strin
             .into_iter()
             .filter(|(_, m)| m.terminal)
             .collect();
+        if terminal.is_empty() {
+            issues.push(format!(
+                "receipt-exit-unverified: {} only ran non-terminally; exit code {claimed} was never directly observed",
+                clip(&claim)
+            ));
+            continue;
+        }
         let unmasked: Vec<Option<i32>> = terminal
             .iter()
             .filter(|(_, m)| !m.masked)
             .map(|(e, _)| e.exit_code)
             .collect();
-        let codes: Vec<Option<i32>> = if claimed == 0 {
-            unmasked.clone()
-        } else {
-            terminal.iter().map(|(e, _)| e.exit_code).collect()
-        };
-        if !codes.is_empty() && codes.iter().all(|c| c.map(|v| v != claimed).unwrap_or(false)) {
-            let last = codes.last().copied().flatten().unwrap_or(-1);
+        if unmasked.is_empty() {
+            issues.push(format!(
+                "receipt-exit-masked: {} claimed {claimed} but every matching run masks exit status",
+                clip(&claim)
+            ));
+            continue;
+        }
+        if unmasked.iter().any(|c| *c == Some(claimed)) {
+            continue;
+        }
+        let observed: Vec<i32> = unmasked.iter().copied().flatten().collect();
+        if let Some(&last) = observed.last() {
             issues.push(format!(
                 "receipt-exit-mismatch: {} claimed {claimed} saw {last}",
                 clip(&claim)
             ));
-        } else if claimed == 0 && unmasked.is_empty() && terminal.iter().any(|(_, m)| m.masked) {
+        } else {
             issues.push(format!(
-                "receipt-exit-masked: {} claimed 0 but every matching run ends in || true or || :",
+                "receipt-exit-unknown: {} claimed {claimed} but matching runs had no recorded exit code",
                 clip(&claim)
             ));
         }
@@ -1273,6 +1312,18 @@ pub fn quota_record(
     limit_usd: Option<f64>,
     rate_limited: bool,
 ) -> Result<Value, String> {
+    if !cost_usd.is_finite() || cost_usd < 0.0 {
+        return Err(format!(
+            "invalid cost_usd {cost_usd}: must be a finite non-negative number"
+        ));
+    }
+    if let Some(lim) = limit_usd {
+        if !lim.is_finite() || lim < 0.0 {
+            return Err(format!(
+                "invalid limit_usd {lim}: must be a finite non-negative number"
+            ));
+        }
+    }
     let (safe_root, lp, mut ledger) = load_ledger(root)?;
     let entry = ledger
         .providers
@@ -1307,7 +1358,14 @@ pub fn quota_check(root: &Path, provider: Option<&str>) -> Result<Value, String>
     let target = provider.unwrap_or(&ledger.active_provider);
     let rec = ledger.providers.get(target);
     let exhausted = rec
-        .map(|r| r.rate_limited || (r.limit_usd > 0.0 && r.cost_usd >= r.limit_usd))
+        .map(|r| {
+            r.rate_limited
+                || !r.cost_usd.is_finite()
+                || !r.limit_usd.is_finite()
+                || r.cost_usd < 0.0
+                || r.limit_usd < 0.0
+                || (r.limit_usd > 0.0 && r.cost_usd >= r.limit_usd)
+        })
         .unwrap_or(false);
     Ok(json!({
         "provider": target,
@@ -1800,14 +1858,32 @@ fn cli_quota_record(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--cost-usd" => match next_val(args, &mut i, "--cost-usd").and_then(|v| v.parse().map_err(|_| "invalid --cost-usd".to_string())) {
+            "--cost-usd" => match next_val(args, &mut i, "--cost-usd").and_then(|v| {
+                let parsed = v
+                    .parse::<f64>()
+                    .map_err(|_| "invalid --cost-usd".to_string())?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    Err("invalid --cost-usd: must be a finite non-negative number".to_string())
+                } else {
+                    Ok(parsed)
+                }
+            }) {
                 Ok(v) => cost_usd = v,
                 Err(e) => {
                     eprintln!("{e}");
                     return ExitCode::from(2);
                 }
             },
-            "--limit-usd" => match next_val(args, &mut i, "--limit-usd").and_then(|v| v.parse().map_err(|_| "invalid --limit-usd".to_string())) {
+            "--limit-usd" => match next_val(args, &mut i, "--limit-usd").and_then(|v| {
+                let parsed = v
+                    .parse::<f64>()
+                    .map_err(|_| "invalid --limit-usd".to_string())?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    Err("invalid --limit-usd: must be a finite non-negative number".to_string())
+                } else {
+                    Ok(parsed)
+                }
+            }) {
                 Ok(v) => limit_usd = Some(v),
                 Err(e) => {
                     eprintln!("{e}");

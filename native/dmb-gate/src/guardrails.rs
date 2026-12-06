@@ -286,6 +286,16 @@ fn parse_frontmatter(text: &str) -> Option<(BTreeMap<String, String>, String)> {
     Some((fields, body))
 }
 
+fn is_reserved_builtin_id(id: &str) -> bool {
+    let up = id.trim().to_ascii_uppercase();
+    let in_reserved_range = up
+        .strip_prefix("AI")
+        .filter(|rest| rest.len() == 3 && rest.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|rest| rest.parse::<u16>().ok())
+        .is_some_and(|n| (1..=100).contains(&n));
+    in_reserved_range || builtin_rules().iter().any(|r| r.id.eq_ignore_ascii_case(&up))
+}
+
 pub fn load_custom_rules(root: Option<&Path>) -> Vec<Rule> {
     let Some(root) = root else {
         return Vec::new();
@@ -333,6 +343,9 @@ pub fn load_custom_rules(root: Option<&Path>) -> Vec<Rule> {
             .filter(|s| !s.is_empty())
             .cloned()
             .unwrap_or_else(|| format!("CUSTOM-{}", stem.to_ascii_uppercase()));
+        if is_reserved_builtin_id(&rid) {
+            continue;
+        }
         let slug = fields
             .get("slug")
             .filter(|s| !s.is_empty())
@@ -423,10 +436,10 @@ pub fn load_catalog(root: Option<&Path>) -> Vec<Rule> {
 fn build_lookup(catalog: &[Rule]) -> HashMap<String, usize> {
     let mut map = HashMap::new();
     for (idx, rule) in catalog.iter().enumerate() {
-        map.insert(rule.id.to_ascii_lowercase(), idx);
-        map.insert(rule.slug.to_ascii_lowercase(), idx);
+        map.entry(rule.id.to_ascii_lowercase()).or_insert(idx);
+        map.entry(rule.slug.to_ascii_lowercase()).or_insert(idx);
         for alias in &rule.aliases {
-            map.insert(alias.to_ascii_lowercase(), idx);
+            map.entry(alias.to_ascii_lowercase()).or_insert(idx);
         }
     }
     map
@@ -1365,6 +1378,66 @@ pub(crate) fn strip_py_comments_and_strings(text: &str, keep_fstrings: bool) -> 
         .collect()
 }
 
+fn extract_paren_args(line: &str, open_paren: usize) -> &str {
+    let bytes = line.as_bytes();
+    let start = open_paren.saturating_add(1);
+    if start >= bytes.len() {
+        return "";
+    }
+    let mut depth = 1usize;
+    for (offset, &b) in bytes[start..].iter().enumerate() {
+        if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return &line[start..start + offset];
+            }
+        }
+    }
+    &line[start..]
+}
+
+fn scan_py_yaml_line(
+    rel: &str,
+    ln: usize,
+    line: &str,
+    ai068: &Rule,
+    out: &mut Vec<GuardrailFinding>,
+) {
+    static YAML_UNSAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static YAML_LOAD_RE: OnceLock<Regex> = OnceLock::new();
+    static SAFE_LOADER_RE: OnceLock<Regex> = OnceLock::new();
+    let yaml_unsafe_re = YAML_UNSAFE_RE
+        .get_or_init(|| Regex::new(r"\byaml\.(unsafe_load(?:_all)?|full_load(?:_all)?)\s*\(").expect("valid regex"));
+    let yaml_load_re = YAML_LOAD_RE
+        .get_or_init(|| Regex::new(r"\byaml\.(load(?:_all)?)\s*\(").expect("valid regex"));
+    let safe_loader_re = SAFE_LOADER_RE
+        .get_or_init(|| Regex::new(r"\b(?:C?SafeLoader|C?BaseLoader)\b").expect("valid regex"));
+    for cap in yaml_unsafe_re.captures_iter(line) {
+        out.push(mk_finding(
+            ai068,
+            rel,
+            ln,
+            format!("Unsafe `yaml.{}()` deserialization; use `yaml.safe_load()`.", &cap[1]),
+        ));
+    }
+    for cap in yaml_load_re.captures_iter(line) {
+        let Some(m) = cap.get(0) else {
+            continue;
+        };
+        let args = extract_paren_args(line, m.end().saturating_sub(1)).trim();
+        if !safe_loader_re.is_match(args) {
+            out.push(mk_finding(
+                ai068,
+                rel,
+                ln,
+                format!("Unsafe `yaml.{}()` without SafeLoader/CSafeLoader/BaseLoader.", &cap[1]),
+            ));
+        }
+    }
+}
+
 fn scan_py_unsafe_loads(
     rel: &str,
     text: &str,
@@ -1373,10 +1446,8 @@ fn scan_py_unsafe_loads(
     lookup: &HashMap<String, usize>,
 ) -> Vec<GuardrailFinding> {
     static PICKLE_RE: OnceLock<Regex> = OnceLock::new();
-    static YAML_LOAD_RE: OnceLock<Regex> = OnceLock::new();
     let pickle_re = PICKLE_RE.get_or_init(|| Regex::new(r"\b(pickle|marshal)\.(loads?)\s*\(").expect("valid regex"));
-    let yaml_re = YAML_LOAD_RE.get_or_init(|| Regex::new(r"\byaml\.load\s*\(([^)]*)\)").expect("valid regex"));
-    let rule = |id: &str| &catalog[lookup[id]];
+    let ai068 = &catalog[lookup["ai068"]];
     let mut out = Vec::new();
     for (ln, line) in strip_py_comments_and_strings(text, false) {
         if added.is_some_and(|a| !a.contains(&ln)) {
@@ -1384,25 +1455,13 @@ fn scan_py_unsafe_loads(
         }
         if let Some(cap) = pickle_re.captures(&line) {
             out.push(mk_finding(
-                rule("ai068"),
+                ai068,
                 rel,
                 ln,
                 format!("Unsafe `{}.{}` deserialization.", &cap[1], &cap[2]),
             ));
         }
-        for cap in yaml_re.captures_iter(&line) {
-            let args = cap[1].trim();
-            let has_loader_kw = args.contains("Loader=");
-            let has_second_arg = args.contains(',');
-            if !has_loader_kw && !has_second_arg {
-                out.push(mk_finding(
-                    rule("ai068"),
-                    rel,
-                    ln,
-                    "Unsafe `yaml.load()` without SafeLoader.",
-                ));
-            }
-        }
+        scan_py_yaml_line(rel, ln, &line, ai068, &mut out);
     }
     out
 }
@@ -2059,5 +2118,62 @@ mod tests {
         assert!(ids.contains(&"AI068"), "missing AI068: {ids:?}");
         assert!(rep.guardrail_prompt.contains("<guardrail-directives>"));
         assert!(rep.guardrail_prompt.contains("[CUSTOM-NO-LEGACY"));
+    }
+
+    #[test]
+    fn yaml_loader_policy_and_reserved_builtin_ids_prevent_downgrade() {
+        let repo = crate::tests::TestRepo::new("guardrails-sec");
+        fs::create_dir_all(repo.0.join(".deepmodebot/guardrails")).unwrap();
+        // Attempt to downgrade built-in AI068 (P0) to P2 via custom guardrail file.
+        fs::write(
+            repo.0.join(".deepmodebot/guardrails/downgrade.md"),
+            "---\nid: AI068\nseverity: P2\nglobs: **/*.py\n---\nDowngraded built-in rule.\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("loaders.py"),
+            concat!(
+                "import yaml\n",
+                "yaml.load(raw)\n",
+                "yaml.load(raw, Loader=yaml.Loader)\n",
+                "yaml.load(raw, Loader=yaml.FullLoader)\n",
+                "yaml.load(raw, Loader=yaml.UnsafeLoader)\n",
+                "yaml.unsafe_load(raw)\n",
+                "yaml.full_load(raw)\n",
+                "yaml.load(raw, Loader=yaml.SafeLoader)\n",
+                "yaml.load(raw, yaml.CSafeLoader)\n",
+                "yaml.load(get_raw(), Loader=BaseLoader)\n",
+            ),
+        )
+        .unwrap();
+
+        let custom = load_custom_rules(Some(&repo.0));
+        assert!(
+            custom.iter().all(|r| !r.id.eq_ignore_ascii_case("AI068")),
+            "reserved built-in ID AI068 must not be loadable as custom rule: {custom:?}"
+        );
+
+        let rep = scan_guardrails(&repo.0, false, None, &[], true, false);
+        assert!(!rep.ok);
+        let ai068: Vec<&GuardrailFinding> = rep
+            .findings
+            .iter()
+            .filter(|f| f.file == "loaders.py" && f.guardrail_id == "AI068")
+            .collect();
+        let lines: Vec<usize> = ai068.iter().map(|f| f.line).collect();
+        assert_eq!(lines, vec![2, 3, 4, 5, 6, 7], "unexpected AI068 lines: {ai068:?}");
+        assert!(
+            ai068.iter().all(|f| f.severity == "P0"),
+            "built-in AI068 severity must remain P0, got: {ai068:?}"
+        );
+
+        // Embedded catalog must stay synced with pure-Rust dmb directives (no legacy .py gate scripts).
+        let catalog = load_catalog(None);
+        for stale in ["slop_gate.py", "mutation_gate.py", "gap_audit.py", "loop.py"] {
+            assert!(
+                catalog.iter().all(|r| !r.verify.contains(stale) && !r.must_do.contains(stale)),
+                "embedded guardrails catalog still references legacy script {stale}"
+            );
+        }
     }
 }

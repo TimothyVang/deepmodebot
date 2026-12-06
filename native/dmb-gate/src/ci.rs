@@ -466,111 +466,168 @@ fn positive_before(line: &str, labels: &[&str]) -> bool {
     labels.iter().any(|label| count_before(line, label).unwrap_or(0) > 0)
 }
 
-fn test_report(runner: &str, line: &str) -> u8 {
-    match runner {
-        "pytest" => {
-            if starts_any(line, &["error collecting ", "error: "])
-                || line.contains(" during collection") && (line.contains(" error") || line.starts_with("error"))
-            {
+fn is_go_elapsed(field: &str) -> bool {
+    field
+        .strip_suffix('s')
+        .and_then(|s| s.split_once('.'))
+        .is_some_and(|(sec, frac)| {
+            [sec, frac]
+                .iter()
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+fn report_pytest_line(line: &str) -> u8 {
+    if starts_any(line, &["error collecting ", "error: "])
+        || (line.contains(" during collection")
+            && (line.contains(" error") || line.starts_with("error")))
+    {
+        return ERROR;
+    }
+    if starts_any(line, &["collected 0 items", "no tests ran"]) || line.contains(" / 0 selected") {
+        return ZERO;
+    }
+    let summary = line.split_once(" in ").map_or(line, |(s, _)| s);
+    let mut words = summary.split_whitespace();
+    let is_summary = words.next().is_some_and(|w| w.bytes().all(|b| b.is_ascii_digit()))
+        && words.next().is_some_and(|status| {
+            matches!(
+                status.trim_end_matches(','),
+                "passed" | "failed" | "skipped" | "deselected" | "xfailed" | "xpassed" | "error" | "errors"
+            )
+        });
+    if !is_summary {
+        return 0;
+    }
+    if positive_before(summary, &[" failed", " error"]) {
+        return ERROR;
+    }
+    if positive_before(summary, &[" passed", " xfailed", " xpassed"]) { RAN } else { ZERO }
+}
+
+fn report_js_line(runner: &str, line: &str) -> u8 {
+    if runner == "node" {
+        for prefix in ["# ", "ℹ "] {
+            let Some(summary) = line.strip_prefix(prefix) else { continue };
+            if summary.starts_with("fail ") && count_after(summary, "fail ").unwrap_or(0) > 0 {
                 return ERROR;
             }
-            if starts_any(line, &["collected 0 items", "no tests ran"]) || line.contains(" / 0 selected") {
+            if summary.starts_with("tests ") {
+                return count_report(count_after(summary, "tests "));
+            }
+            if summary.starts_with("pass ") && count_after(summary, "pass ") == Some(0) {
                 return ZERO;
             }
-            let summary = line.split_once(" in ").map_or(line, |(s, _)| s);
-            let mut words = summary.split_whitespace();
-            if words.next().is_some_and(|word| word.bytes().all(|b| b.is_ascii_digit())) &&
-                words.next().is_some_and(|status| matches!(status.trim_end_matches(','), "passed" | "failed" | "skipped" | "deselected" | "xfailed" | "xpassed" | "error" | "errors"))
-            {
-                return if positive_before(summary, &[" passed", " failed", " xfailed", " xpassed"]) { RAN } else { ZERO };
-            }
         }
+        return 0;
+    }
+    if starts_any(line, &["test suite failed to run", "error: failed to load config", "unhandled errors"])
+        || (starts_any(line, &["test suites:", "test files  "]) && positive_before(line, &[" failed"]))
+    {
+        return ERROR;
+    }
+    if starts_any(line, &["no tests found", "no test files found"]) {
+        return ZERO;
+    }
+    if !starts_any(line, &["tests:", "tests  "]) {
+        return 0;
+    }
+    if positive_before(line, &[" failed"]) {
+        return ERROR;
+    }
+    if positive_before(line, &[" passed"]) { RAN } else { ZERO }
+}
+
+fn report_go_line(line: &str) -> u8 {
+    let fail_pkg = starts_any(line, &["fail ", "fail\t"])
+        && (line.contains("[build failed]")
+            || line.contains("[setup failed]")
+            || line.split_whitespace().nth(2).is_some_and(is_go_elapsed));
+    if line.starts_with("--- fail:") || line == "fail" || fail_pkg {
+        return ERROR;
+    }
+    let ok_pkg = starts_any(line, &["ok ", "ok\t"])
+        && line
+            .split_whitespace()
+            .nth(2)
+            .is_some_and(|f| f == "(cached)" || is_go_elapsed(f))
+        && !line.contains("[no tests to run]");
+    if ok_pkg || line.starts_with("--- pass:") { RAN } else { 0 }
+}
+
+fn report_jvm_dotnet_line(runner: &str, line: &str) -> u8 {
+    if runner == "dotnet" {
+        if starts_any(line, &["error ", "error:", "build failed"]) || line.contains(": error ") {
+            return ERROR;
+        }
+        if !starts_any(line, &["passed!", "failed!", "skipped!", "test summary:"]) {
+            return 0;
+        }
+        if line.starts_with("failed!") || count_after(line, "failed:").unwrap_or(0) > 0 {
+            return ERROR;
+        }
+        return if ["passed:", "succeeded:"].iter().any(|l| count_after(line, l).unwrap_or(0) > 0) { RAN } else { ZERO };
+    }
+    if runner == "maven" {
+        let line = line.strip_prefix("[info]").map_or(line, str::trim_start);
+        if starts_any(line, &["[error]", "build failure"]) {
+            return ERROR;
+        }
+        if !line.starts_with("tests run:") {
+            return 0;
+        }
+        if count_after(line, "failures:").unwrap_or(0) > 0 || count_after(line, "errors:").unwrap_or(0) > 0 {
+            return ERROR;
+        }
+        return if count_after(line, "tests run:").unwrap_or(0) > count_after(line, "skipped:").unwrap_or(0) { RAN } else { ZERO };
+    }
+    if starts_any(line, &["build failed", "compilation failed", "failure: build failed"])
+        || (line.contains(" > ") && line.ends_with(" failed"))
+    {
+        return ERROR;
+    }
+    if line.contains(" > ") && line.ends_with(" passed") {
+        return RAN;
+    }
+    if line.contains(" tests completed") {
+        return if positive_before(line, &[" failed"]) {
+            ERROR
+        } else {
+            count_report(count_before(line, " tests completed"))
+        };
+    }
+    0
+}
+
+fn test_report(runner: &str, line: &str) -> u8 {
+    match runner {
+        "pytest" => report_pytest_line(line),
         "unittest" => {
-            if starts_any(line, &["error: ", "failed (errors="]) {
+            if starts_any(line, &["error: ", "fail: ", "failed ("]) {
                 return ERROR;
             }
             if line.starts_with("ran ") && line.contains(" test") {
                 return count_report(count_after(line, "ran "));
             }
+            0
         }
-        "node" => {
-            for prefix in ["# ", "ℹ "] {
-                let Some(summary) = line.strip_prefix(prefix) else { continue };
-                if summary.starts_with("tests ") {
-                    return count_report(count_after(summary, "tests "));
-                }
-                if summary.starts_with("pass ") && count_after(summary, "pass ") == Some(0) {
-                    return ZERO;
-                }
-            }
-        }
-        "jest/vitest" => {
-            if starts_any(line, &["test suite failed to run", "error: failed to load config", "unhandled errors"]) {
-                return ERROR;
-            }
-            if starts_any(line, &["no tests found", "no test files found"]) {
-                return ZERO;
-            }
-            if starts_any(line, &["tests:", "tests  "]) {
-                return if positive_before(line, &[" passed", " failed"]) { RAN } else { ZERO };
-            }
-        }
+        "node" | "jest/vitest" => report_js_line(runner, line),
         "cargo" => {
             if starts_any(line, &["error: could not compile", "error[", "error: aborting"]) {
                 return ERROR;
             }
-            if line.starts_with("test result:") {
-                return if positive_before(line, &[" passed;", " failed;"]) { RAN } else { ZERO };
+            if !line.starts_with("test result:") {
+                return 0;
             }
-        }
-        "go" => {
-            if starts_any(line, &["fail ", "fail\t"]) && (line.contains("[build failed]") || line.contains("[setup failed]")) {
+            if line.starts_with("test result: failed") || positive_before(line, &[" failed;"]) {
                 return ERROR;
             }
-            if starts_any(line, &["ok ", "ok\t"]) &&
-                line.split_whitespace().nth(2).is_some_and(|field| field == "(cached)" ||
-                    field.strip_suffix('s').and_then(|s| s.split_once('.')).is_some_and(|(seconds, fraction)|
-                        [seconds, fraction].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))))
-                && !line.contains("[no tests to run]")
-            {
-                return RAN;
-            }
-            if line.starts_with("--- pass:") {
-                return RAN;
-            }
+            if positive_before(line, &[" passed;"]) { RAN } else { ZERO }
         }
-        "dotnet" => {
-            if starts_any(line, &["error ", "error:", "build failed"]) || line.contains(": error ") {
-                return ERROR;
-            }
-            if starts_any(line, &["passed!", "failed!", "skipped!", "test summary:"]) {
-                return if ["failed:", "passed:", "succeeded:"].iter()
-                    .any(|label| count_after(line, label).unwrap_or(0) > 0) { RAN } else { ZERO };
-            }
-        }
-        "maven" => {
-            let line = line.strip_prefix("[info]").map_or(line, str::trim_start);
-            if starts_any(line, &["[error]", "build failure"]) {
-                return ERROR;
-            }
-            if line.starts_with("tests run:") {
-                return if count_after(line, "tests run:").unwrap_or(0) > count_after(line, "skipped:").unwrap_or(0) { RAN } else { ZERO };
-            }
-        }
-        "gradle" => {
-            if starts_any(line, &["build failed", "compilation failed", "failure: build failed"]) {
-                return ERROR;
-            }
-            if line.contains(" > ") && (line.ends_with(" passed") || line.ends_with(" failed")) {
-                return RAN;
-            }
-            if line.contains(" tests completed") {
-                return count_report(count_before(line, " tests completed"));
-            }
-        }
-        _ => {}
+        "go" => report_go_line(line),
+        "dotnet" | "maven" | "gradle" => report_jvm_dotnet_line(runner, line),
+        _ => 0,
     }
-    0
 }
 
 fn normalize_report_line(mut line: &str) -> String {
@@ -598,7 +655,7 @@ fn go_json_report(line: &str) -> u8 {
     use crate::sim::{parse_json, Json};
     if let Ok(Json::Obj(event)) = parse_json(line) {
         if let Some(Json::Str(action)) = event.get("Action") {
-            if action == "build-fail" {
+            if action == "build-fail" || action == "fail" {
                 return ERROR;
             }
             if action == "pass" && matches!(event.get("Test"), Some(Json::Str(test)) if !test.is_empty()) {
@@ -632,7 +689,7 @@ fn test_count_failure(command: &str, output: &str) -> Option<String> {
     }
     for &(runner, report) in &reports {
         if report & ERROR != 0 {
-            return Some(format!("Test runner reported a collection or build failure: {runner}."));
+            return Some(format!("Test runner reported a test, collection, or build failure: {runner}."));
         }
         if runners.contains(runner) && !executed_tests(runner, report) {
             return Some(format!("Test runner did not report any executed tests: {runner}."));
@@ -1028,5 +1085,33 @@ mod tests {
             "import unittest\nfrom pathlib import Path\nclass Contract(unittest.TestCase):\n    def test_input_exists(self):\n        self.assertTrue(Path('suite/helper.py').is_file())\n",
         ).unwrap();
         assert_eq!(run(&args), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn test_count_rejects_exit_masked_failing_suites_across_runners() {
+        for (command, output, diagnostic) in [
+            ("pytest || true", "=== 1 failed, 2 passed in 0.15s ===", "failure: pytest."),
+            ("pytest || true", "=== 2 errors, 1 passed in 0.05s ===", "failure: pytest."),
+            ("python -m unittest || true", "Ran 3 tests in 0.01s\n\nFAILED (failures=1)", "failure: unittest."),
+            ("python -m unittest || true", "FAIL: test_x (t.Case)\nRan 1 test in 0.00s", "failure: unittest."),
+            ("node --test || true", "# tests 3\n# pass 2\n# fail 1", "failure: node."),
+            ("npx jest || true", "Tests:       1 failed, 2 passed, 3 total", "failure: jest/vitest."),
+            ("vitest run || true", "Tests  1 failed | 2 passed (3)", "failure: jest/vitest."),
+            ("cargo test || true", "running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 0 ignored;", "failure: cargo."),
+            ("go test ./... || true", "--- FAIL: TestMath (0.00s)\nFAIL\tpkg/math\t0.012s", "failure: go."),
+            ("go test -json || true", r#"{"Action":"fail","Test":"TestMath","Package":"a","Elapsed":0.001}"#, "failure: go."),
+            ("dotnet test || true", "Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3", "failure: dotnet."),
+            ("dotnet test || true", "Test summary: total: 3, failed: 1, succeeded: 2, skipped: 0", "failure: dotnet."),
+            ("mvn test || true", "[INFO] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0", "failure: maven."),
+            ("mvn test || true", "[INFO] Tests run: 3, Failures: 0, Errors: 1, Skipped: 0", "failure: maven."),
+            ("gradle test || true", "Contract > roundTrip FAILED", "failure: gradle."),
+            ("gradle test || true", "5 tests completed, 1 failed", "failure: gradle."),
+        ] {
+            assert!(
+                test_count_failure(command, output).is_some_and(|reason| reason.ends_with(diagnostic)),
+                "expected {diagnostic} for {command:?} / {output:?}, got {:?}",
+                test_count_failure(command, output)
+            );
+        }
     }
 }

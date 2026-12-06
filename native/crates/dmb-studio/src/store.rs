@@ -737,6 +737,24 @@ impl Store {
         Ok(out)
     }
 
+    pub fn latest_checkpoint_meta(&self, thread_id: &str) -> Result<Option<CheckpointMeta>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        conn.query_row(
+            "SELECT checkpoint_id, turn_index
+             FROM checkpoints WHERE thread_id=?1
+             ORDER BY turn_index DESC, created_at DESC LIMIT 1",
+            params![thread_id],
+            |row| {
+                Ok(CheckpointMeta {
+                    checkpoint_id: row.get(0)?,
+                    turn_index: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("latest_checkpoint_meta: {e}"))
+    }
+
     pub fn record_gate_verdict(&self, v: &mut GateVerdictRecord) -> Result<(), String> {
         if v.id.is_empty() {
             v.id = Uuid::new_v4().to_string();
@@ -1457,6 +1475,12 @@ pub struct ThreadRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckpointMeta {
+    pub checkpoint_id: String,
+    pub turn_index: i32,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CheckpointRecord {
     #[serde(default)]
@@ -1766,5 +1790,51 @@ mod tests {
         let stats = st.stats().unwrap();
         assert_eq!(stats.total_runs, 1);
         assert_eq!(stats.total_threads, 1);
+    }
+
+    #[test]
+    fn latest_checkpoint_meta_tracks_latest_without_loading_blobs() {
+        let st = Store::open(":memory:").unwrap();
+        let mut t = ThreadRecord {
+            harness: "direct".into(),
+            ..Default::default()
+        };
+        st.create_thread(&mut t).unwrap();
+        assert_eq!(st.latest_checkpoint_meta(&t.thread_id).unwrap(), None);
+
+        let mut cp1 = CheckpointRecord {
+            checkpoint_id: "cp-1".into(),
+            thread_id: t.thread_id.clone(),
+            turn_index: 1,
+            values: json!({"messages": [{"content": "turn 1"}]}),
+            metadata: json!({"run_id": "r1"}),
+            ..Default::default()
+        };
+        st.save_checkpoint(&mut cp1).unwrap();
+        assert_eq!(
+            st.latest_checkpoint_meta(&t.thread_id).unwrap(),
+            Some(CheckpointMeta {
+                checkpoint_id: "cp-1".into(),
+                turn_index: 1,
+            })
+        );
+
+        let mut cp2 = CheckpointRecord {
+            checkpoint_id: "cp-2".into(),
+            thread_id: t.thread_id.clone(),
+            parent_checkpoint_id: "cp-1".into(),
+            turn_index: 2,
+            values: json!({"messages": [{"content": "turn 1"}, {"content": "turn 2"}]}),
+            metadata: json!({"run_id": "r2"}),
+            ..Default::default()
+        };
+        st.save_checkpoint(&mut cp2).unwrap();
+        assert_eq!(
+            st.latest_checkpoint_meta(&t.thread_id).unwrap(),
+            Some(CheckpointMeta {
+                checkpoint_id: "cp-2".into(),
+                turn_index: 2,
+            })
+        );
     }
 }

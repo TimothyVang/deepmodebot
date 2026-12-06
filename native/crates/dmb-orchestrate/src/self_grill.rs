@@ -1290,6 +1290,36 @@ pub fn build_questions(
     items
 }
 
+pub const NON_WAIVABLE_CRITICAL_TRIGGERS: &[&str] = &[
+    "toy-shortcuts",
+    "reward-hacks",
+    "proof-touched",
+    "ui-touched",
+];
+
+fn is_non_waivable_critical(q: &Value) -> bool {
+    if q["severity"].as_str().unwrap_or("") != "critical" {
+        return false;
+    }
+    let trigger = q["trigger"].as_str().unwrap_or("");
+    let id = q["id"].as_str().unwrap_or("");
+    NON_WAIVABLE_CRITICAL_TRIGGERS.contains(&trigger)
+        || NON_WAIVABLE_CRITICAL_TRIGGERS.contains(&id)
+}
+
+fn validate_git_ref(raw: &str, flag_name: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{flag_name} cannot be empty"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!(
+            "invalid {flag_name} {raw:?}: git ref must not start with '-'"
+        ));
+    }
+    Ok(())
+}
+
 pub fn inspect_diff(
     root: &Path,
     base: Option<&str>,
@@ -1297,6 +1327,9 @@ pub fn inspect_diff(
     explicit_files: Option<&[String]>,
 ) -> Result<Value, String> {
     let safe_root = reject_unsafe_root(root)?;
+    if let Some(b) = base {
+        validate_git_ref(b, "--base")?;
+    }
     let mut stats: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut head_sha: Option<String> = None;
     let mut effective_base: Option<String> = base.map(String::from);
@@ -1586,6 +1619,9 @@ pub fn init_session(
     if !is_valid_slug(slug) {
         return Err(format!("invalid slug {slug:?}: use lowercase kebab-case"));
     }
+    if let Some(b) = base {
+        validate_git_ref(b, "--base")?;
+    }
     let norm_phase = match phase {
         "post" => "checks",
         "plan" | "checks" | "both" => phase,
@@ -1743,6 +1779,12 @@ pub fn answer_question(
     if let Some(arr) = data["questions"].as_array_mut() {
         for q in arr.iter_mut() {
             if q["id"].as_str() == Some(qid) {
+                if status == "na" && is_non_waivable_critical(q) {
+                    return Err(format!(
+                        "status 'na' is disallowed for deterministically triggered critical finding {qid:?} (trigger={:?}); resolve and prove it with a verified --receipt",
+                        q["trigger"].as_str().unwrap_or("")
+                    ));
+                }
                 q["status"] = json!(status);
                 q["answer"] = json!(answer_text);
                 q["receipt"] = json!(receipt_text);
@@ -1778,7 +1820,8 @@ pub fn evaluate_verdict(data: &Value, root: Option<&Path>, allow_stale: bool) ->
         if st == "failed" {
             failed.push(id.clone());
         }
-        if sev == "critical" && !matches!(st, "proven" | "na") {
+        let na_disallowed = is_non_waivable_critical(q);
+        if sev == "critical" && !(st == "proven" || (st == "na" && !na_disallowed)) {
             open_critical.push(id.clone());
         }
         if st == "proven" && !is_valid_receipt(rec, root) {
@@ -1949,6 +1992,9 @@ pub fn build_prosecutor_bundle(
     let safe_root = reject_unsafe_root(root)?;
     if !is_valid_slug(slug) {
         return Err(format!("invalid slug {slug:?}: use lowercase kebab-case"));
+    }
+    if let Some(b) = base {
+        validate_git_ref(b, "--base")?;
     }
     ensure_scratch_gitignore(&safe_root)?;
     let diff_info = inspect_diff(&safe_root, base, false, explicit_files)?;
@@ -2774,6 +2820,10 @@ pub fn build_blind_bundle(
     if !is_git_root_or_worktree(&safe_root) {
         return Err("blind bundle needs a git repository: the diff is BASE..HEAD".to_string());
     }
+    if let Some(b) = base {
+        validate_git_ref(b, "--base")?;
+    }
+    validate_git_ref(head, "--head")?;
     let base_ref = base
         .map(String::from)
         .or_else(|| auto_merge_base(&safe_root))
@@ -2939,7 +2989,9 @@ fn cli_check_diff(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--base" => match next_val(args, &mut i, "--base") {
+            "--base" => match next_val(args, &mut i, "--base")
+                .and_then(|v| validate_git_ref(v, "--base").map(|()| v))
+            {
                 Ok(v) => base = Some(v.to_string()),
                 Err(e) => {
                     eprintln!("{e}");
@@ -3038,7 +3090,9 @@ fn cli_init(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--base" => match next_val(args, &mut i, "--base") {
+            "--base" => match next_val(args, &mut i, "--base")
+                .and_then(|v| validate_git_ref(v, "--base").map(|()| v))
+            {
                 Ok(v) => base = Some(v.to_string()),
                 Err(e) => {
                     eprintln!("{e}");
@@ -3382,7 +3436,9 @@ fn cli_bundle(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--base" => match next_val(args, &mut i, "--base") {
+            "--base" => match next_val(args, &mut i, "--base")
+                .and_then(|v| validate_git_ref(v, "--base").map(|()| v))
+            {
                 Ok(v) => base = Some(v.to_string()),
                 Err(e) => {
                     eprintln!("{e}");

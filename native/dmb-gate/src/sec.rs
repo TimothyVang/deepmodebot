@@ -225,41 +225,10 @@ fn is_wrangler_secret_line(line: &str) -> bool {
 fn strip_c_like_comments(text: &str) -> Vec<(usize, String)> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut state = crate::util::CScanState::Normal;
     let mut i = 0;
-    let mut in_block = false;
     while i < bytes.len() {
-        if in_block {
-            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                in_block = false;
-                out.push(b' ');
-                out.push(b' ');
-                i += 2;
-            } else {
-                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            in_block = true;
-            out.push(b' ');
-            out.push(b' ');
-            i += 2;
-            continue;
-        }
-        if i + 1 < bytes.len()
-            && bytes[i] == b'/'
-            && bytes[i + 1] == b'/'
-            && (i == 0 || bytes[i - 1] != b':')
-        {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                out.push(b' ');
-                i += 1;
-            }
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+        i = crate::util::advance_c_like_scanner(bytes, i, &mut state, true, true, &mut out);
     }
     String::from_utf8_lossy(&out)
         .lines()
@@ -689,5 +658,24 @@ mod tests {
             assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
         }
         assert!(rep.findings.iter().all(|f| f.cwe.starts_with("CWE-")));
+    }
+
+    #[test]
+    fn string_literal_glob_or_url_does_not_blind_c_like_comment_stripping() {
+        let ts = concat!(
+            "const a = \"https://example.com/*\";\n",
+            "const b = 'https://example.com/*';\n",
+            "const c = `https://example.com/*`;\n",
+            "const d = \"escaped \\\" quote https://example.com/*\";\n",
+            "/* real block comment: el.innerHTML = `<b>${ignored}</b>`; */\n",
+            "el.innerHTML = `<b>${user}</b>`;\n",
+        );
+        let findings = scan_code_text("app.ts", "ts", ts);
+        let xss_lines: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.rule == "xss-inner-html")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(xss_lines, vec![6], "string-embedded `/*` must not blind line 6: {findings:?}");
     }
 }

@@ -4,11 +4,13 @@ use crate::common::{
     design_contract_deny_reason, extra_write_roots_for, find_shell_reward_hack,
     holdout_command_hit, holdout_reason_backticked, holdout_tool_hit, is_code_quality_path,
     is_nested_env, is_non_scratch_repo_write, is_ship_command, is_spec_rubric_path,
-    path_inside_any, prune_old_files, resolve_project_roots, rule_deny_reason, rules_watch_notice,
-    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
-    spec_rubric_directive, spec_rubric_mode, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
-    CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
-    MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
+    path_inside_any, prune_old_files, record_thrash_signal, resolve_project_roots,
+    rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id,
+    slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode,
+    unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
+    ThrashSignal, ThrashState, CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON,
+    MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
+    SPEC_ANTI_TAMPER_REASON,
 };
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
 use regex::Regex;
@@ -44,9 +46,15 @@ struct ClaudeMarkState {
     #[serde(default)]
     spec_enforced: bool,
     #[serde(default)]
+    spec_injected: bool,
+    #[serde(default)]
+    resume_injected: bool,
+    #[serde(default)]
     edited_repo: bool,
     #[serde(default)]
     stop_continuations: usize,
+    #[serde(default)]
+    thrash: ThrashState,
 }
 
 fn default_true() -> bool {
@@ -147,6 +155,14 @@ fn read_mark_state(mark: &Path) -> Option<ClaudeMarkState> {
                 .get("spec_enforced")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            spec_injected: map
+                .get("spec_injected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            resume_injected: map
+                .get("resume_injected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             edited_repo: map
                 .get("edited_repo")
                 .and_then(Value::as_bool)
@@ -155,6 +171,10 @@ fn read_mark_state(mark: &Path) -> Option<ClaudeMarkState> {
                 .get("stop_continuations")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize,
+            thrash: map
+                .get("thrash")
+                .and_then(|v| serde_json::from_value::<ThrashState>(v.clone()).ok())
+                .unwrap_or_default(),
         }),
         _ => Some(ClaudeMarkState {
             active: true,
@@ -253,7 +273,12 @@ fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let sid = session_id(event);
     let state = mark.and_then(read_mark_state);
     let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
-    if continuations >= MAX_STOP_CONTINUATIONS {
+    let continuation_active = event
+        .get("stop_hook_active")
+        .or_else(|| event.get("continuationActive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if continuations >= MAX_STOP_CONTINUATIONS || (continuation_active && mark.is_none()) {
         return ClaudeOutput::allow();
     }
     let enforced =
@@ -262,18 +287,86 @@ fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let active = state.as_ref().is_some_and(|s| s.active);
     if let Some(reason) = check_stop_verdict(root, &sid, spec_mode, enforced, edited, active) {
         if let Some(mp) = mark {
-            let mut st = state.unwrap_or_else(|| ClaudeMarkState {
-                active,
-                spec_enforced: enforced,
-                edited_repo: edited,
-                ..Default::default()
-            });
+            let mut st = state.unwrap_or_default();
+            st.active = active;
+            st.spec_enforced = enforced;
+            st.edited_repo = edited;
             st.stop_continuations = continuations + 1;
             write_mark_state(mp, &st);
         }
         return ClaudeOutput::stdout_json(json!({ "decision": "block", "reason": reason }), true);
     }
     ClaudeOutput::allow()
+}
+
+fn claude_context_output(event_name: &str, text: String) -> ClaudeOutput {
+    ClaudeOutput::stdout_json(
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": event_name,
+                "additionalContext": text,
+            }
+        }),
+        false,
+    )
+}
+
+fn prepare_mark_dir(mp: &Path) {
+    if let Some(folder) = mp.parent() {
+        let _ = fs::create_dir_all(folder);
+        prune_old_files(folder, MARK_MAX_AGE_SECS);
+    }
+}
+
+fn try_inactive_resume_context(
+    mp: &Path,
+    root: &Path,
+    sid: &str,
+    spec_mode: SpecMode,
+    read_only: bool,
+    prev_opt: Option<ClaudeMarkState>,
+) -> ClaudeOutput {
+    if spec_mode == SpecMode::Off
+        || read_only
+        || prev_opt.as_ref().is_some_and(|s| s.resume_injected)
+    {
+        return ClaudeOutput::allow();
+    }
+    let Some(resume_msg) = unfinished_board_resume_message(root, sid) else {
+        return ClaudeOutput::allow();
+    };
+    prepare_mark_dir(mp);
+    let mut st = prev_opt.unwrap_or_default();
+    st.active = false;
+    st.resume_injected = true;
+    write_mark_state(mp, &st);
+    claude_context_output("UserPromptSubmit", resume_msg)
+}
+
+fn collect_activate_context(
+    root: &Path,
+    sid: &str,
+    spec_mode: SpecMode,
+    activated: bool,
+    read_only: bool,
+    spec_enforced: bool,
+    next: &mut ClaudeMarkState,
+) -> Vec<String> {
+    let mut ctx_parts: Vec<String> = Vec::new();
+    if spec_mode != SpecMode::Off && !read_only && !next.resume_injected {
+        if let Some(resume_msg) = unfinished_board_resume_message(root, sid) {
+            next.resume_injected = true;
+            ctx_parts.push(resume_msg);
+        }
+    }
+    if spec_enforced && !next.spec_injected {
+        next.spec_injected = true;
+        ctx_parts.push(spec_rubric_directive(sid, HarnessKind::Claude));
+    }
+    if activated && code_quality_enabled(root) {
+        ctx_parts.push(code_quality_directive().to_string());
+    }
+    ctx_parts
 }
 
 fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
@@ -285,42 +378,180 @@ fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
     let spec_mode = spec_rubric_mode(root);
+    let sid = session_id(event);
     let activated = crx().activate.is_match(prompt);
-    if !activated && spec_mode != SpecMode::Always {
-        return ClaudeOutput::allow();
+    let read_only = crx().read_only_cmd.is_match(prompt);
+    let prev_opt = read_mark_state(mp);
+    let prev_active = prev_opt.as_ref().is_some_and(|s| s.active);
+
+    if !activated && spec_mode != SpecMode::Always && !prev_active {
+        return try_inactive_resume_context(mp, root, &sid, spec_mode, read_only, prev_opt);
     }
-    if let Some(folder) = mp.parent() {
-        let _ = fs::create_dir_all(folder);
-        prune_old_files(folder, MARK_MAX_AGE_SECS);
-    }
-    let prev = read_mark_state(mp).unwrap_or_default();
-    let spec_enforced = spec_mode != SpecMode::Off && !crx().read_only_cmd.is_match(prompt);
-    let next = ClaudeMarkState {
+    prepare_mark_dir(mp);
+    let prev = prev_opt.unwrap_or_default();
+    let spec_enforced = spec_mode != SpecMode::Off && !read_only;
+    let mut next = ClaudeMarkState {
         active: activated || prev.active,
         spec_enforced: spec_enforced || prev.spec_enforced,
+        spec_injected: prev.spec_injected,
+        resume_injected: prev.resume_injected,
         edited_repo: prev.edited_repo,
         stop_continuations: 0,
+        thrash: ThrashState::default(),
     };
+    let ctx_parts = collect_activate_context(
+        root,
+        &sid,
+        spec_mode,
+        activated,
+        read_only,
+        spec_enforced,
+        &mut next,
+    );
     write_mark_state(mp, &next);
-    let mut ctx_parts: Vec<String> = Vec::new();
-    if spec_enforced {
-        let sid = session_id(event);
-        ctx_parts.push(spec_rubric_directive(&sid, HarnessKind::Claude));
-    }
-    if activated && code_quality_enabled(root) {
-        ctx_parts.push(code_quality_directive().to_string());
-    }
     if ctx_parts.is_empty() {
+        ClaudeOutput::allow()
+    } else {
+        claude_context_output("UserPromptSubmit", ctx_parts.join("\n\n"))
+    }
+}
+
+fn finalize_claude_thrash(
+    mark: Option<&Path>,
+    mark_state: Option<ClaudeMarkState>,
+    active: bool,
+    spec_enforced: bool,
+    mark_edited: bool,
+    signal: ThrashSignal<'_>,
+) -> ClaudeOutput {
+    if !(active || spec_enforced) {
         return ClaudeOutput::allow();
     }
-    ClaudeOutput::stdout_json(
-        json!({
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": ctx_parts.join("\n\n"),
-            }
-        }),
-        false,
+    let Some(mp) = mark else {
+        return ClaudeOutput::allow();
+    };
+    let mut st = mark_state.unwrap_or(ClaudeMarkState {
+        active,
+        spec_enforced,
+        ..Default::default()
+    });
+    if mark_edited {
+        st.edited_repo = true;
+    }
+    let thrash_msg = record_thrash_signal(&mut st.thrash, signal);
+    write_mark_state(mp, &st);
+    match thrash_msg {
+        Some(msg) => claude_context_output("PreToolUse", msg),
+        None => ClaudeOutput::allow(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claude_write_deny_reason(
+    tool_name: &str,
+    tool_input: &Value,
+    target: &str,
+    target_abs: &Path,
+    resolved_path: &Path,
+    roots: &[PathBuf],
+    active: bool,
+    has_worker: bool,
+) -> Option<String> {
+    let root = &roots[0];
+    let abs_str = target_abs.to_string_lossy();
+    if has_worker {
+        if let Some(reason) = slice_deny_reason(root, &abs_str) {
+            return Some(reason);
+        }
+    }
+    let allowed = allowed_roots_claude(roots);
+    let target_inside_allowed = path_inside_any(resolved_path, &allowed);
+    if active && !target_inside_allowed {
+        return Some(containment_deny_reason(root, target));
+    }
+    if target_inside_allowed {
+        if let Some(design_reason) = design_contract_deny_reason(
+            root,
+            resolved_path,
+            target,
+            written_line_count(tool_name, tool_input),
+        ) {
+            return Some(design_reason);
+        }
+        if let Some(py_reason) = rust_only_no_python_deny_reason(root, resolved_path, target) {
+            return Some(py_reason);
+        }
+    }
+    let res_str = resolved_path.to_string_lossy();
+    if is_spec_rubric_path(target) || is_spec_rubric_path(&abs_str) || is_spec_rubric_path(&res_str)
+    {
+        return Some(SPEC_ANTI_TAMPER_REASON.to_string());
+    }
+    if is_code_quality_path(target)
+        || is_code_quality_path(&abs_str)
+        || is_code_quality_path(&res_str)
+    {
+        return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_claude_write_tool(
+    tool_name: &str,
+    tool_input: &Value,
+    target: &str,
+    cwd: &Path,
+    roots: &[PathBuf],
+    sid: &str,
+    active: bool,
+    spec_enforced: bool,
+    has_worker: bool,
+    mark: Option<&Path>,
+    mark_state: Option<ClaudeMarkState>,
+) -> ClaudeOutput {
+    let root = &roots[0];
+    let target_abs = absolute(target, cwd);
+    let resolved_path = real_path(&target_abs);
+
+    if !(active || has_worker || spec_enforced) {
+        return match rust_only_no_python_deny_reason(root, &resolved_path, target) {
+            Some(py_reason) => ClaudeOutput::deny(&py_reason),
+            None => ClaudeOutput::allow(),
+        };
+    }
+    if let Some(reason) = claude_write_deny_reason(
+        tool_name,
+        tool_input,
+        target,
+        &target_abs,
+        &resolved_path,
+        roots,
+        active,
+        has_worker,
+    ) {
+        return ClaudeOutput::deny(&reason);
+    }
+    let abs_str = target_abs.to_string_lossy();
+    let non_scratch = !has_worker && is_non_scratch_repo_write(root, &target_abs);
+    if non_scratch && spec_enforced {
+        let pre = spec_hook_check(root, "pre-write", sid, &abs_str, false, true, true);
+        if pre.block {
+            let reason = if pre.reason.is_empty() {
+                "Spec-to-100 board required before editing".to_string()
+            } else {
+                pre.reason
+            };
+            return ClaudeOutput::deny(&reason);
+        }
+    }
+    finalize_claude_thrash(
+        mark,
+        mark_state,
+        active,
+        spec_enforced,
+        non_scratch,
+        ThrashSignal::Edit(&abs_str),
     )
 }
 
@@ -423,7 +654,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
             .get("command")
             .and_then(Value::as_str)
             .unwrap_or("");
-        return handle_claude_bash(
+        let out = handle_claude_bash(
             cmd_str,
             root,
             &sid,
@@ -433,90 +664,38 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
             worker.is_some(),
             mark_state.as_ref().is_some_and(|s| s.edited_repo),
         );
+        if out.denied {
+            return out;
+        }
+        return finalize_claude_thrash(
+            mark.as_deref(),
+            mark_state,
+            active,
+            spec_enforced,
+            false,
+            ThrashSignal::Shell(cmd_str),
+        );
     }
 
     if !is_write {
         return ClaudeOutput::allow();
     }
-
     let Some(target) = target_opt else {
         return ClaudeOutput::allow();
     };
-    let target_abs = absolute(target, &cwd);
-    let resolved_path = real_path(&target_abs);
-
-    if !(active || worker.is_some() || spec_enforced) {
-        if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved_path, target) {
-            return ClaudeOutput::deny(&py_reason);
-        }
-        return ClaudeOutput::allow();
-    }
-
-    if worker.is_some() {
-        if let Some(reason) = slice_deny_reason(root, &target_abs.to_string_lossy()) {
-            return ClaudeOutput::deny(&reason);
-        }
-    }
-
-    let allowed = allowed_roots_claude(&roots);
-    let target_inside_allowed = path_inside_any(&resolved_path, &allowed);
-    if active && !target_inside_allowed {
-        return ClaudeOutput::deny(&containment_deny_reason(root, target));
-    }
-
-    if target_inside_allowed {
-        if let Some(design_reason) = design_contract_deny_reason(
-            root,
-            &resolved_path,
-            target,
-            written_line_count(tool_name, tool_input),
-        ) {
-            return ClaudeOutput::deny(&design_reason);
-        }
-        if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved_path, target) {
-            return ClaudeOutput::deny(&py_reason);
-        }
-    }
-
-    if is_spec_rubric_path(target)
-        || is_spec_rubric_path(&target_abs.to_string_lossy())
-        || is_spec_rubric_path(&resolved_path.to_string_lossy())
-    {
-        return ClaudeOutput::deny(SPEC_ANTI_TAMPER_REASON);
-    }
-    if is_code_quality_path(target)
-        || is_code_quality_path(&target_abs.to_string_lossy())
-        || is_code_quality_path(&resolved_path.to_string_lossy())
-    {
-        return ClaudeOutput::deny(CODE_QUALITY_ANTI_TAMPER_REASON);
-    }
-    if worker.is_none() && spec_enforced && is_non_scratch_repo_write(root, &target_abs) {
-        let pre = spec_hook_check(
-            root,
-            "pre-write",
-            &sid,
-            &target_abs.to_string_lossy(),
-            false,
-            true,
-            true,
-        );
-        if pre.block {
-            let reason = if pre.reason.is_empty() {
-                "Spec-to-100 board required before editing".to_string()
-            } else {
-                pre.reason
-            };
-            return ClaudeOutput::deny(&reason);
-        }
-        if let (Some(mp), Some(mut st)) = (mark.as_deref(), mark_state) {
-            if !st.edited_repo {
-                st.edited_repo = true;
-                write_mark_state(mp, &st);
-            }
-        }
-    }
-
-    ClaudeOutput::allow()
+    handle_claude_write_tool(
+        tool_name,
+        tool_input,
+        target,
+        &cwd,
+        &roots,
+        &sid,
+        active,
+        spec_enforced,
+        worker.is_some(),
+        mark.as_deref(),
+        mark_state,
+    )
 }
 
 /// Parse raw Claude Code hook JSON and return the structured outcome.

@@ -31,7 +31,7 @@ const FRONTEND_SKIP_DIRS: &[&str] = &[
 
 fn block_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\n]*-->\n.*?<!-- deepmodebot:end -->\n?").expect("valid regex"))
+    RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\r\n]*-->\r?\n.*?<!-- deepmodebot:end -->(?:\r?\n)?").expect("valid regex"))
 }
 
 fn import_re() -> &'static Regex {
@@ -718,5 +718,16 @@ mod tests {
         let written = run_user_cmd(true, Some(&home.0)).unwrap();
         assert_eq!(written["status"], "created");
         assert!(home.0.join(".claude/CLAUDE.md").is_file());
+    }
+
+    #[test]
+    fn marker_regex_matches_crlf_managed_blocks() {
+        let crlf = "# Notes\r\n<!-- deepmodebot:begin (managed) -->\r\nbody\r\n<!-- deepmodebot:end -->\r\n";
+        assert!(block_re().is_match(crlf), "block_re must match CRLF managed blocks");
+        let root = crate::tests::TestRepo::new("agents-crlf");
+        fs::write(root.0.join("AGENTS.md"), crlf).unwrap();
+        let res = build(&root.0, false, false).unwrap();
+        assert_eq!(res["ok"], true);
+        assert!(check(&root.0).is_empty());
     }
 }

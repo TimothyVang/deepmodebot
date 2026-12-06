@@ -163,6 +163,7 @@ impl Pool {
         if model_id.is_empty() {
             model_id = def_model;
         }
+        crate::providers::gateway::validate_model_id(&model_id)?;
         let cred = self.acquire(&provider_id).await?;
         if base_url.is_empty() {
             return Err(format!(
@@ -848,6 +849,7 @@ impl Pool {
             "systemInstruction": {"parts": [{"text": sys}]},
             "tools": [{"functionDeclarations": tools}],
         });
+        crate::providers::gateway::validate_model_id(model_id)?;
         let endpoint = format!(
             "{}/models/{}:generateContent",
             base_url.trim_end_matches('/'),

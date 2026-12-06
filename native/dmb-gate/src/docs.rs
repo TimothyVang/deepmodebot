@@ -12,6 +12,12 @@ use zip::ZipArchive;
 
 const EXCEL_ERRORS: &[&str] = &["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"];
 const SUPPORTED_EXTS: &[&str] = &["xlsx", "pptx", "docx", "pdf"];
+const MAX_ZIP_ENTRIES: usize = 2_000;
+const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+const ZIP_RATIO_CHECK_MIN_BYTES: u64 = 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO: u64 = 100;
+const MAX_XML_DEPTH: usize = 256;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DocFinding {
@@ -174,6 +180,30 @@ fn parse_xml_attrs(raw: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(attrs)
 }
 
+fn push_xml_node(
+    stack: &mut Vec<(String, XmlNode)>,
+    root: &mut Option<XmlNode>,
+    full_name: String,
+    node: XmlNode,
+    self_closing: bool,
+) -> Result<(), String> {
+    if stack.len() >= MAX_XML_DEPTH {
+        return Err(format!(
+            "XML element nesting depth exceeds maximum ({MAX_XML_DEPTH})"
+        ));
+    }
+    if self_closing {
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.children.push(node);
+        } else {
+            *root = Some(node);
+        }
+    } else {
+        stack.push((full_name, node));
+    }
+    Ok(())
+}
+
 fn parse_xml(input: &str) -> Result<XmlNode, String> {
     let s = input.strip_prefix('\u{feff}').unwrap_or(input);
     let bytes = s.as_bytes();
@@ -273,15 +303,7 @@ fn parse_xml(input: &str) -> Result<XmlNode, String> {
                     children: Vec::new(),
                     text: String::new(),
                 };
-                if self_closing {
-                    if let Some((_, parent)) = stack.last_mut() {
-                        parent.children.push(node);
-                    } else {
-                        root = Some(node);
-                    }
-                } else {
-                    stack.push((full_name, node));
-                }
+                push_xml_node(&mut stack, &mut root, full_name, node, self_closing)?;
             }
         } else {
             let next_lt = s[i..].find('<').map(|p| i + p).unwrap_or(bytes.len());
@@ -297,15 +319,78 @@ fn parse_xml(input: &str) -> Result<XmlNode, String> {
     root.ok_or_else(|| "empty XML document".to_string())
 }
 
-fn read_zip_text(zf: &mut ZipArchive<File>, name: &str) -> Result<String, String> {
-    let mut entry = zf
+fn check_zip_entry_bounds(name: &str, uncomp: u64, comp: u64) -> Result<(), String> {
+    if uncomp > MAX_ZIP_ENTRY_BYTES {
+        return Err(format!(
+            "zip entry '{name}' exceeds per-entry cap ({uncomp} > {MAX_ZIP_ENTRY_BYTES} bytes)"
+        ));
+    }
+    if uncomp > ZIP_RATIO_CHECK_MIN_BYTES
+        && uncomp > comp.saturating_mul(MAX_ZIP_COMPRESSION_RATIO)
+    {
+        return Err(format!(
+            "zip entry '{name}' exceeds max compression ratio ({MAX_ZIP_COMPRESSION_RATIO}x: {uncomp} / {comp})"
+        ));
+    }
+    Ok(())
+}
+
+fn record_decompressed_bytes(
+    name: &str,
+    actual: u64,
+    comp: u64,
+    total_read: &mut u64,
+) -> Result<(), String> {
+    check_zip_entry_bounds(name, actual, comp)?;
+    *total_read = total_read.saturating_add(actual);
+    if *total_read > MAX_ZIP_TOTAL_BYTES {
+        return Err(format!(
+            "zip archive exceeds total uncompressed cap ({} > {MAX_ZIP_TOTAL_BYTES} bytes)",
+            *total_read
+        ));
+    }
+    Ok(())
+}
+
+fn validate_zip_archive(zf: &mut ZipArchive<File>) -> Result<(), String> {
+    if zf.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "zip archive exceeds max entries ({} > {MAX_ZIP_ENTRIES})",
+            zf.len()
+        ));
+    }
+    let mut total_uncompressed = 0u64;
+    for idx in 0..zf.len() {
+        let entry = zf
+            .by_index_raw(idx)
+            .map_err(|e| format!("failed to inspect zip entry #{idx}: {e}"))?;
+        record_decompressed_bytes(
+            entry.name(),
+            entry.size(),
+            entry.compressed_size(),
+            &mut total_uncompressed,
+        )?;
+    }
+    Ok(())
+}
+
+fn read_zip_text(
+    zf: &mut ZipArchive<File>,
+    name: &str,
+    total_read: &mut u64,
+) -> Result<String, String> {
+    validate_zip_archive(zf)?;
+    let entry = zf
         .by_name(name)
         .map_err(|e| format!("missing zip entry {name}: {e}"))?;
-    let mut buf = String::new();
+    let comp = entry.compressed_size();
+    let mut bytes = Vec::new();
     entry
-        .read_to_string(&mut buf)
+        .take(MAX_ZIP_ENTRY_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("failed to read {name}: {e}"))?;
-    Ok(buf)
+    record_decompressed_bytes(name, bytes.len() as u64, comp, total_read)?;
+    String::from_utf8(bytes).map_err(|e| format!("failed to decode {name} as UTF-8: {e}"))
 }
 
 fn posix_normpath(path: &str) -> String {
@@ -329,9 +414,14 @@ fn posix_dirname(path: &str) -> &str {
     }
 }
 
-fn check_ooxml_rels(zf: &mut ZipArchive<File>, rel_file: &str, findings: &mut Vec<DocFinding>) {
+fn check_ooxml_rels(
+    zf: &mut ZipArchive<File>,
+    rel_file: &str,
+    total_read: &mut u64,
+    findings: &mut Vec<DocFinding>,
+) {
     let names: BTreeSet<String> = (0..zf.len())
-        .filter_map(|i| zf.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| zf.by_index_raw(i).ok().map(|e| e.name().to_string()))
         .collect();
     let rels_items: Vec<String> = names
         .iter()
@@ -339,8 +429,17 @@ fn check_ooxml_rels(zf: &mut ZipArchive<File>, rel_file: &str, findings: &mut Ve
         .cloned()
         .collect();
     for item in rels_items {
-        let Ok(xml_text) = read_zip_text(zf, &item) else {
-            continue;
+        let xml_text = match read_zip_text(zf, &item, total_read) {
+            Ok(t) => t,
+            Err(err) => {
+                findings.push(DocFinding {
+                    file: rel_file.to_string(),
+                    severity: "error",
+                    rule: "corrupt-container",
+                    message: format!("{item}: {err}"),
+                });
+                continue;
+            }
         };
         let root = match parse_xml(&xml_text) {
             Ok(n) => n,
@@ -403,16 +502,18 @@ fn number_re() -> &'static Regex {
 fn audit_xlsx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding>), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut zf = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    validate_zip_archive(&mut zf)?;
+    let mut total_read = 0u64;
     let mut findings = Vec::new();
-    check_ooxml_rels(&mut zf, rel_file, &mut findings);
+    check_ooxml_rels(&mut zf, rel_file, &mut total_read, &mut findings);
 
     let names: Vec<String> = (0..zf.len())
-        .filter_map(|i| zf.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| zf.by_index_raw(i).ok().map(|e| e.name().to_string()))
         .collect();
 
     let mut shared: Vec<String> = Vec::new();
     if names.iter().any(|n| n == "xl/sharedStrings.xml") {
-        let sxml = read_zip_text(&mut zf, "xl/sharedStrings.xml")?;
+        let sxml = read_zip_text(&mut zf, "xl/sharedStrings.xml", &mut total_read)?;
         let sroot = parse_xml(&sxml)?;
         let mut sis = Vec::new();
         sroot.iter_by_local("si", &mut sis);
@@ -440,7 +541,7 @@ fn audit_xlsx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
     }
 
     for sf in &sheet_files {
-        let wxml = read_zip_text(&mut zf, sf)?;
+        let wxml = read_zip_text(&mut zf, sf, &mut total_read)?;
         let wroot = parse_xml(&wxml)?;
         let mut rows = Vec::new();
         wroot.iter_by_local("row", &mut rows);
@@ -525,11 +626,13 @@ fn audit_pptx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
 
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut zf = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    validate_zip_archive(&mut zf)?;
+    let mut total_read = 0u64;
     let mut findings = Vec::new();
-    check_ooxml_rels(&mut zf, rel_file, &mut findings);
+    check_ooxml_rels(&mut zf, rel_file, &mut total_read, &mut findings);
 
     let mut slides: Vec<String> = (0..zf.len())
-        .filter_map(|i| zf.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| zf.by_index_raw(i).ok().map(|e| e.name().to_string()))
         .filter(|n| slide_re.is_match(n))
         .collect();
     slides.sort();
@@ -542,7 +645,7 @@ fn audit_pptx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
         });
     }
     for sl in &slides {
-        let sxml = read_zip_text(&mut zf, sl)?;
+        let sxml = read_zip_text(&mut zf, sl, &mut total_read)?;
         let sroot = parse_xml(&sxml)?;
         let mut shapes = Vec::new();
         sroot.iter_by_local("sp", &mut shapes);
@@ -593,10 +696,12 @@ fn audit_pptx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
 fn audit_docx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding>), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut zf = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    validate_zip_archive(&mut zf)?;
+    let mut total_read = 0u64;
     let mut findings = Vec::new();
-    check_ooxml_rels(&mut zf, rel_file, &mut findings);
+    check_ooxml_rels(&mut zf, rel_file, &mut total_read, &mut findings);
 
-    let has_doc = (0..zf.len()).any(|i| zf.by_index(i).ok().is_some_and(|e| e.name() == "word/document.xml"));
+    let has_doc = (0..zf.len()).any(|i| zf.by_index_raw(i).ok().is_some_and(|e| e.name() == "word/document.xml"));
     let mut paragraphs = 0usize;
     if !has_doc {
         findings.push(DocFinding {
@@ -606,7 +711,7 @@ fn audit_docx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
             message: "Missing word/document.xml".to_string(),
         });
     } else {
-        let dxml = read_zip_text(&mut zf, "word/document.xml")?;
+        let dxml = read_zip_text(&mut zf, "word/document.xml", &mut total_read)?;
         let droot = parse_xml(&dxml)?;
         let mut p_nodes = Vec::new();
         droot.iter_by_local("p", &mut p_nodes);
@@ -902,5 +1007,77 @@ mod tests {
         }
         let good = audit_path(&good_pdf).unwrap();
         assert!(good.ok, "expected good pdf ok: {:?}", good.findings);
+    }
+
+    #[test]
+    fn enforces_zip_bomb_bounds_and_xml_nesting_depth() {
+        let repo = crate::tests::TestRepo::new("docs-bounds");
+
+        // 1. XML nesting depth > 256 rejected; depth == 256 accepted.
+        let ok_xml = format!("{}<leaf/>{}", "<a>".repeat(255), "</a>".repeat(255));
+        assert!(parse_xml(&ok_xml).is_ok(), "depth 256 XML should parse");
+        let deep_xml = format!("{}<leaf/>{}", "<a>".repeat(256), "</a>".repeat(256));
+        let depth_err = parse_xml(&deep_xml).unwrap_err();
+        assert!(depth_err.contains("nesting depth"), "unexpected XML depth error: {depth_err}");
+
+        // 2. Entry count > 2,000 rejected.
+        let many_entries = repo.0.join("many.docx");
+        {
+            let f = File::create(&many_entries).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for idx in 0..=MAX_ZIP_ENTRIES {
+                zw.start_file(format!("e{idx}.txt"), opts).unwrap();
+                zw.write_all(b"x").unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let rep_many = audit_path(&many_entries).unwrap();
+        assert!(!rep_many.ok);
+        assert!(
+            rep_many.findings.iter().any(|f| f.rule == "corrupt-container" && f.message.contains("max entries")),
+            "expected max entries rejection: {:?}",
+            rep_many.findings
+        );
+
+        // 3. Compression ratio > 100x for entry > 1 MiB rejected.
+        let ratio_bomb = repo.0.join("ratio.docx");
+        {
+            let f = File::create(&ratio_bomb).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("word/document.xml", opts).unwrap();
+            let payload = format!("<w:document>{}</w:document>", "A".repeat(2 * 1024 * 1024));
+            zw.write_all(payload.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        let rep_ratio = audit_path(&ratio_bomb).unwrap();
+        assert!(!rep_ratio.ok);
+        assert!(
+            rep_ratio.findings.iter().any(|f| f.rule == "corrupt-container" && f.message.contains("compression ratio")),
+            "expected compression ratio rejection: {:?}",
+            rep_ratio.findings
+        );
+
+        // 4. Per-entry uncompressed size > 16 MiB rejected (using Stored so ratio is 1x).
+        let huge_entry = repo.0.join("huge.docx");
+        {
+            let f = File::create(&huge_entry).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("word/document.xml", opts).unwrap();
+            let chunk = vec![b'B'; 1024 * 1024];
+            for _ in 0..17 {
+                zw.write_all(&chunk).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let rep_huge = audit_path(&huge_entry).unwrap();
+        assert!(!rep_huge.ok);
+        assert!(
+            rep_huge.findings.iter().any(|f| f.rule == "corrupt-container" && f.message.contains("per-entry cap")),
+            "expected per-entry cap rejection: {:?}",
+            rep_huge.findings
+        );
     }
 }

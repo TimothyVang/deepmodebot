@@ -841,10 +841,61 @@ async fn test_cron_matcher_and_webhook_challenge() {
     assert!(cron_matches("30 14 1 12 *", ts0));
 
     let th = new_test_server("cron-wh", "UNUSED_CW").await;
+    struct WebhookSecretGuard(Option<String>);
+    impl Drop for WebhookSecretGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("DMB_WEBHOOK_SECRET", v),
+                None => std::env::remove_var("DMB_WEBHOOK_SECRET"),
+            }
+        }
+    }
+    let _guard = WebhookSecretGuard(std::env::var("DMB_WEBHOOK_SECRET").ok());
+    std::env::remove_var("DMB_WEBHOOK_SECRET");
+
+    // 1. Fail closed (503) when DMB_WEBHOOK_SECRET is unset/empty and record zero runs
+    let unauth = th
+        .client
+        .post(format!("{}/webhooks/slack", th.base_url))
+        .json(&json!({"prompt": "@deepmodebot hijack"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 503);
+    assert!(
+        th.srv
+            .store
+            .list_runs(dmb_studio::store::RunFilter::default())
+            .unwrap()
+            .is_empty(),
+        "unauthenticated webhook must not record runs when secret is unset"
+    );
+
+    // 2. When secret is set, invalid signature fails closed (401) with zero runs
+    let secret = "whsec_integration_test_123";
+    std::env::set_var("DMB_WEBHOOK_SECRET", secret);
+    let bad_sig = th
+        .client
+        .post(format!("{}/webhooks/slack", th.base_url))
+        .header("x-hub-signature-256", "sha256=deadbeef")
+        .json(&json!({"challenge": "slack-verify-xyz"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_sig.status(), 401);
+
+    // 3. Properly HMAC-signed Slack challenge succeeds
+    let payload = br#"{"challenge":"slack-verify-xyz"}"#;
+    let sig = format!(
+        "sha256={}",
+        dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), payload)
+    );
     let resp = th
         .client
         .post(format!("{}/webhooks/slack", th.base_url))
-        .json(&json!({"challenge": "slack-verify-xyz"}))
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", sig)
+        .body(payload.as_slice())
         .send()
         .await
         .unwrap();

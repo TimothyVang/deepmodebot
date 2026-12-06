@@ -22,6 +22,36 @@ fn brand_name_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,22}$").expect("valid regex"))
 }
 
+fn brand_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,32}$").expect("valid regex"))
+}
+
+fn repo_slug_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex"))
+}
+
+pub fn is_valid_repo_slug(repo: &str) -> bool {
+    if !repo_slug_re().is_match(repo) || repo.contains("..") {
+        return false;
+    }
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    owner != "." && name != "."
+}
+
+pub fn validate_repo_slug(repo: &str) -> Result<&str, String> {
+    if is_valid_repo_slug(repo) {
+        Ok(repo)
+    } else {
+        Err(format!(
+            "invalid repository slug {repo:?}: expected owner/repo without '..'"
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brand {
     pub name: String,
@@ -93,8 +123,21 @@ pub fn derive_brand(name: &str, overrides: Option<&Value>) -> Result<Brand, Stri
             brand.autostart_id = v;
         }
         if let Some(v) = get_str("repo") {
+            validate_repo_slug(&v)?;
             brand.repo = Some(v);
         }
+    }
+    if !brand_id_re().is_match(&brand.config_dir_name) {
+        return Err(format!(
+            "invalid configDirName {:?}: must match ^[a-z0-9][a-z0-9-]{{0,32}}$",
+            brand.config_dir_name
+        ));
+    }
+    if !brand_id_re().is_match(&brand.autostart_id) {
+        return Err(format!(
+            "invalid autostartId {:?}: must match ^[a-z0-9][a-z0-9-]{{0,32}}$",
+            brand.autostart_id
+        ));
     }
     Ok(brand)
 }

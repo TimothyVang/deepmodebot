@@ -59,7 +59,7 @@ Large cross-cutting work with no clean fit, or step-away work that must be trust
 
 ## Full technique triggers (74)
 
-Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`skill://tdd`, `skill://prototype`, `skill://teach`, `skill://wizard`, `skill://retro`, `skill://handoff`).
+Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`tdd`, `prototype`, `teach`, `wizard`, `retro`, `handoff`).
 
 - **Zero-friction 5-verb deepwork loop & anti-thrashing** -> **deepwork** (`references/techniques/deepwork.md`): `dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`, size-calibrated autonomy, 3-failure/5-edit circuit breaker, compaction continuity, and vertical seam proof.
 - **Fast orientation, Orca/git worktrees, own PRs, or manifest state** -> **workspace-map** (`references/techniques/workspace-map.md`): zero-bloat SQLite/FTS5 index (`dmb map` `overview`/`query`/`worktrees`/`prs`/`symbols`/`prune`), shared per repo across worktrees (~300-token turn-1 map).

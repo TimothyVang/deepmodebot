@@ -30,6 +30,12 @@ const ROUTING_GIT_ENVS: &[&str] = &[
     "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     "GIT_IMPLICIT_WORK_TREE",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
 ];
 
 const CACHE_DIRS: &[&str] = &[
@@ -70,11 +76,6 @@ pub struct CleanupRow {
     pub path: String,
     pub action: String,
     pub reason: String,
-}
-
-fn repo_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("valid regex"))
 }
 
 fn oid_re() -> &'static Regex {
@@ -131,16 +132,23 @@ pub fn repository_alias<'a>(
         .map(String::from)
 }
 
-fn git_clean_env(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars()
+pub fn clean_git_env_map(
+    vars: impl Iterator<Item = (String, String)>,
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = vars
         .filter(|(k, _)| {
             let up = k.to_ascii_uppercase();
             !ROUTING_GIT_ENVS.contains(&up.as_str())
-                && !up.starts_with("GIT_CONFIG_KEY_")
-                && !up.starts_with("GIT_CONFIG_VALUE_")
+                && up != "GIT_CONFIG"
+                && !up.starts_with("GIT_CONFIG_")
         })
         .collect();
     env.insert("GIT_NO_REPLACE_OBJECTS".into(), "1".into());
+    env
+}
+
+fn git_clean_env(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let env = clean_git_env_map(std::env::vars());
     let mut cmd = new_command("git");
     cmd.args(["--no-optional-locks", "-C", &cwd.to_string_lossy()])
         .args(args)
@@ -467,7 +475,7 @@ pub fn cleanup_item(
     item: &Value,
     apply: bool,
 ) -> Vec<CleanupRow> {
-    if !repo_re().is_match(repo) || (kind != "pr" && kind != "issue") {
+    if !super::is_valid_repo_slug(repo) || (kind != "pr" && kind != "issue") {
         return vec![CleanupRow {
             path: String::new(),
             action: "retain".into(),
@@ -624,6 +632,7 @@ pub fn metadata_fingerprint(clone: &Path) -> Result<BTreeMap<String, String>, St
 }
 
 pub fn claim_clone(work: &Path, repo: &str) -> Result<(), String> {
+    super::validate_repo_slug(repo)?;
     let work_abs = dmb_core::paths::real_path(work);
     let clone = work_abs.join("repos").join(repo.replace('/', "-"));
     check_plain(&clone.join(".git"))?;
@@ -657,7 +666,7 @@ pub fn cleanup_clone(
         reason: String::new(),
     };
     let check = || -> Result<Option<CleanupRow>, String> {
-        if !repo_re().is_match(repo) {
+        if !super::is_valid_repo_slug(repo) {
             return Err("invalid repository identity".into());
         }
         let repos_in_items: Vec<&str> = items

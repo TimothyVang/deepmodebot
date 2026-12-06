@@ -2004,3 +2004,282 @@ fn test_autoroute_wraps_untrusted_blocks_with_random_nonce() {
     assert!(s1.contains("UNTRUSTED DATA"));
     assert_ne!(s1, s2, "random nonce should differ across packets");
 }
+
+#[test]
+fn test_autoroute_compact_menu_under_3kb_valid_json() {
+    let tmp = TempDir::new("autoroute-compact");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("src/auth.rs", "pub fn verify(tok: &str) -> bool { !tok.is_empty() }\n"),
+            ("README.md", "# Service\n"),
+        ],
+    );
+    let packet = autoroute::build_compact_menu_packet(
+        "Harden JWT auth verification and fix N+1 query latency in src/auth.rs",
+        Some(tmp.path()),
+    )
+    .expect("build_compact_menu_packet");
+    let rendered = serde_json::to_string(&packet).expect("serialize compact JSON");
+    let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON");
+    assert!(
+        rendered.len() < 3000,
+        "compact menu must be < 3000 bytes, got {} bytes",
+        rendered.len()
+    );
+    assert_eq!(parsed["compact"].as_bool(), Some(true));
+    assert_eq!(parsed["catalog_ref"].as_str(), Some("references/catalog.md"));
+    assert!(
+        !parsed["tier1_core_playbooks"].as_array().unwrap().is_empty(),
+        "tier1 core playbooks should be populated"
+    );
+    assert!(
+        !parsed["tier2_matched_signals"].as_array().unwrap().is_empty(),
+        "tier2 matched signals should be populated"
+    );
+    let code = run_cli(&[
+        "autoroute".into(),
+        "menu".into(),
+        "--compact".into(),
+        "--json".into(),
+        "--root".into(),
+        tmp.path().to_string_lossy().into_owned(),
+        "--prompt".into(),
+        "Fix auth bypass bug".into(),
+    ]);
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+#[test]
+fn test_loop_runner_stall_normalization_and_max_cost() {
+    let a = "\x1b[31mFAIL\x1b[0m at 2026-12-06T07:30:09.123Z ptr=0x7fff5fbff8a0 (142ms) id=550e8400-e29b-41d4-a716-446655440000: expected 2 got 1";
+    let b = "FAIL at 2026-12-06T07:31:44.999Z ptr=0x0000deadbeef (987ms) id=11111111-2222-3333-4444-555555555555: expected 2 got 1";
+    let c = "FAIL at 2026-12-06T07:31:44.999Z ptr=0x0000deadbeef (987ms): expected 3 got 1";
+    assert_eq!(
+        loop_runner::normalize_stall_output(a),
+        loop_runner::normalize_stall_output(b),
+        "volatile timestamps, durations, hex addresses, ANSI, and UUIDs must normalize identically"
+    );
+    assert_ne!(
+        loop_runner::normalize_stall_output(a),
+        loop_runner::normalize_stall_output(c)
+    );
+
+    assert!(loop_runner::parse_positive_cost_usd("1.5", "--max-cost").is_ok());
+    for bad in ["0", "-1", "NaN", "inf", "-inf", "abc"] {
+        assert!(
+            loop_runner::parse_positive_cost_usd(bad, "--max-cost").is_err(),
+            "expected {bad:?} to be rejected"
+        );
+    }
+    assert_eq!(
+        loop_runner::extract_cost_usd_from_log(r#"{"total_cost_usd": 0.42}"#),
+        Some(0.42)
+    );
+    assert_eq!(
+        loop_runner::extract_cost_usd_from_log("Run finished. Total cost: $1.25"),
+        Some(1.25)
+    );
+
+    let bad_goal = "---\ngoal: Test\ncheck: true\nprotect: none\nmax_iterations: 2\nmax_cost_usd: -5\n---\nBody\n";
+    assert!(loop_runner::parse_goal_text(bad_goal, "goal.md").is_err());
+
+    assert_eq!(
+        run_cli(&["loop".into(), "run".into(), "goal.md".into(), "--max-cost".into(), "NaN".into()]),
+        ExitCode::from(2)
+    );
+    assert_eq!(
+        run_cli(&["loop".into(), "run".into(), "goal.md".into(), "--max-cost".into(), "-2".into()]),
+        ExitCode::from(2)
+    );
+}
+
+#[test]
+fn test_quota_check_claims_masking_and_budget_rejection() {
+    let claims = vec![quota::ReceiptCheck {
+        cmd: "pytest tests/test_a.py".into(),
+        exit_code: 0,
+    }];
+
+    for masked_cmd in [
+        "pytest tests/test_a.py || true",
+        "pytest tests/test_a.py ; true",
+        "pytest tests/test_a.py ; echo ok",
+        "pytest tests/test_a.py | cat",
+    ] {
+        let ev = vec![quota::TraceEvent {
+            tool: "bash".into(),
+            command: masked_cmd.into(),
+            exit_code: Some(0),
+            output_hash: None,
+            index: 0,
+        }];
+        let issues = quota::check_claims(&ev, &claims);
+        assert!(
+            !issues.is_empty(),
+            "masked command {masked_cmd:?} must be rejected by check_claims"
+        );
+    }
+
+    // Non-terminal run or missing exit code must not satisfy claim
+    let non_terminal = vec![quota::TraceEvent {
+        tool: "bash".into(),
+        command: "pytest tests/test_a.py && cargo test".into(),
+        exit_code: Some(0),
+        output_hash: None,
+        index: 0,
+    }];
+    assert!(!quota::check_claims(&non_terminal, &claims).is_empty());
+
+    let none_exit = vec![quota::TraceEvent {
+        tool: "bash".into(),
+        command: "pytest tests/test_a.py".into(),
+        exit_code: None,
+        output_hash: None,
+        index: 0,
+    }];
+    assert!(!quota::check_claims(&none_exit, &claims).is_empty());
+
+    // Clean terminal, unmasked run with Some(0) passes
+    let clean = vec![quota::TraceEvent {
+        tool: "bash".into(),
+        command: "pytest tests/test_a.py".into(),
+        exit_code: Some(0),
+        output_hash: None,
+        index: 0,
+    }];
+    assert!(quota::check_claims(&clean, &claims).is_empty());
+
+    // NaN / negative budgets rejected
+    let tmp = TempDir::new("quota-budget-reject");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Q\n")]);
+    assert!(quota::quota_record(tmp.path(), "agy", 10, f64::NAN, None, false).is_err());
+    assert!(quota::quota_record(tmp.path(), "agy", 10, -1.0, None, false).is_err());
+    assert!(quota::quota_record(tmp.path(), "agy", 10, 1.0, Some(f64::NAN), false).is_err());
+    assert!(quota::quota_record(tmp.path(), "agy", 10, 1.0, Some(-5.0), false).is_err());
+    assert_eq!(
+        run_cli(&[
+            "quota".into(),
+            "record".into(),
+            "--root".into(),
+            tmp.path().to_string_lossy().into_owned(),
+            "--cost-usd".into(),
+            "NaN".into(),
+        ]),
+        ExitCode::from(2)
+    );
+}
+
+#[test]
+fn test_self_grill_non_waivable_critical_na_and_base_option_injection() {
+    let tmp = TempDir::new("self-grill-hardening");
+    git_init_with_commit(
+        tmp.path(),
+        &[
+            ("src/app.py", "def run():\n    return 1\n"),
+            ("proofs/Main.lean", "theorem ok : True := trivial\n"),
+            ("web/index.html", "<html><body>Hi</body></html>\n"),
+        ],
+    );
+    fs::write(
+        tmp.path().join("src/app.py"),
+        "def run():\n    # TODO placeholder\n    raise NotImplementedError('later')\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("src/hack.py"),
+        "cmd = ['gate.py', '--min-iou', '0.0']\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("proofs/Main.lean"),
+        "theorem ok : True := by sorry\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("web/index.html"),
+        "<html><body><h1>Updated</h1></body></html>\n",
+    )
+    .unwrap();
+
+    let init = self_grill::init_session(
+        tmp.path(),
+        "hardening-check",
+        "checks",
+        None,
+        false,
+        None,
+        true,
+        false,
+    )
+    .expect("init_session");
+    let questions = init["questions"].as_array().unwrap();
+    let gdir = tmp.path().join(".scratch/self-grill/hardening-check");
+    for trigger in ["toy-shortcuts", "reward-hacks", "proof-touched", "ui-touched"] {
+        let matching: Vec<&str> = questions
+            .iter()
+            .filter(|q| q["trigger"].as_str() == Some(trigger))
+            .filter_map(|q| q["id"].as_str())
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "expected critical question with trigger={trigger:?} in {questions:?}"
+        );
+        for qid in matching {
+            assert!(
+                self_grill::answer_question(
+                    &gdir,
+                    qid,
+                    "na",
+                    "Trying to waive a critical deterministic finding",
+                    "",
+                )
+                .is_err(),
+                "--status na must be rejected for {qid} (trigger={trigger})"
+            );
+        }
+    }
+
+    // Even manually forged `status: "na"` must not pass evaluate_verdict
+    let forged = json!({
+        "slug": "forged",
+        "phase": "checks",
+        "questions": [{
+            "id": "no-reward-hacking",
+            "trigger": "reward-hacks",
+            "severity": "critical",
+            "status": "na",
+            "answer": "forged na",
+            "receipt": ""
+        }]
+    });
+    let v = self_grill::evaluate_verdict(&forged, None, true).unwrap();
+    assert_eq!(v["verdict"].as_str(), Some("NEEDS_WORK"));
+
+    // Reject --base starting with '-' (git option injection)
+    assert!(self_grill::inspect_diff(tmp.path(), Some("--output=/tmp/pwn"), false, None).is_err());
+    assert!(
+        self_grill::init_session(
+            tmp.path(),
+            "bad-base",
+            "checks",
+            Some("-n"),
+            false,
+            None,
+            true,
+            false,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        run_cli(&[
+            "self-grill".into(),
+            "check-diff".into(),
+            "--root".into(),
+            tmp.path().to_string_lossy().into_owned(),
+            "--base".into(),
+            "--output=/tmp/pwn".into(),
+        ]),
+        ExitCode::from(2)
+    );
+}

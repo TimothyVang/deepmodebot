@@ -984,39 +984,53 @@ pub fn db_path_for(root: &Path) -> Result<PathBuf, String> {
     Ok(dbf)
 }
 
-fn migrate_audit_table(conn: &Connection) -> Result<(), String> {
-    let mut has_override = false;
-    {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(memory_audit)")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| e.to_string())?;
-        for col in rows.flatten() {
-            if col == "override_digest" {
-                has_override = true;
-            }
+fn audit_has_override_col(conn: &Connection) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(memory_audit)")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?;
+    for col in rows.flatten() {
+        if col == "override_digest" {
+            return Ok(true);
         }
     }
-    if !has_override {
+    Ok(false)
+}
+
+fn migrate_audit_table(conn: &Connection) -> Result<(), String> {
+    if !audit_has_override_col(conn)? {
         return Ok(());
     }
-    conn.execute_batch(
-        "DROP INDEX IF EXISTS idx_audit_digest;
-         ALTER TABLE memory_audit RENAME TO memory_audit_old;
-         CREATE TABLE memory_audit (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             key TEXT NOT NULL,
-             categories TEXT NOT NULL,
-             created_at REAL NOT NULL
-         );
-         INSERT INTO memory_audit(id, key, categories, created_at)
-             SELECT id, key, categories, created_at FROM memory_audit_old;
-         DROP TABLE memory_audit_old;",
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
+        if !audit_has_override_col(conn)? {
+            return Ok(());
+        }
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_audit_digest;
+             ALTER TABLE memory_audit RENAME TO memory_audit_old;
+             CREATE TABLE memory_audit (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 key TEXT NOT NULL,
+                 categories TEXT NOT NULL,
+                 created_at REAL NOT NULL
+             );
+             INSERT INTO memory_audit(id, key, categories, created_at)
+                 SELECT id, key, categories, created_at FROM memory_audit_old;
+             DROP TABLE memory_audit_old;",
+        )
+        .map_err(|e| e.to_string())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 fn ensure_schema(conn: &Connection) -> Result<(), String> {
@@ -1059,7 +1073,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
              INSERT INTO memories_fts(memories_fts, rowid, key, kind, tags, content)
              VALUES ('delete', old.id, old.key, old.kind, old.tags, old.content);
          END;
-         CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+         CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF key, kind, tags, content ON memories BEGIN
              INSERT INTO memories_fts(memories_fts, rowid, key, kind, tags, content)
              VALUES ('delete', old.id, old.key, old.kind, old.tags, old.content);
              INSERT INTO memories_fts(rowid, key, kind, tags, content)
@@ -1073,6 +1087,38 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| e.to_string())?;
+    let au_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memories_au'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if au_sql
+        .as_deref()
+        .is_some_and(|s| !s.to_ascii_uppercase().contains("AFTER UPDATE OF"))
+    {
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let upgrade = conn
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS memories_au;
+                 CREATE TRIGGER memories_au AFTER UPDATE OF key, kind, tags, content ON memories BEGIN
+                     INSERT INTO memories_fts(memories_fts, rowid, key, kind, tags, content)
+                     VALUES ('delete', old.id, old.key, old.kind, old.tags, old.content);
+                     INSERT INTO memories_fts(rowid, key, kind, tags, content)
+                     VALUES (new.id, new.key, new.kind, new.tags, new.content);
+                 END;",
+            )
+            .map_err(|e| e.to_string());
+        match upgrade {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+    }
     migrate_audit_table(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO kv_meta(k, v) VALUES ('schema_version', ?1)",
@@ -2187,6 +2233,67 @@ mod tests {
 
         let cmp = compact_memory(&root, 3).unwrap();
         assert_eq!(cmp["remaining"], 3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn memories_au_trigger_column_scoped_and_audit_migration_atomic() {
+        let root = mk_repo("trigger-mig");
+        let db = init_db(&root).unwrap();
+        let conn = connect_db(&db, false).unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memories_au'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            sql.contains("AFTER UPDATE OF key, kind, tags, content ON memories"),
+            "unexpected trigger SQL: {sql}"
+        );
+
+        // Simulate legacy DB with unscoped memories_au and override_digest audit column
+        conn.execute_batch(
+            "DROP TRIGGER memories_au;
+             CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+                 INSERT INTO memories_fts(memories_fts, rowid, key, kind, tags, content)
+                 VALUES ('delete', old.id, old.key, old.kind, old.tags, old.content);
+                 INSERT INTO memories_fts(rowid, key, kind, tags, content)
+                 VALUES (new.id, new.key, new.kind, new.tags, new.content);
+             END;
+             DROP TABLE memory_audit;
+             CREATE TABLE memory_audit (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 key TEXT NOT NULL,
+                 categories TEXT NOT NULL,
+                 override_digest TEXT NOT NULL DEFAULT '',
+                 created_at REAL NOT NULL
+             );
+             CREATE INDEX idx_audit_digest ON memory_audit(override_digest);
+             INSERT INTO memory_audit(key, categories, override_digest, created_at)
+                 VALUES ('k1', 'cat1', 'deadbeef', 1.0);",
+        )
+        .unwrap();
+        drop(conn);
+
+        // Reopening upgrades both trigger and audit table atomically
+        let conn2 = connect_db(&db, false).unwrap();
+        let upgraded_sql: String = conn2
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'memories_au'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(upgraded_sql.contains("AFTER UPDATE OF key, kind, tags, content ON memories"));
+        assert!(!audit_has_override_col(&conn2).unwrap());
+        let preserved: i64 = conn2
+            .query_row("SELECT COUNT(*) FROM memory_audit WHERE key = 'k1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(preserved, 1);
+        drop(conn2);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -982,6 +982,8 @@ pub struct BattleTurn {
     pub model: Option<String>,
     pub head: String,
     pub gist: Vec<String>,
+    #[serde(default)]
+    pub body: String,
     pub name: String,
     pub lines: Vec<String>,
     pub after: Score,
@@ -1340,6 +1342,7 @@ pub fn battle(meta: ThreadMeta, found: &[Voice]) -> ThreadBattle {
             model: v.model.clone(),
             head: v.head.clone(),
             gist: v.gist.clone(),
+            body: v.body.clone(),
             name: speaker_name(v),
             lines,
             after: score.clone(),
@@ -3000,7 +3003,11 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
                         head: turn.head.clone(),
                         gist: turn.gist.clone(),
                         findings: BTreeMap::new(),
-                        body: turn.gist.join("\n"),
+                        body: if turn.body.is_empty() {
+                            turn.gist.join("\n")
+                        } else {
+                            turn.body.clone()
+                        },
                     })
                     .collect();
                 for line in digest(&voices_view, full) {

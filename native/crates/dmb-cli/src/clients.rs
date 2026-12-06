@@ -46,6 +46,29 @@ pub fn prune_stale_omp_shadows(skills_dir: &Path) -> Vec<String> {
     removed
 }
 
+pub fn install_omp_contain_extension(pkg_root: &Path, home: &Path) -> bool {
+    let src = pkg_root
+        .join("plugins")
+        .join(PLUGIN)
+        .join("skills")
+        .join(PLUGIN)
+        .join("assets")
+        .join("contain")
+        .join("omp-contain-link.ts");
+    let ext_dir = home.join(".omp").join("agent").join("extensions");
+    if !src.is_file() || !ext_dir.is_dir() {
+        return false;
+    }
+    let dst = ext_dir.join("omp-contain-link.ts");
+    let Ok(src_bytes) = fs::read(&src) else {
+        return false;
+    };
+    if fs::read(&dst).ok().as_deref() == Some(src_bytes.as_slice()) {
+        return false;
+    }
+    dmb_core::paths::atomic_write_bytes(&dst, &src_bytes).is_ok()
+}
+
 fn cache_dirs_for_client(id: &str, version: &str, home: &Path) -> Vec<PathBuf> {
     match id {
         "claude" => vec![home.join(".claude/plugins/cache").join(MARKETPLACE).join(PLUGIN).join(version)],
@@ -117,10 +140,18 @@ fn parse_json(text: &str) -> Option<Value> {
     dmb_core::json::parse_value(text)
 }
 
+fn run_json<F: Fn(&str, &[&str]) -> CmdResult>(run: &F, bin: &str, args: &[&str]) -> Option<Value> {
+    let r = run(bin, args);
+    if r.code != 0 {
+        return None;
+    }
+    parse_json(&r.stdout)
+}
+
 pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
     match id {
         "claude" => {
-            let v = parse_json(&run("claude", &["plugin", "list", "--json"]).out)?;
+            let v = run_json(run, "claude", &["plugin", "list", "--json"])?;
             v.as_array()?
                 .iter()
                 .find(|p| p.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))
@@ -128,7 +159,7 @@ pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -
                 .map(str::to_string)
         }
         "omp" => {
-            let v = parse_json(&run("omp", &["plugin", "list", "--json"]).out)?;
+            let v = run_json(run, "omp", &["plugin", "list", "--json"])?;
             v.get("marketplace")?
                 .as_array()?
                 .iter()
@@ -138,7 +169,7 @@ pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -
                 .map(str::to_string)
         }
         "codex" => {
-            let v = parse_json(&run("codex", &["plugin", "list", "--json"]).out)?;
+            let v = run_json(run, "codex", &["plugin", "list", "--json"])?;
             v.get("installed")?
                 .as_array()?
                 .iter()
@@ -147,7 +178,7 @@ pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -
                 .map(str::to_string)
         }
         "agy" => {
-            let v = parse_json(&run("agy", &["plugin", "list", "--json"]).out)?;
+            let v = run_json(run, "agy", &["plugin", "list", "--json"])?;
             v.as_array()?
                 .iter()
                 .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
@@ -161,15 +192,18 @@ pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -
 fn marketplace_source<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<Value> {
     match id {
         "claude" => {
-            let v = parse_json(&run("claude", &["plugin", "marketplace", "list", "--json"]).out)?;
+            let v = run_json(run, "claude", &["plugin", "marketplace", "list", "--json"])?;
             v.as_array()?
                 .iter()
                 .find(|m| m.get("name").and_then(Value::as_str) == Some(MARKETPLACE))
                 .cloned()
         }
         "omp" => {
-            let out = run("omp", &["plugin", "marketplace", "list"]).out;
-            for line in out.lines() {
+            let r = run("omp", &["plugin", "marketplace", "list"]);
+            if r.code != 0 {
+                return None;
+            }
+            for line in r.stdout.lines() {
                 let trimmed = line.trim();
                 if let Some(rest) = trimmed.strip_prefix("deepmodebot") {
                     if rest.starts_with(char::is_whitespace) {
@@ -180,7 +214,7 @@ fn marketplace_source<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> O
             None
         }
         "codex" => {
-            let v = parse_json(&run("codex", &["plugin", "marketplace", "list", "--json"]).out)?;
+            let v = run_json(run, "codex", &["plugin", "marketplace", "list", "--json"])?;
             v.get("marketplaces")?
                 .as_array()?
                 .iter()
@@ -275,6 +309,9 @@ pub fn ensure_client<F: Fn(&str, &[&str]) -> CmdResult>(
         if !pruned.is_empty() {
             detail = format!("{detail} (removed stale shadow: {})", pruned.join(", "));
         }
+        if install_omp_contain_extension(pkg_root, home) {
+            detail = format!("{detail} (omp-contain-link.ts installed)");
+        }
     }
     ClientResult {
         id: id.to_string(),
@@ -290,13 +327,12 @@ fn ensure_agy<F: Fn(&str, &[&str]) -> CmdResult>(
     home: &Path,
 ) -> ClientResult {
     let src = pkg_root.join("plugins").join(PLUGIN);
-    let info = parse_json(&run("agy", &["plugin", "list", "--json"]).out)
-        .and_then(|v| {
-            v.as_array()?
-                .iter()
-                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
-                .cloned()
-        });
+    let info = run_json(run, "agy", &["plugin", "list", "--json"]).and_then(|v| {
+        v.as_array()?
+            .iter()
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
+            .cloned()
+    });
     let dst = info
         .as_ref()
         .and_then(|p| p.get("path").and_then(Value::as_str))
@@ -468,6 +504,61 @@ mod tests {
         assert!(res.ok, "{}", res.detail);
         assert!(res.detail.contains("in-place copy"));
         assert!(tree_diffs(&pkg.join("plugins/deepmodebot"), &installed, 5).is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn json_queries_use_stdout_only_and_require_exit_zero() {
+        let polluted_ok = |_bin: &str, _args: &[&str]| CmdResult {
+            code: 0,
+            stdout: serde_json::json!([{"id": PLUGIN_ID, "version": "1.2.3"}]).to_string(),
+            stderr: "WARN: noisy stderr banner\n".into(),
+            out: "WARN: noisy stderr banner\n[{\"id\":\"deepmodebot@deepmodebot\",\"version\":\"1.2.3\"}]".into(),
+        };
+        assert_eq!(
+            installed_version("claude", &polluted_ok).as_deref(),
+            Some("1.2.3")
+        );
+
+        let nonzero = |_bin: &str, _args: &[&str]| CmdResult {
+            code: 1,
+            stdout: serde_json::json!([{"id": PLUGIN_ID, "version": "1.2.3"}]).to_string(),
+            stderr: "boom".into(),
+            out: "boom".into(),
+        };
+        assert_eq!(installed_version("claude", &nonzero), None);
+    }
+
+    #[test]
+    fn omp_setup_installs_contain_extension_when_extensions_dir_exists() {
+        let tmp = std::env::temp_dir().join(format!("dmb-omp-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let pkg = tmp.join("pkg");
+        let home = tmp.join("home");
+        let contain_src = pkg.join("plugins/deepmodebot/skills/deepmodebot/assets/contain");
+        fs::create_dir_all(&contain_src).unwrap();
+        fs::write(contain_src.join("omp-contain-link.ts"), "export default {};\n").unwrap();
+        fs::create_dir_all(home.join(".omp/agent/extensions")).unwrap();
+
+        let pkg_s = pkg.to_string_lossy().to_string();
+        let run = |_bin: &str, args: &[&str]| {
+            let line = args.join(" ");
+            if line == "plugin marketplace list" {
+                return ok_res(format!("deepmodebot  {pkg_s}\n"));
+            }
+            if line == "plugin list --json" {
+                return ok_res(
+                    serde_json::json!({"marketplace": [{"id": PLUGIN_ID, "entries": [{"version": "1.0.0"}]}]})
+                        .to_string(),
+                );
+            }
+            ok_res("")
+        };
+        let res = ensure_client("omp", &run, &pkg, "1.0.0", &home);
+        assert!(res.ok, "{}", res.detail);
+        let installed = home.join(".omp/agent/extensions/omp-contain-link.ts");
+        assert!(installed.is_file(), "expected omp-contain-link.ts to be installed");
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "export default {};\n");
         let _ = fs::remove_dir_all(&tmp);
     }
 }
