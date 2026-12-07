@@ -2379,3 +2379,43 @@ fn test_autoroute_surfaces_outer_loop_intake_automate_me_and_bend2() {
     assert!(!near_hints.iter().any(|v| v.as_str() == Some("outer-loop-intake")));
     assert!(!near_hints.iter().any(|v| v.as_str() == Some("automate-me")));
 }
+
+#[test]
+fn test_autoroute_enforces_motion_graphics_skill_and_ignores_backend_prompts() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+
+    for prompt in [
+        "Make a 30-second motion graphics launch video in Remotion synced on the beat with librosa",
+        "Create pixel art VFX explosions and sprite sheet animation using pixelfx",
+        "Animate a hand-painted cartoon short with p5.brush and ClaudeAnimationBase",
+        "Build a 3D product reveal with Three.js, react-three-rapier physics, and react-postprocessing glow",
+        "Use Blender MCP and video-shotcraft shot recipes for a product promo video",
+    ] {
+        let pkt = autoroute::build_menu_packet(prompt, Some(repo_root)).expect("menu packet");
+        let ref_hints = pkt["advisory_prior"]["reference_skill_hints"]
+            .as_array()
+            .expect("reference_skill_hints array");
+        assert!(
+            ref_hints.iter().any(|v| v.as_str() == Some("skill://motion-graphics")),
+            "expected skill://motion-graphics hint for {prompt:?}, got {ref_hints:?}"
+        );
+    }
+
+    let near = autoroute::build_menu_packet(
+        "Optimize PostgreSQL connection pool and cursor pagination in Axum",
+        Some(repo_root),
+    )
+    .expect("near-miss packet");
+    let near_refs = near["advisory_prior"]["reference_skill_hints"]
+        .as_array()
+        .expect("reference_skill_hints array");
+    assert!(
+        !near_refs.iter().any(|v| v.as_str() == Some("skill://motion-graphics")),
+        "backend DB prompt must not trigger skill://motion-graphics: {near_refs:?}"
+    );
+}

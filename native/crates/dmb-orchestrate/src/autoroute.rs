@@ -32,7 +32,7 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
     "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
     "create-formal-verification-skill", "maintain-formal-verification-skill", "outer-loop-intake",
-    "automate-me",
+    "automate-me", "motion-graphics",
 ];
 
 pub const DEFAULT_PANEL_SEATS: &[&str] = &[
@@ -138,6 +138,7 @@ fn rx() -> &'static AutorouteRegexes {
         suggest_overclaim: Regex::new(r"(?i)\bsuggest\s+overclaims?\b").expect("valid regex"),
         reference_skills: vec![
             ("skill://frontend-ui", Regex::new(r"(?i)\b(?:react|next\.?js|astro|vite|svelte|vue|css|scss|tailwind|shadcn|ui|ux|a2ui|vibe[- ]coded|ai\s+studio|sidebar|modal|animation|animations|gsap|lenis|webgl|three\.?js|remotion|hyperframes|figma|pixel|a11y|accessibility|dashboard|layout|chat\s+ui|website|web\s+site|web\s+app|landing\s+page|homepage|home\s+page|portfolio|hero\s+section|marketing\s+site|brand\s+site|frontend|front[- ]end|awwwards|redesign|typography)\b").expect("valid regex")),
+            ("skill://motion-graphics", Regex::new(r"(?i)\b(?:motion\s+graphics?|motion\s+design|promo\s+video|launch\s+video|product\s+video|explainer\s+video|animated\s+short|title\s+sequence|kinetic\s+typography\s+video|remotion|hyperframes|video[- ]shotcraft|shotcraft|lemo[- ]opuscar|pixelfx|pixel\s+art\s+vfx|sprite\s+sheet\s+animation|claudeanimationbase|p5\.brush|hand[- ]painted\s+cartoon|react[- ]three[- ]rapier|react[- ]postprocessing|librosa|beat[- ]sync(?:ed|ing)?|cut\s+on\s+the\s+beat|blender\s+mcp|3d\s+animation|render\s+mp4)\b").expect("valid regex")),
             ("skill://secrets-and-auth", Regex::new(r"(?i)(?:^|[^A-Za-z0-9_])\.env\b|\b(?:auth|oauth|jwt|login|password|secret|secrets|credential|credentials|mfa|sso|api\s+key|rbac|session\s+token)\b").expect("valid regex")),
             ("skill://software-architecture", Regex::new(r"(?i)\b(?:postgres|sqlite|mysql|database|schema|migration|monorepo|queue|redis|kafka|microservice|api\s+design|data\s+model|domain\s+model|orm|prisma|drizzle|sqlalchemy|pgx|asyncpg|npgsql|foreign\s+key|n\+1|pagination|cursor|connection\s+pool|outbox|timeout|backpressure|ontolog(?:y|ies|ical)|shacl|pyshacl|rdf|owl\s*2?|linkml|knowledge\s+graph|semantic\s+layer|object\s+types?|link\s+types?|action\s+types?|action\s+gate|graphrag|palantir[- ]style|fabric\s+iq)\b").expect("valid regex")),
             ("skill://cloud-devsecops", Regex::new(r"(?i)\b(?:docker|kubernetes|k8s|terraform|iac|aws|gcp|azure|iam|s3|bucket|ci/cd|github\s+actions|container|helm)\b").expect("valid regex")),
@@ -601,7 +602,8 @@ pub fn build_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, Str
          (Confession + Adaptive Hotspot Prosecutor + Sieve). If stress-testing a plan/idea ('grill it', 'grill this plan'), route to 'grill'.\n\
          - If the user is stuck or struggling ('keeps breaking', 'stuck', 'doesn't work'), route to 'bug-fix' (or 'runtime-forensics') \
          at size M/L with secondary_techniques including 'self-grill' and 'why'.\n\
-         - If breaking down or remaking a video, route to 'video-forensics' (plus skill://frontend-ui when remaking motion graphics).\n\
+         - If breaking down or remaking a video, route to 'video-forensics' (plus skill://motion-graphics when remaking motion graphics).\n\
+         - If creating, editing, or rendering motion graphics, launch/promo/explainer videos, Remotion/HyperFrames/Three.js/Rapier/Postprocessing/pixelfx/p5.brush/Blender MCP animations, or librosa beat-synced edits, ALWAYS attach skill://motion-graphics and enforce STORYBOARD.md (`dmb gate motion init`) + `dmb gate motion --fail-on-p1` + 3-zoom visual QA.\n\
          - If building Google A2UI (v1.0) declarative agent surfaces or generating an interactive visual UI/cockpit to talk to the human, route to 'gen-ui' (plus skill://frontend-ui).\n\
          - If optimizing backend/API/DB latency, throughput, N+1 queries, connection pools, serialization, or memory layout, route to 'perf-issue' (or 'hillclimb' for iterative metric targets) and attach skill://domain-rules + skill://software-architecture.\n\
          Output ONLY valid JSON matching the schema (no markdown prose outside JSON).\n\n\

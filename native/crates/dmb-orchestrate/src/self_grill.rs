@@ -1320,6 +1320,81 @@ fn validate_git_ref(raw: &str, flag_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn detect_motion_paths(root: &Path, files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|rel| {
+            let low = rel.replace('\\', "/").to_ascii_lowercase();
+            if low.starts_with("tests/") || low.contains("/tests/") || low.starts_with("plugins/deepmodebot/") {
+                return false;
+            }
+            if !matches!(
+                ext_of(rel).as_str(),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "css" | "scss"
+            ) {
+                return false;
+            }
+            if low.starts_with("remotion/")
+                || low.contains("/remotion/")
+                || low.starts_with("compositions/")
+                || low.contains("/compositions/")
+            {
+                return true;
+            }
+            fs::read_to_string(root.join(rel))
+                .map(|txt| {
+                    txt.contains("from 'remotion'")
+                        || txt.contains("from \"remotion\"")
+                        || txt.contains("@remotion/")
+                        || txt.contains("useCurrentFrame(")
+                        || txt.contains("@react-three/rapier")
+                        || txt.contains("@react-three/postprocessing")
+                        || txt.contains("p5.brush")
+                        || txt.contains("pixelfx")
+                        || txt.contains("hyperframes")
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect()
+}
+
+fn append_motion_graphics_questions(motion_paths: &[String], items: &mut Vec<GrillQuestion>) {
+    if motion_paths.is_empty() {
+        return;
+    }
+    let sample: Vec<&str> = motion_paths.iter().take(4).map(String::as_str).collect();
+    let entries = [
+        (
+            "motion-storyboard-contract",
+            format!(
+                "Motion-graphics files changed ({}): Does STORYBOARD.md (via `dmb gate motion init`) or MOTION_SPEC.md lock logline, engine, palette/color arc, Banned list, BPM/beat map, and sequential viewer reads (`0.3 s/word + 0.5 s`) per skill://motion-graphics?",
+                sample.join(", ")
+            ),
+        ),
+        (
+            "motion-determinism-gate",
+            "Did `dmb gate motion --fail-on-p1` pass with 0 P0/P1 findings (pure f(t)/f(frame), zero Math.random()/Date.now()/timers/CSS transitions in Remotion/unbaked physics delta)?".to_string(),
+        ),
+        (
+            "motion-3zoom-visual-proof",
+            "Were contact sheets (--sheet), consecutive-frame seam strips (--strip), full-res text/contact crops (--crop), full-speed MP4 with -14 LUFS audio (<= 3 frame beat-cut error if music-synced), and a clean-context P/F/V/S/B/D/A/Q blind critic completed?".to_string(),
+        ),
+    ];
+    for (id, prompt) in entries {
+        items.push(GrillQuestion {
+            id: id.to_string(),
+            severity: "critical".to_string(),
+            category: "motion-graphics".to_string(),
+            prompt,
+            trigger: "motion-touched".to_string(),
+            status: "open".to_string(),
+            answer: String::new(),
+            receipt: String::new(),
+        });
+    }
+}
+
 pub fn inspect_diff(
     root: &Path,
     base: Option<&str>,
@@ -1493,8 +1568,9 @@ pub fn inspect_diff(
     let reward_hacks = scan_reward_hacks(&safe_root, &files, effective_base.as_deref(), staged);
     let ui_findings = scan_ui_findings(&safe_root, &ui_paths);
     let ui_receipt_status = check_ui_receipt_status(&safe_root, &ui_paths);
+    let motion_paths = detect_motion_paths(&safe_root, &files);
 
-    let questions = build_questions(
+    let mut questions = build_questions(
         "checks",
         &files,
         total_lines,
@@ -1519,7 +1595,7 @@ pub fn inspect_diff(
         &ui_findings,
         &ui_receipt_status,
     );
-
+    append_motion_graphics_questions(&motion_paths, &mut questions);
     let recommend_cross_family =
         measured_size == "L" || !sensitive_paths.is_empty() || !proof_paths.is_empty();
     let tree_digest = compute_tree_digest(&safe_root)?;
@@ -1560,6 +1636,7 @@ pub fn inspect_diff(
         "ui_finding_count": ui_findings.len(),
         "ui_findings": ui_findings.iter().take(25).cloned().collect::<Vec<_>>(),
         "ui_receipt_status": ui_receipt_status,
+        "motion_paths": motion_paths,
         "recommend_cross_family_skeptic": recommend_cross_family,
         "questions": questions,
     }))
@@ -1696,6 +1773,7 @@ pub fn init_session(
         &val_vec(&diff_info["ui_findings"]),
         diff_info["ui_receipt_status"].as_str().unwrap_or("none"),
     );
+    append_motion_graphics_questions(&str_vec(&diff_info["motion_paths"]), &mut questions);
 
     for q in &mut questions {
         if let Some(prev) = existing_answers.get(&q.id) {

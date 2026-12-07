@@ -2816,3 +2816,47 @@ fn min_cov_non_false_positive_git_guard_windows_quoting_and_dp_glob_perf() {
     star_glob.extend(std::iter::repeat_n("**".to_string(), 40));
     assert!(!common::glob_match_segs(&star_glob, &adv_root));
 }
+
+#[test]
+fn motion_graphics_storyboard_guard_enforces_skill_across_harnesses() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new("motion-guard");
+    let repo = tmp.path().join("promo");
+    make_git_repo(&repo, "main");
+    let target = repo.join("src/compositions/LaunchHero.tsx");
+    let remotion_src = "import { useCurrentFrame, interpolate } from 'remotion';\nexport const LaunchHero = () => <div>{interpolate(useCurrentFrame(), [0, 30], [0, 1])}</div>;\n";
+
+    let reason = common::motion_contract_deny_reason(
+        &repo,
+        &target,
+        "src/compositions/LaunchHero.tsx",
+        2,
+        remotion_src,
+    )
+    .expect("must block motion composition without STORYBOARD.md");
+    assert!(reason.contains("skill://motion-graphics"), "missing skill URI: {reason}");
+    assert!(reason.contains("dmb gate motion init"), "missing init cmd: {reason}");
+
+    // Ordinary React component must NOT be blocked by the motion-graphics guard
+    let ordinary = repo.join("src/components/Button.tsx");
+    let ordinary_src = "export const Button = () => <button>Click</button>;\n";
+    assert!(
+        common::motion_contract_deny_reason(&repo, &ordinary, "src/components/Button.tsx", 1, ordinary_src)
+            .is_none(),
+        "ordinary web component must not trigger motion-graphics guard"
+    );
+
+    // Once STORYBOARD.md exists, writing the Remotion composition is allowed
+    fs::write(repo.join("STORYBOARD.md"), "# Storyboard\n").expect("write storyboard");
+    assert!(
+        common::motion_contract_deny_reason(
+            &repo,
+            &target,
+            "src/compositions/LaunchHero.tsx",
+            2,
+            remotion_src,
+        )
+        .is_none(),
+        "motion composition must be allowed once STORYBOARD.md exists"
+    );
+}

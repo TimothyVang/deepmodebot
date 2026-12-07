@@ -1,7 +1,7 @@
 use crate::common::{
     allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
     code_quality_directive, code_quality_enabled, containment_deny_reason,
-    design_contract_deny_reason, extra_write_roots_for, find_shell_reward_hack,
+    extra_write_roots_for, find_shell_reward_hack, ui_or_motion_contract_deny_reason,
     holdout_command_hit, holdout_reason_backticked, holdout_tool_hit, is_code_quality_path,
     is_nested_env, is_non_scratch_repo_write, is_ship_command, is_spec_rubric_path,
     path_inside_any, prune_old_files, record_thrash_signal, resolve_project_roots,
@@ -221,6 +221,14 @@ fn written_line_count(tool_name: &str, tool_input: &Value) -> usize {
         0
     } else {
         text.lines().count()
+    }
+}
+
+fn written_text_sample<'a>(tool_name: &str, tool_input: &'a Value) -> &'a str {
+    match tool_name {
+        "Write" => tool_input.get("content").and_then(Value::as_str).unwrap_or(""),
+        "Edit" => tool_input.get("new_string").and_then(Value::as_str).unwrap_or(""),
+        _ => "",
     }
 }
 
@@ -470,13 +478,14 @@ fn claude_write_deny_reason(
         return Some(containment_deny_reason(root, target));
     }
     if target_inside_allowed {
-        if let Some(design_reason) = design_contract_deny_reason(
+        if let Some(reason) = ui_or_motion_contract_deny_reason(
             root,
             resolved_path,
             target,
             written_line_count(tool_name, tool_input),
+            written_text_sample(tool_name, tool_input),
         ) {
-            return Some(design_reason);
+            return Some(reason);
         }
         if let Some(py_reason) = rust_only_no_python_deny_reason(root, resolved_path, target) {
             return Some(py_reason);

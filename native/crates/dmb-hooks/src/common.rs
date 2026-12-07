@@ -1161,6 +1161,113 @@ pub fn design_contract_deny_reason(
     ))
 }
 
+const MOTION_CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
+
+fn repo_has_motion_project_marker(root: &Path) -> bool {
+    for cfg in [
+        "remotion.config.ts",
+        "remotion.config.js",
+        "remotion.config.mjs",
+        "hyperframes.config.ts",
+        "hyperframes.config.js",
+    ] {
+        if root.join(cfg).is_file() {
+            return true;
+        }
+    }
+    let Ok(pkg) = fs::read_to_string(root.join("package.json")) else {
+        return false;
+    };
+    pkg.contains("\"remotion\"")
+        || pkg.contains("\"@remotion/")
+        || pkg.contains("\"hyperframes\"")
+        || pkg.contains("\"p5.brush\"")
+        || pkg.contains("\"pixelfx\"")
+}
+
+fn is_motion_composition_target(root: &Path, rel: &str, written_text: &str) -> bool {
+    let ext = Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !MOTION_CODE_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    if written_text.contains("from 'remotion'")
+        || written_text.contains("from \"remotion\"")
+        || written_text.contains("@remotion/")
+        || written_text.contains("useCurrentFrame(")
+        || written_text.contains("@react-three/rapier")
+        || written_text.contains("@react-three/postprocessing")
+        || written_text.contains("p5.brush")
+        || written_text.contains("pixelfx")
+        || written_text.contains("hyperframes")
+        || written_text.contains("boilSeed(")
+    {
+        return true;
+    }
+    let low = rel.to_ascii_lowercase();
+    let in_motion_dir = low.starts_with("remotion/")
+        || low.contains("/remotion/")
+        || low.starts_with("compositions/")
+        || low.contains("/compositions/")
+        || low.starts_with("src/scenes/")
+        || low.ends_with("/root.tsx");
+    in_motion_dir && repo_has_motion_project_marker(root)
+}
+
+pub fn motion_contract_deny_reason(
+    root: &Path,
+    abs_target: &Path,
+    display_target: &str,
+    written_lines: usize,
+    written_text: &str,
+) -> Option<String> {
+    let rel = relative_to_root(root, abs_target)?;
+    if rel.is_empty() || rx().ui_exempt_dir.is_match(&rel) {
+        return None;
+    }
+    let exists = abs_target.exists();
+    if exists && written_lines < 20 {
+        return None;
+    }
+    if !is_motion_composition_target(root, &rel, written_text) {
+        return None;
+    }
+    for cand in [
+        "STORYBOARD.md",
+        "docs/STORYBOARD.md",
+        ".deepmodebot/storyboard.md",
+        "MOTION_SPEC.md",
+        "docs/MOTION_SPEC.md",
+        ".deepmodebot/motion-spec.md",
+    ] {
+        if root.join(cand).is_file() {
+            return None;
+        }
+    }
+    let action = if exists { "rewriting" } else { "creating" };
+    Some(format!(
+        "deepmodebot motion-graphics storyboard guard: load `skill://motion-graphics` and lock STORYBOARD.md \
+         (via `dmb gate motion init`) or MOTION_SPEC.md before {action} motion-graphics composition {display_target}. \
+         Commit logline, engine choice, color arc, explicit Banned list, BPM/beat map, and per-shot viewer reads \
+         first, then pass `dmb gate motion --fail-on-p1` and 3-zoom visual QA before shipping."
+    ))
+}
+
+pub fn ui_or_motion_contract_deny_reason(
+    root: &Path,
+    abs_target: &Path,
+    display_target: &str,
+    written_lines: usize,
+    written_text: &str,
+) -> Option<String> {
+    design_contract_deny_reason(root, abs_target, display_target, written_lines).or_else(|| {
+        motion_contract_deny_reason(root, abs_target, display_target, written_lines, written_text)
+    })
+}
+
 pub fn policy_requires_no_python(root: &Path) -> bool {
     let policy_path = root.join(".deepmodebot").join("policy.xml");
     let Ok(xml) = fs::read_to_string(&policy_path) else {

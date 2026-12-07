@@ -47,6 +47,8 @@ For vague intent, quantitative milestones and independent two-of-three goal revi
 Frontend evidence and media live in the private `TimothyVang/frontend` (skip if inaccessible). When you need them, shallow-clone read-only to gitignored `.scratch/refs/frontend` (reference-only exception to the no-nested-project-repos rule) and never commit from it.
 
 
+**Motion graphics & code-rendered video** (launch/promo films, Remotion, HyperFrames, Three.js 3D motion, baked `react-three-rapier` physics, `react-postprocessing`, `pixelfx` pixel VFX, `p5.brush` hand-painted cartoons, Blender MCP, `librosa` beat-synced edits) -> before coding any composition, read `skill://motion-graphics`, lock `STORYBOARD.md` (`dmb gate motion init`), and pass `dmb gate motion --fail-on-p1` plus 3-zoom visual QA (`dmb gate motion-diff` on remakes).
+
 **Technical SEO, GEO/AEO, Schema.org & Agentic Web readiness** (auditing or shipping indexable HTML, Core Web Vitals, JSON-LD, `robots.txt` AI crawler rules, `sitemap.xml`, `/llms.txt`, and browser-agent-ready forms) -> `skill://seo-and-geo` (`dmb gate seo`).
 
 **Office & document engineering** (creating, editing, extracting, or verifying `.xlsx` financial/formula spreadsheets, `.pptx` widescreen decks, `.docx` reports/redlines, and `.pdf` documents/forms) -> `skill://office-documents` (`dmb gate docs`).

@@ -1159,6 +1159,151 @@
         "https://www.youtube.com/watch?v=6hxp0SpGxz8&t=200s"
       ],
       "caution": "MIT; Go orchestrator predecessor to `pstack` (last pushed 2026-03-19). Inspect as historical architecture reference, not active runtime."
+    },
+    "lemomo-ai/lemo-opuscar": {
+      "github_id": 1389011744,
+      "topics": [
+        "motion graphics",
+        "code cinema",
+        "film styles",
+        "deterministic render pipeline"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=26s"
+      ],
+      "caution": "Dual-licensed: `core/`, `tools/`, `styleboard/`, `plugin/` code is MIT, while `*.md` docs and style prompts are CC BY-NC 4.0; Clawd and third-party marks are excluded. Never copy docs/prompts verbatim into MIT or commercial libraries."
+    },
+    "mrdoob/three.js": {
+      "github_id": 576201,
+      "topics": [
+        "motion graphics",
+        "3d rendering",
+        "webgl",
+        "webgpu"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=70s"
+      ],
+      "caution": "MIT; drive camera and object transforms deterministically from `frame / fps` when rendering headless video, never raw wall-clock delta."
+    },
+    "patch-gg/pixelfx": {
+      "github_id": 1439372976,
+      "topics": [
+        "motion graphics",
+        "pixel art vfx",
+        "sprite sheets",
+        "dual-buffer renderer"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=96s"
+      ],
+      "caution": "MIT; zero-dependency dual-buffer (`color` + additive `light`) pixel VFX with seeded RNG, character `act` keyframes, and `tools/check.mjs` validator. Never recreate third-party game sprites or logos."
+    },
+    "ahujasid/mcp-for-blender": {
+      "github_id": 944414751,
+      "topics": [
+        "motion graphics",
+        "blender mcp",
+        "3d animation",
+        "render feedback loop"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=124s"
+      ],
+      "caution": "GPL-3.0 copyleft; operate strictly as an external localhost MCP tool and never vendor GPL code into MIT repositories. Keep socket bound to 127.0.0.1."
+    },
+    "yihui-dev/awesome-opus5-5-videos": {
+      "github_id": 1390273274,
+      "topics": [
+        "motion graphics",
+        "code-rendered video",
+        "prompt taxonomy"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=172s"
+      ],
+      "caution": "MIT; curated index of code-rendered video prompts and remakes. Extract structural pacing and narrative grammar only; do not copy third-party brand content."
+    },
+    "joeseesun/opus-video-prompts": {
+      "github_id": 1389900426,
+      "topics": [
+        "motion graphics",
+        "code-rendered video",
+        "prompt catalog"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=172s"
+      ],
+      "caution": "No license declared (`NONE`). Reference metadata and high-level taxonomy only; never copy prompt text or assets verbatim."
+    },
+    "JohnHeibel/ClaudeAnimationBase": {
+      "github_id": 1384159311,
+      "topics": [
+        "motion graphics",
+        "hand-painted 2d animation",
+        "p5.brush",
+        "storyboarding",
+        "reads timing"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=201s"
+      ],
+      "caution": "MIT code and animation guide (`p5.js` + `p5.brush`, 12 Hz `boilSeed`, 3-zoom `render.mjs`); note Clawd character IP belongs to Anthropic, so design original characters for commercial releases."
+    },
+    "pmndrs/react-three-rapier": {
+      "github_id": 487288999,
+      "topics": [
+        "motion graphics",
+        "rigid-body physics",
+        "react-three-fiber",
+        "deterministic simulation"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=229s"
+      ],
+      "caution": "MIT; pre-bake Rapier transforms or step deterministically at fixed `1 / fps` per frame for video renders — live wall-clock physics diverges across parallel frame workers."
+    },
+    "pmndrs/react-postprocessing": {
+      "github_id": 262026124,
+      "topics": [
+        "motion graphics",
+        "post-processing",
+        "bloom",
+        "depth of field",
+        "react-three-fiber"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=250s"
+      ],
+      "caution": "MIT; merge passes in one EffectComposer with MSAA, keep bloom luminance threshold high (>= 0.85), and restrain grain/chromatic aberration so typography stays crisp."
+    },
+    "librosa/librosa": {
+      "github_id": 6309729,
+      "topics": [
+        "motion graphics",
+        "audio analysis",
+        "beat sync",
+        "onset detection"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=270s"
+      ],
+      "caution": "ISC; never rely solely on `beat_track` scalar tempo — separate percussive stems (`hpss`/Demucs), fit least-squares linear grid `t_i = t0 + i * T` (residual <= +-15 ms), and verify 0.5x/1x/2x against kick hits."
+    },
+    "Vincentwei1021/video-shotcraft": {
+      "github_id": 1305663861,
+      "topics": [
+        "motion graphics",
+        "product promo video",
+        "remotion",
+        "shot cards",
+        "beat sync",
+        "sound design"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=oqnK4XhnZYQ&t=292s"
+      ],
+      "caution": "Apache-2.0; 124 shot recipe cards, `PageCam` real-UI capture, Freesound CC0/CC BY SFX workflow, `librosa` beat sync, Motion Workbench, and blind P/F/V/S/B/D/A/Q review. Check Remotion company seat license for teams > 3."
     }
   }
 }

@@ -1,6 +1,6 @@
 use crate::common::{
     allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
-    containment_deny_reason, design_contract_deny_reason, eval_rule_deny_reason,
+    containment_deny_reason, eval_rule_deny_reason, ui_or_motion_contract_deny_reason,
     extra_write_roots_for, extract_omp_edit_targets, find_shell_reward_hack, has_session_board,
     holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_any_url,
     is_code_quality_path, is_nested_env, is_non_scratch_repo_write, is_overhead_agent,
@@ -236,6 +236,15 @@ fn written_line_count(tool_name: &str, input: &Value) -> usize {
             }
         }
         _ => 0,
+    }
+}
+
+fn written_text_sample<'a>(tool_name: &str, input: &'a Value) -> &'a str {
+    match tool_name {
+        "write" => input.get("content").and_then(Value::as_str).unwrap_or(""),
+        "edit" => input.get("input").and_then(Value::as_str).unwrap_or(""),
+        "ast_edit" => input.get("rewrite").and_then(Value::as_str).unwrap_or(""),
+        _ => "",
     }
 }
 
@@ -600,13 +609,16 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     }
 
     let lines = written_line_count(tool_name, input);
+    let text_sample = written_text_sample(tool_name, input);
     for target in &files {
         if is_any_url(target) {
             continue;
         }
         let resolved = real_path(&absolute(target, &cwd));
-        if let Some(design_reason) = design_contract_deny_reason(root, &resolved, target, lines) {
-            return json!({ "block": true, "reason": design_reason });
+        if let Some(reason) =
+            ui_or_motion_contract_deny_reason(root, &resolved, target, lines, text_sample)
+        {
+            return json!({ "block": true, "reason": reason });
         }
         if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved, target) {
             return json!({ "block": true, "reason": py_reason });
