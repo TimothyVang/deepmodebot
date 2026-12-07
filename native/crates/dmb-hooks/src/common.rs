@@ -6,7 +6,7 @@ use dmb_state::spec_rubric::{HookCheckRequest, HookCheckResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -634,6 +634,26 @@ pub fn is_worker_slices_path(target_path: &str) -> bool {
     has_scratch_subpath(target_path, "slices")
 }
 
+pub fn anti_tamper_write_deny_reason(
+    target: &str,
+    abs_target: &Path,
+    resolved_target: &Path,
+) -> Option<String> {
+    let abs_str = abs_target.to_string_lossy();
+    let res_str = resolved_target.to_string_lossy();
+    if is_spec_rubric_path(target) || is_spec_rubric_path(&abs_str) || is_spec_rubric_path(&res_str)
+    {
+        return Some(SPEC_ANTI_TAMPER_REASON.to_string());
+    }
+    if is_code_quality_path(target)
+        || is_code_quality_path(&abs_str)
+        || is_code_quality_path(&res_str)
+    {
+        return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
+    }
+    None
+}
+
 pub use dmb_gate::code_quality::code_quality_enabled;
 
 pub fn check_pre_ship_verdict(
@@ -985,6 +1005,9 @@ pub fn eval_rule_deny_reason(cwd: &Path, code: &str) -> Option<String> {
 }
 
 fn try_read_sh_call(code: &str, i: usize) -> Option<(String, usize)> {
+    if !code.is_char_boundary(i) {
+        return None;
+    }
     let bytes = code.as_bytes();
     if i > 0
         && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')
@@ -1018,7 +1041,7 @@ fn extract_eval_shell_snippets(code: &str) -> Vec<String> {
             out.push(text);
             i = next_i;
         } else {
-            i += 1;
+            i = next_char_boundary(code, i);
         }
     }
     out
@@ -1163,38 +1186,8 @@ pub fn design_contract_deny_reason(
 
 const MOTION_CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 
-fn repo_has_motion_project_marker(root: &Path) -> bool {
-    for cfg in [
-        "remotion.config.ts",
-        "remotion.config.js",
-        "remotion.config.mjs",
-        "hyperframes.config.ts",
-        "hyperframes.config.js",
-    ] {
-        if root.join(cfg).is_file() {
-            return true;
-        }
-    }
-    let Ok(pkg) = fs::read_to_string(root.join("package.json")) else {
-        return false;
-    };
-    pkg.contains("\"remotion\"")
-        || pkg.contains("\"@remotion/")
-        || pkg.contains("\"hyperframes\"")
-        || pkg.contains("\"p5.brush\"")
-        || pkg.contains("\"pixelfx\"")
-}
-
-fn is_motion_composition_target(root: &Path, rel: &str, written_text: &str) -> bool {
-    let ext = Path::new(rel)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !MOTION_CODE_EXTS.contains(&ext.as_str()) {
-        return false;
-    }
-    if written_text.contains("from 'remotion'")
+fn has_motion_imports(written_text: &str) -> bool {
+    written_text.contains("from 'remotion'")
         || written_text.contains("from \"remotion\"")
         || written_text.contains("@remotion/")
         || written_text.contains("useCurrentFrame(")
@@ -1204,17 +1197,81 @@ fn is_motion_composition_target(root: &Path, rel: &str, written_text: &str) -> b
         || written_text.contains("pixelfx")
         || written_text.contains("hyperframes")
         || written_text.contains("boilSeed(")
-    {
+}
+
+fn dir_has_motion_project_marker(dir: &Path) -> bool {
+    for cfg in [
+        "remotion.config.ts",
+        "remotion.config.js",
+        "remotion.config.mjs",
+        "hyperframes.config.ts",
+        "hyperframes.config.js",
+    ] {
+        if dir.join(cfg).is_file() {
+            return true;
+        }
+    }
+    let Ok(pkg) = fs::read_to_string(dir.join("package.json")) else {
+        return false;
+    };
+    pkg.contains("\"remotion\"")
+        || pkg.contains("\"@remotion/")
+        || pkg.contains("\"hyperframes\"")
+        || pkg.contains("\"p5.brush\"")
+        || pkg.contains("\"pixelfx\"")
+}
+
+fn repo_has_motion_project_marker(root: &Path, abs_target: &Path) -> bool {
+    let root_norm = real_path(root);
+    let root_key = norm_compare_key(&root_norm);
+    let mut cur = abs_target.parent().map(real_path);
+    let mut checked_root = false;
+    while let Some(dir) = cur {
+        if !inside(&dir, &root_norm) {
+            break;
+        }
+        if dir_has_motion_project_marker(&dir) {
+            return true;
+        }
+        if norm_compare_key(&dir) == root_key {
+            checked_root = true;
+            break;
+        }
+        cur = dir.parent().map(Path::to_path_buf);
+    }
+    if !checked_root {
+        return dir_has_motion_project_marker(&root_norm);
+    }
+    false
+}
+
+fn is_motion_composition_target(
+    root: &Path,
+    abs_target: &Path,
+    rel: &str,
+    written_text: &str,
+) -> bool {
+    let ext = Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !MOTION_CODE_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    if has_motion_imports(written_text) {
         return true;
     }
-    let low = rel.to_ascii_lowercase();
+    let low = rel.replace('\\', "/").to_ascii_lowercase();
     let in_motion_dir = low.starts_with("remotion/")
         || low.contains("/remotion/")
         || low.starts_with("compositions/")
         || low.contains("/compositions/")
         || low.starts_with("src/scenes/")
+        || low.contains("/src/scenes/")
+        || low == "root.tsx"
         || low.ends_with("/root.tsx");
-    in_motion_dir && repo_has_motion_project_marker(root)
+    in_motion_dir && repo_has_motion_project_marker(root, abs_target)
 }
 
 pub fn motion_contract_deny_reason(
@@ -1229,10 +1286,10 @@ pub fn motion_contract_deny_reason(
         return None;
     }
     let exists = abs_target.exists();
-    if exists && written_lines < 20 {
+    if exists && written_lines < 20 && !has_motion_imports(written_text) {
         return None;
     }
-    if !is_motion_composition_target(root, &rel, written_text) {
+    if !is_motion_composition_target(root, abs_target, &rel, written_text) {
         return None;
     }
     for cand in [
@@ -1278,15 +1335,18 @@ pub fn policy_requires_no_python(root: &Path) -> bool {
 
 pub fn is_rust_only_python_exempt(rel: &str) -> bool {
     let low = rel.replace('\\', "/").to_ascii_lowercase();
-    low.starts_with("evals/")
-        || low.starts_with("docs/evidence/")
-        || low.starts_with("fixtures/")
-        || low.starts_with("test_fixtures/")
-        || low.starts_with("tests/fixtures/")
-        || low.starts_with(".scratch/")
-        || low.contains("/fixtures/")
-        || low.contains("/test_fixtures/")
-        || low.contains("/evals/")
+    let trimmed = low.trim_start_matches("./");
+    trimmed.starts_with("evals/")
+        || trimmed.starts_with("docs/evidence/")
+        || trimmed.starts_with("fixtures/")
+        || trimmed.starts_with("test_fixtures/")
+        || trimmed.starts_with("tests/fixtures/")
+        || trimmed.starts_with(".scratch/")
+}
+
+fn is_python_source_file(rel: &str) -> bool {
+    let low = rel.to_ascii_lowercase();
+    low.ends_with(".py") || low.ends_with(".pyw") || low.ends_with(".pyi")
 }
 
 pub fn rust_only_no_python_deny_reason(
@@ -1298,7 +1358,7 @@ pub fn rust_only_no_python_deny_reason(
         return None;
     }
     let rel = relative_to_root(root, abs_target)?;
-    if !rel.to_ascii_lowercase().ends_with(".py") {
+    if !is_python_source_file(&rel) {
         return None;
     }
     if is_rust_only_python_exempt(&rel) {
@@ -1515,7 +1575,7 @@ fn is_safe_commit_message_literal(lit: &str) -> bool {
         return false;
     }
     if bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'' {
-        return !lit[1..lit.len() - 1].contains('\'');
+        return !lit[1..lit.len() - 1].contains(['\'', '\r', '\n']);
     }
     if bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
         let inner = &lit[1..lit.len() - 1];
@@ -1650,25 +1710,161 @@ fn is_wip_commit_segment(s: &str, seg: &[(usize, usize)], sub_idx: usize) -> boo
     is_wip_commit_message_text(inner)
 }
 
+pub(crate) fn is_windows_path_value(raw: &str) -> bool {
+    let trimmed = raw.trim_matches(|c| c == '"' || c == '\'');
+    let bytes = trimmed.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\')
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with(".\\")
+        || trimmed.starts_with("..\\")
+}
+
+pub(crate) fn is_windows_path_token(raw: &str) -> bool {
+    if is_windows_path_value(raw) {
+        return true;
+    }
+    raw.split_once('=')
+        .is_some_and(|(_, rhs)| is_windows_path_value(rhs))
+}
+
+fn unescape_posix_unquoted_slice(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+                out.push(ch);
+            }
+            Some('"') => {
+                if ch == '\\' {
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else {
+                    if ch == '"' {
+                        quote = None;
+                    }
+                    out.push(ch);
+                }
+            }
+            _ => {
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else {
+                    if ch == '\'' || ch == '"' {
+                        quote = Some(ch);
+                    }
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn strip_posix_unquoted_escapes_token(tok: &str) -> String {
+    if is_windows_path_value(tok) {
+        return tok.to_string();
+    }
+    if let Some((lhs, rhs)) = tok.split_once('=') {
+        if is_windows_path_value(rhs) {
+            return format!("{}={rhs}", unescape_posix_unquoted_slice(lhs));
+        }
+    }
+    unescape_posix_unquoted_slice(tok)
+}
+
+pub(crate) fn strip_posix_unquoted_escapes_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut tok = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            tok.push(ch);
+            if q == '"' && ch == '\\' {
+                if let Some(next) = chars.next() {
+                    tok.push(next);
+                }
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        let is_delim = matches!(ch, ';' | '&' | '|' | '(' | ')');
+        if ch.is_ascii_whitespace() || is_delim {
+            if !tok.is_empty() {
+                out.push_str(&strip_posix_unquoted_escapes_token(&tok));
+                tok.clear();
+            }
+            out.push(ch);
+            continue;
+        }
+        if ch == '\\' && !is_windows_path_token(&tok) {
+            tok.push(ch);
+            if chars.peek().is_some_and(|&next| {
+                !next.is_ascii_whitespace() && !matches!(next, ';' | '&' | '|' | '(' | ')')
+            }) {
+                if let Some(next) = chars.next() {
+                    tok.push(next);
+                }
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        }
+        tok.push(ch);
+    }
+    if !tok.is_empty() {
+        out.push_str(&strip_posix_unquoted_escapes_token(&tok));
+    }
+    out
+}
+
+fn find_shell_reward_hack_in_line(line: &str) -> Option<String> {
+    if line.is_empty() || rx().benign_search_line.is_match(line) {
+        return None;
+    }
+    if let Some(hit) = find_sub_floor_min_flag(line) {
+        return Some(hit);
+    }
+    for re in &rx().reward_hack_bounded {
+        if let Some(hit) = find_bounded_match(re, line) {
+            return Some(hit);
+        }
+    }
+    for re in &rx().reward_hack_unbounded {
+        if let Some(m) = re.find(line) {
+            return Some(m.as_str().trim().to_string());
+        }
+    }
+    None
+}
+
 pub fn find_shell_reward_hack(raw_cmd: &str) -> Option<String> {
     let cleaned = scrub_commit_messages(raw_cmd);
     let joined = cleaned.replace("\\\r\n", " ").replace("\\\n", " ");
     for raw_line in joined.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || rx().benign_search_line.is_match(line) {
-            continue;
-        }
-        if let Some(hit) = find_sub_floor_min_flag(line) {
+        if let Some(hit) = find_shell_reward_hack_in_line(line) {
             return Some(hit);
         }
-        for re in &rx().reward_hack_bounded {
-            if let Some(hit) = find_bounded_match(re, line) {
+        let unescaped = strip_posix_unquoted_escapes_line(line);
+        let unesc_trimmed = unescaped.trim();
+        if unesc_trimmed != line {
+            if let Some(hit) = find_shell_reward_hack_in_line(unesc_trimmed) {
                 return Some(hit);
-            }
-        }
-        for re in &rx().reward_hack_unbounded {
-            if let Some(m) = re.find(line) {
-                return Some(m.as_str().trim().to_string());
             }
         }
     }
@@ -1702,14 +1898,27 @@ pub fn classify_ship_command(raw_cmd: &str) -> ShipCommandKind {
 
     for (raw_line, clean_line) in raw_joined.lines().zip(cleaned.lines()) {
         let clean_trimmed = clean_line.trim();
-        if clean_trimmed.is_empty() || rx().benign_search_line.is_match(clean_trimmed) {
+        let clean_unesc = strip_posix_unquoted_escapes_line(clean_trimmed);
+        let clean_unesc_trimmed = clean_unesc.trim();
+        if clean_trimmed.is_empty()
+            || rx().benign_search_line.is_match(clean_trimmed)
+            || rx().benign_search_line.is_match(clean_unesc_trimmed)
+        {
             continue;
         }
-        if rx().publish_cmd.is_match(clean_trimmed) {
+        if rx().publish_cmd.is_match(clean_trimmed) || rx().publish_cmd.is_match(clean_unesc_trimmed)
+        {
             return ShipCommandKind::Publish;
         }
-        if rx().commit_cmd.is_match(clean_trimmed) && line_has_non_wip_commit(raw_line) {
-            saw_local_commit = true;
+        if rx().commit_cmd.is_match(clean_trimmed) {
+            if line_has_non_wip_commit(raw_line) {
+                saw_local_commit = true;
+            }
+        } else if rx().commit_cmd.is_match(clean_unesc_trimmed) {
+            let raw_unesc = strip_posix_unquoted_escapes_line(raw_line);
+            if line_has_non_wip_commit(&raw_unesc) {
+                saw_local_commit = true;
+            }
         }
     }
 
@@ -1911,17 +2120,6 @@ fn to_abs_segs(text: &str, cwd: &[String]) -> Segs {
         .unwrap_or_else(|| cwd.to_vec())
 }
 
-fn real_segs(text: &str, cwd: &[String]) -> Option<Segs> {
-    let raw = prep_path(text);
-    let full = if to_segs(&raw).is_some() {
-        raw
-    } else {
-        format!("{}/{}", join_segs(cwd), raw)
-    };
-    let resolved = real_path(Path::new(&full));
-    to_segs(&resolved.to_string_lossy())
-}
-
 fn starts_with_segs(segs: &[String], prefix: &[String]) -> bool {
     segs.len() >= prefix.len() && segs[..prefix.len()] == *prefix
 }
@@ -2083,8 +2281,21 @@ pub fn glob_match_segs(glob: &[String], root: &[String]) -> bool {
 }
 
 pub(crate) fn word_base(word: &str) -> String {
-    let norm = word.replace('\\', "/");
-    let name = norm.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let is_win_exe_rel = word.contains('\\')
+        && !word.contains('/')
+        && word.rsplit('\\').next().is_some_and(|seg| {
+            let low = seg.to_ascii_lowercase();
+            low.ends_with(".exe")
+                || low.ends_with(".cmd")
+                || low.ends_with(".bat")
+                || low.ends_with(".ps1")
+        });
+    let cleaned = if is_windows_path_value(word) || is_win_exe_rel {
+        word.replace('\\', "/")
+    } else {
+        strip_posix_unquoted_escapes_token(word)
+    };
+    let name = cleaned.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_string()
 }
 
@@ -2120,6 +2331,8 @@ struct HoldoutScan {
     roots: Vec<Segs>,
     tmp: Vec<Segs>,
     real_budget: usize,
+    real_cache: HashMap<String, Option<Segs>>,
+    budget_exhausted: bool,
 }
 
 impl HoldoutScan {
@@ -2170,6 +2383,8 @@ impl HoldoutScan {
             roots,
             tmp,
             real_budget: 200,
+            real_cache: HashMap::new(),
+            budget_exhausted: false,
         }
     }
 
@@ -2191,16 +2406,51 @@ impl HoldoutScan {
         vec![item.to_string()]
     }
 
+    fn resolve_real_cached(
+        &mut self,
+        text: &str,
+        cwd: &[String],
+        is_brace_variant: bool,
+    ) -> Option<Segs> {
+        let raw = prep_path(text);
+        if !raw.contains('/') || has_glob(text) {
+            return None;
+        }
+        let full = if to_segs(&raw).is_some() {
+            raw
+        } else {
+            format!("{}/{}", join_segs(cwd), raw)
+        };
+        if let Some(cached) = self.real_cache.get(&full) {
+            return cached.clone();
+        }
+        if is_brace_variant && fs::symlink_metadata(&full).is_err() {
+            return None;
+        }
+        if self.real_budget == 0 {
+            self.budget_exhausted = true;
+            return None;
+        }
+        self.real_budget -= 1;
+        let resolved = to_segs(&real_path(Path::new(&full)).to_string_lossy());
+        self.real_cache.insert(full, resolved.clone());
+        resolved
+    }
+
     fn candidates(&mut self, word: &str, cwd: &[String]) -> Vec<Segs> {
         let mut found = Vec::new();
         let fwd = word.replace('\\', "/");
         for variant in word_variants(&fwd) {
-            for item in expand_braces(&variant, 64) {
+            let brace_items = expand_braces(&variant, 64);
+            let is_brace_variant = brace_items.len() > 1;
+            for item in brace_items {
                 for text in self.expand(&item) {
-                    found.push(to_abs_segs(&text, cwd));
-                    if self.real_budget > 0 && prep_path(&text).contains('/') && !has_glob(&text) {
-                        self.real_budget -= 1;
-                        if let Some(r) = real_segs(&text, cwd) {
+                    let abs = to_abs_segs(&text, cwd);
+                    if !found.contains(&abs) {
+                        found.push(abs);
+                    }
+                    if let Some(r) = self.resolve_real_cached(&text, cwd, is_brace_variant) {
+                        if !found.contains(&r) {
                             found.push(r);
                         }
                     }
@@ -2465,7 +2715,7 @@ fn scan_stage(scan: &mut HoldoutScan, words: Vec<String>, cur: &Segs) -> (Option
             continue;
         }
         let cands = scan.candidates(&token, cur);
-        if computed_home(&token) || scan.reaches(&cands) {
+        if computed_home(&token) || scan.reaches(&cands) || scan.budget_exhausted {
             return (Some(token.into_owned()), None);
         }
         if i > lead {
@@ -2596,6 +2846,9 @@ fn scan_text(scan: &mut HoldoutScan, source: &str) -> Option<String> {
             }
             if let Some(ref st) = stage {
                 cur = next_cwd(scan, st, &cur);
+                if scan.budget_exhausted {
+                    return Some("holdout path resolution budget exhausted".to_string());
+                }
             }
             stages.push(stage);
         }
@@ -2785,6 +3038,9 @@ pub fn holdout_command_hit(command: &str, cwd: &Path, eval_mode: bool) -> Option
             return Some(hit);
         }
     }
+    if scan.budget_exhausted {
+        return Some("holdout path resolution budget exhausted".to_string());
+    }
     None
 }
 
@@ -2950,7 +3206,8 @@ pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<St
     for text in &texts {
         for variant in tool_variants(text.trim()) {
             let cands = scan.candidates(&variant, &cwd_segs);
-            if rx().git_raw.is_match(&variant.replace('\\', "/"))
+            if scan.budget_exhausted
+                || rx().git_raw.is_match(&variant.replace('\\', "/"))
                 || has_win_globalroot(&variant)
                 || scan.reaches(&cands)
                 || has_holdout_segment(&cands)

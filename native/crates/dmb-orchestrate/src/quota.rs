@@ -335,6 +335,38 @@ pub fn parse_command(command: &str) -> (Vec<Vec<String>>, bool) {
     (segs, masked)
 }
 
+const NARROWING_NOOP_FLAGS: &[&str] = &[
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+    "--no-run",
+    "--collect-only",
+    "--co",
+    "--list",
+    "-k",
+    "--deselect",
+    "--skip",
+];
+
+fn narrowing_flag_key(tok: &str) -> Option<&'static str> {
+    for &flag in NARROWING_NOOP_FLAGS {
+        if tok == flag {
+            return Some(flag);
+        }
+        if flag.starts_with("--")
+            && tok.starts_with(flag)
+            && tok.as_bytes().get(flag.len()) == Some(&b'=')
+        {
+            return Some(flag);
+        }
+    }
+    if tok.len() > 2 && tok.starts_with("-k") {
+        return Some("-k");
+    }
+    None
+}
+
 fn segment_runs(segment: &[String], want: &[String]) -> bool {
     if segment.is_empty() || want.is_empty() {
         return false;
@@ -351,9 +383,17 @@ fn segment_runs(segment: &[String], want: &[String]) -> bool {
     }
     let canon_seg = canon_tokens(segment);
     let canon_want = canon_tokens(want);
-    !canon_want.is_empty()
-        && canon_seg.len() >= canon_want.len()
-        && canon_seg[..canon_want.len()] == canon_want[..]
+    if canon_want.is_empty()
+        || canon_seg.len() < canon_want.len()
+        || canon_seg[..canon_want.len()] != canon_want[..]
+    {
+        return false;
+    }
+    let has_extra_narrowing = canon_seg[canon_want.len()..].iter().any(|tok| {
+        narrowing_flag_key(tok)
+            .is_some_and(|flag| !canon_want.iter().any(|w| narrowing_flag_key(w) == Some(flag)))
+    });
+    !has_extra_narrowing
 }
 
 pub fn match_command(claim: &str, command: &str) -> Option<CmdMatch> {

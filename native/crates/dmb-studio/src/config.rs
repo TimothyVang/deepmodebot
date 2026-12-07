@@ -84,6 +84,62 @@ pub fn home_dir() -> PathBuf {
     dmb_core::paths::home_dir()
 }
 
+pub const ALWAYS_SCRUBBED_CHILD_ENV_VARS: &[&str] = &[
+    "DMB_STUDIO_TOKEN",
+    "DMB_WEBHOOK_SECRET",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+];
+
+pub const SUPPORTED_SANDBOX_TIERS: &[&str] = &["none", "worktree", "local", "docker", "ssh"];
+pub const SUPPORTED_HARNESSES: &[&str] = &["agy", "claude", "codex", "omp", "direct"];
+
+pub fn is_scrubbed_child_env_var(key: &str, strip_api_keys: bool) -> bool {
+    if ALWAYS_SCRUBBED_CHILD_ENV_VARS
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(key))
+    {
+        return true;
+    }
+    if strip_api_keys
+        && dmb_core::env::STRIPPED_API_KEYS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(key))
+    {
+        return true;
+    }
+    false
+}
+
+pub fn scrubbed_child_env(strip_api_keys: bool) -> Vec<(String, String)> {
+    std::env::vars()
+        .filter(|(k, _)| !is_scrubbed_child_env_var(k, strip_api_keys))
+        .collect()
+}
+
+pub fn read_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("open file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("target path is not a regular file".to_string());
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!("file exceeds {max_bytes} byte limit"));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read file: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("file exceeds {max_bytes} byte limit"));
+    }
+    Ok(buf)
+}
+
 pub fn detect_ca_bundle() -> String {
     let mut candidates = Vec::new();
     for env_key in ["DMB_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
@@ -371,19 +427,47 @@ fn merge_repo_config(path: &Path, cfg: &mut RuntimeConfig) {
     }
 }
 
-pub fn save_user_config(cfg: &RuntimeConfig) -> Result<(), String> {
-    let dir = home_dir().join(".deepmodebot");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir config dir: {e}"))?;
+pub fn save_config_to_dir(dir: &Path, cfg: &RuntimeConfig) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| format!("mkdir config dir: {e}"))?;
     let mut raw = serde_json::to_vec_pretty(cfg).map_err(|e| format!("marshal config: {e}"))?;
     raw.push(b'\n');
     let path = dir.join("runtime.json");
-    std::fs::write(&path, &raw).map_err(|e| format!("write runtime.json: {e}"))?;
+    let tmp_path = dir.join(format!(
+        ".runtime.json.tmp.{}.{}",
+        std::process::id(),
+        dmb_core::crypto::random_hex(8)
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("create temp runtime.json: {e}"))?;
+    if let Err(e) = file.write_all(&raw).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("write temp runtime.json: {e}"));
+    }
+    drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("rename runtime.json: {e}"));
     }
     Ok(())
+}
+
+pub fn save_user_config(cfg: &RuntimeConfig) -> Result<(), String> {
+    save_config_to_dir(&home_dir().join(".deepmodebot"), cfg)
 }
 
 pub fn split_host_port(hostport: &str) -> (String, Option<u16>) {
@@ -597,5 +681,42 @@ mod tests {
         assert!(validate_bind_auth("example.com:8765", "").is_err());
         assert!(validate_bind_auth("0.0.0.0:8765", "strong-secret-token").is_ok());
         assert!(validate_bind_auth("192.168.1.10:8765", "strong-secret-token").is_ok());
+    }
+
+    #[test]
+    fn child_env_scrubber_strips_studio_and_api_keys_case_insensitively() {
+        assert!(is_scrubbed_child_env_var("DMB_STUDIO_TOKEN", false));
+        assert!(is_scrubbed_child_env_var("dmb_studio_token", false));
+        assert!(is_scrubbed_child_env_var("DMB_WEBHOOK_SECRET", false));
+        assert!(is_scrubbed_child_env_var("github_token", false));
+        assert!(is_scrubbed_child_env_var("Gh_Token", false));
+        assert!(!is_scrubbed_child_env_var("OPENAI_API_KEY", false));
+        assert!(is_scrubbed_child_env_var("OPENAI_API_KEY", true));
+        assert!(is_scrubbed_child_env_var("openai_api_key", true));
+        assert!(is_scrubbed_child_env_var("Anthropic_Api_Key", true));
+        assert!(!is_scrubbed_child_env_var("PATH", true));
+    }
+
+    #[test]
+    fn save_config_to_dir_writes_atomically_and_caps_reads() {
+        let dir = std::env::temp_dir().join(format!(
+            "dmb-studio-cfg-{}",
+            dmb_core::crypto::random_hex(6)
+        ));
+        let mut cfg = RuntimeConfig::default_for("");
+        cfg.auth_token = "secret-token-123".to_string();
+        save_config_to_dir(&dir, &cfg).expect("atomic save");
+        let path = dir.join("runtime.json");
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let bytes = read_file_capped(&path, 1 << 20).expect("read within cap");
+        assert!(String::from_utf8_lossy(&bytes).contains("secret-token-123"));
+        assert!(read_file_capped(&path, 4).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

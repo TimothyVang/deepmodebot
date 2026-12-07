@@ -41,12 +41,114 @@ fn unquote(s: &str) -> String {
     t.to_string()
 }
 
+fn strip_inline_yaml_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && q == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return s[..i].trim_end();
+        }
+        i += 1;
+    }
+    s.trim_end()
+}
+
 fn bool_field(line: &str, key: &str) -> Option<bool> {
     let (name, value) = line.split_once(':')?;
     (unquote(name) == key).then(|| {
-        let value = value.split_once(" #").map_or(value, |(value, _)| value);
+        let value = strip_inline_yaml_comment(value);
         value.trim().eq_ignore_ascii_case("true")
     })
+}
+
+struct RunBlock {
+    folded: bool,
+    key_indent: usize,
+    content_indent: Option<usize>,
+    lines: Vec<String>,
+}
+
+fn block_scalar_folded(raw_val: &str) -> Option<bool> {
+    let val = strip_inline_yaml_comment(raw_val).trim();
+    match val {
+        "|" | "|-" | "|+" => Some(false),
+        ">" | ">-" | ">+" => Some(true),
+        _ => None,
+    }
+}
+
+fn finish_run_block(cur_step: &mut Option<Step>, run_block: &mut Option<RunBlock>) {
+    let Some(blk) = run_block.take() else {
+        return;
+    };
+    let Some(st) = cur_step.as_mut() else {
+        return;
+    };
+    let mut lines = blk.lines;
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    st.run = if blk.folded {
+        let mut out = String::new();
+        let mut prev_empty = false;
+        for line in lines {
+            if line.is_empty() {
+                if !out.is_empty() {
+                    out.push('\n');
+                    prev_empty = true;
+                }
+            } else {
+                if !out.is_empty() && !prev_empty {
+                    out.push(' ');
+                }
+                out.push_str(line.trim());
+                prev_empty = false;
+            }
+        }
+        out
+    } else {
+        lines.join("\n")
+    };
+}
+
+fn apply_step_field(
+    st: &mut Step,
+    field: &str,
+    key_indent: usize,
+    run_block: &mut Option<RunBlock>,
+) {
+    if let Some(v) = field.strip_prefix("name:") {
+        st.name = unquote(strip_inline_yaml_comment(v));
+    } else if let Some(v) = field.strip_prefix("run:") {
+        if let Some(folded) = block_scalar_folded(v) {
+            *run_block = Some(RunBlock {
+                folded,
+                key_indent,
+                content_indent: None,
+                lines: Vec::new(),
+            });
+        } else {
+            st.run = unquote(v);
+        }
+    } else if let Some(value) = bool_field(field, "continue-on-error") {
+        st.continue_on_error = value;
+    } else if let Some(value) = bool_field(field, "allow_zero_tests")
+        .or_else(|| bool_field(field, "allow-zero-tests"))
+    {
+        st.allow_zero_tests = value;
+    }
 }
 
 pub fn parse_ci_yaml(text: &str) -> Workflow {
@@ -57,8 +159,13 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
     let mut cur_job: Option<String> = None;
     let mut section: &str = "";
     let mut cur_step: Option<Step> = None;
+    let mut run_block: Option<RunBlock> = None;
 
-    let flush_step = |jobs: &mut BTreeMap<String, Job>, cur_job: &Option<String>, cur_step: &mut Option<Step>| {
+    let flush_step = |jobs: &mut BTreeMap<String, Job>,
+                      cur_job: &Option<String>,
+                      cur_step: &mut Option<Step>,
+                      run_block: &mut Option<RunBlock>| {
+        finish_run_block(cur_step, run_block);
         if let (Some(jid), Some(st)) = (cur_job.as_ref(), cur_step.take()) {
             if let Some(j) = jobs.get_mut(jid) {
                 j.steps.push(st);
@@ -68,14 +175,29 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
 
     for raw in text.lines() {
         let trimmed = raw.trim();
+        let indent = raw.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+        if let Some(ref mut blk) = run_block {
+            if trimmed.is_empty() {
+                if blk.content_indent.is_some() {
+                    blk.lines.push(String::new());
+                }
+                continue;
+            }
+            if indent > blk.key_indent {
+                let c_indent = *blk.content_indent.get_or_insert(indent);
+                let strip = c_indent.min(indent);
+                blk.lines.push(raw[strip..].to_string());
+                continue;
+            }
+            finish_run_block(&mut cur_step, &mut run_block);
+        }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = raw.len() - raw.trim_start().len();
         if indent == 0 {
-            flush_step(&mut jobs, &cur_job, &mut cur_step);
+            flush_step(&mut jobs, &cur_job, &mut cur_step, &mut run_block);
             if let Some(rest) = trimmed.strip_prefix("name:") {
-                wf_name = unquote(rest);
+                wf_name = unquote(strip_inline_yaml_comment(rest));
             } else if trimmed == "jobs:" {
                 in_jobs = true;
             } else {
@@ -89,9 +211,12 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
         if !in_jobs {
             continue;
         }
-        if indent == 2 && trimmed.ends_with(':') {
-            flush_step(&mut jobs, &cur_job, &mut cur_step);
-            let jid = trimmed.trim_end_matches(':').trim().to_string();
+        if indent == 2 && strip_inline_yaml_comment(trimmed).ends_with(':') {
+            flush_step(&mut jobs, &cur_job, &mut cur_step, &mut run_block);
+            let jid = strip_inline_yaml_comment(trimmed)
+                .trim_end_matches(':')
+                .trim()
+                .to_string();
             jobs.insert(
                 jid.clone(),
                 Job {
@@ -109,10 +234,10 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
             continue;
         };
         if indent == 4 {
-            flush_step(&mut jobs, &cur_job, &mut cur_step);
+            flush_step(&mut jobs, &cur_job, &mut cur_step, &mut run_block);
             if let Some(rest) = trimmed.strip_prefix("needs:") {
                 section = "needs";
-                let r = rest.trim();
+                let r = strip_inline_yaml_comment(rest).trim();
                 if r.starts_with('[') && r.ends_with(']') {
                     let inner = &r[1..r.len() - 1];
                     if let Some(j) = jobs.get_mut(&jid) {
@@ -142,45 +267,29 @@ pub fn parse_ci_yaml(text: &str) -> Workflow {
         }
         if section == "needs" && trimmed.starts_with("- ") {
             if let Some(j) = jobs.get_mut(&jid) {
-                j.needs.push(unquote(&trimmed[2..]));
+                j.needs.push(unquote(strip_inline_yaml_comment(&trimmed[2..])));
             }
         } else if section == "inputs" && trimmed.starts_with("- ") {
             if let Some(j) = jobs.get_mut(&jid) {
-                j.inputs.push(unquote(&trimmed[2..]));
+                j.inputs.push(unquote(strip_inline_yaml_comment(&trimmed[2..])));
             }
         } else if section == "steps" {
             if let Some(rest) = trimmed.strip_prefix("- ") {
-                flush_step(&mut jobs, &cur_job, &mut cur_step);
+                flush_step(&mut jobs, &cur_job, &mut cur_step, &mut run_block);
                 let mut st = Step {
                     name: String::new(),
                     run: String::new(),
                     continue_on_error: false,
                     allow_zero_tests: false,
                 };
-                if let Some(v) = rest.strip_prefix("name:") {
-                    st.name = unquote(v);
-                } else if let Some(v) = rest.strip_prefix("run:") {
-                    st.run = unquote(v);
-                } else if let Some(value) = bool_field(rest, "continue-on-error") {
-                    st.continue_on_error = value;
-                } else if let Some(value) = bool_field(rest, "allow_zero_tests") {
-                    st.allow_zero_tests = value;
-                }
+                apply_step_field(&mut st, rest, indent + 2, &mut run_block);
                 cur_step = Some(st);
             } else if let Some(st) = cur_step.as_mut() {
-                if let Some(v) = trimmed.strip_prefix("name:") {
-                    st.name = unquote(v);
-                } else if let Some(v) = trimmed.strip_prefix("run:") {
-                    st.run = unquote(v);
-                } else if let Some(value) = bool_field(trimmed, "continue-on-error") {
-                    st.continue_on_error = value;
-                } else if let Some(value) = bool_field(trimmed, "allow_zero_tests") {
-                    st.allow_zero_tests = value;
-                }
+                apply_step_field(st, trimmed, indent, &mut run_block);
             }
         }
     }
-    flush_step(&mut jobs, &cur_job, &mut cur_step);
+    flush_step(&mut jobs, &cur_job, &mut cur_step, &mut run_block);
     Workflow {
         name: wf_name,
         jobs,
@@ -782,7 +891,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let ci_file = root.join(".deepmodebot/ci.yml");
     let Ok(txt) = fs::read_to_string(&ci_file) else {
         eprintln!("dmb-gate ci: missing {}", ci_file.display());
@@ -794,6 +903,16 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if !filter_jobs.is_empty() {
+        let mut unknown: Vec<&str> = filter_jobs
+            .iter()
+            .filter(|k| !wf.jobs.contains_key(k.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            eprintln!("dmb-gate ci: unknown --jobs entry: {}", unknown.join(", "));
+            return ExitCode::from(2);
+        }
         wf.jobs.retain(|k, _| filter_jobs.contains(k));
         for j in wf.jobs.values_mut() {
             j.needs.retain(|d| filter_jobs.contains(d));
@@ -1113,5 +1232,49 @@ mod tests {
                 test_count_failure(command, output)
             );
         }
+    }
+
+    #[test]
+    fn parses_multiline_run_scalars_hyphenated_allow_zero_tests_inline_needs_comments_and_rejects_unknown_jobs() {
+        let yml = "\
+name: demo # workflow comment
+jobs:
+  lint:
+    steps:
+      - name: multi
+        run: |
+          echo line1
+          echo line2
+        allow-zero-tests: true
+  test:
+    needs: [lint] # depends on lint
+    steps:
+      - run: >
+          cargo test
+          --workspace
+        allow_zero_tests: true
+";
+        let wf = parse_ci_yaml(yml);
+        assert_eq!(wf.name, "demo");
+        assert_eq!(wf.jobs["lint"].steps[0].run, "echo line1\necho line2");
+        assert!(wf.jobs["lint"].steps[0].allow_zero_tests);
+        assert_eq!(wf.jobs["test"].needs, vec!["lint"]);
+        assert_eq!(wf.jobs["test"].steps[0].run, "cargo test --workspace");
+        assert!(wf.jobs["test"].steps[0].allow_zero_tests);
+        assert!(validate_workflow(&wf).is_ok());
+
+        let repo = crate::tests::TestRepo::new("ci-unknown-job");
+        fs::create_dir(repo.0.join(".deepmodebot")).unwrap();
+        fs::write(repo.0.join(".deepmodebot/ci.yml"), yml).unwrap();
+        assert_eq!(
+            run(&[
+                "plan".into(),
+                "--root".into(),
+                repo.0.to_string_lossy().into_owned(),
+                "--jobs".into(),
+                "lint,nonexistent".into(),
+            ]),
+            ExitCode::from(2)
+        );
     }
 }

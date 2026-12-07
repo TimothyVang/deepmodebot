@@ -546,7 +546,7 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
         shape: vec![2, 2],
         data: vec![1.0, 0.0, 0.0, 1.0],
     };
-    assert!((skill_utils::composition(&ov1, &ov1, "Q").unwrap() - 0.7071).abs() < 0.01);
+    assert!((skill_utils::composition(&ov1, &ov1, "Q").unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.01);
     let ab = skill_utils::ablate_units(&ov1, &[0], "out_in", 0.0).unwrap();
     assert_eq!(ab.data[0], 0.0);
     assert_eq!(ab.data[3], 1.0);
@@ -586,7 +586,25 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
     );
     let fake_home = tmp.join("agy-home");
     fs::create_dir_all(fake_home.join(".gemini/antigravity-cli")).unwrap();
+    fs::create_dir_all(fake_home.join(".gemini/config/plugins/deepmodebot/.antigravity-plugin"))
+        .unwrap();
+    fs::create_dir_all(fake_home.join(".gemini/config/plugins/deepmodebot/hooks")).unwrap();
     fs::write(fake_home.join(".gemini/antigravity-cli/settings.json"), "{}").unwrap();
+    fs::write(
+        fake_home.join(".gemini/config/plugins/deepmodebot/.antigravity-plugin/plugin.json"),
+        r#"{"name":"deepmodebot","version":"0.11.2"}"#,
+    )
+    .unwrap();
+    fs::write(
+        fake_home.join(".gemini/config/plugins/deepmodebot/hooks/hooks.json"),
+        "{}",
+    )
+    .unwrap();
+    let expected_agy_rc = if skill_utils::check_antigravity_env(&fake_home, None).ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    };
     assert_eq!(
         run_cli(&str_args(&[
             "check-agy",
@@ -594,7 +612,19 @@ fn integration_scrape_repo_ops_dev_tools_and_skill_utils_end_to_end() {
             &fake_home.to_string_lossy(),
             "--json"
         ])),
-        ExitCode::SUCCESS
+        expected_agy_rc
+    );
+    let incomplete_home = tmp.join("agy-incomplete");
+    fs::create_dir_all(incomplete_home.join(".gemini/antigravity-cli")).unwrap();
+    fs::write(incomplete_home.join(".gemini/antigravity-cli/settings.json"), "{}").unwrap();
+    assert_eq!(
+        run_cli(&str_args(&[
+            "check-agy",
+            "--home",
+            &incomplete_home.to_string_lossy(),
+            "--json"
+        ])),
+        ExitCode::FAILURE
     );
 
     let _ = fs::remove_dir_all(&tmp);

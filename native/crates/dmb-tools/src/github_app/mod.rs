@@ -212,7 +212,7 @@ Usage:\n\
   dmb github-app install [--check] [--yes] [--no-autostart] [--brand NAME] [--homepage URL] [--author A] [--reviewer R]\n\
   dmb github-app once [--repo OWNER/REPO] [--item pr:N|issue:N] [--backlog] [--dry-run]\n\
   dmb github-app watch [--interval 120]\n\
-  dmb github-app update [--dry-run] [--json]\n\
+  dmb github-app update --target DIR [--prefix SUBDIR] [--source DIR] [--dry-run] [--json]\n\
   dmb github-app cleanup [--repo OWNER/REPO] [--apply] [--json]\n\
   dmb github-app status [--json]\n\
   dmb github-app install-autostart | uninstall-autostart\n\

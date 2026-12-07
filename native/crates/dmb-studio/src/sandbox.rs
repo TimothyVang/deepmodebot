@@ -451,7 +451,8 @@ impl Manager {
             #[cfg(windows)]
             let mut c = {
                 let mut c = tokio::process::Command::new("cmd");
-                c.arg("/C").raw_arg(format!("\"{command}\""));
+                c.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+                c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\""));
                 c
             };
             #[cfg(not(windows))]
@@ -467,6 +468,8 @@ impl Manager {
         };
 
         cmd.kill_on_drop(true);
+        cmd.env_clear();
+        cmd.envs(crate::config::scrubbed_child_env(true));
         if sb.proxy_port > 0 {
             cmd.env(
                 "DMB_SECRET_PROXY",
@@ -578,15 +581,33 @@ impl Manager {
         }
         Ok(())
     }
+
+    pub async fn delete_for_thread(&self, thread_id: &str) -> Result<usize, String> {
+        let names: Vec<String> = self
+            .boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, live)| live.sandbox.thread_id == thread_id)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let count = names.len();
+        for name in names {
+            let _ = self.delete(&name).await;
+        }
+        Ok(count)
+    }
 }
 
 pub fn is_blocked_proxy_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let oct = v4.octets();
+            let is_this_network = oct[0] == 0;
             let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
             let is_benchmark = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
-            v4.is_loopback()
+            is_this_network
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_multicast()
@@ -596,29 +617,91 @@ pub fn is_blocked_proxy_ip(ip: IpAddr) -> bool {
                 || is_benchmark
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6.to_ipv4() {
                 return is_blocked_proxy_ip(IpAddr::V4(v4));
             }
             let segs = v6.segments();
             let seg0 = segs[0];
             let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_site_local = (seg0 & 0xffc0) == 0xfec0;
+            let is_6to4 = seg0 == 0x2002;
+            let is_teredo = seg0 == 0x2001 && segs[1] == 0x0000;
             let is_nat64 = seg0 == 0x0064 && segs[1] == 0xff9b;
             v6.is_loopback()
                 || v6.is_multicast()
                 || v6.is_unspecified()
                 || is_unique_local
                 || is_link_local
+                || is_site_local
+                || is_6to4
+                || is_teredo
                 || is_nat64
         }
     }
+}
+
+const MAX_PROXY_RESP_BYTES: usize = 16 * 1024 * 1024;
+
+fn is_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection"
+            | "transfer-encoding"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "upgrade"
+    )
+}
+
+fn build_proxy_outbound_headers(
+    req_headers: &axum::http::HeaderMap,
+    injected: &HashMap<String, String>,
+) -> reqwest::header::HeaderMap {
+    let mut conn_tokens: Vec<String> = Vec::new();
+    for v in req_headers.get_all("connection") {
+        if let Ok(s) = v.to_str() {
+            for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                conn_tokens.push(tok.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut out = reqwest::header::HeaderMap::new();
+    for (k, v) in req_headers {
+        let name = k.as_str();
+        if name.eq_ignore_ascii_case("x-dmb-target-url")
+            || name.eq_ignore_ascii_case("x-dmb-proxy-token")
+            || name.eq_ignore_ascii_case("host")
+            || is_hop_by_hop_header(name)
+            || conn_tokens.iter().any(|t| t.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            reqwest::header::HeaderValue::from_bytes(v.as_bytes()),
+        ) {
+            out.append(hn, hv);
+        }
+    }
+    for (hk, hv) in injected {
+        if let (Ok(hn), Ok(hval)) = (
+            reqwest::header::HeaderName::from_bytes(hk.as_bytes()),
+            reqwest::header::HeaderValue::from_str(hv),
+        ) {
+            out.insert(hn, hval);
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
 struct ProxyState {
     token: String,
     allowed_hosts: Arc<HashMap<String, HashMap<String, String>>>,
-    client: reqwest::Client,
 }
 
 async fn start_secret_proxy(
@@ -637,16 +720,9 @@ async fn start_secret_proxy(
         allowed_hosts.insert(h.trim().to_lowercase(), hdrs);
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-
     let state = ProxyState {
         token: token.clone(),
         allowed_hosts: Arc::new(allowed_hosts),
-        client,
     };
 
     let app = Router::new()
@@ -716,6 +792,12 @@ async fn handle_proxy_req(state: ProxyState, req: Request<Body>) -> Response<Bod
             "secret proxy only permits https:// targets",
         );
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return text_resp(
+            StatusCode::FORBIDDEN,
+            "secret proxy forbids embedded URL credentials",
+        );
+    }
     let host = parsed.host_str().unwrap_or("").to_lowercase();
     let Some(hdrs) = state.allowed_hosts.get(&host) else {
         return text_resp(
@@ -725,12 +807,27 @@ async fn handle_proxy_req(state: ProxyState, req: Request<Body>) -> Response<Bod
     };
 
     let target_port = parsed.port_or_known_default().unwrap_or(443);
-    let Ok(addrs) = tokio::net::lookup_host((host.as_str(), target_port)).await else {
-        return text_resp(StatusCode::BAD_GATEWAY, &format!("dns lookup failed for \"{host}\""));
+    let addrs: Vec<SocketAddr> = match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => vec![SocketAddr::new(IpAddr::V4(v4), target_port)],
+        Some(url::Host::Ipv6(v6)) => vec![SocketAddr::new(IpAddr::V6(v6), target_port)],
+        Some(url::Host::Domain(domain)) => {
+            let Ok(resolved) = tokio::net::lookup_host((domain, target_port)).await else {
+                return text_resp(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("dns lookup failed for \"{host}\""),
+                );
+            };
+            resolved.collect()
+        }
+        None => {
+            return text_resp(StatusCode::FORBIDDEN, "missing target host");
+        }
     };
-    let addrs: Vec<SocketAddr> = addrs.collect();
     if addrs.is_empty() {
-        return text_resp(StatusCode::BAD_GATEWAY, &format!("dns lookup failed for \"{host}\""));
+        return text_resp(
+            StatusCode::BAD_GATEWAY,
+            &format!("dns lookup failed for \"{host}\""),
+        );
     }
     for addr in &addrs {
         if is_blocked_proxy_ip(addr.ip()) {
@@ -743,7 +840,7 @@ async fn handle_proxy_req(state: ProxyState, req: Request<Body>) -> Response<Bod
 
     let method = req.method().clone();
     let req_headers = req.headers().clone();
-    let body_bytes = match to_bytes(req.into_body(), 16 << 20).await {
+    let body_bytes = match to_bytes(req.into_body(), MAX_PROXY_RESP_BYTES).await {
         Ok(b) => b,
         Err(e) => return text_resp(StatusCode::BAD_REQUEST, &e.to_string()),
     };
@@ -751,31 +848,43 @@ async fn handle_proxy_req(state: ProxyState, req: Request<Body>) -> Response<Bod
     let Ok(rmethod) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         return text_resp(StatusCode::BAD_REQUEST, "invalid method");
     };
-    let mut out_req = state.client.request(rmethod, target).body(body_bytes);
-    for (k, v) in &req_headers {
-        let name = k.as_str();
-        if name.eq_ignore_ascii_case("x-dmb-target-url")
-            || name.eq_ignore_ascii_case("x-dmb-proxy-token")
-            || name.eq_ignore_ascii_case("proxy-authorization")
-            || name.eq_ignore_ascii_case("host")
-        {
-            continue;
-        }
-        if let Ok(vs) = v.to_str() {
-            out_req = out_req.header(name, vs);
-        }
-    }
-    for (hk, hv) in hdrs {
-        out_req = out_req.header(hk.as_str(), hv.as_str());
-    }
 
-    let resp = match out_req.send().await {
+    let mut client_builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none());
+    if matches!(parsed.host(), Some(url::Host::Domain(_))) {
+        client_builder = client_builder.resolve_to_addrs(&host, &addrs);
+    }
+    let pinned_client = match client_builder.build() {
+        Ok(c) => c,
+        Err(e) => return text_resp(StatusCode::BAD_GATEWAY, &format!("proxy client error: {e}")),
+    };
+
+    let out_headers = build_proxy_outbound_headers(&req_headers, hdrs);
+    let out_req = pinned_client
+        .request(rmethod, target)
+        .headers(out_headers)
+        .body(body_bytes);
+
+    let mut resp = match out_req.send().await {
         Ok(r) => r,
         Err(e) => return text_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
     };
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_PROXY_RESP_BYTES as u64)
+    {
+        return text_resp(
+            StatusCode::BAD_GATEWAY,
+            "upstream response exceeds 16 MiB limit",
+        );
+    }
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
     for (k, v) in resp.headers() {
+        if is_hop_by_hop_header(k.as_str()) {
+            continue;
+        }
         if let (Ok(hn), Ok(hv)) = (
             HeaderName::from_bytes(k.as_str().as_bytes()),
             HeaderValue::from_bytes(v.as_bytes()),
@@ -783,8 +892,30 @@ async fn handle_proxy_req(state: ProxyState, req: Request<Body>) -> Response<Bod
             builder = builder.header(hn, hv);
         }
     }
-    let bytes = resp.bytes().await.unwrap_or_default();
-    builder.body(Body::from(bytes)).unwrap_or_else(|_| text_resp(StatusCode::INTERNAL_SERVER_ERROR, "response build error"))
+    let mut out_body = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if out_body.len().saturating_add(chunk.len()) > MAX_PROXY_RESP_BYTES {
+                    return text_resp(
+                        StatusCode::BAD_GATEWAY,
+                        "upstream response exceeds 16 MiB limit",
+                    );
+                }
+                out_body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                return text_resp(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("upstream read error: {e}"),
+                );
+            }
+        }
+    }
+    builder
+        .body(Body::from(out_body))
+        .unwrap_or_else(|_| text_resp(StatusCode::INTERNAL_SERVER_ERROR, "response build error"))
 }
 
 fn text_resp(status: StatusCode, msg: &str) -> Response<Body> {
@@ -888,5 +1019,79 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing docker hardening flag {flag}"));
             assert!(pos < image_pos, "{flag} must precede container image");
         }
+    }
+
+    #[test]
+    fn ssrf_ip_blocker_covers_ipv4_zero_and_ipv6_tunnels() {
+        assert!(is_blocked_proxy_ip(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 1))));
+        assert!(is_blocked_proxy_ip(IpAddr::V4(Ipv4Addr::new(0, 10, 20, 30))));
+        assert!(is_blocked_proxy_ip("::127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("::10.0.0.1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("::ffff:169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("2002:7f00:0001::1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("2001:0::1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("fec0::1".parse().unwrap()));
+        assert!(is_blocked_proxy_ip("feff::1".parse().unwrap()));
+        assert!(!is_blocked_proxy_ip("::ffff:93.184.216.34".parse().unwrap()));
+        assert!(!is_blocked_proxy_ip("2606:2800:220:1::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn proxy_headers_strip_hop_by_hop_and_replace_injected_secrets() {
+        let mut req_headers = axum::http::HeaderMap::new();
+        req_headers.insert("authorization", HeaderValue::from_static("Bearer attacker"));
+        req_headers.insert("connection", HeaderValue::from_static("keep-alive, x-custom-hop"));
+        req_headers.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+        req_headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        req_headers.insert("proxy-authorization", HeaderValue::from_static("Bearer tok"));
+        req_headers.insert("te", HeaderValue::from_static("trailers"));
+        req_headers.insert("trailers", HeaderValue::from_static("x-trailer"));
+        req_headers.insert("upgrade", HeaderValue::from_static("websocket"));
+        req_headers.insert("x-custom-hop", HeaderValue::from_static("drop-me"));
+        req_headers.insert("x-safe", HeaderValue::from_static("keep-me"));
+
+        let mut injected = HashMap::new();
+        injected.insert("Authorization".to_string(), "Bearer real-host-secret".to_string());
+
+        let out = build_proxy_outbound_headers(&req_headers, &injected);
+        let auth_vals: Vec<&str> = out
+            .get_all("authorization")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(auth_vals, vec!["Bearer real-host-secret"]);
+        assert_eq!(out.get("x-safe").and_then(|v| v.to_str().ok()), Some("keep-me"));
+        for dropped in [
+            "connection",
+            "keep-alive",
+            "transfer-encoding",
+            "proxy-authorization",
+            "te",
+            "trailers",
+            "upgrade",
+            "x-custom-hop",
+        ] {
+            assert!(out.get(dropped).is_none(), "hop-by-hop header {dropped} leaked");
+        }
+    }
+
+    #[tokio::test]
+    async fn secret_proxy_rejects_embedded_url_credentials() {
+        let mut allowed = HashMap::new();
+        allowed.insert("api.example.com".to_string(), HashMap::new());
+        let state = ProxyState {
+            token: "tok-123".to_string(),
+            allowed_hosts: Arc::new(allowed),
+        };
+        let req = Request::builder()
+            .method("GET")
+            .uri("/")
+            .header("X-DMB-Proxy-Token", "tok-123")
+            .header("X-DMB-Target-URL", "https://user:pass@api.example.com/v1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = handle_proxy_req(state, req).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }

@@ -332,7 +332,8 @@ pub fn github_request(
         }
     }
     if !status.is_success() {
-        return Err(format!("{method} {path} -> {}: {}", status.as_u16(), &text[..text.len().min(400)]));
+        let snippet: String = text.chars().take(400).collect();
+        return Err(format!("{method} {path} -> {}: {snippet}", status.as_u16()));
     }
     if text.trim().is_empty() {
         Ok(Value::Null)
@@ -463,6 +464,25 @@ pub fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#x27;")
 }
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn valid_github_login(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 39
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
 
 pub fn manifest_form_html(brand: &Brand, app_name: &str, org: Option<&str>, port: u16, state: &str) -> String {
     let manifest = json!({
@@ -475,17 +495,19 @@ pub fn manifest_form_html(brand: &Brand, app_name: &str, org: Option<&str>, port
         "default_events": [],
         "hook_attributes": {"url": "https://example.com/polls-instead", "active": false},
     });
+    let encoded_state = pct_encode(state);
     let target = match org {
-        Some(o) if !o.is_empty() => format!(
-            "https://github.com/organizations/{}/settings/apps/new?state={state}",
-            html_escape(o)
+        Some(o) if valid_github_login(o) => format!(
+            "https://github.com/organizations/{}/settings/apps/new?state={encoded_state}",
+            pct_encode(o)
         ),
-        _ => format!("https://github.com/settings/apps/new?state={state}"),
+        _ => format!("https://github.com/settings/apps/new?state={encoded_state}"),
     };
+    let safe_target = html_escape(&target);
     let manifest_json = serde_json::to_string(&manifest).expect("valid json");
     format!(
         "<!doctype html><title>{} app</title>\n\
-<form id=f action=\"{target}\" method=post>\n\
+<form id=f action=\"{safe_target}\" method=post>\n\
 <input type=hidden name=manifest value=\"{}\">\n\
 <button>Create the {} GitHub App</button></form>\n\
 <script>document.getElementById('f').submit()</script>",
@@ -529,8 +551,12 @@ async fn setup_callback(
     if q.state.as_deref() != Some(st.state_tok.as_str()) {
         return (StatusCode::BAD_REQUEST, Html("state mismatch".to_string()));
     }
-    let Some(code) = q.code.filter(|c| !c.is_empty()) else {
-        return (StatusCode::BAD_REQUEST, Html("missing code".to_string()));
+    let Some(code) = q.code.filter(|c| {
+        (1..=128).contains(&c.len())
+            && c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }) else {
+        return (StatusCode::BAD_REQUEST, Html("invalid or missing code".to_string()));
     };
     let res = tokio::task::spawn_blocking(move || {
         github_request("POST", &format!("/app-manifests/{code}/conversions"), None, None, true)
@@ -678,6 +704,12 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                     _ => i += 1,
                 }
             }
+            if let Some(ref o) = org {
+                if !valid_github_login(o) {
+                    eprintln!("ghapp setup: invalid --org login {o:?}");
+                    return ExitCode::from(2);
+                }
+            }
             let cfg_p = config_path(&brand);
             if cfg_p.is_file() && !force {
                 eprintln!(
@@ -732,14 +764,21 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                     .route("/start", get(setup_start))
                     .route("/callback", get(setup_callback))
                     .with_state(st);
+                let shutdown = Arc::new(Notify::new());
+                let shutdown_srv = Arc::clone(&shutdown);
                 let srv = tokio::spawn(async move {
-                    let _ = axum::serve(listener, app).await;
+                    let _ = axum::serve(listener, app)
+                        .with_graceful_shutdown(async move {
+                            shutdown_srv.notified().await;
+                        })
+                        .await;
                 });
                 println!(
                     "open http://127.0.0.1:{actual_port}/start and click 'Create GitHub App'"
                 );
                 let waited = tokio::time::timeout(Duration::from_secs(timeout_s), done.notified()).await;
-                srv.abort();
+                shutdown.notify_one();
+                let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
                 if waited.is_err() {
                     eprintln!("timed out waiting for GitHub's redirect");
                     return ExitCode::FAILURE;

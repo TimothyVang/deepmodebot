@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const CACHE_DIRS: &[&str] = &["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
+const SKIP_CLEANUP_DIRS: &[&str] = &[".git", "node_modules", "target", ".venv", "venv", ".worktrees"];
 
 #[derive(Clone, Debug)]
 struct Target {
@@ -42,7 +43,7 @@ fn find_bytecode_targets(root: &Path) -> Vec<Target> {
         for e in rd.flatten() {
             let name = e.file_name();
             let ns = name.to_string_lossy();
-            if ns == ".git" || ns == "node_modules" || ns == "target" {
+            if SKIP_CLEANUP_DIRS.contains(&ns.as_ref()) {
                 continue;
             }
             top_entries.push(e.path());
@@ -72,7 +73,7 @@ fn find_bytecode_targets(root: &Path) -> Vec<Target> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if CACHE_DIRS.iter().any(|c| *c == name.as_str()) {
+            if CACHE_DIRS.contains(&name.as_str()) {
                 found.push(Target {
                     bytes: dir_size(&dir),
                     path: dir,
@@ -94,7 +95,7 @@ fn find_bytecode_targets(root: &Path) -> Vec<Target> {
                 if ft.is_dir() {
                     let cn = entry.file_name();
                     let cs = cn.to_string_lossy();
-                    if cs != ".git" && cs != "node_modules" && cs != "target" {
+                    if !SKIP_CLEANUP_DIRS.contains(&cs.as_ref()) {
                         stack.push(p);
                     }
                 } else if ft.is_file() && p.extension().and_then(|e| e.to_str()) == Some("pyc") {
@@ -141,14 +142,15 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let targets = find_bytecode_targets(&root);
     let total_bytes: u64 = targets.iter().map(|t| t.bytes).sum();
 
     let mut removed = 0usize;
+    let mut failed = 0usize;
     if apply {
         for t in &targets {
-            if !t.path.starts_with(&root) {
+            if !dmb_core::paths::inside(&t.path, &root) {
                 continue;
             }
             let res = if t.is_dir {
@@ -156,8 +158,12 @@ pub fn run(args: &[String]) -> ExitCode {
             } else {
                 fs::remove_file(&t.path)
             };
-            if res.is_ok() {
-                removed += 1;
+            match res {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("dmb-gate cleanup: failed to remove {}: {e}", t.path.display());
+                }
             }
         }
     }
@@ -194,5 +200,30 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         );
     }
-    ExitCode::SUCCESS
+    if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_venv_and_worktrees_while_finding_repo_caches() {
+        let repo = crate::tests::TestRepo::new("cleanup-skip");
+        fs::create_dir_all(repo.0.join(".venv/lib/__pycache__")).unwrap();
+        fs::create_dir_all(repo.0.join("venv/lib/__pycache__")).unwrap();
+        fs::create_dir_all(repo.0.join(".worktrees/w1/__pycache__")).unwrap();
+        fs::create_dir_all(repo.0.join("src/__pycache__")).unwrap();
+        fs::write(repo.0.join("src/__pycache__/a.pyc"), b"1234").unwrap();
+        let found = find_bytecode_targets(&repo.0);
+        let rels: Vec<String> = found
+            .iter()
+            .map(|t| normalize_rel(&repo.0, &t.path))
+            .collect();
+        assert_eq!(rels, vec!["src/__pycache__"]);
+    }
 }

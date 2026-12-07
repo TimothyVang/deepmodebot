@@ -62,13 +62,6 @@ pub const HOLDOUT_RESULT_ENV: &str = "DEEPMODEBOT_HOLDOUT_RESULT";
 pub const HOLDOUT_HOME_ENV: &str = "DEEPMODEBOT_HOLDOUT_HOME";
 pub const HOLDOUT_FAILURE_LIMIT: usize = 10;
 
-const API_KEY_VARS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-];
-
 const CACHE_PARTS: &[&str] = &["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 
 const SLOP_SKIP_DIRS: &[&str] = &[
@@ -301,15 +294,24 @@ fn norm_slash(s: &str) -> String {
     s.replace('\\', "/")
 }
 
-fn merged_env(overrides: &[(&str, &str)], remove: &[&str]) -> BTreeMap<String, String> {
-    let mut map: BTreeMap<String, String> = env::vars().collect();
-    for k in remove {
-        map.remove(*k);
-    }
+pub fn merged_env_from(
+    base: impl IntoIterator<Item = (String, String)>,
+    overrides: &[(&str, &str)],
+    remove: &[&str],
+) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = base
+        .into_iter()
+        .filter(|(k, _)| !remove.iter().any(|r| r.eq_ignore_ascii_case(k)))
+        .collect();
     for (k, v) in overrides {
+        map.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
         map.insert((*k).to_string(), (*v).to_string());
     }
     map
+}
+
+fn merged_env(overrides: &[(&str, &str)], remove: &[&str]) -> BTreeMap<String, String> {
+    merged_env_from(env::vars(), overrides, remove)
 }
 
 fn normcase_key(s: &str) -> String {
@@ -4268,26 +4270,56 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--harness" => {
-                let Ok(v) = next_val(args, &mut i, "--harness") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--harness") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
                 harness_opt = Some(v.to_string());
             }
             "--max-iterations" => {
-                let Ok(v) = next_val(args, &mut i, "--max-iterations") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--max-iterations") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
-                max_iterations_opt = v.parse().ok();
+                let parsed = match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => n,
+                    _ => {
+                        eprintln!("--max-iterations must be a positive integer (>= 1), got {v:?}");
+                        return ExitCode::from(2);
+                    }
+                };
+                max_iterations_opt = Some(parsed);
             }
             "--cycles" => {
-                let Ok(v) = next_val(args, &mut i, "--cycles") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--cycles") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
-                cycles_opt = v.parse().ok();
+                let parsed = match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => n,
+                    _ => {
+                        eprintln!("--cycles must be a positive integer (>= 1), got {v:?}");
+                        return ExitCode::from(2);
+                    }
+                };
+                cycles_opt = Some(parsed);
             }
             "--max-cost" => {
-                let Ok(v) = next_val(args, &mut i, "--max-cost") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--max-cost") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
                 if let Err(e) = parse_positive_cost_usd(v, "--max-cost") {
                     eprintln!("{e}");
@@ -4296,8 +4328,12 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 max_cost_opt = Some(v.to_string());
             }
             "--sprint" => {
-                let Ok(v) = next_val(args, &mut i, "--sprint") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--sprint") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
                 let parsed = v.parse::<i64>().unwrap_or(0);
                 if parsed < 1 {
@@ -4310,8 +4346,12 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             "--json" => as_json = true,
             "--strict" => strict = true,
             "--write-goal" => {
-                let Ok(v) = next_val(args, &mut i, "--write-goal") else {
-                    return ExitCode::from(2);
+                let v = match next_val(args, &mut i, "--write-goal") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 };
                 write_goal_opt = Some(PathBuf::from(v));
             }
@@ -4597,21 +4637,14 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let limit = max_iterations_opt
-                .unwrap_or_else(|| {
-                    parsed
-                        .fields
-                        .get("max_iterations")
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(8)
-                })
-                .min(
-                    parsed
-                        .fields
-                        .get("max_iterations")
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(8),
-                );
+            let limit = max_iterations_opt.unwrap_or_else(|| {
+                parsed
+                    .fields
+                    .get("max_iterations")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&n| n >= 1)
+                    .unwrap_or(8)
+            });
             let protect_text = if protect.is_empty() {
                 "none".to_string()
             } else {
@@ -4918,7 +4951,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         unchanged,
                         &imp_block,
                     );
-                    let env_map = merged_env(&[], API_KEY_VARS);
+                    let env_map = merged_env(&[], dmb_core::env::STRIPPED_API_KEYS);
                     let iter_start = Instant::now();
                     let run_res = run_cmd_limited(
                         &cmd_now,

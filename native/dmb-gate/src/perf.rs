@@ -271,17 +271,14 @@ pub fn run(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let targets: Vec<PathBuf> = if !explicit_files.is_empty() {
         explicit_files
             .into_iter()
             .map(|f| {
                 let p = PathBuf::from(&f);
-                if p.is_absolute() {
-                    p
-                } else {
-                    root.join(p)
-                }
+                let joined = if p.is_absolute() { p } else { root.join(p) };
+                dmb_core::paths::real_path(&joined)
             })
             .filter(|p| p.is_file())
             .collect()

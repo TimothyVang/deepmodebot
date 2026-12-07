@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::Command;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -177,6 +177,8 @@ async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<V
     cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
     cmd.kill_on_drop(true)
         .args(&cfg.args)
+        .env_clear()
+        .envs(crate::config::scrubbed_child_env(false))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -214,22 +216,31 @@ async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<V
             "capabilities": {}
         }
     });
-    let init_line = format!("{init_req}\n");
-    if let Err(e) = stdin.write_all(init_line.as_bytes()).await {
+    if let Err(e) = crate::api::sandbox_mcp::write_stdio_frame(
+        &mut stdin,
+        &init_req,
+        crate::api::sandbox_mcp::StdioFraming::Ndjson,
+    )
+    .await
+    {
         let _ = child.kill().await;
         return Err(e.to_string());
     }
-    let _ = stdin.flush().await;
 
-    let mut reader = BufReader::new(stdout).lines();
+    let mut reader = BufReader::new(stdout);
     let fut = async {
         let mut initialized = false;
-        while let Ok(Some(raw_line)) = reader.next_line().await {
-            let line = raw_line.trim();
-            if !line.starts_with('{') {
-                continue;
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        loop {
+            let frame = crate::api::sandbox_mcp::read_stdio_frame(
+                &mut reader,
+                crate::api::sandbox_mcp::MAX_STDIO_FRAME_BYTES,
+            )
+            .await
+            .map_err(|e| format!("mcp {} frame read error: {e}", cfg.name))?;
+            let Some((raw_frame, framing)) = frame else {
+                break;
+            };
+            let Ok(msg) = serde_json::from_slice::<Value>(&raw_frame) else {
                 continue;
             };
             let id_str = msg
@@ -255,18 +266,17 @@ async fn stdio_call(cfg: &ServerConfig, method: &str, params: Value) -> Result<V
                     "method": "notifications/initialized",
                     "params": {}
                 });
-                let _ = stdin.write_all(format!("{notif}\n").as_bytes()).await;
+                let _ =
+                    crate::api::sandbox_mcp::write_stdio_frame(&mut stdin, &notif, framing).await;
                 let call_req = json!({
                     "jsonrpc": "2.0",
                     "id": 2,
                     "method": method,
                     "params": params
                 });
-                stdin
-                    .write_all(format!("{call_req}\n").as_bytes())
+                crate::api::sandbox_mcp::write_stdio_frame(&mut stdin, &call_req, framing)
                     .await
                     .map_err(|e| e.to_string())?;
-                let _ = stdin.flush().await;
                 continue;
             }
             if id_str == "2" {

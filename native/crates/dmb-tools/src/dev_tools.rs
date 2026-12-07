@@ -37,7 +37,6 @@ const LOCAL_ONLY_DIRS: &[&str] = &[
 ];
 
 const WHITE_LABEL_EXEMPT: &[&str] = &[
-    "scripts/check.py",
     "trending",
     "evals/workflows",
     "docs/evidence",
@@ -65,13 +64,12 @@ const LIBRARY_SKILLS: &[&str] = &[
 
 const UPSTREAM_ONLY: &[&str] = &[
     "docs/images/pr-19-thread.gif",
-    "scripts/media/pr19_thread.py",
     "docs/images/rebrand-",
 ];
 const IMMUTABLE_EVIDENCE: &str = "docs/evidence/";
 pub const BUILD_MARK: &str = "brand/.whitelabel-build";
 const BUILD_MARK_TEXT: &str =
-    "Built by scripts/whitelabel.py. A rebuild into this folder replaces everything in it except .git.\n";
+    "Built by dmb whitelabel. A rebuild into this folder replaces everything in it except .git.\n";
 const INSTALL_CAST: &str = "docs/images/install.cast";
 const DEMO_ALT: &str = "Illustrated walk-through of a PR conversation: kickoff, conflict merge, review, answer, re-review, a three-verifier panel, and the merge gate.";
 const DEMO_CAPTION: &str = "How a PR moves through the bots. Every turn is a comment in the PR thread, and only a panel pass merges it.";
@@ -2222,7 +2220,7 @@ fn own_run_rewrites(out: &Path, d: &BrandSpec) {
     }
     let cast_p = out.join(INSTALL_CAST);
     if let Ok(mut txt) = fs::read_to_string(&cast_p) {
-        txt = Regex::new(r#"("title": "install\.py --check )\([^)"]*\)"#)
+        txt = Regex::new(r#"("title": "(?:install\.py|dmb github-app install) --check )\([^)"]*\)"#)
             .expect("valid regex")
             .replace_all(&txt, "${1}(example output)")
             .into_owned();
@@ -2553,7 +2551,7 @@ pub fn build_llms_full(root: &Path, brand: &BrandSpec, write: bool) -> Result<(P
 
 fn parse_hex_rgb(hex: &str) -> [u8; 3] {
     let s = hex.trim_start_matches('#');
-    if s.len() != 6 {
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return [0, 0, 0];
     }
     let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(0);
@@ -2577,6 +2575,19 @@ pub fn render_brand_svgs(brand: &BrandSpec, images_dir: &Path) -> Result<Vec<Pat
     fs::create_dir_all(images_dir)
         .map_err(|e| format!("failed creating {}: {e}", images_dir.display()))?;
     let c = &brand.colors;
+    let hex_re = &dpats().hex_re;
+    for (field, val) in [
+        ("primary", &c.primary),
+        ("accent", &c.accent),
+        ("background", &c.background),
+        ("surface", &c.surface),
+        ("text", &c.text),
+        ("muted", &c.muted),
+    ] {
+        if !hex_re.is_match(val) {
+            return Err(format!("invalid brand color {field}: {val:?} (expected #RRGGBB)"));
+        }
+    }
     let edge = mix_hex(&c.surface, &c.muted, 0.13);
     let panel_edge = mix_hex(&c.surface, &c.muted, 0.22);
     let slug = &brand.slug;
@@ -3009,7 +3020,12 @@ pub fn verify_doctor(root: &Path) -> Value {
     })
 }
 
-fn execute_verify_target(target: &str, root: &Path, temp: &Path) -> (i32, String, String, Vec<String>) {
+fn execute_verify_target(
+    target: &str,
+    root: &Path,
+    temp: &Path,
+    extra: &[String],
+) -> (i32, String, String, Vec<String>) {
     if target == "check" {
         let rep = run_repo_check(root, false);
         let out = dmb_core::json::to_pretty(&rep) + "\n";
@@ -3027,39 +3043,49 @@ fn execute_verify_target(target: &str, root: &Path, temp: &Path) -> (i32, String
             ],
         );
     }
+    let script = root.join("evals").join(target).join("run.py");
+    if !script.is_file() {
+        return (
+            2,
+            String::new(),
+            format!(
+                "verify-control: target runner script not found: {}\n",
+                script.display()
+            ),
+            vec![script.to_string_lossy().into_owned()],
+        );
+    }
     let mut env_map: BTreeMap<String, String> = std::env::vars().collect();
     let t_s = temp.to_string_lossy().into_owned();
     env_map.insert("TMP".into(), t_s.clone());
     env_map.insert("TEMP".into(), t_s.clone());
     env_map.insert("TMPDIR".into(), t_s);
-    let root_s = root.to_string_lossy().into_owned();
-    let cmd_v = vec![
-        "dmb check --root .".to_string(),
-        "dmb gate agents check .".to_string(),
-    ];
-    if let Some(dmb_bin) = which("dmb") {
-        let bin_s = dmb_bin.to_string_lossy().into_owned();
-        let r1 = run_cmd_full(&bin_s, &["check", "--root", &root_s], Some(root), Some(&env_map), None);
-        let r2 = run_cmd_full(&bin_s, &["gate", "agents", "check", &root_s], Some(root), Some(&env_map), None);
-        let combined_out = format!(
-            "=== dmb check --root . (exit {}) ===\n{}\n=== dmb gate agents check . (exit {}) ===\n{}\n",
-            r1.code, r1.stdout, r2.code, r2.stdout
+
+    let script_s = script.to_string_lossy().into_owned();
+    let (py_bin, mut py_args): (String, Vec<String>) = if let Some(p) = which("python3") {
+        (p.to_string_lossy().into_owned(), vec![script_s.clone()])
+    } else if let Some(p) = which("python") {
+        (p.to_string_lossy().into_owned(), vec![script_s.clone()])
+    } else if let Some(p) = which("py") {
+        (
+            p.to_string_lossy().into_owned(),
+            vec!["-3".to_string(), script_s.clone()],
+        )
+    } else {
+        return (
+            127,
+            String::new(),
+            "verify-control: python3/python/py not found on PATH\n".to_string(),
+            vec!["python3".to_string(), script_s],
         );
-        let combined_err = format!("{}{}", r1.stderr, r2.stderr);
-        let rc = if r1.code != 0 { r1.code } else { r2.code };
-        return (rc, combined_out, combined_err, cmd_v);
-    }
-    let rep = run_repo_check(root, false);
-    let agent_issues = check_agents_blocks_silent(root);
-    let ok = rep.ok && agent_issues.is_empty();
-    let payload = json!({
-        "target": target,
-        "check": rep,
-        "agents_issues": agent_issues,
-        "ok": ok,
-    });
-    let out = dmb_core::json::to_pretty(&payload) + "\n";
-    (if ok { 0 } else { 1 }, out, String::new(), cmd_v)
+    };
+    py_args.extend(extra.iter().cloned());
+    let mut cmd_v = Vec::with_capacity(py_args.len() + 1);
+    cmd_v.push(py_bin.clone());
+    cmd_v.extend(py_args.iter().cloned());
+    let arg_refs: Vec<&str> = py_args.iter().map(String::as_str).collect();
+    let res = run_cmd_full(&py_bin, &arg_refs, Some(root), Some(&env_map), None);
+    (res.code, res.stdout, res.stderr, cmd_v)
 }
 
 pub fn run_verify_control(args: &[String]) -> ExitCode {
@@ -3148,7 +3174,8 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             let temp = root.join(".scratch/tmp");
             let _ = fs::create_dir_all(&temp);
 
-            let (code, stdout, stderr, cmd_list) = execute_verify_target(&target, &root, &temp);
+            let (code, stdout, stderr, cmd_list) =
+                execute_verify_target(&target, &root, &temp, &extra);
 
             let _ = atomic_write_text(
                 &dest.join("command.json"),

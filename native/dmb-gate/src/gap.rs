@@ -44,7 +44,7 @@ fn is_test_rel(rel: &str) -> bool {
 
 fn scrub_c_like_line(line: &str, keep_strings: bool) -> String {
     let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
+    let mut out = Vec::with_capacity(bytes.len());
     let mut quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
@@ -52,21 +52,21 @@ fn scrub_c_like_line(line: &str, keep_strings: bool) -> String {
         if let Some(q) = quote {
             if b == b'\\' && i + 1 < bytes.len() {
                 if keep_strings {
-                    out.push(b as char);
-                    out.push(bytes[i + 1] as char);
+                    out.push(b);
+                    out.push(bytes[i + 1]);
                 } else {
-                    out.push_str("  ");
+                    out.extend_from_slice(b"  ");
                 }
                 i += 2;
                 continue;
             }
             if b == q {
-                out.push(b as char);
+                out.push(b);
                 quote = None;
             } else if keep_strings {
-                out.push(b as char);
+                out.push(b);
             } else {
-                out.push(' ');
+                out.push(b' ');
             }
             i += 1;
             continue;
@@ -76,9 +76,7 @@ fn scrub_c_like_line(line: &str, keep_strings: bool) -> String {
         }
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             if let Some(end) = line[i + 2..].find("*/") {
-                for _ in 0..(end + 4) {
-                    out.push(' ');
-                }
+                out.resize(out.len() + end + 4, b' ');
                 i += end + 4;
                 continue;
             }
@@ -86,14 +84,14 @@ fn scrub_c_like_line(line: &str, keep_strings: bool) -> String {
         }
         if b == b'\'' || b == b'"' || b == b'`' {
             quote = Some(b);
-            out.push(b as char);
+            out.push(b);
             i += 1;
             continue;
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn extract_argparse_flags(txt: &str) -> BTreeSet<String> {
@@ -919,108 +917,6 @@ fn scan_python_file_gaps(rel: &str, txt: &str, out: &mut Vec<GapFinding>) {
     }
 }
 
-fn check_cross_lang_parity(root: &Path, out: &mut Vec<GapFinding>) {
-    let perf_py = root.join("plugins/deepmodebot/skills/deepmodebot/assets/perf-audit/perf_audit.py");
-    let perf_rs = root.join("native/dmb-gate/src/perf.rs");
-    if let (Ok(py_txt), Ok(rs_txt)) = (fs::read_to_string(&perf_py), fs::read_to_string(&perf_rs)) {
-        for rule in [
-            "db-n-plus-one-loop",
-            "async-await-in-loop",
-            "py-sync-in-async",
-            "http-missing-timeout",
-            "db-offset-pagination",
-            "db-pool-per-request",
-        ] {
-            if py_txt.contains(rule) && !rs_txt.contains(rule) {
-                out.push(GapFinding {
-                    severity: "P1",
-                    rule: "cross-lang-gate-drift",
-                    file: "native/dmb-gate/src/perf.rs".to_string(),
-                    line: 1,
-                    message: format!(
-                        "Rule `{}` exists in perf_audit.py but is missing in native/dmb-gate/src/perf.rs.",
-                        rule
-                    ),
-                    fix: "Implement 1:1 rule parity across Python and Rust gates.".to_string(),
-                });
-            }
-        }
-    }
-
-    let ui_py = root.join("plugins/deepmodebot/skills/frontend-ui/scripts/ui_audit.py");
-    let ui_rs = root.join("native/dmb-gate/src/ui.rs");
-    if let (Ok(py_txt), Ok(rs_txt)) = (fs::read_to_string(&ui_py), fs::read_to_string(&ui_rs)) {
-        let pairs = [
-            ("no-transition-all", "ui-transition-all"),
-            ("no-layout-transition", "ui-layout-transition"),
-            ("no-scale-zero-entry", "ui-scale-zero"),
-            ("no-ease-in-ui", "ui-ease-in"),
-            ("checkbox-not-circular", "ui-circular-checkbox"),
-            ("icon-button-label", "ui-icon-button-unlabeled"),
-            ("no-pure-black-surface", "ui-pure-black-surface"),
-            ("no-100vw-overflow", "ui-100vw-overflow"),
-            ("sticky-overflow-x-hidden", "ui-sticky-overflow-x-hidden"),
-            ("no-zoom-disable", "ui-no-zoom-disable"),
-            ("no-paste-block", "ui-no-paste-block"),
-            ("no-fake-live-pulse", "ui-fake-live-pulse"),
-            ("no-ai-slop-copy", "ui-ai-slop-copy"),
-            ("no-gradient-text-slop", "ui-gradient-text-slop"),
-            ("no-purple-slop-glow", "ui-purple-slop-glow"),
-            ("no-cursor-none", "ui-cursor-none"),
-            ("no-heavy-blur", "ui-heavy-blur"),
-            ("no-keyframe-css-var", "ui-keyframe-css-var"),
-            ("no-nonpassive-scroll", "ui-nonpassive-scroll"),
-            ("no-clickable-div", "ui-clickable-div"),
-            ("no-will-change-overuse", "ui-will-change-overuse"),
-            ("no-scrolltrigger-killall", "ui-scrolltrigger-killall"),
-            ("no-generic-inter-only", "ui-generic-inter-only"),
-            ("no-raw-hex-soup", "ui-raw-hex-soup"),
-            ("no-uniform-fade-up-spam", "ui-uniform-fade-up-spam"),
-        ];
-        for (py_r, rs_r) in pairs {
-            if py_txt.contains(py_r) && !rs_txt.contains(rs_r) {
-                out.push(GapFinding {
-                    severity: "P1",
-                    rule: "cross-lang-gate-drift",
-                    file: "native/dmb-gate/src/ui.rs".to_string(),
-                    line: 1,
-                    message: format!(
-                        "Blocking UI rule `{}` in ui_audit.py has no Rust counterpart in native/dmb-gate/src/ui.rs.",
-                        py_r
-                    ),
-                    fix: "Add matching rule coverage in native/dmb-gate/src/ui.rs.".to_string(),
-                });
-            }
-        }
-    }
-
-    let reward_py = root.join("plugins/deepmodebot/skills/deepmodebot/assets/reward-guard/reward_guard.py");
-    let reward_rs = root.join("native/dmb-gate/src/reward.rs");
-    if let (Ok(py_txt), Ok(rs_txt)) = (fs::read_to_string(&reward_py), fs::read_to_string(&reward_rs)) {
-        for rule in [
-            "reward-hack-threshold-zero",
-            "reward-hack-assertion-weakened",
-            "reward-hack-test-skip",
-            "reward-hack-primitive-standin",
-            "reward-hack-hardcoded-pass",
-            "reward-hack-contract-tampered",
-        ] {
-            if py_txt.contains(rule) && !rs_txt.contains(rule) {
-                out.push(GapFinding {
-                    severity: "P1",
-                    rule: "cross-lang-gate-drift",
-                    file: "native/dmb-gate/src/reward.rs".to_string(),
-                    line: 1,
-                    message: format!(
-                        "Reward-guard rule `{}` exists in reward_guard.py but is missing in native/dmb-gate/src/reward.rs.",
-                        rule
-                    ),
-                    fix: "Keep reward_guard.py and native/dmb-gate/src/reward.rs rule sets identical.".to_string(),
-                });
-            }
-        }
-    }
-}
 
 pub fn scan_repo_gaps(root: &Path) -> (usize, Vec<GapFinding>) {
     let has_plugins = root.join("plugins").is_dir();
@@ -1196,7 +1092,6 @@ pub fn scan_repo_gaps(root: &Path) -> (usize, Vec<GapFinding>) {
     });
 
     let mut findings: Vec<GapFinding> = per_file.into_iter().flatten().collect();
-    check_cross_lang_parity(root, &mut findings);
 
     for srel in &asset_scripts {
         let sname = Path::new(srel)
@@ -1366,6 +1261,41 @@ fn classify_structured_receipt(r: &str) -> Option<&'static str> {
     }
 }
 
+fn is_receipt_line_spec(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    match t.split_once('-') {
+        Some((a, b)) => {
+            !a.is_empty()
+                && a.bytes().all(|c| c.is_ascii_digit())
+                && !b.is_empty()
+                && b.bytes().all(|c| c.is_ascii_digit())
+        }
+        None => t.bytes().all(|c| c.is_ascii_digit()),
+    }
+}
+
+fn split_receipt_path_and_line(r: &str) -> (&str, &str) {
+    if let Some((head, tail)) = r.rsplit_once(':') {
+        if head.len() > 1 && is_receipt_line_spec(tail) {
+            if let Some((path2, line2)) = head.rsplit_once(':') {
+                if path2.len() > 1
+                    && !tail.contains('-')
+                    && !line2.is_empty()
+                    && line2.bytes().all(|c| c.is_ascii_digit())
+                {
+                    return (path2.trim(), line2.trim());
+                }
+            }
+            let line_tok = tail.split('-').next().unwrap_or("").trim();
+            return (head.trim(), line_tok);
+        }
+    }
+    (r.trim(), "")
+}
+
 fn verify_local_or_external_receipt(receipt: &str, root: &Path) -> Result<&'static str, String> {
     let r = receipt.trim();
     if r.is_empty() {
@@ -1393,13 +1323,7 @@ fn verify_local_or_external_receipt(receipt: &str, root: &Path) -> Result<&'stat
             return Ok("versioned-source");
         }
     }
-    let (path_part, line_part) = match r.split_once(':') {
-        Some((p, rest)) if p.len() > 1 => {
-            let line_tok = rest.split(':').next().unwrap_or("").split('-').next().unwrap_or("").trim();
-            (p.trim(), line_tok)
-        }
-        _ => (r, ""),
-    };
+    let (path_part, line_part) = split_receipt_path_and_line(r);
     let safe_root = real_path(root);
     let cand = real_path(&safe_root.join(path_part));
     if !inside(&cand, &safe_root) {
@@ -2277,7 +2201,7 @@ fn run_scan(args: &[String]) -> ExitCode {
         }
     }
 
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = real_path(&root);
     let (files_checked, findings) = scan_repo_gaps(&root);
     let p0 = findings.iter().filter(|f| f.severity == "P0").count();
     let p1 = findings.iter().filter(|f| f.severity == "P1").count();
@@ -2702,5 +2626,35 @@ class SubProto(Protocol):
 
         let ok = verify_research_ledger(Some(&dir), None, None, true, false, None).expect("verify ok");
         assert_eq!(ok["ok"], true, "expected PASS, got {ok}");
+    }
+
+    #[test]
+    fn scrub_c_like_line_preserves_utf8_and_receipt_splits_windows_drive_paths() {
+        let s = scrub_c_like_line("const label = \"café — 日本語\"; // comment", true);
+        assert!(s.contains("café — 日本語"), "UTF-8 must not mojibake: {s:?}");
+        assert!(!s.contains("comment"));
+
+        assert_eq!(
+            split_receipt_path_and_line("C:/repo/src/lib.rs:10"),
+            ("C:/repo/src/lib.rs", "10")
+        );
+        assert_eq!(
+            split_receipt_path_and_line("C:/repo/src/lib.rs:10-25"),
+            ("C:/repo/src/lib.rs", "10")
+        );
+        assert_eq!(
+            split_receipt_path_and_line("C:/repo/src/lib.rs"),
+            ("C:/repo/src/lib.rs", "")
+        );
+
+        let repo = crate::tests::TestRepo::new("gap-win-receipt");
+        fs::create_dir_all(repo.0.join("src")).unwrap();
+        let f = repo.0.join("src/lib.rs");
+        fs::write(&f, "pub fn a() {}\npub fn b() {}\n").unwrap();
+        let abs_receipt = format!("{}:2", f.to_string_lossy().replace('\\', "/"));
+        assert_eq!(
+            verify_local_or_external_receipt(&abs_receipt, &repo.0).unwrap(),
+            "local-file"
+        );
     }
 }

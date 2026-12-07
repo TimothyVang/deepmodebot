@@ -36,8 +36,55 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 SCRATCH = ROOT / ".scratch"
-sys.path.insert(0, str(ROOT / "plugins/deepmodebot/skills/deepmodebot/assets/pr-agent"))
-import pr_agent_local
+STRIPPED_API_KEYS = frozenset({
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+})
+
+CREDENTIAL_ENV_RE = re.compile(
+    r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS|COOKIES|PAT)(?:_ID)?$"
+    r"|^(?:AWS|AZURE|GOOGLE|GCLOUD|VERTEX|BEDROCK|ANTHROPIC|OPENAI|CODEX|GEMINI|CLAUDE_CODE_USE|OMP_AUTH_BROKER|PI_AUTH_BROKER)_",
+    re.IGNORECASE,
+)
+
+
+def scrubbed_env():
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in STRIPPED_API_KEYS and not CREDENTIAL_ENV_RE.search(k)
+    }
+
+def _dmb_cmd():
+    exe = shutil.which("dmb")
+    return [exe] if exe else ["node", str(ROOT / "bin" / "deepmodebot.mjs")]
+
+
+def omp_oauth_credentials(model):
+    agent_dir = (
+        os.environ.get("OMP_AGENT_DIR")
+        or os.environ.get("PI_CODING_AGENT_DIR")
+        or str(Path.home() / ".omp" / "agent")
+    )
+    proc = subprocess.run(
+        [*_dmb_cmd(), "pr-agent", "check-oauth", "--agent-dir", agent_dir, "--model", model],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip() or f"dmb pr-agent check-oauth exited {proc.returncode}"
+        raise RuntimeError(msg)
+    return set(json.loads(proc.stdout).get("credentials") or [])
 SKIP_DIRS = {".git", ".omp", ".scratch", ".worktrees", "node_modules"}
 # Words in replies and action logs that would tell a judge which candidates had deepmodebot installed.
 SCRUB = [(r"light[ -]?panel[ -]?", ""), (r"deep[ -]?mode", "the workflow"), (r"\bplaybook(s?)\b", r"checklist\1")]
@@ -63,7 +110,7 @@ def git(*args, cwd):
 
 
 def child_env(folder):
-    env = pr_agent_local.scrubbed_env()
+    env = scrubbed_env()
     temp = Path(folder) / ".scratch/tmp"
     temp.mkdir(parents=True, exist_ok=True)
     env.update(TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
@@ -167,7 +214,7 @@ def run(args):
     key = json.loads(t.key.read_text(encoding="utf-8"))
     if any((t.runs / number / "events.jsonl").exists() for number in key["candidates"]):
         sys.exit("candidate outputs already exist; choose a new --run-id instead of overwriting evidence")
-    credentials = pr_agent_local.omp_oauth_credentials(args.model)
+    credentials = omp_oauth_credentials(args.model)
     key["runtime"] = {"omp": subprocess.run([shutil.which("omp") or "omp", "--version"],
                          capture_output=True, text=True, check=True).stdout.strip(),
                       "model": args.model, "max_cost": args.max_cost, "max_time": args.max_time,
@@ -658,7 +705,7 @@ def start_judges(t, args, prompt):
     omp = shutil.which("omp") or sys.exit("omp is not on PATH")
     jobs = []
     for index, model in enumerate(args.judge_model, 1):
-        pr_agent_local.omp_oauth_credentials(model)
+        omp_oauth_credentials(model)
         run_dir = t.runs / f"judge-{index}"
         if run_dir.exists():
             sys.exit("judge evidence already exists; choose a new --run-id")

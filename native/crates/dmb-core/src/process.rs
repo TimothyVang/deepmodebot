@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -128,39 +129,78 @@ pub fn quote_win_cmd_cmdline(exe: &Path, args: &[&str]) -> Result<String, String
     Ok(out)
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+fn has_pathext_extension(path: &Path, pathext_env: Option<&str>) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let dotted = format!(".{ext}");
+    let raw = pathext_env
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(".EXE;.CMD;.BAT;.COM");
+    raw.split(';')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .any(|e| e.eq_ignore_ascii_case(&dotted))
+}
+
+fn which_in_path(bin: &str, path_var: &OsStr, pathext_val: Option<&str>) -> Option<PathBuf> {
+    let p = Path::new(bin);
+    if p.components().count() > 1 {
+        return is_executable_file(p).then(|| p.to_path_buf());
+    }
+    let exts: &[&str] = if cfg!(windows) && !has_pathext_extension(p, pathext_val) {
+        &[".exe", ".cmd", ".bat", ".com", ""]
+    } else {
+        &[""]
+    };
+    for dir in std::env::split_paths(path_var) {
+        for ext in exts {
+            let cand = dir.join(format!("{bin}{ext}"));
+            if is_executable_file(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn which_in_env(bin: &str, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
     let p = Path::new(bin);
     if p.components().count() > 1 {
-        return if p.is_file() { Some(p.to_path_buf()) } else { None };
+        return is_executable_file(p).then(|| p.to_path_buf());
     }
     let Some(map) = env else {
-        return which(bin).or_else(|| if p.is_file() { Some(p.to_path_buf()) } else { None });
+        return which(bin).or_else(|| is_executable_file(p).then(|| p.to_path_buf()));
     };
     let path_val = map
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
         .map(|(_, v)| v.as_str());
+    let pathext_val = map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
+        .map(|(_, v)| v.as_str());
     if let Some(path_str) = path_val {
-        let exts: Vec<&str> = if p.extension().is_some() {
-            vec![""]
-        } else {
-            vec![".exe", ".cmd", ".bat", ".com", ""]
-        };
-        for dir in std::env::split_paths(path_str) {
-            for ext in &exts {
-                let cand = dir.join(format!("{bin}{ext}"));
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
+        if let Some(found) = which_in_path(bin, OsStr::new(path_str), pathext_val) {
+            return Some(found);
         }
     }
-    if p.is_file() {
-        Some(p.to_path_buf())
-    } else {
-        None
-    }
+    is_executable_file(p).then(|| p.to_path_buf())
 }
 
 #[cfg(windows)]
@@ -289,36 +329,11 @@ pub fn run_cmd_full(
 pub fn which(bin: &str) -> Option<PathBuf> {
     let p = Path::new(bin);
     if p.components().count() > 1 {
-        if p.is_file() {
-            return Some(p.to_path_buf());
-        }
-        return None;
+        return is_executable_file(p).then(|| p.to_path_buf());
     }
     let path_var = std::env::var_os("PATH")?;
-    let exts: Vec<String> = if cfg!(windows) {
-        if p.extension().is_some() {
-            vec![String::new()]
-        } else {
-            vec![
-                ".exe".into(),
-                ".cmd".into(),
-                ".bat".into(),
-                ".com".into(),
-                String::new(),
-            ]
-        }
-    } else {
-        vec![String::new()]
-    };
-    for dir in std::env::split_paths(&path_var) {
-        for ext in &exts {
-            let cand = dir.join(format!("{bin}{ext}"));
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
+    let pathext_val = std::env::var("PATHEXT").ok();
+    which_in_path(bin, &path_var, pathext_val.as_deref())
 }
 
 pub fn kill_process_tree(pid: u32) {
@@ -392,6 +407,68 @@ mod tests {
         let payload = format!("a\" & echo X > \"{}\" & \"b", marker.display());
         let _ = run_cmd_full("dmbtestshim", &[&payload], None, Some(&env_map), None);
         assert!(!marker.exists(), "BatBadBut command injection succeeded!");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pathext_detection_allows_dotted_binaries_like_python3_11() {
+        assert!(!has_pathext_extension(Path::new("python3.11"), None));
+        assert!(!has_pathext_extension(Path::new("node.v22"), Some(".EXE;.CMD;.BAT;.COM")));
+        assert!(!has_pathext_extension(Path::new("plain"), None));
+        assert!(has_pathext_extension(Path::new("python3.11.exe"), None));
+        assert!(has_pathext_extension(Path::new("tool.CMD"), None));
+        assert!(has_pathext_extension(Path::new("script.bat"), None));
+        assert!(has_pathext_extension(Path::new("legacy.COM"), None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn which_and_which_in_env_find_dotted_windows_binaries() {
+        let dir = std::env::temp_dir().join(format!(
+            "dmb-core-which-{}",
+            crate::crypto::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let py = dir.join("python3.11.exe");
+        let cmd = dir.join("tool2.7.cmd");
+        std::fs::write(&py, b"stub").unwrap();
+        std::fs::write(&cmd, "@echo off\r\n").unwrap();
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("PATH".to_string(), dir.display().to_string());
+        env_map.insert("PATHEXT".to_string(), ".EXE;.CMD;.BAT;.COM".to_string());
+
+        assert_eq!(which_in_env("python3.11", Some(&env_map)), Some(py.clone()));
+        assert_eq!(which_in_env("python3.11.exe", Some(&env_map)), Some(py.clone()));
+        assert_eq!(which_in_env("tool2.7", Some(&env_map)), Some(cmd.clone()));
+        assert_eq!(
+            which_in_path("python3.11", dir.as_os_str(), Some(".EXE;.CMD;.BAT;.COM")),
+            Some(py)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn which_requires_unix_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "dmb-core-which-unix-{}",
+            crate::crypto::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nonexec = dir.join("notexec");
+        let exec = dir.join("runme");
+        std::fs::write(&nonexec, "#!/bin/sh\n").unwrap();
+        std::fs::write(&exec, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&nonexec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(which_in_path("notexec", dir.as_os_str(), None), None);
+        assert_eq!(which_in_path("runme", dir.as_os_str(), None), Some(exec));
+        assert_eq!(which(&nonexec.to_string_lossy()), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

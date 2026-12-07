@@ -618,8 +618,23 @@ fn hash_repo_file(root: &Path, raw: &str) -> Result<(String, String, u64), Strin
         return Err(format!("invalid repo-relative path: {raw:?}"));
     }
     let resolved_root = real_path(root);
+    let mut cur = resolved_root.clone();
+    for comp in Path::new(&norm).components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                cur.push(seg);
+                let meta = fs::symlink_metadata(&cur)
+                    .map_err(|_| format!("missing required file: {norm}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("not a regular file (symlinks rejected): {norm}"));
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return Err(format!("invalid repo-relative path: {raw:?}")),
+        }
+    }
     let full = resolved_root.join(&norm);
-    if !inside(&full, &resolved_root) {
+    if !inside(&full, &resolved_root) || !inside(&real_path(&full), &resolved_root) {
         return Err(format!("path escapes project root: {raw:?}"));
     }
     let meta = fs::symlink_metadata(&full)
@@ -1610,11 +1625,7 @@ fn reverify_stored_judge(
         return false;
     }
     for (rk, exp_sha) in &renders_map {
-        if hash_state_or_repo_file(root, sdir, rk)
-            .map(|(_, s)| s == *exp_sha)
-            .unwrap_or(false)
-            == false
-        {
+        if !hash_state_or_repo_file(root, sdir, rk).is_ok_and(|(_, s)| s == *exp_sha) {
             return false;
         }
     }
@@ -1660,18 +1671,15 @@ fn reverify_stored_judge(
             req
         }
         None => {
-            if !verdict_signer.is_empty() {
-                if !allowed_producers.is_empty()
-                    && !allowed_producers.iter().any(|p| p == verdict_signer)
-                {
-                    return false;
-                }
-                verdict_signer
-            } else if !pubkey_map.is_empty() || !allowed_producers.is_empty() {
-                return false;
-            } else {
+            if verdict_signer.is_empty() {
                 return false;
             }
+            if !allowed_producers.is_empty()
+                && !allowed_producers.iter().any(|p| p == verdict_signer)
+            {
+                return false;
+            }
+            verdict_signer
         }
     };
     let exp_pk = pubkey_map
@@ -2389,5 +2397,27 @@ mod tests {
         assert!(verify_receipt_cryptography_bound(
             &tampered, &out_sha, &["spark-node".into()], &pks, Some("slug-b"), Some(&refs)
         ).is_err());
+    }
+
+    #[test]
+    fn hash_repo_file_rejects_intermediate_directory_symlinks() {
+        let base = crate::tests::TestRepo::new("reward-ledger-symlink-dir");
+        let repo = base.0.join("repo");
+        let outside = base.0.join("outside");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside-secret").unwrap();
+        fs::write(repo.join("ok.txt"), b"inside").unwrap();
+        assert!(hash_repo_file(&repo, "ok.txt").is_ok());
+        assert!(hash_repo_file(&repo, "../outside/secret.txt").is_err());
+        let link_dir = repo.join("linked");
+        #[cfg(unix)]
+        let link_ok = std::os::unix::fs::symlink(&outside, &link_dir).is_ok();
+        #[cfg(windows)]
+        let link_ok = std::os::windows::fs::symlink_dir(&outside, &link_dir).is_ok();
+        if link_ok {
+            let err = hash_repo_file(&repo, "linked/secret.txt").unwrap_err();
+            assert!(err.contains("symlinks rejected") || err.contains("escapes"), "unexpected err: {err}");
+        }
     }
 }

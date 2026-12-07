@@ -77,6 +77,9 @@ pub struct MatchRecord {
     pub finished_at: String,
 }
 
+pub const MAX_ARENA_CANDIDATES: usize = 8;
+pub const MAX_CACHED_MATCHES: usize = 64;
+
 pub struct Manager {
     pub store: Arc<Store>,
     pub orchestrator: Arc<orchestrator::Engine>,
@@ -84,7 +87,6 @@ pub struct Manager {
     matches: RwLock<HashMap<String, MatchRecord>>,
     repo_merge_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
-
 impl Manager {
     pub fn new(
         store: Arc<Store>,
@@ -113,6 +115,23 @@ impl Manager {
             .clone()
     }
 
+    fn prune_matches_locked(map: &mut HashMap<String, MatchRecord>) {
+        while map.len() > MAX_CACHED_MATCHES {
+            let evict_id = map
+                .iter()
+                .min_by(|(id_a, a), (id_b, b)| {
+                    (a.status == "running", a.created_at.as_str(), id_a.as_str())
+                        .cmp(&(b.status == "running", b.created_at.as_str(), id_b.as_str()))
+                })
+                .map(|(id, _)| id.clone());
+            if let Some(id) = evict_id {
+                map.remove(&id);
+            } else {
+                break;
+            }
+        }
+    }
+
     fn load_from_store(&self) {
         let mut map = self.matches.write().unwrap_or_else(|e| e.into_inner());
         if let Ok(Some(val)) = self.store.get_store_item("arena", "index") {
@@ -133,6 +152,7 @@ impl Manager {
                 }
             }
         }
+        Self::prune_matches_locked(&mut map);
     }
 
     fn persist_match(&self, id: &str) {
@@ -151,7 +171,20 @@ impl Manager {
     }
 
     pub fn get(&self, id: &str) -> Option<MatchRecord> {
-        self.matches.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+        if let Some(rec) = self
+            .matches
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+        {
+            return Some(rec);
+        }
+        self.store
+            .get_store_item("arena_match", id)
+            .ok()
+            .flatten()
+            .and_then(|val| serde_json::from_value::<MatchRecord>(val).ok())
     }
 
     pub fn start_match(self: &Arc<Self>, req: RunRequest) -> Result<MatchRecord, String> {
@@ -160,6 +193,12 @@ impl Manager {
         }
         if req.candidates.is_empty() {
             return Err("at least one candidate is required".to_string());
+        }
+        if req.candidates.len() > MAX_ARENA_CANDIDATES {
+            return Err(format!(
+                "too many candidates ({}); maximum is {MAX_ARENA_CANDIDATES}",
+                req.candidates.len()
+            ));
         }
         let mut repo_root = req.repo_root.trim().to_string();
         if repo_root.is_empty() {
@@ -200,10 +239,11 @@ impl Manager {
             finished_at: String::new(),
         };
         let match_id = match_rec.id.clone();
-        self.matches
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(match_id.clone(), match_rec.clone());
+        {
+            let mut map = self.matches.write().unwrap_or_else(|e| e.into_inner());
+            map.insert(match_id.clone(), match_rec.clone());
+            Self::prune_matches_locked(&mut map);
+        }
         self.persist_match(&match_id);
 
         let mgr = self.clone();
@@ -467,4 +507,37 @@ pub fn score_candidate(cr: &CandidateResult) -> f64 {
         score += 5.0 * (1.0 - (cr.duration_ms as f64 / 60_000.0));
     }
     score
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_matches_caps_map_and_evicts_oldest_non_running_first() {
+        let mut map = HashMap::new();
+        for i in 0..(MAX_CACHED_MATCHES + 10) {
+            let id = format!("m-{i:03}");
+            map.insert(
+                id.clone(),
+                MatchRecord {
+                    id,
+                    status: if i == 0 {
+                        "running".to_string()
+                    } else {
+                        "completed".to_string()
+                    },
+                    created_at: format!("2026-12-01T00:{:02}:{:02}Z", i / 60, i % 60),
+                    ..Default::default()
+                },
+            );
+        }
+        Manager::prune_matches_locked(&mut map);
+        assert_eq!(map.len(), MAX_CACHED_MATCHES);
+        // Running match m-000 is preserved while oldest completed matches (m-001..=m-010) are evicted
+        assert!(map.contains_key("m-000"));
+        assert!(!map.contains_key("m-001"));
+        assert!(!map.contains_key("m-010"));
+        assert!(map.contains_key("m-011"));
+    }
 }

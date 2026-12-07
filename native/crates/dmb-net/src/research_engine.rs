@@ -95,6 +95,28 @@ fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+fn is_valid_pubmed_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn encode_path_segment(seg: &str) -> Result<String, String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return Err(format!("invalid URL path segment: {seg:?}"));
+    }
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    Ok(out)
+}
+
 fn endpoint(ctx: &FetchCtx, default_base: &str, path_and_query: &str) -> String {
     let base = ctx
         .api_base
@@ -236,7 +258,10 @@ async fn fetch_pubmed(ctx: &FetchCtx) -> Result<Vec<ResearchHit>, String> {
             ctx.limit
         ),
     );
-    let ids = parse_pubmed_esearch(&get_json(ctx, &search_url).await?);
+    let ids: Vec<String> = parse_pubmed_esearch(&get_json(ctx, &search_url).await?)
+        .into_iter()
+        .filter(|id| is_valid_pubmed_id(id))
+        .collect();
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -512,15 +537,27 @@ async fn dispatch_sec_code(source: &str, ctx: &FetchCtx) -> Option<Result<Vec<Re
         }
         "pypi" => {
             let (_, pkg) = split_ecosystem_pkg(&ctx.query, "pypi");
-            let url = endpoint(ctx, "https://pypi.org", &format!("/pypi/{}/json", enc(&pkg)));
+            let encoded_pkg = match encode_path_segment(&pkg) {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            };
+            let url = endpoint(ctx, "https://pypi.org", &format!("/pypi/{encoded_pkg}/json"));
             Some(get_json(ctx, &url).await.map(|v| parse_pypi(&v)))
         }
         "deps-dev" => {
             let (sys, pkg) = split_ecosystem_pkg(&ctx.query, "npm");
+            let encoded_sys = match encode_path_segment(&sys) {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            };
+            let encoded_pkg = match encode_path_segment(&pkg) {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            };
             let url = endpoint(
                 ctx,
                 "https://api.deps.dev",
-                &format!("/v3/systems/{}/packages/{}", enc(&sys), enc(&pkg)),
+                &format!("/v3/systems/{encoded_sys}/packages/{encoded_pkg}"),
             );
             Some(get_json(ctx, &url).await.map(|v| parse_deps_dev(&v)))
         }
@@ -901,4 +938,41 @@ pub async fn run_research(args: &[String]) -> Result<(), String> {
     let output = execute_research(args).await?;
     print!("{output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_pubmed_id_requires_ascii_digits() {
+        assert!(is_valid_pubmed_id("390001"));
+        assert!(is_valid_pubmed_id("0"));
+        assert!(!is_valid_pubmed_id(""));
+        assert!(!is_valid_pubmed_id("390001&retmode=xml"));
+        assert!(!is_valid_pubmed_id("390001#frag"));
+        assert!(!is_valid_pubmed_id("abc"));
+        assert!(!is_valid_pubmed_id("٣٩٠٠٠١"));
+    }
+
+    #[test]
+    fn test_encode_path_segment_rejects_dot_segments_and_percent_encodes() {
+        assert!(encode_path_segment("").is_err());
+        assert!(encode_path_segment(".").is_err());
+        assert!(encode_path_segment("..").is_err());
+        assert_eq!(encode_path_segment("requests").unwrap(), "requests");
+        assert_eq!(
+            encode_path_segment("zope.interface").unwrap(),
+            "zope.interface"
+        );
+        assert_eq!(
+            encode_path_segment("@types/node").unwrap(),
+            "%40types%2Fnode"
+        );
+        assert_eq!(
+            encode_path_segment("foo bar?a=1#b").unwrap(),
+            "foo%20bar%3Fa%3D1%23b"
+        );
+        assert_eq!(encode_path_segment("../secret").unwrap(), "..%2Fsecret");
+    }
 }

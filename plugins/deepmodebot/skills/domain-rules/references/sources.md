@@ -1,6 +1,6 @@
 # Sources
 
-161 public engineering explainer videos published in 2026, current as of 2026-11-11. Upload dates are approximate and may be off by a few days.
+102 public engineering explainer videos published in 2026, current as of 2026-11-11. Upload dates are approximate and may be off by a few days.
 
 | Key | Uploaded | Video |
 |---|---|---|

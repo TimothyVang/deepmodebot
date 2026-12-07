@@ -175,7 +175,7 @@ NEW_MAPPINGS = {
         "disposition": "mapped",
         "routes": [
             "plugins/deepmodebot/skills/deepmodebot/references/techniques/model-setup.md",
-            "plugins/deepmodebot/skills/deepmodebot/assets/setup/model_setup.py",
+            "native/crates/dmb-state/src/setup.rs",
         ],
         "state": "mapped",
         "limits": "Cross-harness .deepmodebot/models.json configurator and budget ladder rather than ~/.cursor/rules/pstack-models.mdc.",

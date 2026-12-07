@@ -261,19 +261,40 @@ pub const MAX_STDIO_FRAME_BYTES: usize = 16 << 20;
 const MAX_STDIO_HEADERS: usize = 64;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum StdioFraming {
+pub(crate) enum StdioFraming {
     Ndjson,
     ContentLength,
 }
 
-fn parse_content_length_header(line: &str) -> Option<Result<usize, std::num::ParseIntError>> {
-    const PREFIX: &[u8] = b"content-length:";
-    let bytes = line.as_bytes();
-    if bytes.len() >= PREFIX.len() && bytes[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
-        Some(line[PREFIX.len()..].trim().parse::<usize>())
-    } else {
-        None
+fn parse_stdio_header(line: &str) -> Option<(&str, &str)> {
+    if line.starts_with('{') || line.starts_with('[') {
+        return None;
     }
+    let (name, val) = line.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some((name, val.trim()))
+}
+
+fn parse_content_length_value(val: &str) -> std::io::Result<usize> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid Content-Length header",
+        ));
+    }
+    val.parse::<usize>().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid Content-Length header",
+        )
+    })
 }
 
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
@@ -313,7 +334,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
+pub(crate) async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
 ) -> std::io::Result<Option<(Vec<u8>, StdioFraming)>> {
@@ -329,17 +350,20 @@ async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
         if trimmed.is_empty() {
             continue;
         }
-        // Check Content-Length header framing (LSP / MCP Content-Length)
-        if let Some(parsed_len) = parse_content_length_header(trimmed) {
-            let mut content_len = parsed_len.map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid Content-Length header")
-            })?;
+        // Check HTTP/LSP header framing (Content-Length, Content-Type, etc. in any order)
+        if let Some((first_name, first_val)) = parse_stdio_header(trimmed) {
+            let mut content_len: Option<usize> = None;
+            if first_name.eq_ignore_ascii_case("content-length") {
+                content_len = Some(parse_content_length_value(first_val)?);
+            }
             let mut header_count = 1usize;
-            // Read remaining headers until blank line
             loop {
                 let hn = read_bounded_line(reader, &mut line_buf, max_bytes).await?;
                 if hn == 0 {
-                    return Ok(None);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF in stdio frame headers",
+                    ));
                 }
                 let hstr = std::str::from_utf8(&line_buf)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -354,15 +378,32 @@ async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
                         "too many stdio frame headers",
                     ));
                 }
-                if let Some(next_len) = parse_content_length_header(htrim) {
-                    content_len = next_len.map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "invalid Content-Length header",
-                        )
-                    })?;
+                let Some((hname, hval)) = parse_stdio_header(htrim) else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "malformed stdio frame header",
+                    ));
+                };
+                if hname.eq_ignore_ascii_case("content-length") {
+                    let next_len = parse_content_length_value(hval)?;
+                    if let Some(prev) = content_len {
+                        if prev != next_len {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "conflicting duplicate Content-Length headers",
+                            ));
+                        }
+                    } else {
+                        content_len = Some(next_len);
+                    }
                 }
             }
+            let Some(content_len) = content_len else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "missing Content-Length header",
+                ));
+            };
             if content_len == 0 {
                 continue;
             }
@@ -381,7 +422,7 @@ async fn read_stdio_frame<R: AsyncBufRead + Unpin>(
     }
 }
 
-async fn write_stdio_frame<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_stdio_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     payload: &Value,
     framing: StdioFraming,
@@ -422,10 +463,24 @@ where
         let Some((raw, framing)) = frame else {
             break;
         };
-        let Ok(req) = serde_json::from_slice::<RpcRequest>(&raw) else {
-            continue;
+        let req = match serde_json::from_slice::<RpcRequest>(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                let parse_err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: {e}")
+                    }
+                });
+                write_stdio_frame(&mut writer, &parse_err, framing)
+                    .await
+                    .map_err(|we| format!("stdio write: {we}"))?;
+                continue;
+            }
         };
-        if req.id.is_none() && req.method.starts_with("notifications/") {
+        if req.id.is_none() {
             continue;
         }
         let resp = dispatch_mcp_with_loader(req, || {
@@ -766,6 +821,67 @@ pub async fn handle_studio_harnesses(State(srv): State<Arc<Server>>) -> Response
     )
 }
 
+#[derive(Deserialize)]
+struct ConfigPatch {
+    #[serde(default)]
+    allowed_harnesses: Vec<String>,
+    #[serde(default)]
+    harness_priority: Vec<String>,
+    #[serde(default)]
+    default_harness: String,
+    #[serde(default)]
+    default_sandbox: String,
+    #[serde(default)]
+    use_subscription: Option<bool>,
+}
+
+fn normalize_harness_list(field: &str, items: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(items.len());
+    for h in items {
+        let norm = h.trim().to_ascii_lowercase();
+        if !config::SUPPORTED_HARNESSES.contains(&norm.as_str()) {
+            return Err(format!("unsupported harness \"{h}\" in {field}"));
+        }
+        out.push(norm);
+    }
+    Ok(out)
+}
+
+fn apply_config_patch(base: &config::RuntimeConfig, patch: &ConfigPatch) -> Result<config::RuntimeConfig, String> {
+    let allowed = normalize_harness_list("allowed_harnesses", &patch.allowed_harnesses)?;
+    let priority = normalize_harness_list("harness_priority", &patch.harness_priority)?;
+    let default_harness = patch.default_harness.trim().to_ascii_lowercase();
+    if !default_harness.is_empty()
+        && default_harness != "auto"
+        && !config::SUPPORTED_HARNESSES.contains(&default_harness.as_str())
+    {
+        return Err(format!("unsupported default_harness \"{}\"", patch.default_harness));
+    }
+    let default_sandbox = patch.default_sandbox.trim().to_ascii_lowercase();
+    if !default_sandbox.is_empty()
+        && !config::SUPPORTED_SANDBOX_TIERS.contains(&default_sandbox.as_str())
+    {
+        return Err(format!("unsupported default_sandbox \"{}\"", patch.default_sandbox));
+    }
+    let mut candidate = base.clone();
+    if !allowed.is_empty() {
+        candidate.allowed_harnesses = allowed;
+    }
+    if !priority.is_empty() {
+        candidate.harness_priority = priority;
+    }
+    if !default_harness.is_empty() {
+        candidate.default_harness = default_harness;
+    }
+    if !default_sandbox.is_empty() {
+        candidate.default_sandbox = default_sandbox;
+    }
+    if let Some(us) = patch.use_subscription {
+        candidate.use_subscription = us;
+    }
+    Ok(candidate)
+}
+
 pub async fn handle_studio_config(
     State(srv): State<Arc<Server>>,
     method: Method,
@@ -776,43 +892,22 @@ pub async fn handle_studio_config(
             Ok(b) => b,
             Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
         };
-        #[derive(Deserialize)]
-        struct ConfigPatch {
-            #[serde(default)]
-            allowed_harnesses: Vec<String>,
-            #[serde(default)]
-            harness_priority: Vec<String>,
-            #[serde(default)]
-            default_harness: String,
-            #[serde(default)]
-            default_sandbox: String,
-            #[serde(default)]
-            use_subscription: Option<bool>,
-        }
         let patch: ConfigPatch = match serde_json::from_slice(&raw) {
             Ok(p) => p,
             Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
         };
-        let snap = {
-            let mut cfg = srv.cfg.write().unwrap_or_else(|e| e.into_inner());
-            if !patch.allowed_harnesses.is_empty() {
-                cfg.allowed_harnesses = patch.allowed_harnesses;
-            }
-            if !patch.harness_priority.is_empty() {
-                cfg.harness_priority = patch.harness_priority;
-            }
-            if !patch.default_harness.is_empty() {
-                cfg.default_harness = patch.default_harness;
-            }
-            if !patch.default_sandbox.is_empty() {
-                cfg.default_sandbox = patch.default_sandbox;
-            }
-            if let Some(us) = patch.use_subscription {
-                cfg.use_subscription = us;
-            }
-            cfg.clone()
+        let current = srv.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let candidate = match apply_config_patch(&current, &patch) {
+            Ok(c) => c,
+            Err(msg) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": msg})),
         };
-        let _ = config::save_user_config(&snap);
+        if let Err(e) = config::save_user_config(&candidate) {
+            return json_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("failed to persist runtime config: {e}")}),
+            );
+        }
+        *srv.cfg.write().unwrap_or_else(|e| e.into_inner()) = candidate;
     }
     let mut cur = srv.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
     if !cur.auth_token.is_empty() {
@@ -970,5 +1065,52 @@ mod tests {
             drop(client_in);
             srv_task.await.unwrap().unwrap();
         });
+    }
+
+    #[tokio::test]
+    async fn stdio_frame_handles_headers_before_content_length_and_rejects_conflicts() {
+        let payload = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let input = format!(
+            "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nX-Trace: 1\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            payload
+        );
+        let mut cur = Cursor::new(input.as_bytes());
+        let (raw, framing) = read_stdio_frame(&mut cur, MAX_STDIO_FRAME_BYTES)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(framing, StdioFraming::ContentLength);
+        assert_eq!(raw, payload.as_bytes());
+
+        let conflict = "Content-Length: 10\r\nContent-Length: 20\r\n\r\n0123456789";
+        let mut cur_bad = Cursor::new(conflict.as_bytes());
+        let err = read_stdio_frame(&mut cur_bad, MAX_STDIO_FRAME_BYTES)
+            .await
+            .expect_err("conflicting duplicate Content-Length must fail closed");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn stdio_loop_returns_parse_error_and_skips_notifications_without_id() {
+        let input = concat!(
+            "{not valid json}\n",
+            r#"{"jsonrpc":"2.0","method":"custom/notify","params":{}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, "\n"
+        );
+        let mut out = Vec::new();
+        serve_stdio_mcp_lazy(Cursor::new(input.as_bytes()), &mut out, || {
+            Err("lazy boot should not run".to_string())
+        })
+        .await
+        .unwrap();
+        let out_str = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 2, "expected parse error + ping only, got: {out_str}");
+        let r0: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0["error"]["code"], json!(-32700));
+        assert_eq!(r0["id"], Value::Null);
+        let r1: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1["id"], json!(7));
     }
 }

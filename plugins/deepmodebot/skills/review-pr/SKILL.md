@@ -5,11 +5,11 @@ description: "Review a PR (/review-pr) with parallel code-verified reviewers and
 
 # /review-pr
 
-Read `skill://deepmodebot` (`../deepmodebot/SKILL.md` from this folder, or `~/.gemini/config/plugins/deepmodebot/skills/deepmodebot/SKILL.md` in Antigravity, for **Contain the work**, **Autonomy**, **Secrets**, and subscription rules) and `skill://deepmodebot/references/techniques/pr-review.md` (`../deepmodebot/references/techniques/pr-review.md`) in full, then follow them to review the requested PR in PR mode on this repo.
+Read `skill://deepmodebot` (`../deepmodebot/SKILL.md` from this folder, or `~/.gemini/config/plugins/deepmodebot/skills/deepmodebot/SKILL.md` in Antigravity, for `## Hard invariants, Containment & Autonomy`) and `skill://deepmodebot/references/techniques/pr-review.md` (`../deepmodebot/references/techniques/pr-review.md`) in full, then follow them to review the requested PR in PR mode on this repo.
 
 Run every step yourself, pinning parallel `reviewer` subagents (`invoke_subagent` with `Model: "flash"`, Claude `Agent` with `haiku`, or `omp` `@smol`, `2-4` batched turns; never `inherit` top-tier models unless requested) and running local verification checks directly (`dmb pr-agent`, `dmb diff-coverage`, `dmb gate slop`, `dmb gate sec`).
 Do not ask which lenses or models to use.
 Post the review as a comment on the user's repo's PR without asking; on someone else's repo, show the body and ask first.
-Never approve or request changes. Fix-ups and merges follow deepmodebot's Autonomy section: merge only on a panel pass.
+Never approve or request changes. Fix-ups and merges follow `## Hard invariants, Containment & Autonomy`: merge only on a panel pass.
 
 Apply this to the PR number or URL the user specified.

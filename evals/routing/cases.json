@@ -360,6 +360,132 @@
       "route": "self-grill",
       "size": "none",
       "note": "Adversarial audit of proof diff for sorry/native_decide escapes and overclaims routes to self-grill."
+    },
+    {
+      "id": "motion-graphics-launch-video",
+      "request": "Create a 30-second Remotion launch video with beat-synced cuts, kinetic typography, and a locked STORYBOARD.md before rendering the MP4.",
+      "route": "motion-graphics",
+      "size": "M",
+      "note": "Code-rendered Remotion launch video with STORYBOARD.md gating routes to motion-graphics."
+    },
+    {
+      "id": "video-upload-validation-not-motion-graphics",
+      "request": "Add a 50MB file size validation check and error toast for the video upload form and src/api/uploads.ts.",
+      "route": "feature",
+      "size": "M",
+      "note": "Negative control: ordinary video upload form validation is a feature, not motion-graphics."
+    },
+    {
+      "id": "sota-university-research",
+      "request": "Research peer-reviewed university studies and SOTA open-source libraries on CRDT sync algorithms and produce a gap matrix against our repo.",
+      "route": "research",
+      "size": "none",
+      "note": "Adversarial multi-source peer-reviewed research and SOTA-vs-repo gap matrix routes to research."
+    },
+    {
+      "id": "article-filter-not-research",
+      "request": "Add a paper title filter query parameter to GET /api/articles in src/routes/articles.ts and update its unit tests.",
+      "route": "feature",
+      "size": "M",
+      "note": "Negative control: adding an API filter for articles/papers is a feature, not read-only research."
+    },
+    {
+      "id": "outer-loop-slack-intake",
+      "request": "Set up an outer-loop intake pipeline for Slack bug triage and automatic reproduction with a chief of staff agent and credential-isolated fix worker.",
+      "route": "outer-loop-intake",
+      "size": "L",
+      "note": "Slack bug intake, triage, and credential-isolated fix-worker automation routes to outer-loop-intake."
+    },
+    {
+      "id": "slack-message-typo-not-outer-loop",
+      "request": "Fix the formatting typo in the Slack signup alert message in src/lib/slack-notify.ts.",
+      "route": "bug-fix",
+      "size": "S",
+      "note": "Negative control: a one-line Slack alert formatting fix stays bug-fix size S, not outer-loop-intake."
+    },
+    {
+      "id": "automate-me-personal-skill",
+      "request": "Automate me: mine my recent chat transcripts for recurring corrections and turn my working style and conventions into a personal -mode skill.",
+      "route": "automate-me",
+      "size": "M",
+      "note": "Mining past transcripts to synthesize a personal -mode skill routes to automate-me."
+    },
+    {
+      "id": "weekly-invoice-cron-not-automate-me",
+      "request": "Automate sending the weekly invoice summary email every Monday via our existing background job runner.",
+      "route": "feature",
+      "size": "M",
+      "note": "Negative control: automating an app email job routes to feature, not automate-me."
+    },
+    {
+      "id": "ontology-systems-shacl-action-gate",
+      "request": "Design a Palantir-style operational ontology with LinkML schemas, SHACL validation shapes, object types, link types, and an action gate for our order fulfillment domain.",
+      "route": "ontology-systems",
+      "size": "L",
+      "note": "Operational ontology modeling with LinkML, SHACL, object/link types, and action gates routes to ontology-systems."
+    },
+    {
+      "id": "simple-enum-field-not-ontology",
+      "request": "Add an archived boolean column and filter option to the projects list page.",
+      "route": "feature",
+      "size": "M",
+      "note": "Negative control: an ordinary CRUD filter column routes to feature, not ontology-systems."
+    },
+    {
+      "id": "deepwork-multi-hour-journal",
+      "request": "Run a multi-hour deepwork loop with Spec-to-100 specs, hypothesis journaling, anti-thrash checkpoints, and compaction-proof resume to stabilize the distributed job scheduler.",
+      "route": "deepwork",
+      "size": "L",
+      "note": "Multi-hour hypothesis-journaled Spec-to-100 loop with checkpoints and resume routes to deepwork."
+    },
+    {
+      "id": "quick-doc-typo-not-deepwork",
+      "request": "Fix the misspelled heading 'Instalation' in docs/faq.md.",
+      "route": "bug-fix",
+      "size": "S",
+      "note": "Negative control: a one-word documentation typo fix stays bug-fix size S, not deepwork."
+    },
+    {
+      "id": "seo-and-geo-audit",
+      "request": "Audit our marketing site's technical SEO, Schema.org JSON-LD structured data, robots.txt, sitemap.xml, and llms.txt for GEO/AEO and agentic browsing.",
+      "route": "seo-and-geo",
+      "size": "none",
+      "note": "Technical SEO, Schema.org JSON-LD, llms.txt, and GEO/AEO audit routes to seo-and-geo."
+    },
+    {
+      "id": "header-link-fix-not-seo",
+      "request": "Fix the broken '/pricing' navigation link href in src/components/Navbar.tsx.",
+      "route": "bug-fix",
+      "size": "S",
+      "note": "Negative control: fixing a single broken nav link href stays bug-fix size S, not seo-and-geo."
+    },
+    {
+      "id": "office-documents-xlsx-report",
+      "request": "Generate a multi-sheet quarterly revenue Excel workbook (.xlsx) with dynamic SUMIF/XLOOKUP formulas and verify zero formula errors or layout regressions.",
+      "route": "office-documents",
+      "size": "M",
+      "note": "Authoring and verifying an Excel .xlsx workbook with dynamic formulas routes to office-documents."
+    },
+    {
+      "id": "csv-export-button-not-office-docs",
+      "request": "Add a button on the billing table that downloads the visible rows as a plain UTF-8 CSV.",
+      "route": "feature",
+      "size": "M",
+      "note": "Negative control: a plain CSV download button in the web app routes to feature, not office-documents."
+    },
+    {
+      "id": "code-quality-complexity-audit",
+      "request": "Run a code-quality audit on our branch to find functions with high cognitive complexity, cyclomatic complexity, and structural erosion, and simplify them.",
+      "route": "code-quality",
+      "size": "M",
+      "note": "Polyglot cognitive/cyclomatic complexity and structural erosion audit routes to code-quality."
+    },
+    {
+      "id": "rename-css-class-not-code-quality",
+      "request": "Rename the CSS class `.btn-old` to `.btn-secondary` in src/styles/buttons.css and src/components/Button.tsx.",
+      "route": "bug-fix",
+      "size": "S",
+      "note": "Negative control: a tiny CSS class rename stays bug-fix size S, not code-quality."
     }
   ]
 }

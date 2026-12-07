@@ -111,7 +111,7 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
                     .and_then(|e| e.to_str())
                     .map(|s| s.to_ascii_lowercase())
                     .unwrap_or_default();
-                if !allowed.iter().any(|a| *a == ext.as_str()) {
+                if !allowed.contains(&ext.as_str()) {
                     continue;
                 }
             }
@@ -122,6 +122,48 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
     out
 }
 
+fn match_char_class(p: &[char], start: usize, ch: char) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut negated = false;
+    if i < p.len() && matches!(p[i], '!' | '^') {
+        negated = true;
+        i += 1;
+    }
+    let content_start = i;
+    let mut matched = false;
+    while i < p.len() {
+        if i > content_start && p[i] == ']' {
+            return Some((i + 1, if negated { !matched } else { matched }));
+        }
+        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
+            if p[i] <= ch && ch <= p[i + 2] {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if p[i] == ch {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn step_single_token(p: &[char], pi: usize, ch: char) -> Option<usize> {
+    if pi >= p.len() {
+        return None;
+    }
+    if p[pi] == '[' {
+        return match match_char_class(p, pi, ch) {
+            Some((next_pi, true)) => Some(next_pi),
+            Some((_, false)) => None,
+            None => (ch == '[').then_some(pi + 1),
+        };
+    }
+    (p[pi] == '?' || p[pi] == ch).then_some(pi + 1)
+}
+
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.replace('\\', "/").chars().collect();
     let t: Vec<char> = text.replace('\\', "/").chars().collect();
@@ -129,8 +171,8 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     let mut star_pi: Option<usize> = None;
     let mut star_ti = 0usize;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
+        if let Some(next_pi) = step_single_token(&p, pi, t[ti]) {
+            pi = next_pi;
             ti += 1;
         } else if pi < p.len() && p[pi] == '*' {
             while pi < p.len() && p[pi] == '*' {
@@ -167,5 +209,26 @@ mod tests {
             "*a*a*a*a*a*a*a*a*a*a*a*a*b",
             &"a".repeat(60)
         ));
+    }
+
+    #[test]
+    fn glob_match_supports_posix_char_classes_and_malformed_brackets() {
+        assert!(glob_match("[A]GENTS.md", "AGENTS.md"));
+        assert!(!glob_match("[A]GENTS.md", "BGENTS.md"));
+        assert!(glob_match("[abc]at", "bat"));
+        assert!(!glob_match("[abc]at", "dat"));
+        assert!(glob_match("[a-z][0-9].rs", "k7.rs"));
+        assert!(!glob_match("[a-z][0-9].rs", "K7.rs"));
+        assert!(glob_match("[!0-9]*.txt", "a1.txt"));
+        assert!(!glob_match("[!0-9]*.txt", "5a.txt"));
+        assert!(glob_match("[^a-z]*.md", "AGENTS.md"));
+        assert!(!glob_match("[^a-z]*.md", "agents.md"));
+        assert!(glob_match("*[a-z].rs", "foo12z.rs"));
+        assert!(glob_match("[]a]", "]"));
+        // Malformed unclosed '[' falls back to literal '['
+        assert!(glob_match("[abc", "[abc"));
+        assert!(!glob_match("[abc", "a"));
+        assert!(glob_match("file[1.txt", "file[1.txt"));
+        assert!(glob_match("[!", "[!"));
     }
 }

@@ -17,11 +17,13 @@ const MESSAGE_LIMIT: usize = 200;
 const PREFIX_PROGRAMS: &[&str] = &["time", "sudo", "env"];
 const DRY_RUN_FLAGS: &[&str] = &[
     "--version",
+    "-V",
     "--help",
     "-h",
     "--list",
     "--no-run",
     "--collect-only",
+    "--co",
     "--dry-run",
 ];
 const PY_BENIGN_FLAGS: &[&str] = &["-B", "-u", "-s", "-S", "-E", "-I", "-O", "-OO"];
@@ -113,15 +115,27 @@ fn is_scratch(relative: &str) -> bool {
 fn is_protected_control_plane(relative: &str) -> bool {
     let norm = relative.replace('\\', "/").to_ascii_lowercase();
     let norm = norm.strip_prefix("./").unwrap_or(&norm);
-    norm == ".scratch/slices"
-        || norm.starts_with(".scratch/slices/")
-        || norm == ".scratch/dmb-ci-cache.kv"
-        || norm == ".scratch/ui-gate"
+    let norm = norm.trim_end_matches('/');
+    matches!(
+        norm,
+        ".scratch/slices"
+            | ".scratch/dmb-ci-cache.kv"
+            | ".scratch/ui-gate"
+            | ".scratch/spec-rubric"
+            | ".scratch/code-quality"
+            | ".scratch/f2p"
+            | ".scratch/reward-guard"
+            | ".scratch/sim"
+            | ".scratch/deepmode-memory.db"
+            | ".scratch/deepmode-memory.db-wal"
+            | ".scratch/deepmode-memory.db-shm"
+    ) || norm.starts_with(".scratch/slices/")
         || norm.starts_with(".scratch/ui-gate/")
-        || norm == ".scratch/spec-rubric"
         || norm.starts_with(".scratch/spec-rubric/")
-        || norm == ".scratch/code-quality"
         || norm.starts_with(".scratch/code-quality/")
+        || norm.starts_with(".scratch/f2p/")
+        || norm.starts_with(".scratch/reward-guard/")
+        || norm.starts_with(".scratch/sim/")
 }
 fn slice_path(root: &Path, worker: &str) -> Result<PathBuf, String> {
     if !worker_id_re().is_match(worker) {
@@ -216,18 +230,20 @@ pub fn check_write_issue(root: &Path, worker: &str, target: &str) -> Result<Opti
 
 fn relative_to_root(root: &Path, cand: &Path) -> String {
     if let Ok(r) = cand.strip_prefix(root) {
-        return r.to_string_lossy().replace('\\', "/");
+        return r
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
     }
     let rk = dmb_core::paths::norm_compare_key(root);
     let ck = dmb_core::paths::norm_compare_key(cand);
-    let prefix = if rk.ends_with('/') { rk } else { format!("{rk}/") };
+    let prefix = if rk.ends_with('/') { rk.clone() } else { format!("{rk}/") };
     if let Some(rest) = ck.strip_prefix(&prefix) {
-        // Preserve original case from cand's tail segments
-        let s = cand.to_string_lossy().replace('\\', "/");
-        if s.len() >= rest.len() {
-            return s[s.len() - rest.len()..].to_string();
-        }
         return rest.to_string();
+    }
+    if ck == rk {
+        return String::new();
     }
     cand.to_string_lossy().replace('\\', "/")
 }
@@ -420,6 +436,14 @@ fn split_segments(command: &str) -> Vec<(String, String)> {
             flush(&mut buf, &mut sep, &mut segments, &s);
             i += 2;
             continue;
+        } else if ch == '&' {
+            let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+            let next = chars.get(i + 1).copied();
+            if prev == Some('>') || prev == Some('<') || next == Some('>') {
+                buf.push(ch);
+            } else {
+                flush(&mut buf, &mut sep, &mut segments, "&");
+            }
         } else if matches!(ch, ';' | '|' | '\n') {
             let s = ch.to_string();
             flush(&mut buf, &mut sep, &mut segments, &s);
@@ -428,7 +452,11 @@ fn split_segments(command: &str) -> Vec<(String, String)> {
         }
         i += 1;
     }
+    let trailing_bg = buf.trim().is_empty() && sep == "&";
     flush(&mut buf, &mut sep, &mut segments, "");
+    if trailing_bg {
+        segments.push(("&".to_string(), "&".to_string()));
+    }
     segments
 }
 
@@ -629,7 +657,7 @@ fn match_command(claim: &str, command: &str) -> Option<CmdMatch> {
             masked: true,
         });
     }
-    if next_sep == ";" || next_sep == "\n" {
+    if matches!(next_sep, ";" | "\n" | "&") {
         return Some(CmdMatch {
             terminal: false,
             masked: true,
@@ -648,7 +676,7 @@ fn match_command(claim: &str, command: &str) -> Option<CmdMatch> {
         });
     }
     let has_later_mask = trailing.iter().any(|(_, sep)| {
-        matches!(sep.as_str(), "||" | ";" | "\n") || (sep == "|" && !pipefail_before)
+        matches!(sep.as_str(), "||" | ";" | "\n" | "&") || (sep == "|" && !pipefail_before)
     });
     Some(CmdMatch {
         terminal: false,
@@ -1513,6 +1541,62 @@ mod tests {
         assert!(
             issues.iter().any(|s| s.contains("receipt-check-not-run")),
             "--no-run must not satisfy claimed test run: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn protects_all_control_planes_normalizes_trailing_slash_and_blocks_background_and_short_dry_run() {
+        for p in [
+            ".scratch/f2p/run.json",
+            ".scratch/reward-guard/demo/reward-guard.db",
+            ".scratch/sim/state.json",
+            ".scratch/deepmode-memory.db",
+            ".scratch/deepmode-memory.db-wal",
+            ".scratch/deepmode-memory.db-shm",
+            ".scratch/slices/",
+        ] {
+            assert!(
+                is_protected_control_plane(p),
+                "expected {p:?} to be protected control-plane"
+            );
+        }
+        let repo = crate::tests::TestRepo::new("worker-rel-slash");
+        let root = dmb_core::paths::real_path(&repo.0);
+        let rel = relative_to_root(&root, Path::new(&format!("{}/.scratch/slices/", root.display())));
+        assert_eq!(rel, ".scratch/slices");
+        assert!(is_protected_control_plane(&rel));
+
+        let make = |cmd: &str, code: Option<i64>| TraceEvent {
+            index: 0,
+            command: cmd.to_string(),
+            exit_code: code,
+            output_hash: Some("deadbeef".to_string()),
+        };
+        let py_check = vec![("pytest".to_string(), 0i64)];
+        // Standalone & masks exit code (both trailing and chained)
+        assert!(
+            check_claims(&[make("pytest & true", Some(0))], &py_check)
+                .iter()
+                .any(|s| s.contains("receipt-exit-masked"))
+        );
+        assert!(
+            check_claims(&[make("pytest &", Some(0))], &py_check)
+                .iter()
+                .any(|s| s.contains("receipt-exit-masked"))
+        );
+        // Redirections 2>&1 and &> are NOT masking separators
+        assert!(check_claims(&[make("pytest 2>&1", Some(0))], &py_check).is_empty());
+        assert!(check_claims(&[make("pytest &> out.log", Some(0))], &py_check).is_empty());
+        // --co and -V are rejected as dry-run flags
+        assert!(
+            check_claims(&[make("pytest --co", Some(0))], &py_check)
+                .iter()
+                .any(|s| s.contains("receipt-check-not-run"))
+        );
+        assert!(
+            check_claims(&[make("pytest -V", Some(0))], &py_check)
+                .iter()
+                .any(|s| s.contains("receipt-check-not-run"))
         );
     }
 }

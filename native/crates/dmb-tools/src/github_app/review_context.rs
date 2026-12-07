@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use std::process::{ExitCode, Stdio};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dmb_core::process::new_command;
@@ -79,6 +80,8 @@ fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> R
         .take()
         .ok_or_else(|| "missing git stdout".to_string())?;
 
+    let limit_hit = Arc::new(AtomicBool::new(false));
+    let limit_hit_reader = Arc::clone(&limit_hit);
     let handle = std::thread::spawn(move || -> Result<Vec<u8>, String> {
         let mut data = Vec::new();
         let mut buf = [0u8; 8192];
@@ -87,6 +90,7 @@ fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> R
                 Ok(0) => return Ok(data),
                 Ok(n) => {
                     if data.len() + n > limit {
+                        limit_hit_reader.store(true, Ordering::Release);
                         return Err("git output limit exceeded".to_string());
                     }
                     data.extend_from_slice(&buf[..n]);
@@ -98,23 +102,36 @@ fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> R
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let status = loop {
+        if limit_hit.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = handle.join();
+            return Err("git output limit exceeded".to_string());
+        }
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = handle.join();
                     return Err("git deadline exceeded".to_string());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
+                let _ = handle.join();
                 return Err(format!("git wait error: {e}"));
             }
         }
     };
 
+    if limit_hit.load(Ordering::Acquire) {
+        let _ = handle.join();
+        return Err("git output limit exceeded".to_string());
+    }
     let data = handle
         .join()
         .map_err(|_| "git reader thread panicked".to_string())??;

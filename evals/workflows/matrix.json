@@ -2143,7 +2143,7 @@
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/model-setup.md",
-        "plugins/deepmodebot/skills/deepmodebot/assets/setup/model_setup.py"
+        "native/crates/dmb-state/src/setup.rs"
       ],
       "scenarios": [],
       "state": "mapped",

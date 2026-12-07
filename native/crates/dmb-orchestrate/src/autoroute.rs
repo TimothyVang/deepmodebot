@@ -41,15 +41,6 @@ pub const DEFAULT_PANEL_SEATS: &[&str] = &[
     "gemini-4-flash",
 ];
 
-const STRIPPED_API_KEY_VARS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-];
-
 struct AutorouteRegexes {
     sensitive: Regex,
     minimal_opt_out: Regex,
@@ -1189,7 +1180,7 @@ pub fn verify_decision(
     };
 
     let critic_prompt = if status != "APPROVED" {
-        let next_round = critic_round.max(2).min(2);
+        let next_round = critic_round.saturating_add(1).min(2);
         let cnonce = dmb_core::crypto::random_hex(8);
         let wrapped_prompt = wrap_untrusted_block("untrusted_user_prompt", &cnonce, prompt);
         let wrapped_decision = wrap_untrusted_block(
@@ -1500,6 +1491,18 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
     ))
 }
 
+pub fn strip_subscription_api_keys(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> BTreeMap<String, String> {
+    vars.into_iter()
+        .filter(|(k, _)| {
+            !dmb_core::env::STRIPPED_API_KEYS
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(k))
+        })
+        .collect()
+}
+
 pub fn invoke_subscription_llm(
     prompt_text: &str,
     harness: &str,
@@ -1508,9 +1511,7 @@ pub fn invoke_subscription_llm(
 ) -> Result<String, String> {
     let (resolved_name, mut argv) = resolve_subscription_harness(harness)?;
     argv.push(prompt_text.to_string());
-    let env: BTreeMap<String, String> = std::env::vars()
-        .filter(|(k, _)| !STRIPPED_API_KEY_VARS.contains(&k.as_str()))
-        .collect();
+    let env = strip_subscription_api_keys(std::env::vars());
     let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), None)?;
     if res.exit_code != Some(0) {
         let msg = if !res.stderr.trim().is_empty() {

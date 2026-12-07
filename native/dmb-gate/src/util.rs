@@ -104,7 +104,7 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
             let name = entry.file_name();
             let name_s = name.to_string_lossy();
             if ft.is_dir() {
-                if !skip_dirs.iter().any(|s| *s == name_s.as_ref()) {
+                if !skip_dirs.contains(&name_s.as_ref()) {
                     stack.push(path);
                 }
                 continue;
@@ -118,7 +118,7 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
                     .and_then(|e| e.to_str())
                     .map(|s| s.to_ascii_lowercase())
                     .unwrap_or_default();
-                if !allowed.iter().any(|a| *a == ext.as_str()) {
+                if !allowed.contains(&ext.as_str()) {
                     continue;
                 }
             }
@@ -129,34 +129,81 @@ pub fn walk_files(root: &Path, exts: Option<&[&str]>, skip_dirs: &[&str]) -> Vec
     out
 }
 
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.replace('\\', "/").chars().collect();
-    let t: Vec<char> = text.replace('\\', "/").chars().collect();
-    fn rec(p: &[char], t: &[char], pi: usize, ti: usize) -> bool {
-        if pi == p.len() {
-            return ti == t.len();
-        }
-        if p[pi] == '*' {
-            let mut npi = pi;
-            while npi < p.len() && p[npi] == '*' {
-                npi += 1;
+fn glob_segment_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            while pi < p.len() && p[pi] == '*' {
+                pi += 1;
             }
-            if npi == p.len() {
-                return true;
-            }
-            for k in ti..=t.len() {
-                if rec(p, t, npi, k) {
-                    return true;
-                }
-            }
+            star_pi = Some(pi);
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            star_ti += 1;
+            ti = star_ti;
+            pi = sp;
+        } else {
             return false;
         }
-        if ti < t.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            return rec(p, t, pi + 1, ti + 1);
-        }
-        false
     }
-    rec(&p, &t, 0, 0)
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p_norm = pattern.replace('\\', "/");
+    let t_norm = text.replace('\\', "/");
+    let p_segs: Vec<&str> = p_norm.split('/').collect();
+    let t_segs: Vec<&str> = t_norm.split('/').collect();
+    let t_len = t_segs.len();
+    let mut dp = vec![false; t_len + 1];
+    dp[0] = true;
+    for &pseg in &p_segs {
+        let mut next = vec![false; t_len + 1];
+        if pseg == "**" {
+            next[0] = dp[0];
+            for ti in 1..=t_len {
+                next[ti] = dp[ti] || next[ti - 1];
+            }
+        } else {
+            for ti in 1..=t_len {
+                if dp[ti - 1] && glob_segment_match(pseg, t_segs[ti - 1]) {
+                    next[ti] = true;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[t_len]
+}
+
+pub fn strip_xml_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 4..];
+        if let Some(end) = after_open.find("-->") {
+            for b in after_open[..end].bytes() {
+                if b == b'\n' {
+                    out.push('\n');
+                }
+            }
+            rest = &after_open[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn json_escape(s: &str) -> String {
@@ -197,7 +244,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
         0x5be0cd19,
     ];
     let bit_len = (data.len() as u64) * 8;
-    let mut buf = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    let mut buf = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     buf.extend_from_slice(data);
     buf.push(0x80);
     while (buf.len() % 64) != 56 {
@@ -348,5 +395,35 @@ pub fn advance_c_like_scanner(
             step_string_literal(bytes[i], i, quote, escaped, state, out)
         }
         CScanState::Normal => step_normal_code(bytes, i, strip_line, pad_line, state, out),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_match_is_segment_aware_and_linear_without_backtracking_blowup() {
+        assert!(glob_match("ui/*", "ui/view.py"));
+        assert!(!glob_match("ui/*", "ui/sub/view.py"));
+        assert!(glob_match("ui/**", "ui/sub/view.py"));
+        assert!(glob_match("plugins/**/*.py", "plugins/a/b/c.py"));
+        assert!(glob_match("plugins/**/*.py", "plugins/c.py"));
+        assert!(glob_match("**/*.rs", "lib.rs"));
+        assert!(glob_match("**/*.rs", "a/b/lib.rs"));
+        assert!(!glob_match("*.rs", "a/lib.rs"));
+        assert!(glob_match(r"src\**\*.rs", "src/a/b.rs"));
+        let repeated = "a".repeat(64);
+        assert!(!glob_match("a*a*a*a*a*a*a*a*a*a*b", &repeated));
+        assert!(!glob_match("**/**/**/**/**/b", "a/a/a/a/a/a/a/a/a/a/a/a/c"));
+    }
+
+    #[test]
+    fn strip_xml_comments_removes_single_and_multiline_comments() {
+        let xml = "<policy>\n<!-- <runtime no-python=\"true\"/> -->\n<!--\n<sim required=\"true\"/>\n-->\n<file path=\"a.rs\"/>\n</policy>";
+        let cleaned = strip_xml_comments(xml);
+        assert!(!cleaned.contains("no-python"));
+        assert!(!cleaned.contains("<sim"));
+        assert!(cleaned.contains("<file path=\"a.rs\"/>"));
     }
 }

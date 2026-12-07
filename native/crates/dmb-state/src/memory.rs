@@ -3,7 +3,7 @@ use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{ensure_scratch_dir, real_path};
 use dmb_core::process::run_cmd_full;
 use regex::Regex;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -1179,7 +1179,6 @@ pub fn estimate_tokens(key: &str, content: &str, source: &str) -> i64 {
 
 pub fn content_digest(kind: &str, content: &str) -> String {
     let norm = content
-        .trim()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -1237,8 +1236,11 @@ pub fn put_memory(
     let digest = content_digest(kind, &clean_content);
     let tok = estimate_tokens(key, &clean_content, source);
 
-    let conn = connect_db(&db_file, false).map_err(PutError::Other)?;
-    let dup: Option<(i64, String, String)> = conn
+    let mut conn = connect_db(&db_file, false).map_err(PutError::Other)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| PutError::Other(e.to_string()))?;
+    let dup: Option<(i64, String, String)> = tx
         .query_row(
             "SELECT id, key, tags FROM memories WHERE content_hash = ?1 AND kind = ?2 AND key != ?3",
             params![digest, kind, key],
@@ -1253,11 +1255,12 @@ pub fn put_memory(
             }
         }
         let merged_tags = set.into_iter().collect::<Vec<_>>().join(",");
-        conn.execute(
+        tx.execute(
             "UPDATE memories SET priority = MIN(priority, ?1), tags = ?2, updated_at = ?3, expires_at = ?4 WHERE id = ?5",
             params![prio, merged_tags, now, exp, dup_id],
         )
         .map_err(|e| PutError::Other(e.to_string()))?;
+        tx.commit().map_err(|e| PutError::Other(e.to_string()))?;
         return Ok(json!({
             "status": "deduped",
             "key": dup_key,
@@ -1266,11 +1269,11 @@ pub fn put_memory(
         }));
     }
 
-    let existing: Option<i64> = conn
+    let existing: Option<i64> = tx
         .query_row("SELECT id FROM memories WHERE key = ?1", params![key], |r| r.get(0))
         .ok();
     let status = if let Some(eid) = existing {
-        conn.execute(
+        tx.execute(
             "UPDATE memories
              SET kind=?1, priority=?2, content=?3, tags=?4, source=?5, content_hash=?6, tokens_est=?7, updated_at=?8, expires_at=?9
              WHERE id=?10",
@@ -1279,7 +1282,7 @@ pub fn put_memory(
         .map_err(|e| PutError::Other(e.to_string()))?;
         "updated"
     } else {
-        conn.execute(
+        tx.execute(
             "INSERT INTO memories(key, kind, priority, content, tags, source, content_hash, tokens_est, hits, created_at, updated_at, last_accessed, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9, ?9, ?10)",
             params![key, kind, prio, clean_content, clean_tags, source, digest, tok, now, exp],
@@ -1287,6 +1290,7 @@ pub fn put_memory(
         .map_err(|e| PutError::Other(e.to_string()))?;
         "inserted"
     };
+    tx.commit().map_err(|e| PutError::Other(e.to_string()))?;
     Ok(json!({
         "status": status,
         "key": key,
@@ -1472,7 +1476,7 @@ pub fn recall_memories(
     let mut flagged = 0usize;
     let mut chosen_ids = Vec::new();
 
-    for (r, sc, tok) in p0.into_iter().chain(rest.into_iter()) {
+    for (r, sc, tok) in p0.into_iter().chain(rest) {
         if packed.len() >= limit {
             break;
         }
@@ -2338,5 +2342,38 @@ mod tests {
                 "unexpected false positive on {sample:?}: {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn concurrent_put_memory_same_key_and_dedup_succeeds() {
+        let root = mk_repo("conc-put");
+        init_db(&root).unwrap();
+        let handles: Vec<_> = (0..6)
+            .map(|i| {
+                let r = root.clone();
+                std::thread::spawn(move || {
+                    let key = if i % 2 == 0 {
+                        "shared:key".to_string()
+                    } else {
+                        format!("dup:{i}")
+                    };
+                    put_memory(
+                        &r,
+                        &key,
+                        "fact",
+                        "Always run atomic SQLite transactions for shared state.",
+                        1,
+                        "sqlite",
+                        "test",
+                        None,
+                    )
+                })
+            })
+            .collect();
+        for h in handles {
+            let res = h.join().expect("thread join");
+            assert!(res.is_ok(), "concurrent put_memory failed: {res:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -446,7 +446,7 @@ pub fn approx_log10(value: u128) -> u32 {
         return 18;
     }
     let bits = 128u32.saturating_sub(value.leading_zeros());
-    ((bits.saturating_sub(1)) as f64 * 0.301_029_995_663_981_2) as u32
+    ((bits.saturating_sub(1)) as f64 * std::f64::consts::LOG10_2) as u32
 }
 
 fn fmt_with_commas(value: u128) -> String {
@@ -1266,12 +1266,13 @@ fn tokenize_python_depth(text: &str, fstr_depth: usize) -> Option<Vec<PyTok>> {
             pos += 1;
             while pos < n {
                 let c = bytes[pos];
-                if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
-                    pos += 1;
-                } else if (c == b'+' || c == b'-')
-                    && pos > 0
-                    && matches!(bytes[pos - 1], b'e' | b'E')
-                {
+                let is_num_char = c.is_ascii_alphanumeric()
+                    || c == b'_'
+                    || c == b'.'
+                    || ((c == b'+' || c == b'-')
+                        && pos > 0
+                        && matches!(bytes[pos - 1], b'e' | b'E'));
+                if is_num_char {
                     pos += 1;
                 } else {
                     break;
@@ -1467,12 +1468,11 @@ fn extract_py_fstring_exprs(raw_lit: &str, depth: usize) -> Vec<Vec<PyTok>> {
                     cur += 1;
                     continue;
                 }
-                if brace_depth == 0 && expr_end.is_none() {
-                    if c == b':' {
-                        expr_end = Some(cur);
-                    } else if c == b'!' && cur + 1 < n && ib[cur + 1] != b'=' {
-                        expr_end = Some(cur);
-                    }
+                if brace_depth == 0
+                    && expr_end.is_none()
+                    && (c == b':' || (c == b'!' && cur + 1 < n && ib[cur + 1] != b'='))
+                {
+                    expr_end = Some(cur);
                 }
                 cur += 1;
             }
@@ -3588,7 +3588,7 @@ fn extract_param_ident(chunk: &[String]) -> Option<String> {
                 && !MODIFIER_KEYWORDS.contains(&t)
                 && !matches!(t, "self" | "this" | "mut" | "ref" | "in" | "out")
         })
-        .last()
+        .next_back()
         .map(str::to_string)
 }
 
@@ -3646,7 +3646,7 @@ fn match_keyword_func(
             if let Some(last_word) = tokens[cursor + 1..recv_end]
                 .iter()
                 .filter(|t| is_rust_ident(t))
-                .last()
+                .next_back()
             {
                 receiver = last_word.clone();
             }
@@ -4777,6 +4777,19 @@ fn resolve_base_ref(root: &Path, explicit: Option<&str>) -> Option<String> {
     }
 }
 
+fn collect_git_nul_paths(root: &Path, args: &[&str], rels: &mut BTreeSet<String>) {
+    let res = dmb_git(root, args);
+    if res.code != 0 {
+        return;
+    }
+    for entry in res.stdout.split('\0') {
+        let t = entry.trim_matches(['\r', '\n']);
+        if !t.is_empty() {
+            rels.insert(t.to_string());
+        }
+    }
+}
+
 fn changed_files(
     root: &Path,
     base: Option<&str>,
@@ -4798,28 +4811,16 @@ fn changed_files(
     }
     let mut rels = BTreeSet::new();
     if staged {
-        let res = dmb_git(root, &["diff", "--cached", "--name-only"]);
-        for ln in res.stdout.lines() {
-            let t = ln.trim();
-            if !t.is_empty() {
-                rels.insert(t.to_string());
-            }
+        collect_git_nul_paths(root, &["diff", "--cached", "--name-only", "-z"], &mut rels);
+    } else {
+        if let Some(b) = base {
+            collect_git_nul_paths(root, &["diff", "--name-only", "-z", b], &mut rels);
         }
-    } else if let Some(b) = base {
-        let res = dmb_git(root, &["diff", "--name-only", b]);
-        for ln in res.stdout.lines() {
-            let t = ln.trim();
-            if !t.is_empty() {
-                rels.insert(t.to_string());
-            }
-        }
-        let untracked = dmb_git(root, &["ls-files", "--others", "--exclude-standard"]);
-        for ln in untracked.stdout.lines() {
-            let t = ln.trim();
-            if !t.is_empty() {
-                rels.insert(t.to_string());
-            }
-        }
+        collect_git_nul_paths(
+            root,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+            &mut rels,
+        );
     }
     rels.into_iter()
         .filter(|r| !is_skipped_artifact(r) && is_supported_ext(&file_ext_lower(r)))
@@ -7441,5 +7442,19 @@ pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
             assert!(tampered, "hand-edited invalid ack {bad_reason:?} must be flagged as tampered");
             assert!(loaded.is_empty());
         }
+    }
+
+    #[test]
+    fn changed_files_collects_untracked_and_non_ascii_on_commitless_repo() {
+        assert_eq!(approx_log10(0), 0);
+        assert_eq!(approx_log10(1024), 3);
+        let repo = crate::tests::TestRepo::new("cq-commitless-utf8");
+        assert_eq!(dmb_git(&repo.0, &["init", "-q"]).code, 0);
+        fs::write(repo.0.join("café.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+        let files = changed_files(&repo.0, None, false, &[]);
+        assert!(
+            files.iter().any(|f| f == "café.rs"),
+            "expected untracked non-ASCII file on commitless repo, got {files:?}"
+        );
     }
 }

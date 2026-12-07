@@ -19,9 +19,31 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 RUNS = ROOT / '.scratch' / 'workflows'
-sys.path.insert(0, str(ROOT / 'plugins/deepmodebot/skills/deepmodebot/assets/pr-agent'))
-import pr_agent_local
+STRIPPED_API_KEYS = frozenset({
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+})
 
+CREDENTIAL_ENV_RE = re.compile(
+    r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS|COOKIES|PAT)(?:_ID)?$"
+    r"|^(?:AWS|AZURE|GOOGLE|GCLOUD|VERTEX|BEDROCK|ANTHROPIC|OPENAI|CODEX|GEMINI|CLAUDE_CODE_USE|OMP_AUTH_BROKER|PI_AUTH_BROKER)_",
+    re.IGNORECASE,
+)
+
+
+def scrubbed_env():
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in STRIPPED_API_KEYS and not CREDENTIAL_ENV_RE.search(k)
+    }
 
 def load(path):
     return json.loads(path.read_text(encoding='utf-8'))
@@ -34,7 +56,7 @@ def save(path, value):
 
 
 def process_env(project):
-    env = pr_agent_local.scrubbed_env()
+    env = scrubbed_env()
     temp = project / '.scratch' / 'tmp'
     temp.mkdir(parents=True, exist_ok=True)
     env.update({key: str(temp) for key in ('TEMP', 'TMP', 'TMPDIR')})
@@ -381,6 +403,9 @@ def collect(args):
         matches = [p for p in project.glob(pattern) if p.is_file() and p.stat().st_size]
         if not matches:
             errors.append(f'missing artifact: {pattern}')
+    module_dir = str(Path(__file__).resolve().parent)
+    if module_dir not in sys.path:
+        sys.path.insert(0, module_dir)
     import check_artifacts
     probe_name = 'collected-checks-' + uuid.uuid4().hex
     if not errors:

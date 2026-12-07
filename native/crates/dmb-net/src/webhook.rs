@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use axum::{Json, Router};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -35,11 +36,17 @@ pub struct WebhookEvent {
 
 pub type EventCallback = Arc<dyn Fn(WebhookEvent, Vec<u8>) + Send + Sync + 'static>;
 
+#[derive(Default)]
+struct SeenDeliveries {
+    by_delivery: HashMap<String, Instant>,
+    by_body_hash: HashMap<[u8; 32], Instant>,
+}
+
 #[derive(Clone)]
 struct WebhookState {
     secret: Arc<String>,
     on_event: Option<EventCallback>,
-    seen_deliveries: Arc<Mutex<HashMap<String, Instant>>>,
+    seen_deliveries: Arc<Mutex<SeenDeliveries>>,
     callback_sem: Arc<Semaphore>,
 }
 
@@ -62,16 +69,7 @@ pub fn verify_github_signature(secret: &str, sig_header: &str, body: &[u8]) -> b
     mac.verify_slice(&got_bytes).is_ok()
 }
 
-fn record_delivery_if_new(seen: &Mutex<HashMap<String, Instant>>, delivery: &str) -> bool {
-    if delivery.is_empty() {
-        return true;
-    }
-    let now = Instant::now();
-    let mut map = seen.lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_REPLAY_TTL);
-    if map.contains_key(delivery) {
-        return false;
-    }
+fn evict_oldest_if_full<K: Eq + Hash + Clone>(map: &mut HashMap<K, Instant>) {
     if map.len() >= MAX_SEEN_DELIVERIES {
         if let Some(oldest_key) = map
             .iter()
@@ -81,7 +79,28 @@ fn record_delivery_if_new(seen: &Mutex<HashMap<String, Instant>>, delivery: &str
             map.remove(&oldest_key);
         }
     }
-    map.insert(delivery.to_string(), now);
+}
+
+fn record_delivery_if_new(seen: &Mutex<SeenDeliveries>, delivery: &str, body: &[u8]) -> bool {
+    if delivery.is_empty() {
+        return false;
+    }
+    let body_hash: [u8; 32] = Sha256::digest(body).into();
+    let now = Instant::now();
+    let mut state = seen.lock().unwrap_or_else(|e| e.into_inner());
+    state
+        .by_delivery
+        .retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_REPLAY_TTL);
+    state
+        .by_body_hash
+        .retain(|_, ts| now.saturating_duration_since(*ts) < DELIVERY_REPLAY_TTL);
+    if state.by_delivery.contains_key(delivery) || state.by_body_hash.contains_key(&body_hash) {
+        return false;
+    }
+    evict_oldest_if_full(&mut state.by_delivery);
+    evict_oldest_if_full(&mut state.by_body_hash);
+    state.by_delivery.insert(delivery.to_string(), now);
+    state.by_body_hash.insert(body_hash, now);
     true
 }
 async fn health_handler() -> impl IntoResponse {
@@ -119,10 +138,34 @@ async fn webhook_handler(
     let delivery = headers
         .get("X-GitHub-Delivery")
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
         .unwrap_or("")
         .to_string();
 
-    if !record_delivery_if_new(&state.seen_deliveries, &delivery) {
+    if delivery.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "missing X-GitHub-Delivery header"})),
+        )
+            .into_response();
+    }
+
+    let permit = if state.on_event.is_some() {
+        match state.callback_sem.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "webhook worker queue full"})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    if !record_delivery_if_new(&state.seen_deliveries, &delivery, &body) {
         return (
             StatusCode::CONFLICT,
             Json(json!({"error": "duplicate webhook delivery"})),
@@ -131,13 +174,6 @@ async fn webhook_handler(
     }
 
     if let Some(cb) = state.on_event.clone() {
-        let Ok(permit) = state.callback_sem.clone().try_acquire_owned() else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "webhook worker queue full"})),
-            )
-                .into_response();
-        };
         let raw = body.to_vec();
         let event = WebhookEvent {
             event: event_name,
@@ -154,12 +190,16 @@ async fn webhook_handler(
     (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response()
 }
 
-pub fn webhook_router(secret: impl Into<String>, on_event: Option<EventCallback>) -> Router {
+fn webhook_router_with_concurrency(
+    secret: impl Into<String>,
+    on_event: Option<EventCallback>,
+    max_concurrent: usize,
+) -> Router {
     let state = WebhookState {
         secret: Arc::new(secret.into()),
         on_event,
-        seen_deliveries: Arc::new(Mutex::new(HashMap::new())),
-        callback_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLBACKS)),
+        seen_deliveries: Arc::new(Mutex::new(SeenDeliveries::default())),
+        callback_sem: Arc::new(Semaphore::new(max_concurrent)),
     };
     Router::new()
         .route("/health", get(health_handler))
@@ -167,6 +207,10 @@ pub fn webhook_router(secret: impl Into<String>, on_event: Option<EventCallback>
         .route("/webhook", post(webhook_handler))
         .layer(DefaultBodyLimit::max(MAX_WEBHOOK_PAYLOAD))
         .with_state(state)
+}
+
+pub fn webhook_router(secret: impl Into<String>, on_event: Option<EventCallback>) -> Router {
+    webhook_router_with_concurrency(secret, on_event, MAX_CONCURRENT_CALLBACKS)
 }
 
 async fn shutdown_signal() {
@@ -226,4 +270,174 @@ pub async fn run_webhook(args: &[String]) -> Result<(), String> {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|e| format!("webhook server error: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn sign(secret: &str, body: &[u8]) -> String {
+        format!(
+            "sha256={}",
+            dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), body)
+        )
+    }
+
+    async fn spawn_router(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn test_webhook_rejects_missing_delivery_and_body_replay() {
+        let secret = "test-webhook-secret";
+        let body = br#"{"action":"opened","number":7}"#;
+        let sig = sign(secret, body);
+        let (base_url, handle) = spawn_router(webhook_router(secret, None)).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+
+        // Missing X-GitHub-Delivery -> 400 Bad Request
+        let missing = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Event", "pull_request")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("missing delivery");
+        assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Whitespace-only X-GitHub-Delivery -> 400 Bad Request
+        let empty = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Delivery", "   ")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("empty delivery");
+        assert_eq!(empty.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // First valid delivery -> 202 Accepted
+        let ok = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Delivery", "delivery-a")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("first valid");
+        assert_eq!(ok.status(), reqwest::StatusCode::ACCEPTED);
+
+        // Forged new delivery ID replaying the same signed body -> 409 Conflict
+        let forged = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig)
+            .header("X-GitHub-Delivery", "delivery-forged")
+            .body(body.as_slice())
+            .send()
+            .await
+            .expect("forged delivery replay");
+        assert_eq!(forged.status(), reqwest::StatusCode::CONFLICT);
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_webhook_503_does_not_poison_retry_dedup() {
+        let secret = "queue-secret";
+        let body1 = br#"{"action":"first"}"#;
+        let body2 = br#"{"action":"second"}"#;
+        let sig1 = sign(secret, body1);
+        let sig2 = sign(secret, body2);
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let started_tx = Arc::new(Mutex::new(started_tx));
+        let done_tx = Arc::new(Mutex::new(done_tx));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+
+        let cb: EventCallback = Arc::new(move |ev, _| {
+            let n = calls_cb.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let _ = started_tx.lock().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+            let _ = done_tx.lock().unwrap().send(ev.delivery);
+        });
+
+        let (base_url, handle) =
+            spawn_router(webhook_router_with_concurrency(secret, Some(cb), 1)).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+
+        // Request 1 occupies the single callback permit.
+        let r1 = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig1)
+            .header("X-GitHub-Delivery", "d-1")
+            .body(body1.as_slice())
+            .send()
+            .await
+            .expect("r1");
+        assert_eq!(r1.status(), reqwest::StatusCode::ACCEPTED);
+        started_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("callback 1 started");
+
+        // Request 2 hits 503 while queue is full.
+        let r2_busy = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig2)
+            .header("X-GitHub-Delivery", "d-2")
+            .body(body2.as_slice())
+            .send()
+            .await
+            .expect("r2 busy");
+        assert_eq!(r2_busy.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
+        // Release callback 1 and wait for it to finish and release its permit.
+        release_tx.send(()).expect("release cb1");
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("cb1 finished"),
+            "d-1"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        // Retrying Request 2 with the same delivery ID and body must succeed (202, not 409).
+        let r2_retry = client
+            .post(format!("{base_url}/webhook"))
+            .header("X-Hub-Signature-256", &sig2)
+            .header("X-GitHub-Delivery", "d-2")
+            .body(body2.as_slice())
+            .send()
+            .await
+            .expect("r2 retry");
+        assert_eq!(r2_retry.status(), reqwest::StatusCode::ACCEPTED);
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("cb2 finished"),
+            "d-2"
+        );
+
+        handle.abort();
+    }
 }

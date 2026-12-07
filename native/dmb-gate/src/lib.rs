@@ -100,7 +100,13 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "f2p" => f2p::run(&args[1..]),
         "mutate" => mutate::run(&args[1..]),
         "arena" => arena::run(&args[1..]),
-        _ => slop::run(args),
+        other if other.starts_with('-') => slop::run(args),
+        other => {
+            eprintln!(
+                "dmb-gate: unknown subcommand `{other}` (run `dmb-gate --help` for usage)"
+            );
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -585,6 +591,7 @@ jobs:
         assert_eq!(run_cli(&["quality".into(), "--help".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["codequality".into(), "--help".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["code-quality".into(), "--help".into()]), ExitCode::SUCCESS);
+        assert_eq!(run_cli(&["unknown-subcmd".into()]), ExitCode::from(2));
     }
 }
 

@@ -25,6 +25,7 @@ pub const MAX_TIMEOUT_SECONDS: f64 = 3300.0;
 pub const MAX_STDIN_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
+pub const MAX_HEADERS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentPreset {
     pub name: &'static str,
@@ -466,29 +467,45 @@ fn read_content_length_frame<R: BufRead>(
     let mut header_block = String::from_utf8_lossy(trimmed_end).into_owned();
     header_block.push('\n');
     let mut header_bytes = first_line.len();
+    let mut header_count: usize = 1;
     let mut header_too_large = header_bytes > MAX_HEADER_BYTES;
+    let mut too_many_headers = false;
 
-    loop {
-        match read_line_bounded(reader, MAX_HEADER_BYTES)? {
-            LineRead::Eof => return Ok(FrameEvent::Eof),
-            LineRead::TooLarge => {
-                header_too_large = true;
-                break;
-            }
-            LineRead::Line(line) => {
-                let stripped = trim_crlf(&line);
-                if stripped.is_empty() {
+    if !header_too_large {
+        loop {
+            match read_line_bounded(reader, MAX_HEADER_BYTES)? {
+                LineRead::Eof => return Ok(FrameEvent::Eof),
+                LineRead::TooLarge => {
+                    header_too_large = true;
                     break;
                 }
-                header_bytes += line.len();
-                if header_bytes > MAX_HEADER_BYTES {
-                    header_too_large = true;
-                } else {
+                LineRead::Line(line) => {
+                    let stripped = trim_crlf(&line);
+                    if stripped.is_empty() {
+                        break;
+                    }
+                    header_count += 1;
+                    if header_count > MAX_HEADERS {
+                        too_many_headers = true;
+                        break;
+                    }
+                    header_bytes += line.len();
+                    if header_bytes > MAX_HEADER_BYTES {
+                        header_too_large = true;
+                        break;
+                    }
                     header_block.push_str(&String::from_utf8_lossy(stripped));
                     header_block.push('\n');
                 }
             }
         }
+    }
+
+    if too_many_headers {
+        return Ok(FrameEvent::FatalError {
+            framing: Framing::ContentLength,
+            message: format!("Request headers exceed maximum count of {MAX_HEADERS}"),
+        });
     }
 
     if header_too_large {
@@ -497,7 +514,6 @@ fn read_content_length_frame<R: BufRead>(
             message: format!("Request headers exceed maximum size of {MAX_HEADER_BYTES} bytes"),
         });
     }
-
     let content_len = match parse_content_length_strict(&header_block) {
         Ok(n) => n,
         Err(message) => {

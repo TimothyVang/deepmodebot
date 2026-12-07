@@ -801,14 +801,18 @@ fn copy_tree_files(root: &Path, names: &[String], dest: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn validate_gate_params(timeout_s: f64, min_score: f64) -> Result<(), String> {
+fn normalize_min_score(raw: f64) -> Result<f64, String> {
+    if !raw.is_finite() || raw <= 0.0 || raw > 100.0 {
+        return Err("min_score must be finite and within (0.0, 100.0]".to_string());
+    }
+    Ok(if raw > 1.0 { raw / 100.0 } else { raw })
+}
+
+fn validate_gate_params(timeout_s: f64, min_score: f64) -> Result<f64, String> {
     if !timeout_s.is_finite() || timeout_s <= 0.0 {
         return Err("test timeout must be positive and finite".to_string());
     }
-    if !min_score.is_finite() || !(0.0..=100.0).contains(&min_score) {
-        return Err("min_score must be finite and within 0.0..=100.0".to_string());
-    }
-    Ok(())
+    normalize_min_score(min_score)
 }
 
 pub fn run_mutation_gate(
@@ -825,9 +829,10 @@ pub fn run_mutation_gate(
     let mut records: Vec<MutantRecord> = Vec::new();
     let mut base_sha = String::new();
     let mut baseline_info = Value::Null;
+    let mut norm_min_score = min_score;
 
     let res: Result<(), String> = (|| {
-        validate_gate_params(timeout_s, min_score)?;
+        norm_min_score = validate_gate_params(timeout_s, min_score)?;
         let resolved = dmb_core::paths::real_path(root);
         let top_b = f2p::git_bytes(&resolved, &["rev-parse", "--show-toplevel"])?;
         let top = dmb_core::paths::real_path(Path::new(String::from_utf8_lossy(&top_b).trim()));
@@ -1064,7 +1069,7 @@ pub fn run_mutation_gate(
                     t.file, t.line, t.original, t.mutated, t.operator
                 ));
             }
-            if sc < min_score {
+            if sc < norm_min_score {
                 for s in &survived {
                     violations.push(format!(
                         "survived-mutant: {}:{}: {} => {} ({})",
@@ -1081,7 +1086,7 @@ pub fn run_mutation_gate(
                 notes.push(format!(
                     "survivors-tolerated: score {:.2} >= --min-score {} ({} survived, {} survived_boundary)",
                     sc,
-                    min_score,
+                    norm_min_score,
                     survived.len(),
                     survived_boundary.len()
                 ));
@@ -1122,15 +1127,13 @@ struct MutateCliArgs {
 
 fn parse_min_score_arg(raw: Option<&String>) -> Result<f64, String> {
     let Some(val) = raw else {
-        return Err("--min-score requires a finite number in 0.0..=100.0".to_string());
+        return Err("--min-score requires a finite number in (0.0, 100.0]".to_string());
     };
     let parsed = val
         .parse::<f64>()
         .map_err(|_| format!("invalid --min-score {val:?}"))?;
-    if !parsed.is_finite() || !(0.0..=100.0).contains(&parsed) {
-        return Err(format!("--min-score must be finite and in 0.0..=100.0 (got {val:?})"));
-    }
-    Ok(parsed)
+    normalize_min_score(parsed)
+        .map_err(|_| format!("--min-score must be finite and in (0.0, 100.0] (got {val:?})"))
 }
 
 fn parse_mutate_cli(args: &[String]) -> Result<MutateCliArgs, String> {
@@ -1261,7 +1264,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_min_score_and_recognizes_ts_and_indented_py_compile_failures() {
-        for bad in ["NaN", "inf", "-inf", "-0.1", "100.1", "abc"] {
+        for bad in ["NaN", "inf", "-inf", "-0.1", "0", "0.0", "100.1", "abc"] {
             let code = run(&[
                 "run".into(),
                 "--base".into(),
@@ -1291,5 +1294,16 @@ mod tests {
         assert!(is_compile_failure("python", "E     SyntaxError: invalid syntax"));
         assert!(!is_compile_failure("python", "AssertionError: 1 != 2"));
         assert!(!is_compile_failure("js", "AssertionError: expected 1 to equal 2"));
+    }
+
+    #[test]
+    fn normalizes_percentage_min_score_and_rejects_zero() {
+        assert!(validate_gate_params(10.0, 0.0).is_err());
+        assert!(validate_gate_params(10.0, -5.0).is_err());
+        assert!((validate_gate_params(10.0, 80.0).unwrap() - 0.8).abs() < 1e-9);
+        assert!((validate_gate_params(10.0, 100.0).unwrap() - 1.0).abs() < 1e-9);
+        assert!((validate_gate_params(10.0, 0.75).unwrap() - 0.75).abs() < 1e-9);
+        assert!((parse_min_score_arg(Some(&"85".to_string())).unwrap() - 0.85).abs() < 1e-9);
+        assert!(parse_min_score_arg(Some(&"0".to_string())).is_err());
     }
 }

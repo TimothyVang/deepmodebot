@@ -592,6 +592,7 @@ fn audit_xlsx(path: &Path, rel_file: &str) -> Result<(DocSummary, Vec<DocFinding
                     });
                 }
                 if idx > 0
+                    && (ctype.is_empty() || ctype == "n")
                     && summary_label_re().is_match(&first_text)
                     && f_el.is_none()
                     && !val.is_empty()
@@ -892,7 +893,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     let target = target.unwrap_or_else(|| PathBuf::from("."));
-    let rep = match audit_path(&target) {
+    let mut rep = match audit_path(&target) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
@@ -900,6 +901,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let failed = !rep.ok || (strict && rep.warnings > 0);
+    rep.ok = !failed;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep).expect("valid json"));
     } else {
@@ -1079,5 +1081,37 @@ mod tests {
             "expected per-entry cap rejection: {:?}",
             rep_huge.findings
         );
+    }
+
+    #[test]
+    fn xlsx_skips_shared_string_cells_on_summary_rows_but_flags_hardcoded_numbers() {
+        let repo = crate::tests::TestRepo::new("docs-xlsx-ctype");
+        let xlsx = repo.0.join("report.xlsx");
+        {
+            let f = File::create(&xlsx).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("xl/sharedStrings.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><sst><si><t>Total</t></si><si><t>Notes</t></si></sst>"#,
+            )
+            .unwrap();
+            zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="n"><v>42</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let rep = audit_path(&xlsx).unwrap();
+        let hc: Vec<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.rule == "xlsx-hardcoded-total")
+            .map(|f| f.message.as_str())
+            .collect();
+        assert_eq!(hc.len(), 1, "expected only numeric C1 to flag, got {hc:?}");
+        assert!(hc[0].contains("C1"), "expected C1 finding, got {hc:?}");
+        assert!(!hc[0].contains("B1"), "shared string B1 must not flag: {hc:?}");
     }
 }

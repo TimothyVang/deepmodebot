@@ -13,7 +13,7 @@ Core discipline: one change, one measurement, keep or revert. Never stack untest
 3. Build the harness (`references/principles/build-the-lever.md`): run contrasting realistic workloads; confirm the target case shows the symptom and easier cases separate. Can't distinguish → revise workload or metric.
    Done when harness output shows the target case's metric separated from the easier cases beyond noise.
 4. Vet the harness with the **benchmark-checklist** technique (`references/techniques/benchmark-checklist.md`); make it print its error count and a work-done count. Freeze it: one repeatable command, median of N samples to clear noise.
-   Done when the frozen command prints zero errors, a nonzero work-done count, and a median.
+   Done when the frozen command passes configured checks with error count 0, a nonzero work-done count, and a median.
 5. Record the baseline metric and a green run of the regression gate before any change. Done when both are written down with the commands that produced them; they go into `decisions.tsv` once step 6 creates it.
 6. Keep the decision log per the **show-me-your-work** technique (`references/techniques/show-me-your-work.md`): its gitignored `decisions.tsv` with header `ts\tphase\tdecision\twhy\tevidence\tresult`, plus metric columns after `result` (`before\tafter\tdelta\ttests`).
    One row per attempt: `decision` = hypothesis and change, `result` = kept/reverted. Read it before each attempt.

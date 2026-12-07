@@ -288,7 +288,56 @@ fn parse_numstat(output: &str) -> BTreeMap<String, (usize, usize)> {
     stats
 }
 
-fn find_inline_marker(line: &str, marker: &str) -> Option<usize> {
+fn rust_char_literal_end(line: &str, quote_idx: usize) -> Option<usize> {
+    let rest = line.get(quote_idx + 1..)?;
+    let mut chars = rest.char_indices();
+    let (_, first) = chars.next()?;
+    if first == '\'' {
+        return None;
+    }
+    if first == '\\' {
+        let (_, esc) = chars.next()?;
+        match esc {
+            'x' => {
+                let (_, h1) = chars.next()?;
+                let (_, h2) = chars.next()?;
+                if !h1.is_ascii_hexdigit() || !h2.is_ascii_hexdigit() {
+                    return None;
+                }
+            }
+            'u' => {
+                let (_, open) = chars.next()?;
+                if open != '{' {
+                    return None;
+                }
+                let mut saw_hex = false;
+                loop {
+                    let (_, c) = chars.next()?;
+                    if c == '}' {
+                        break;
+                    }
+                    if c.is_ascii_hexdigit() {
+                        saw_hex = true;
+                    } else if c != '_' {
+                        return None;
+                    }
+                }
+                if !saw_hex {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (end_off, close) = chars.next()?;
+    if close == '\'' {
+        Some(quote_idx + 1 + end_off)
+    } else {
+        None
+    }
+}
+
+fn find_inline_marker(line: &str, marker: &str, is_rust: bool) -> Option<usize> {
     let bytes = line.as_bytes();
     let mbytes = marker.as_bytes();
     if mbytes.is_empty() || bytes.len() < mbytes.len() {
@@ -312,7 +361,14 @@ fn find_inline_marker(line: &str, marker: &str) -> Option<usize> {
             continue;
         }
         if ch == b'\'' && !in_double {
-            in_single = !in_single;
+            if is_rust {
+                if let Some(end) = rust_char_literal_end(line, i) {
+                    i = end + 1;
+                    continue;
+                }
+            } else {
+                in_single = !in_single;
+            }
         } else if ch == b'"' && !in_single {
             in_double = !in_double;
         } else if !in_single && !in_double && &bytes[i..i + mbytes.len()] == mbytes {
@@ -337,7 +393,7 @@ pub fn comment_body(path: &str, line: &str) -> Option<String> {
         if let Some(rest) = stripped.strip_prefix('#') {
             return Some(rest.trim().to_string());
         }
-        if let Some(idx) = find_inline_marker(line, "#") {
+        if let Some(idx) = find_inline_marker(line, "#", false) {
             return Some(line[idx + 1..].trim().to_string());
         }
     } else if SLASH_COMMENT_EXTS.contains(&ext.as_str()) {
@@ -351,7 +407,7 @@ pub fn comment_body(path: &str, line: &str) -> Option<String> {
             }
             return Some(body.trim_matches(|c| c == ' ' || c == '*').to_string());
         }
-        if let Some(idx) = find_inline_marker(line, "//") {
+        if let Some(idx) = find_inline_marker(line, "//", ext == "rs") {
             return Some(line[idx + 2..].trim().to_string());
         }
     } else if DASH_COMMENT_EXTS.contains(&ext.as_str()) {
@@ -362,7 +418,7 @@ pub fn comment_body(path: &str, line: &str) -> Option<String> {
             }
             return Some(body.to_string());
         }
-        if let Some(idx) = find_inline_marker(line, "--") {
+        if let Some(idx) = find_inline_marker(line, "--", false) {
             let body = line[idx + 2..].trim();
             if matches!(ext.as_str(), "lua" | "luau") && rx().luau_directive.is_match(body) {
                 return None;
@@ -1915,7 +1971,7 @@ pub fn evaluate_verdict(data: &Value, root: Option<&Path>, allow_stale: bool) ->
     let mut live_digest = String::new();
     let phase = data["phase"].as_str().unwrap_or("checks");
     if let Some(r) = root {
-        if !recorded_digest.is_empty() && matches!(phase, "checks" | "both") && !allow_stale && is_git_root_or_worktree(r) {
+        if !recorded_digest.is_empty() && matches!(phase, "checks" | "both") && !allow_stale {
             live_digest = compute_tree_digest(r)?;
             if live_digest != recorded_digest {
                 stale_tree = true;
@@ -2001,6 +2057,7 @@ fn load_spec_rubric_section(root: &Path, slug: Option<&str>) -> (String, Option<
     };
     let req = dmb_state::spec_rubric::HookCheckRequest {
         root: root.to_path_buf(),
+        event: "stop".to_string(),
         slug: resolved.clone(),
         ..Default::default()
     };

@@ -12,7 +12,7 @@ Run `dmb verify-control doctor` from the root first. Use disposable projects, ex
 
 ## Routing and tournament bracket
 
-For autoroute CLI changes, run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --json` and `dmb autoroute verify --strict --json` with explicit decisions.
+For autoroute CLI changes, run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --prompt "<req>" --json` and `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` with explicit decisions.
 Verify `visual-e2e` as primary and as a companion, rejection of a wrong `playbooks/visual-e2e.md` route_file with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
 
 For changes to `/deep` routing (`SKILL.md`, `evals/routing/cases.json`, `dmb eval-routing`) or `dmb tournament`:
@@ -56,11 +56,11 @@ From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-
 
 ## Receipt-vs-transcript cross-check and loop detector (G9)
 
-Lives in `dmb trace-audit` / `dmb quota` (`native/crates/dmb-orchestrate/src/quota.rs`) and `dmb gate worker verify-receipt --transcript <path> [--transcript-format omp|claude|antigravity]` (`native/dmb-gate/src/worker_gate.rs`).
+Lives in `dmb trace-audit` / `dmb quota` (`native/crates/dmb-orchestrate/src/quota.rs`) and `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] [--transcript-format omp|claude|antigravity] --strict` (`native/dmb-gate/src/worker_gate.rs`).
 Each `checks_ran` command must equal the start of an executed shell segment: split on unquoted `&&`, `||`, `;`, `|` and newline; `cd`, `VAR=`, `time`, `sudo`, `env` prefixes, Windows path backslashes, and `.exe` suffixes normalize consistently; `echo`/`printf`/`true`/`:`/`cat`/`type` never match.
 `echo test`, `true # test` and printers report `receipt-check-not-run`; `cmd || true` claimed as exit 0 reports `receipt-exit-masked`; a wrong exit reports `receipt-exit-mismatch`.
 Three identical failures with no later success report `loop-detected` (a violation on `DONE`, a warning otherwise).
-Verify with `cargo test --manifest-path native/Cargo.toml --workspace`; live, run `dmb gate worker verify-receipt --transcript` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
+Verify with `cargo test --manifest-path native/Cargo.toml --workspace`; live, run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> --transcript <path> --strict` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
 
 ## Arena discriminating test (G10: `dmb gate arena`)
 
@@ -122,4 +122,4 @@ Run `bun plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts 
 
 - For `agents/*.md`, `skills/*/SKILL.md`, and `.omp/RULES.md`, run `dmb check --root .`, `dmb gate agents check .`, `dmb gate skill-check`, and `agy plugin validate plugins/deepmodebot --json`.
 - Exercise `dmb gate worker` in a disposable repo with in-scope and out-of-scope edits; capture allow and deny verdicts.
-- Exercise `dmb start` -> `dmb note` -> `dmb prove` -> `dmb checkpoint --pause` -> `dmb resume` and `dmb spec` (`native/crates/dmb-state/src/spec_rubric.rs`), confirming WIP caps at `80`, trivial proof commands are rejected, SQLite tampering fails `verdict --strict`, edits stale earlier `100`s, `reverify-all` demotes regressions, and Antigravity/Claude/`omp` hooks enforce spec-first writes, anti-tamper, no-ship-under-100, and pause-safe stops.
+- Exercise `dmb start` -> `dmb note` -> `dmb prove` -> `dmb checkpoint --pause` -> `dmb resume` and `dmb spec` (`native/crates/dmb-state/src/spec_rubric.rs`), confirming WIP caps at `80`, trivial proof commands are rejected, SQLite tampering fails `dmb spec verdict`, edits stale earlier `100`s, `reverify-all` demotes regressions, and Antigravity/Claude/`omp` hooks enforce spec-first writes, anti-tamper, no-ship-under-100, and pause-safe stops.

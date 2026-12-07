@@ -37,7 +37,7 @@ Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on
 
 **1. Orient & resume.** Active board -> `dmb resume --root .`. Write tasks -> `dmb start` (uninitialized repos run `dmb project-setup --root .`; read-only routes with no DB skip bootstrap). Use `dmb map query <term>` before broad greps; check `git remote`, `docs/PROJECT_BRIEF.md`, `STACK.md`, verify skills, `gh repo view`. Outside/empty repo: Contain.
 
-**2. Semantic route (`references/techniques/autoroute.md`).** Run `dmb autoroute menu --json` -> LLM JSON -> `dmb autoroute verify --strict --json` (headless: `dmb autoroute route --json`), then open `locked_plan.read_targets`. Messy asks -> `dmb prompt upgrade`. Auto-chain **research**/`prior-art` (`dmb research`, `dmb trending`, `dmb net fetch-papers`) and `dmb gate gap`; re-route via `dmb autoroute reroute`.
+**2. Semantic route (`references/techniques/autoroute.md`).** Run `dmb autoroute menu --prompt "<req>" --json` -> LLM JSON -> `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` (headless: `dmb autoroute route --prompt "<req>" --json`), then open `locked_plan.read_targets`. Messy asks -> `dmb prompt upgrade`. Auto-chain **research**/`prior-art` (`dmb research`, `dmb trending`, `dmb net fetch-papers`) and `dmb gate gap`; re-route via `dmb autoroute reroute`.
 
 **3. Size & delivery** (re-size if scope grows; delivery != size).
 
@@ -67,7 +67,7 @@ No remote, local-review ask, or ordinary local S/M edit -> **local edit** (uncom
 
 ## Routes
 
-Paths live in `dmb autoroute menu --json` and `references/catalog.md`; open verified `locked_plan.read_targets`.
+Paths live in `dmb autoroute menu --prompt "<req>" --json` and `references/catalog.md`; open verified `locked_plan.read_targets`.
 
 - **Deepwork:** multi-hour loop/journal/anti-thrash/resume -> **deepwork**; in-flight -> `session-pickup`; pause -> `pause-safely`; handoff -> `handoff`; foggy -> `wayfinder`.
 - **PRs & ship:** review PR/"review since" -> **pr-review**; land own PR -> **pr-conversation**; stale PR -> **modernize-pr**; bot issue -> **issue-conversation**; bots -> **github-app**; green -> `babysit`; security -> **security-audit** (`dmb gate sec` + **variant-analysis**); pr-agent -> **pr-agent**; cutover -> **expand-contract**; release -> **release-and-canary**.
@@ -83,7 +83,7 @@ Paths live in `dmb autoroute menu --json` and `references/catalog.md`; open veri
 List playbook steps (`<n>. <short imperative>`) in `todo`; read `references/principles/<name>.md` before citing. Full index (30/26/77): `references/catalog.md`, `references/README.md`.
 
 - **Playbooks (30):** `investigation`, `bug-fix`, `perf-issue`, `hillclimb`, `runtime-forensics`, `trace-forensics`, `feature`, `end-to-end`, `refactoring`, `prototype`, `visual-parity`, `reference-rebuild`, `authoring-a-skill`, `self-authoring`, `eval`, `setup`, `spec`, `tickets`, `triage`, `phased-build`, `wayfinder`, `babysit`, `shipping`, `opening-a-pr`, `run-a-goal`, `work-a-queue`, `session-pickup`, `pause-safely`, `handoff`, `worktree-cleanup` (bespoke -> **figure-it-out**).
-- **Library:** `skill://frontend-ui`, `skill://motion-graphics` (`dmb gate motion`), `skill://deep-stack`, `skill://seo-and-geo`, `skill://office-documents`, `skill://agent-harnesses`, `skill://secrets-and-auth`, `skill://software-architecture`, `skill://domain-rules`, `skill://cloud-devsecops`, `skill://deep-learning` (`dmb dl wsp`), `skill://app-automation-relay`, `skill://statechart`, `skill://create-formal-verification-skill`, `skill://maintain-formal-verification-skill`.
+- **Library:** `skill://frontend-ui`, `skill://motion-graphics` (`dmb gate motion`), `skill://deep-stack`, `skill://seo-and-geo`, `skill://office-documents`, `skill://agent-harnesses`, `skill://secrets-and-auth`, `skill://software-architecture`, `skill://domain-rules`, `skill://cloud-devsecops`, `skill://deep-learning` (`dmb dl wsp`), `skill://app-automation-relay`, `skill://statechart`, `skill://create-verification-skill`, `skill://maintain-verification-skill`, `skill://create-formal-verification-skill`, `skill://maintain-formal-verification-skill`.
 
 ## Writing the reply
 

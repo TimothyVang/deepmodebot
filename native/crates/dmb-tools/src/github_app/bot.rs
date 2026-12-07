@@ -558,22 +558,36 @@ pub fn gate_decision(facts: &Value, repo_config_name: &str) -> (bool, bool, Vec<
     let mut reasons = Vec::new();
     let head = facts.get("head").and_then(Value::as_str).unwrap_or("");
     let panel_sha = facts.get("panelSha").and_then(Value::as_str).unwrap_or("");
+    let head_short: String = head.chars().take(7).collect();
+    let panel_short: String = if panel_sha.is_empty() {
+        "none".to_string()
+    } else {
+        panel_sha.chars().take(7).collect()
+    };
     if panel_sha.is_empty() || head != panel_sha {
         reasons.push(format!(
-            "head `{}` is not the panel's head `{}`",
-            &head[..head.len().min(7)],
-            if panel_sha.is_empty() {
-                "none"
-            } else {
-                &panel_sha[..panel_sha.len().min(7)]
-            }
+            "head `{head_short}` is not the panel's head `{panel_short}`"
         ));
+    }
+    if facts.get("panelPassed").and_then(Value::as_bool) == Some(false) {
+        reasons.push("the verifier panel did not pass at this head".to_string());
+    }
+    if facts.get("isDraft").and_then(Value::as_bool) == Some(true)
+        || facts.get("draft").and_then(Value::as_bool) == Some(true)
+    {
+        reasons.push("the PR is a draft".to_string());
+    }
+    if facts.get("held").and_then(Value::as_bool) == Some(true) {
+        reasons.push("the PR is held from autonomous merge".to_string());
     }
     if !facts.get("own").and_then(Value::as_bool).unwrap_or(false) {
         reasons.push("the PR fails the ownership gate at this head".to_string());
     }
-    if facts.get("mergeable").and_then(Value::as_str) == Some("CONFLICTING") {
-        reasons.push("the PR conflicts with its base".to_string());
+    match facts.get("mergeable").and_then(Value::as_str) {
+        Some("MERGEABLE") => {}
+        Some("CONFLICTING") => reasons.push("the PR conflicts with its base".to_string()),
+        Some(other) => reasons.push(format!("the PR mergeability is `{other}`, not MERGEABLE")),
+        None => reasons.push("the PR mergeability is unknown".to_string()),
     }
     let behind = facts.get("behindBy").and_then(Value::as_i64).unwrap_or(0);
     if behind < 0 {
@@ -936,10 +950,39 @@ pub fn run_cli(args: &[String]) -> ExitCode {
 
             let state = load_state(&state_path);
             let run_cycle = || {
+                let mut all_ok = true;
                 for r in &repos {
                     if which("gh").is_none() {
                         eprintln!("bot: `gh` CLI not found on PATH");
                         return false;
+                    }
+                    if let Some(ref target_item) = item {
+                        if let Some((kind, num_s)) = target_item.split_once(':') {
+                            let sub_cmd = if kind == "issue" { "issue" } else { "pr" };
+                            let fields = if kind == "issue" {
+                                "number,title,state,labels"
+                            } else {
+                                "number,title,headRefOid,isDraft,state"
+                            };
+                            let res = run_cmd("gh", &[sub_cmd, "view", num_s, "-R", r, "--json", fields]);
+                            if res.code != 0 {
+                                eprintln!(
+                                    "bot: failed viewing {target_item} in {r}: {}",
+                                    res.stderr.trim()
+                                );
+                                all_ok = false;
+                                continue;
+                            }
+                            let parsed: Value = serde_json::from_str(&res.stdout).unwrap_or(Value::Null);
+                            let title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
+                            let st = parsed.get("state").and_then(Value::as_str).unwrap_or("");
+                            println!(
+                                "{} bot: polled {r}#{target_item} (state={st}, title={title:?}, dry_run={dry_run}, tracked={})",
+                                dmb_core::time::now_iso8601(),
+                                state.items.len()
+                            );
+                            continue;
+                        }
                     }
                     let prs = run_cmd(
                         "gh",
@@ -956,6 +999,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                     );
                     if prs.code != 0 {
                         eprintln!("bot: failed listing PRs for {r}: {}", prs.stderr.trim());
+                        all_ok = false;
                         continue;
                     }
                     let count = serde_json::from_str::<Value>(&prs.stdout)
@@ -968,7 +1012,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                         state.items.len()
                     );
                 }
-                true
+                all_ok
             };
 
             if cmd == "once" {
@@ -984,23 +1028,146 @@ pub fn run_cli(args: &[String]) -> ExitCode {
             }
         }
         "update" => {
-            let dry_run = rest.iter().any(|a| a == "--dry-run");
-            let as_json = rest.iter().any(|a| a == "--json");
-            let info = json!({
-                "canonical": super::local_updates::CANONICAL,
-                "dry_run": dry_run,
-                "cache_dir": work_dir.to_string_lossy(),
-                "status": if dry_run { "dry-run-checked" } else { "checked" },
-            });
-            if as_json {
-                println!("{}", dmb_core::json::to_pretty(&info));
-            } else {
-                println!(
-                    "bot update: canonical={} dry_run={dry_run}",
-                    super::local_updates::CANONICAL
-                );
+            let mut target_arg: Option<PathBuf> = None;
+            let mut source_arg: Option<PathBuf> = None;
+            let mut prefix_arg: Option<String> = None;
+            let mut dry_run = false;
+            let mut as_json = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--target" | "--repo" if i + 1 < rest.len() => {
+                        target_arg = Some(PathBuf::from(&rest[i + 1]));
+                        i += 2;
+                    }
+                    "--source" if i + 1 < rest.len() => {
+                        source_arg = Some(PathBuf::from(&rest[i + 1]));
+                        i += 2;
+                    }
+                    "--prefix" if i + 1 < rest.len() => {
+                        prefix_arg = Some(rest[i + 1].clone());
+                        i += 2;
+                    }
+                    "--dry-run" => {
+                        dry_run = true;
+                        i += 1;
+                    }
+                    "--json" => {
+                        as_json = true;
+                        i += 1;
+                    }
+                    other => {
+                        eprintln!("bot update: unknown argument {other:?}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
-            ExitCode::SUCCESS
+            let Some(target) = target_arg else {
+                let err = "bot update: specify --target <dir> (or --repo <dir>) [--prefix <subdir>] [--source <canonical-repo>] [--dry-run] [--json]";
+                if as_json {
+                    println!(
+                        "{}",
+                        dmb_core::json::to_pretty(&json!({
+                            "ok": false,
+                            "error": err,
+                            "canonical": super::local_updates::CANONICAL,
+                        }))
+                    );
+                } else {
+                    eprintln!("{err}");
+                }
+                return ExitCode::from(2);
+            };
+            let (source_repo, sha) = if let Some(src) = source_arg {
+                let rev = run_cmd("git", &["-C", &src.to_string_lossy(), "rev-parse", "HEAD"]);
+                if rev.code != 0 || rev.stdout.trim().is_empty() {
+                    eprintln!(
+                        "bot update: failed reading HEAD from --source {}: {}",
+                        src.display(),
+                        rev.stderr.trim()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                (src, rev.stdout.trim().to_string())
+            } else {
+                let mirror = work_dir.join("canonical.git");
+                let mirror_s = mirror.to_string_lossy().to_string();
+                let fetch_res = if mirror.exists() {
+                    run_cmd(
+                        "git",
+                        &[
+                            "-C",
+                            &mirror_s,
+                            "fetch",
+                            "--no-tags",
+                            super::local_updates::CANONICAL,
+                            "+refs/heads/main:refs/heads/main",
+                        ],
+                    )
+                } else {
+                    let _ = fs::create_dir_all(&work_dir);
+                    run_cmd(
+                        "git",
+                        &[
+                            "clone",
+                            "--bare",
+                            "--single-branch",
+                            "--branch",
+                            "main",
+                            super::local_updates::CANONICAL,
+                            &mirror_s,
+                        ],
+                    )
+                };
+                if fetch_res.code != 0 {
+                    eprintln!("bot update: failed fetching canonical source: {}", fetch_res.stderr.trim());
+                    return ExitCode::FAILURE;
+                }
+                let rev = run_cmd("git", &["-C", &mirror_s, "rev-parse", "refs/heads/main"]);
+                if rev.code != 0 || rev.stdout.trim().is_empty() {
+                    eprintln!("bot update: failed resolving canonical main SHA");
+                    return ExitCode::FAILURE;
+                }
+                (mirror, rev.stdout.trim().to_string())
+            };
+            let mut source = super::local_updates::CanonicalSource::new(source_repo, sha);
+            let sync_res = if let Some(pref) = prefix_arg {
+                super::local_updates::sync_copy(&target, &pref, &mut source, None, &work_dir, dry_run)
+            } else {
+                super::local_updates::sync_checkout(&target, &source, dry_run)
+            };
+            match sync_res {
+                Ok((action, record)) => {
+                    let info = json!({
+                        "ok": true,
+                        "action": action,
+                        "dry_run": dry_run,
+                        "target": target.to_string_lossy(),
+                        "record": record,
+                    });
+                    if as_json {
+                        println!("{}", dmb_core::json::to_pretty(&info));
+                    } else {
+                        println!("bot update: {action} ({})", target.display());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            dmb_core::json::to_pretty(&json!({
+                                "ok": false,
+                                "error": e.to_string(),
+                                "target": target.to_string_lossy(),
+                            }))
+                        );
+                    } else {
+                        eprintln!("bot update: {e}");
+                    }
+                    ExitCode::FAILURE
+                }
+            }
         }
         "install-autostart" => {
             let exe = std::env::current_exe()

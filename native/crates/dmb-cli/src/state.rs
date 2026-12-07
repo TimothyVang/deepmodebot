@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InstallState {
@@ -65,26 +66,47 @@ pub fn log(message: &str) {
     }
 }
 
-pub fn with_lock<T, F: FnOnce() -> T>(f: F) -> Option<T> {
-    let _ = fs::create_dir_all(state_dir());
-    let lock = state_dir().join("update.lock");
+const LOCK_STALE_MS: i64 = 30 * 60 * 1000;
+
+struct LockFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for LockFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lock_is_stale(lock: &Path, now_ms: i64) -> bool {
+    if let Some(ts) = fs::read_to_string(lock)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+    {
+        return now_ms.saturating_sub(ts) >= LOCK_STALE_MS;
+    }
+    fs::metadata(lock)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|mtime| mtime.elapsed().ok())
+        .map(|age| age >= Duration::from_millis(LOCK_STALE_MS as u64))
+        .unwrap_or(false)
+}
+
+fn with_lock_in<T, F: FnOnce() -> T>(lock_dir: &Path, f: F) -> Option<T> {
+    let _ = fs::create_dir_all(lock_dir);
+    let lock = lock_dir.join("update.lock");
     let now = dmb_core::time::now_unix_ms();
     for attempt in 0..2 {
         match OpenOptions::new().write(true).create_new(true).open(&lock) {
             Ok(mut file) => {
                 let _ = write!(file, "{now}");
                 drop(file);
-                let out = f();
-                let _ = fs::remove_file(&lock);
-                return Some(out);
+                let _guard = LockFileGuard { path: lock };
+                return Some(f());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::read_to_string(&lock)
-                    .ok()
-                    .and_then(|raw| raw.trim().parse::<i64>().ok())
-                    .map(|ts| now.saturating_sub(ts) >= 30 * 60 * 1000)
-                    .unwrap_or(true);
-                if stale && attempt == 0 {
+                if lock_is_stale(&lock, now) && attempt == 0 {
                     let _ = fs::remove_file(&lock);
                     continue;
                 }
@@ -94,4 +116,44 @@ pub fn with_lock<T, F: FnOnce() -> T>(f: F) -> Option<T> {
         }
     }
     None
+}
+
+pub fn with_lock<T, F: FnOnce() -> T>(f: F) -> Option<T> {
+    with_lock_in(&state_dir(), f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dmb_core::crypto::random_hex;
+
+    #[test]
+    fn with_lock_preserves_fresh_empty_lock_reclaims_stale_and_drops_on_panic() {
+        let dir = std::env::temp_dir().join(format!("dmb-cli-lock-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("update.lock");
+
+        // Fresh empty lock file (e.g. concurrent writer not yet flushed) must NOT be stolen.
+        fs::write(&lock, "").unwrap();
+        let stolen = with_lock_in(&dir, || 1usize);
+        assert_eq!(stolen, None);
+        assert!(lock.exists());
+
+        // Stale timestamp (>= 30m old) IS reclaimed and released cleanly afterward.
+        let old_ts = dmb_core::time::now_unix_ms() - LOCK_STALE_MS - 60_000;
+        fs::write(&lock, format!("{old_ts}")).unwrap();
+        assert_eq!(with_lock_in(&dir, || 42usize), Some(42));
+        assert!(!lock.exists());
+
+        // Panic inside closure still removes update.lock via Drop guard.
+        let panicked = std::panic::catch_unwind(|| {
+            with_lock_in(&dir, || -> () {
+                panic!("boom");
+            });
+        });
+        assert!(panicked.is_err());
+        assert!(!lock.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

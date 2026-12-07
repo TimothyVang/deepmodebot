@@ -1,8 +1,8 @@
+use dmb_core::paths::{inside, real_path};
 use serde_json::Value;
-use std::env;
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn extract_path_from_value(v: &Value) -> Option<String> {
@@ -25,75 +25,6 @@ fn extract_path_from_value(v: &Value) -> Option<String> {
     None
 }
 
-fn strip_win_namespace(p: &Path) -> PathBuf {
-    if cfg!(windows) {
-        let s = p.to_string_lossy();
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
-        }
-    }
-    p.to_path_buf()
-}
-
-fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if fs::symlink_metadata(&out).is_ok() {
-                    if let Ok(canon) = fs::canonicalize(&out) {
-                        out = strip_win_namespace(&canon);
-                    }
-                }
-                match out.components().next_back() {
-                    Some(Component::Normal(_)) => {
-                        out.pop();
-                    }
-                    Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
-                    _ => out.push(comp.as_os_str()),
-                }
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    out
-}
-
-fn resolve_normalized_with_ancestor(path: &Path) -> (PathBuf, Option<PathBuf>) {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    };
-    let norm = lexically_normalize(&abs);
-    let mut tail = Vec::new();
-    let mut cur = norm.clone();
-    loop {
-        if let Ok(canon) = fs::canonicalize(&cur) {
-            let anc = strip_win_namespace(&canon);
-            let mut full = anc.clone();
-            for seg in tail.into_iter().rev() {
-                full.push(seg);
-            }
-            return (lexically_normalize(&full), Some(anc));
-        }
-        let Some(name) = cur.file_name().map(|s| s.to_os_string()) else {
-            return (norm, None);
-        };
-        tail.push(name);
-        if !cur.pop() {
-            return (norm, None);
-        }
-    }
-}
 
 fn load_extra_roots(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -113,72 +44,29 @@ fn load_extra_roots(root: &Path) -> Vec<PathBuf> {
             if !trimmed.is_empty() {
                 let p = PathBuf::from(trimmed);
                 let resolved = if p.is_absolute() { p } else { root.join(p) };
-                out.push(resolve_normalized_with_ancestor(&resolved).0);
+                out.push(real_path(&resolved));
             }
         }
     }
     out
 }
 
-fn normalize_path_for_prefix(p: &Path) -> String {
-    let s = strip_win_namespace(p).to_string_lossy().replace('\\', "/");
-    let trimmed = if s.len() > 1 {
-        s.trim_end_matches('/')
-    } else {
-        s.as_str()
-    };
-    if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn path_within(target: &Path, base: &Path) -> bool {
-    let target_s = normalize_path_for_prefix(target);
-    let base_s = normalize_path_for_prefix(base);
-    if target_s == base_s {
-        return true;
-    }
-    let prefix = if base_s.ends_with('/') {
-        base_s
-    } else {
-        format!("{base_s}/")
-    };
-    target_s.starts_with(&prefix)
-}
-
 pub fn is_allowed_write(root: &Path, target: &Path, extras: &[PathBuf]) -> bool {
-    let (resolved_root, _) = resolve_normalized_with_ancestor(root);
+    let resolved_root = real_path(root);
     let abs_target = if target.is_absolute() {
         target.to_path_buf()
     } else {
         resolved_root.join(target)
     };
-    let (resolved_target, nearest_ancestor) = resolve_normalized_with_ancestor(&abs_target);
+    let resolved_target = real_path(&abs_target);
 
     let mut allowed = Vec::with_capacity(1 + extras.len());
     allowed.push(resolved_root);
     for ex in extras {
-        allowed.push(resolve_normalized_with_ancestor(ex).0);
+        allowed.push(real_path(ex));
     }
 
-    for base in allowed {
-        if !path_within(&resolved_target, &base) {
-            continue;
-        }
-        if fs::canonicalize(&base).is_ok() {
-            if let Some(ref anc) = nearest_ancestor {
-                if !path_within(anc, &base) {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-        }
-        return true;
-    }
-    false
+    allowed.iter().any(|base| inside(&resolved_target, base))
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -198,7 +86,7 @@ pub fn run(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
-    let (root, _) = resolve_normalized_with_ancestor(&root);
+    let root = real_path(&root);
     let target_str = if let Some(p) = explicit_path {
         p
     } else {
@@ -236,6 +124,7 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
 
     #[test]
     fn blocks_nonexistent_parent_dir_traversal_and_sibling_prefix() {
@@ -273,5 +162,33 @@ mod tests {
             extract_path_from_value(&nested).as_deref(),
             Some("../evil.rs")
         );
+    }
+
+    #[test]
+    fn blocks_dangling_symlink_escaping_project_root() {
+        let base = env::temp_dir().join(format!("dmb-guard-dangling-{}", std::process::id()));
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&repo).expect("mkdir repo");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let link = repo.join("pwn.txt");
+        let target = outside.join("pwn.txt");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        if created {
+            assert!(
+                !is_allowed_write(&repo, Path::new("pwn.txt"), &[]),
+                "dangling symlink escaping root must be blocked"
+            );
+            assert!(
+                !is_allowed_write(&repo, &link, &[]),
+                "absolute path to dangling symlink escaping root must be blocked"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

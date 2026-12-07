@@ -394,7 +394,8 @@ pub fn policy_config(root: &Path) -> PolicyConfig {
     if fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
         return cfg;
     }
-    let Ok(xml) = fs::read_to_string(&path) else { return cfg };
+    let Ok(raw_xml) = fs::read_to_string(&path) else { return cfg };
+    let xml = crate::util::strip_xml_comments(&raw_xml);
     let mut from = 0;
     while let Some(found) = xml[from..].find("<sim") {
         let at = from + found;
@@ -724,21 +725,25 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn lines_of(text: Option<String>) -> Vec<String> {
-    text.unwrap_or_default().lines().map(norm_rel).filter(|l| !l.is_empty()).collect()
+fn nul_paths_of(text: Option<String>) -> Vec<String> {
+    text.unwrap_or_default()
+        .split('\0')
+        .map(norm_rel)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 pub fn changed_files(root: &Path, staged: bool, base_ref: Option<&str>) -> Vec<String> {
     let mut found: Vec<String> = if staged {
-        lines_of(git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMRD"]))
+        nul_paths_of(git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMRD", "-z"]))
     } else {
         let reference = base_ref.unwrap_or("HEAD");
         let mut v = if git(root, &["rev-parse", "--verify", reference]).is_some() {
-            lines_of(git(root, &["diff", reference, "--name-only", "--diff-filter=ACMRD"]))
+            nul_paths_of(git(root, &["diff", reference, "--name-only", "--diff-filter=ACMRD", "-z"]))
         } else {
-            lines_of(git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMRD"]))
+            nul_paths_of(git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMRD", "-z"]))
         };
-        v.extend(lines_of(git(root, &["ls-files", "--others", "--exclude-standard"])));
+        v.extend(nul_paths_of(git(root, &["ls-files", "--others", "--exclude-standard", "-z"])));
         v
     };
     found.sort();
@@ -1693,7 +1698,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let res = check(&root, files.as_deref(), staged, base.as_deref());
     let (p0, p1, p2) = (res.count("P0"), res.count("P1"), res.count("P2"));
     if as_json {
@@ -1950,5 +1955,26 @@ mod tests {
             let err = record_outcome(&repo.0, Some(bad_pid), false, None, None, None, None, None).unwrap_err();
             assert!(err.contains("invalid proposal id"), "record_outcome must reject {bad_pid:?}, got {err}");
         }
+    }
+
+    #[test]
+    fn policy_config_strips_xml_comments_and_changed_files_uses_git_z() {
+        let repo = crate::tests::TestRepo::new("sim-xml-gitz");
+        fs::create_dir_all(repo.0.join(".deepmodebot")).unwrap();
+        fs::write(
+            repo.0.join(".deepmodebot/policy.xml"),
+            "<policy>\n  <!-- <sim required=\"true\" paths=\"src/**\"/> -->\n</policy>\n",
+        )
+        .unwrap();
+        let cfg = policy_config(&repo.0);
+        assert!(!cfg.required, "commented <sim> tag must not enable sim enforcement");
+
+        assert!(git(&repo.0, &["init", "-q"]).is_some());
+        fs::write(repo.0.join("café.rs"), "pub fn x() {}\n").unwrap();
+        let files = changed_files(&repo.0, false, None);
+        assert!(
+            files.iter().any(|f| f == "café.rs"),
+            "expected non-ASCII file via git -z, got {files:?}"
+        );
     }
 }

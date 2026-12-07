@@ -100,7 +100,7 @@ impl Runner {
                 id: run_id.clone(),
                 trace_id: run_id.clone(),
                 session_name: format!("eval:{}", exp.name),
-                name: format!("eval-case-{}", &ex.id[..6.min(ex.id.len())]),
+                name: format!("eval-case-{}", ex.id.chars().take(6).collect::<String>()),
                 run_type: "chain".to_string(),
                 status: status.clone(),
                 harness: chosen.clone(),
@@ -187,4 +187,14 @@ fn score_answer(answer: &str, expected: &str) -> bool {
     answer
         .to_lowercase()
         .contains(&expected.trim().to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn utf8_eval_case_id_truncation_is_char_safe() {
+        let id = "🚀αβγδεζηθ";
+        let short: String = id.chars().take(6).collect();
+        assert_eq!(short, "🚀αβγδε");
+    }
 }

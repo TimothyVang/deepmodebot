@@ -1,18 +1,16 @@
 use crate::common::{
-    allow_nested_subagents, build_workspace_overview, check_pre_ship_verdict_for_cmd,
-    check_stop_verdict, code_quality_directive, code_quality_enabled, containment_deny_reason,
-    eval_rule_deny_reason, expand_user_path, extra_write_roots_for,
-    ui_or_motion_contract_deny_reason,
-    extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit, holdout_reason_quoted,
-    holdout_tool_hit, is_any_url, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
-    is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
-    prune_old_files, record_thrash_signal, resolve_project_roots, rule_deny_reason,
-    rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
-    spec_hook_check, spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
-    unfinished_board_resume_message, worker_brief_path, worker_slice_shell_deny_reason,
-    HarnessKind, SpecMode, ThrashSignal, ThrashState, AGY_NESTED_REASON,
-    CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
-    REWARD_HACK_SUFFIX_AGY_CLAUDE, SPEC_ANTI_TAMPER_REASON,
+    allow_nested_subagents, anti_tamper_write_deny_reason, build_workspace_overview,
+    check_pre_ship_verdict_for_cmd, check_stop_verdict, code_quality_directive,
+    code_quality_enabled, containment_deny_reason, eval_rule_deny_reason, expand_user_path,
+    extra_write_roots_for, extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit,
+    holdout_reason_quoted, holdout_tool_hit, is_any_url, is_nested_env, is_non_scratch_repo_write,
+    is_overhead_agent, is_session_url, is_ship_command, path_inside_any, prune_old_files,
+    record_thrash_signal, resolve_project_roots, rule_deny_reason, rules_watch_notice,
+    rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason, spec_hook_check,
+    spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
+    ui_or_motion_contract_deny_reason, unfinished_board_resume_message, worker_brief_path,
+    worker_slice_shell_deny_reason, HarnessKind, SpecMode, ThrashSignal, ThrashState,
+    AGY_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
 };
 use dmb_core::paths::{absolute, home_dir, norm_compare_key, real_path};
 use regex::Regex;
@@ -464,9 +462,14 @@ fn classify_agy_tool(raw_name: &str, eff_name: &str) -> AgyToolKind {
         return AgyToolKind::Other;
     }
     let low = eff_name.to_ascii_lowercase();
-    if low == "omp_edit" || (low.ends_with("_edit") && !low.ends_with("_ast_edit")) {
+    if low == "edit"
+        || low == "omp_edit"
+        || (low.ends_with("_edit") && !low.ends_with("_ast_edit"))
+    {
         AgyToolKind::Write { is_omp_edit: true }
-    } else if low == "omp_write"
+    } else if low == "write"
+        || low == "ast_edit"
+        || low == "omp_write"
         || low == "omp_ast_edit"
         || low.ends_with("_write")
         || low.ends_with("_ast_edit")
@@ -474,7 +477,10 @@ fn classify_agy_tool(raw_name: &str, eff_name: &str) -> AgyToolKind {
         || low.ends_with("_edit_file")
     {
         AgyToolKind::Write { is_omp_edit: false }
-    } else if low == "omp_sh"
+    } else if low == "sh"
+        || low == "exec"
+        || low == "command"
+        || low == "omp_sh"
         || low == "omp_bash"
         || low.ends_with("_sh")
         || low.ends_with("_bash")
@@ -482,9 +488,12 @@ fn classify_agy_tool(raw_name: &str, eff_name: &str) -> AgyToolKind {
         || low.ends_with("_command")
     {
         AgyToolKind::Shell
-    } else if low == "omp_eval" || low.ends_with("_eval") {
+    } else if low == "eval" || low == "omp_eval" || low.ends_with("_eval") {
         AgyToolKind::Eval
-    } else if low == "omp_read"
+    } else if low == "read"
+        || low == "grep"
+        || low == "glob"
+        || low == "omp_read"
         || low == "omp_grep"
         || low == "omp_glob"
         || low.ends_with("_read")
@@ -573,6 +582,66 @@ fn get_workflow_script(args: &Value) -> &str {
         .unwrap_or("")
 }
 
+const MAX_WORKFLOW_SCRIPT_BYTES: u64 = 64 * 1024;
+
+fn get_workflow_script_path(args: &Value) -> Option<&str> {
+    args.as_object()
+        .and_then(|m| {
+            m.get("ScriptPath")
+                .or_else(|| m.get("scriptPath"))
+                .or_else(|| m.get("script_path"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn read_bounded_prefix(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    file.take(max_bytes)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn resolve_workflow_script_content(
+    args: &Value,
+    rule_cwd: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<String, String> {
+    let inline = get_workflow_script(args);
+    let Some(raw_path) = get_workflow_script_path(args) else {
+        return Ok(inline.to_string());
+    };
+    let expanded = expand_user_path(raw_path);
+    let abs = if expanded.is_absolute() {
+        expanded
+    } else {
+        absolute(raw_path, rule_cwd)
+    };
+    let resolved = real_path(&abs);
+    if !path_inside_any(&resolved, allowed_roots) {
+        return Err(format!(
+            "deepmodebot: run_workflow ScriptPath `{raw_path}` resolves outside allowed roots; blocking fail-closed."
+        ));
+    }
+    let file_text = read_bounded_prefix(&resolved, MAX_WORKFLOW_SCRIPT_BYTES).map_err(|e| {
+        format!(
+            "deepmodebot: run_workflow ScriptPath `{raw_path}` could not be read for safety inspection ({e}); blocking fail-closed."
+        )
+    })?;
+    if inline.is_empty() {
+        Ok(file_text)
+    } else {
+        Ok(format!("{inline}\n{file_text}"))
+    }
+}
+
 fn resolve_tool_cwd(args: &Value, session_cwd: &Path) -> PathBuf {
     args.as_object()
         .and_then(|m| m.get("Cwd").or_else(|| m.get("cwd")).and_then(Value::as_str))
@@ -642,13 +711,13 @@ fn check_agy_shell_or_eval(
 
 fn check_agy_workflow(
     args: &Value,
+    script: &str,
     rule_cwd: &Path,
     conv_id: &str,
     spec_mode: SpecMode,
     spec_enforced: bool,
     edited_repo: bool,
 ) -> Value {
-    let script = get_workflow_script(args);
     let desc = args
         .get("Description")
         .or_else(|| args.get("description"))
@@ -712,7 +781,11 @@ fn check_agy_inactive_tool(
         return json!({ "decision": "allow" });
     }
     for target in write_targets.iter().filter(|t| !is_any_url(t)) {
-        let resolved_target = real_path(&absolute(target, session_cwd));
+        let abs_target = absolute(target, session_cwd);
+        let resolved_target = real_path(&abs_target);
+        if let Some(reason) = anti_tamper_write_deny_reason(target, &abs_target, &resolved_target) {
+            return json!({ "decision": "deny", "reason": reason });
+        }
         if let Some(reason) = rust_only_no_python_deny_reason(root, &resolved_target, target) {
             return json!({ "decision": "deny", "reason": reason });
         }
@@ -771,7 +844,6 @@ fn check_single_agy_write_target(
         return Some(reason);
     }
     let resolved_target = real_path(&abs_target);
-    let resolved_str = resolved_target.to_string_lossy();
     let target_inside_allowed = path_inside_any(&resolved_target, allowed);
     if active && !target_inside_allowed {
         return Some(containment_deny_reason(root, target));
@@ -790,17 +862,8 @@ fn check_single_agy_write_target(
             return Some(reason);
         }
     }
-    if is_spec_rubric_path(&abs_str)
-        || is_spec_rubric_path(&resolved_str)
-        || is_spec_rubric_path(target)
-    {
-        return Some(SPEC_ANTI_TAMPER_REASON.to_string());
-    }
-    if is_code_quality_path(&abs_str)
-        || is_code_quality_path(&resolved_str)
-        || is_code_quality_path(target)
-    {
-        return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
+    if let Some(reason) = anti_tamper_write_deny_reason(target, &abs_target, &resolved_target) {
+        return Some(reason);
     }
     if !has_worker && is_non_scratch_repo_write(root, &abs_target) {
         return check_agy_repo_write_gate(
@@ -1213,10 +1276,24 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         }
     }
 
+    let session_roots = resolve_project_roots(&session_cwd);
+    let workflow_script: Option<String> = if matches!(kind, AgyToolKind::Workflow) {
+        let wf_roots = merge_workspace_roots(session_roots.clone(), event);
+        let wf_allowed = allowed_roots_agy(&wf_roots, event);
+        match resolve_workflow_script_content(args, &rule_cwd, &wf_allowed) {
+            Ok(content) => Some(content),
+            Err(reason) => return json!({ "decision": "deny", "reason": reason }),
+        }
+    } else {
+        None
+    };
+
     let rule_reason = match kind {
         AgyToolKind::Shell => rule_deny_reason(&rule_cwd, &[], get_cmd_arg(args)),
         AgyToolKind::Eval => eval_rule_deny_reason(&rule_cwd, get_eval_code(args)),
-        AgyToolKind::Workflow => eval_rule_deny_reason(&rule_cwd, get_workflow_script(args)),
+        AgyToolKind::Workflow => {
+            eval_rule_deny_reason(&rule_cwd, workflow_script.as_deref().unwrap_or(""))
+        }
         AgyToolKind::Write { .. } => {
             let non_url: Vec<String> = write_targets
                 .iter()
@@ -1243,7 +1320,6 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     let active = enforce
         || mark_state.as_ref().is_some_and(|s| s.active)
         || parent_state.as_ref().is_some_and(|s| s.active);
-    let session_roots = resolve_project_roots(&session_cwd);
     let spec_mode = spec_rubric_mode(&session_roots[0]);
     let spec_enforced = spec_mode != SpecMode::Off
         && (mark_state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always);
@@ -1259,14 +1335,14 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
                 holdout_command_hit(&norm, &rule_cwd, true)
             }
             AgyToolKind::Workflow => {
-                let norm = get_workflow_script(args).replace(['`', '}', ']'], " ");
+                let norm = workflow_script
+                    .as_deref()
+                    .unwrap_or("")
+                    .replace(['`', '}', ']'], " ");
                 holdout_command_hit(&norm, &rule_cwd, true).or_else(|| {
-                    args.get("ScriptPath")
-                        .or_else(|| args.get("scriptPath"))
-                        .and_then(Value::as_str)
-                        .and_then(|sp| {
-                            holdout_tool_hit("read_file", &json!({ "Path": sp }), &rule_cwd)
-                        })
+                    get_workflow_script_path(args).and_then(|sp| {
+                        holdout_tool_hit("read_file", &json!({ "Path": sp }), &rule_cwd)
+                    })
                 })
             }
             _ => holdout_tool_hit(eff_tool_name, args, &session_cwd),
@@ -1296,6 +1372,7 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         AgyToolKind::Swarm => check_agy_swarm(args),
         AgyToolKind::Workflow => check_agy_workflow(
             args,
+            workflow_script.as_deref().unwrap_or(""),
             &rule_cwd,
             &conv_id,
             spec_mode,

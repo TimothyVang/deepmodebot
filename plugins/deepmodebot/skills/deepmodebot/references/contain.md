@@ -1,6 +1,6 @@
 # Contain the work: setup and guards
 
-Mechanics behind `SKILL.md` Contain the work. The rules stay in `SKILL.md`; this file holds the setup snippet, deepmodebot's own outside writes, and the per-harness guards.
+Mechanics behind `SKILL.md` `## Hard invariants, Containment & Autonomy`. The rules stay in `SKILL.md`; this file holds the setup snippet, deepmodebot's own outside writes, and the per-harness guards.
 
 ## No repo? Make a named one
 
@@ -27,12 +27,12 @@ for d in "$ROOT/.scratch" "$MAIN/.worktrees"; do [ -f "$d/.gitignore" ] || print
 
 ## Guards
 
-- **Containment guards back file-edit tools; none covers shell commands.**
-  - Claude Code: the plugin's `hooks/hooks.json` and `SKILL.md` frontmatter hook deny `Write`, `Edit`, and `NotebookEdit` outside the root.
-  - Antigravity: `hooks.json` + `dmb hook agy` deny file-edit tools outside the workspace roots (with `brain/` and `artifactDirectoryPath` allowed); combine with `--sandbox` and `allowNonWorkspaceAccess: false` when supported.
-  - omp: `assets/contain/omp-contain.ts`, once installed, denies `write`, `edit`, and `ast_edit` outside the root.
+- **Containment hooks guard file-edit tools plus targeted read/shell paths (hidden holdouts, rule mutations, reward hacks, git hard stops, and Spec-to-100), not general OS-level sandboxing.**
+  - Claude Code: the plugin's `hooks/hooks.json` and `SKILL.md` frontmatter hook (`dmb hook claude`) deny writes outside the root and enforce targeted read/shell guards.
+  - Antigravity: `hooks.json` + `dmb hook agy` deny file-edit tools outside the workspace roots (with `brain/` and `artifactDirectoryPath` allowed) and enforce targeted read/shell guards; combine with `--sandbox` and `allowNonWorkspaceAccess: false` when supported.
+  - omp: `assets/contain/omp-contain.ts`, once installed, denies `write`, `edit`, and `ast_edit` outside the root and enforces targeted read/shell guards via `dmb hook omp`.
   - Codex: its `workspace-write` sandbox (note: allows `/tmp` and `$TMPDIR` by default unless `exclude_slash_tmp = true` and `exclude_tmpdir_env_var = true` are set).
-  - The rule still binds shell commands. A denial means move the file into the root; never route around the guard. Setup per harness: `skill://agent-harnesses`.
+  - General shell commands and general `.env`/`~/.ssh` secret reads remain outside the hook's OS sandbox boundary; follow the rule above and enable harness sandboxes/deny rules. A denial means move the file into the root; never route around the guard. Setup per harness: `skill://agent-harnesses`.
 - **The same hooks enforce rule approval** (`references/rule-approval.md`) in every session: in a repo with `.deepmodebot/rules/ledger.json` they deny file-tool and shell writes to agent rule files and the ledger, and deny owner-only `rules` commands everywhere.
 
 ## Durable notes

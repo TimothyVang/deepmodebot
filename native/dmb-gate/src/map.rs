@@ -26,6 +26,8 @@ pub fn extract_symbols(ext: &str, text: &str) -> Vec<String> {
                 rest.split(['(', ':']).next().map(str::trim)
             }
             "rs" if trim.starts_with("pub fn ")
+                || trim.starts_with("pub async fn ")
+                || trim.starts_with("async fn ")
                 || trim.starts_with("fn ")
                 || trim.starts_with("pub struct ")
                 || trim.starts_with("pub enum ") =>
@@ -103,7 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let files = walk_files(&root, Some(CODE_EXTS), SKIP_DIRS);
     let entries: Vec<FileEntry> = parallel_map(&files, |p| {
         let rel = normalize_rel(&root, p);
@@ -154,9 +156,17 @@ pub fn run(args: &[String]) -> ExitCode {
 
     if let Some(op) = out_path {
         if let Some(parent) = op.parent() {
-            let _ = fs::create_dir_all(parent);
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    eprintln!("dmb-gate map: failed to create {}: {e}", parent.display());
+                    return ExitCode::from(1);
+                }
+            }
         }
-        let _ = fs::write(&op, &payload);
+        if let Err(e) = fs::write(&op, &payload) {
+            eprintln!("dmb-gate map: failed to write {}: {e}", op.display());
+            return ExitCode::from(1);
+        }
     }
 
     if as_json {
@@ -170,4 +180,29 @@ pub fn run(args: &[String]) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rust_async_fns_and_propagates_out_write_error() {
+        let syms = extract_symbols(
+            "rs",
+            "pub async fn serve_req() {}\nasync fn helper_task() {}\npub fn sync_ok() {}\n",
+        );
+        assert_eq!(syms, vec!["serve_req", "helper_task", "sync_ok"]);
+
+        let repo = crate::tests::TestRepo::new("map-write-err");
+        let dir_as_file = repo.0.join("dir_target");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        let code = run(&[
+            "--root".into(),
+            repo.0.to_string_lossy().into_owned(),
+            "--out".into(),
+            dir_as_file.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(code, ExitCode::from(1));
+    }
 }

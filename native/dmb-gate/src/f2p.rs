@@ -923,11 +923,10 @@ fn run_phase(
                 };
                 let failed_n = c.iter().filter(|(_, f)| *f).count();
                 if failed_n > 0 && fail_codes.contains(&code_val) {
-                    let cause = if matches!(runner.as_str(), "pytest" | "unittest" | "auto")
-                        && python_missing(&output)
-                    {
-                        "missing-symbol"
-                    } else if runner == "node" && node_case_missing_count(&output) > 0 {
+                    let is_missing_symbol = (matches!(runner.as_str(), "pytest" | "unittest" | "auto")
+                        && python_missing(&output))
+                        || (runner == "node" && node_case_missing_count(&output) > 0);
+                    let cause = if is_missing_symbol {
                         "missing-symbol"
                     } else {
                         "assertion"

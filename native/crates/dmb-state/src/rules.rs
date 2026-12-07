@@ -4,7 +4,7 @@ use dmb_core::process::{new_command, run_cmd_full, which};
 use dmb_core::time::now_iso8601;
 use dmb_core::walk::glob_match;
 use regex::Regex;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
@@ -159,7 +159,8 @@ fn rrx() -> &'static RuleRegexes {
         shell_c: Regex::new(r"^-[A-Za-z]*c[A-Za-z]*$").expect("valid regex"),
         code_flag: Regex::new(r"^-[A-Za-z]*[ce]$").expect("valid regex"),
         in_place_flag: Regex::new(r"^(?:--in-place(?:=.*)?|-[A-Za-z]*i\S*)$").expect("valid regex"),
-        heredoc: Regex::new(r"<<-?\s*(['\x22]?)([A-Za-z_][A-Za-z0-9_]*)").expect("valid regex"),
+        heredoc: Regex::new(r#"<<(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s'"\\<>|;&()]+)+)"#)
+            .expect("valid regex"),
         write_code: Regex::new(
             r#"(?i)(?:\bwrite|append|unlink|remove|rename|os\.replace|rmtree|rmSync|rmdir|truncate|copy|cpSync|createWriteStream|symlink|\bmove\b|\b(?:Set-Content|Out-File|Add-Content|Clear-Content|New-Item|sc|ac)\b|open\s*\([^)]*,\s*['"][rbt]*[wax+]|mode\s*=\s*['"][rbt]*[wax+]|['"]\s*\+?>{1,2})"#,
         )
@@ -741,24 +742,27 @@ pub fn memory_rules(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
 fn memory_write(root: &Path, item: &str, data: Option<&[u8]>) -> Result<(), String> {
     let key = item.strip_prefix(MEMORY_PREFIX).unwrap_or(item);
     let db = crate::memory::db_path_for(root)?;
-    let conn = crate::memory::connect_db(&db, false)?;
+    let mut conn = crate::memory::connect_db(&db, false)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     if let Some(bytes) = data {
         let text = String::from_utf8(bytes.to_vec())
             .map_err(|_| "memory convention must be valid UTF-8".to_string())?;
         let now = now_f64();
         let digest = crate::memory::content_digest("convention", &text);
-        let exists: bool = conn
+        let tok = crate::memory::estimate_tokens(key, &text, "");
+        let exists: bool = tx
             .query_row("SELECT 1 FROM memories WHERE key = ?1", params![key], |_| Ok(true))
             .unwrap_or(false);
         if exists {
-            conn.execute(
-                "UPDATE memories SET kind = 'convention', content = ?1, content_hash = ?2, updated_at = ?3, expires_at = NULL WHERE key = ?4",
-                params![text, digest, now, key],
+            tx.execute(
+                "UPDATE memories SET kind = 'convention', content = ?1, content_hash = ?2, tokens_est = ?3, updated_at = ?4, expires_at = NULL WHERE key = ?5",
+                params![text, digest, tok, now, key],
             )
             .map_err(|e| e.to_string())?;
         } else {
-            let tok = crate::memory::estimate_tokens(key, &text, "");
-            conn.execute(
+            tx.execute(
                 "INSERT INTO memories(key, kind, priority, content, tags, source, content_hash, tokens_est, hits, created_at, updated_at, last_accessed, expires_at)
                  VALUES (?1, 'convention', 0, ?2, '', 'rule-ledger', ?3, ?4, 0, ?5, ?5, ?5, NULL)",
                 params![key, text, digest, tok, now],
@@ -766,12 +770,13 @@ fn memory_write(root: &Path, item: &str, data: Option<&[u8]>) -> Result<(), Stri
             .map_err(|e| e.to_string())?;
         }
     } else {
-        conn.execute(
+        tx.execute(
             "DELETE FROM memories WHERE key = ?1 AND kind = 'convention'",
             params![key],
         )
         .map_err(|e| e.to_string())?;
     }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2485,6 +2490,17 @@ fn expand_simple_glob(cwd: &Path, pattern: &str) -> Vec<PathBuf> {
     matches
 }
 
+fn is_guarded_glob_target(cwd: &Path, token: &str, removes: bool) -> bool {
+    if let Some(root) = owning_root(cwd) {
+        if ledger_enabled(&root) {
+            return true;
+        }
+    }
+    locations(cwd, token, removes)
+        .iter()
+        .any(|(root, _)| ledger_enabled(root))
+}
+
 fn token_reason(cwd: &Path, token: &str, removes: bool, expand: bool) -> Option<String> {
     if let Some(r) = literal_reason(cwd, token, removes) {
         return Some(r);
@@ -2492,10 +2508,19 @@ fn token_reason(cwd: &Path, token: &str, removes: bool, expand: bool) -> Option<
     if !expand || !token.chars().any(|c| matches!(c, '*' | '?' | '[')) {
         return None;
     }
-    for m in expand_simple_glob(cwd, token) {
+    let matches = expand_simple_glob(cwd, token);
+    for m in &matches {
         if let Some(r) = literal_reason(cwd, &m.to_string_lossy(), removes) {
             return Some(r);
         }
+    }
+    if (matches.is_empty() || matches.len() >= 500 || token.contains("**"))
+        && is_guarded_glob_target(cwd, token, removes)
+    {
+        return Some(format!(
+            "deepmodebot rule approval: refusing unexpanded glob target `{}` in a guarded repo, because the guard cannot confirm it avoids agent rule files. Name the files explicitly.",
+            clean_text(token)
+        ));
     }
     None
 }
@@ -3259,37 +3284,132 @@ fn chain_reason(cwd: &Path, tokens: &[String], depth: usize) -> Option<String> {
     None
 }
 
+fn ends_with_unescaped_backslash(s: &str) -> bool {
+    s.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
+fn is_outside_quotes(line: &str, byte_pos: usize) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for &b in line.as_bytes().iter().take(byte_pos) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+        } else if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'\'' {
+            in_single = true;
+        } else if b == b'"' {
+            in_double = true;
+        }
+    }
+    !in_single && !in_double
+}
+
+fn unquote_heredoc_delim(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                out.push(c);
+            }
+        } else if in_double {
+            if c == '"' {
+                in_double = false;
+            } else if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
+            }
+        } else if c == '\'' {
+            in_single = true;
+        } else if c == '"' {
+            in_double = true;
+        } else if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn split_heredocs(command: &str) -> (Vec<String>, Vec<(String, String)>) {
-    let joined = command.replace("\\\r\n", " ").replace("\\\n", " ");
-    let lines: Vec<&str> = joined.lines().collect();
+    let raw_lines: Vec<&str> = command
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     let mut kept = Vec::new();
     let mut bodies = Vec::new();
     let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        kept.push(line.to_string());
+    while i < raw_lines.len() {
+        let mut line = raw_lines[i].to_string();
         i += 1;
-        // Skip <<< here-strings
-        for caps in rrx().heredoc.captures_iter(line) {
+        while ends_with_unescaped_backslash(&line) && i < raw_lines.len() {
+            line.pop();
+            line.push_str(raw_lines[i]);
+            i += 1;
+        }
+        kept.push(line.clone());
+        let mut delims: Vec<(bool, String)> = Vec::new();
+        for caps in rrx().heredoc.captures_iter(&line) {
             let m = caps.get(0).expect("regex capture group");
             let start = m.start();
+            if !is_outside_quotes(&line, start) {
+                continue;
+            }
             if start > 0 && line.as_bytes()[start - 1] == b'<' {
                 continue;
             }
-            let after_lt = &line[start + 2..];
-            if after_lt.starts_with('<') {
+            if line[start + 2..].starts_with('<') {
                 continue;
             }
-            let delim = caps.get(2).map(|x| x.as_str()).unwrap_or("");
+            let strip_tabs = caps.get(1).is_some_and(|x| x.as_str() == "-");
+            let raw_delim = caps.get(2).map(|x| x.as_str()).unwrap_or("");
+            let delim = unquote_heredoc_delim(raw_delim);
+            if !delim.is_empty() {
+                delims.push((strip_tabs, delim));
+            }
+        }
+        for (strip_tabs, delim) in delims {
             let mut body = Vec::new();
-            while i < lines.len() && lines[i].trim() != delim {
-                body.push(lines[i]);
+            while i < raw_lines.len() {
+                let candidate = if strip_tabs {
+                    raw_lines[i].trim_start_matches('\t')
+                } else {
+                    raw_lines[i]
+                };
+                if candidate == delim {
+                    break;
+                }
+                body.push(raw_lines[i]);
                 i += 1;
             }
-            if i < lines.len() {
+            if i < raw_lines.len() {
                 i += 1;
             }
-            bodies.push((line.to_string(), body.join("\n")));
+            bodies.push((line.clone(), body.join("\n")));
         }
     }
     (kept, bodies)
@@ -5027,6 +5147,63 @@ mod tests {
         fs::write(&db, b"not a sqlite database").unwrap();
         assert!(memory_rules(&repo).is_err());
 
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn heredoc_delimiters_unexpanded_globs_and_memory_write_tokens_est() {
+        let repo = mk_repo("heredoc-glob-mem");
+        init_ledger(&repo, true).unwrap();
+
+        for cmd in [
+            "bash << \\EOF\nrm AGENTS.md\nEOF",
+            "bash << 'EOF-1'\nrm AGENTS.md\nEOF-1",
+            "bash << 0\nrm AGENTS.md\n0",
+            "cat <<'EOF'\necho \\\nEOF\nrm AGENTS.md",
+            "rm [A]GENTS.md",
+            "rm nonexistent*.md",
+            "rm **/*.md",
+            "echo evil > .claude/rules/[x].md",
+        ] {
+            assert!(
+                guard_check(&repo, &[], cmd).unwrap().is_some(),
+                "expected guard to block: {cmd}"
+            );
+        }
+        // Expanded glob matching only non-rule source files remains allowed
+        assert!(
+            guard_check(&repo, &[], "rm src/*.py").unwrap().is_none(),
+            "expanded non-rule glob should remain allowed"
+        );
+
+        // memory_write updates tokens_est on UPDATE inside BEGIN IMMEDIATE tx
+        let db = crate::memory::init_db(&repo).unwrap();
+        memory_write(&repo, "memory:conv:tok", Some(b"Short.")).unwrap();
+        let conn = crate::memory::connect_db(&db, true).unwrap();
+        let tok_short: i64 = conn
+            .query_row(
+                "SELECT tokens_est FROM memories WHERE key = 'conv:tok'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(conn);
+
+        let long_body = b"Always verify every invariant end-to-end with concrete file:line receipts and deterministic regression tests across every supported platform.";
+        memory_write(&repo, "memory:conv:tok", Some(long_body)).unwrap();
+        let conn2 = crate::memory::connect_db(&db, true).unwrap();
+        let tok_long: i64 = conn2
+            .query_row(
+                "SELECT tokens_est FROM memories WHERE key = 'conv:tok'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            tok_long > tok_short,
+            "expected updated tokens_est ({tok_long}) > initial ({tok_short})"
+        );
+        drop(conn2);
         let _ = fs::remove_dir_all(&repo);
     }
 }

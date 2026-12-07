@@ -915,10 +915,10 @@ pub fn printable(line: &str) -> String {
 pub fn digest(found: &[Voice], full: bool) -> Vec<String> {
     let mut out = Vec::new();
     for v in found {
-        let hhmm = if v.time.len() >= 16 {
-            &v.time[11..16]
+        let hhmm: String = if v.time.chars().count() >= 16 {
+            v.time.chars().skip(11).take(5).collect()
         } else {
-            ""
+            String::new()
         };
         let head_part = if v.head.is_empty() {
             String::new()
@@ -2204,7 +2204,8 @@ fn draw_scene(
             }
         }
         let head = if tpats().sha.is_match(&turn.head) {
-            format!("@{}", &turn.head[..7])
+            let short: String = turn.head.chars().take(7).collect();
+            format!("@{short}")
         } else {
             fold(&turn.head)
         };
@@ -2212,12 +2213,12 @@ fn draw_scene(
         grid.text((x2 + pw) as isize, bottom, g.br, 3);
         grid.text(x2 as isize - 1, bottom, &g.h.repeat(pw + 1), 3);
         grid.text(x2 as isize, bottom - 1, &cut(&head, pw.saturating_sub(7)), 2);
-        let hhmm = if turn.time.len() >= 16 {
-            &turn.time[11..16]
+        let hhmm: String = if turn.time.chars().count() >= 16 {
+            turn.time.chars().skip(11).take(5).collect()
         } else {
-            ""
+            String::new()
         };
-        grid.right((x2 + pw - 1) as isize, bottom - 1, hhmm, 2);
+        grid.right((x2 + pw - 1) as isize, bottom - 1, &hhmm, 2);
         grid.text((x2 + pw) as isize, bottom - 1, g.v, 3);
         for (k, (s, c)) in info_rows.iter().rev().enumerate() {
             let yy = bottom - 2 - k as isize;
@@ -2621,9 +2622,17 @@ pub fn build_arena_payload(threads: &[ThreadBattle], errors: &[String], live: bo
 }
 
 #[derive(Clone)]
+struct ArenaRefreshConfig {
+    urls: Vec<String>,
+    repo: Option<String>,
+    limit: usize,
+}
+
+#[derive(Clone)]
 struct ArenaServerState {
     port: u16,
-    data: Arc<Value>,
+    data: Arc<tokio::sync::RwLock<Value>>,
+    refresh: Option<ArenaRefreshConfig>,
 }
 
 fn host_allowed(headers: &HeaderMap, port: u16) -> bool {
@@ -2638,7 +2647,8 @@ async fn arena_index(State(st): State<ArenaServerState>, headers: HeaderMap) -> 
     if !host_allowed(&headers, st.port) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    let body = render_arena_html(&st.data);
+    let snapshot = st.data.read().await.clone();
+    let body = render_arena_html(&snapshot);
     (
         StatusCode::OK,
         [
@@ -2654,7 +2664,23 @@ async fn arena_api(State(st): State<ArenaServerState>, headers: HeaderMap) -> im
     if !host_allowed(&headers, st.port) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    let body = serde_json::to_string(&*st.data).unwrap_or_else(|_| "{}".to_string());
+    let payload = if let Some(cfg) = st.refresh.clone() {
+        match tokio::task::spawn_blocking(move || {
+            let (threads, errors) = gather_threads(&cfg.urls, cfg.repo.as_deref(), cfg.limit);
+            build_arena_payload(&threads, &errors, true)
+        })
+        .await
+        {
+            Ok(fresh) => {
+                *st.data.write().await = fresh.clone();
+                fresh
+            }
+            Err(_) => st.data.read().await.clone(),
+        }
+    } else {
+        st.data.read().await.clone()
+    };
+    let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
     (
         StatusCode::OK,
         [
@@ -2669,7 +2695,8 @@ async fn arena_api(State(st): State<ArenaServerState>, headers: HeaderMap) -> im
 pub fn arena_router(port: u16, data: Value) -> Router {
     let state = ArenaServerState {
         port,
-        data: Arc::new(data),
+        data: Arc::new(tokio::sync::RwLock::new(data)),
+        refresh: None,
     };
     Router::new()
         .route("/", get(arena_index))
@@ -2678,6 +2705,18 @@ pub fn arena_router(port: u16, data: Value) -> Router {
         .with_state(state)
 }
 
+fn arena_router_live(port: u16, data: Value, refresh: ArenaRefreshConfig) -> Router {
+    let state = ArenaServerState {
+        port,
+        data: Arc::new(tokio::sync::RwLock::new(data)),
+        refresh: Some(refresh),
+    };
+    Router::new()
+        .route("/", get(arena_index))
+        .route("/index.html", get(arena_index))
+        .route("/api/threads", get(arena_api))
+        .with_state(state)
+}
 // ============================================================================
 // CLI entrypoints: show-thread, pr-thread, arena-tui
 // ============================================================================
@@ -2860,6 +2899,10 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
         }
     }
 
+    if !matches!(format.as_str(), "text" | "frames" | "json" | "html") {
+        eprintln!("pr-thread: --format must be one of text, frames, json, html (got {format:?})");
+        return ExitCode::from(2);
+    }
     if color && ascii {
         eprintln!("pr-thread: --color or --ascii, not both");
         return ExitCode::from(2);
@@ -2868,7 +2911,6 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
         eprintln!("pr-thread: --width is at least {MIN_W}");
         return ExitCode::from(2);
     }
-
     if let (Some(n), Some(ref r)) = (pr_num, &repo) {
         urls.push(format!("https://github.com/{r}/pull/{n}"));
         repo = None;
@@ -2896,7 +2938,7 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
         eprintln!("arena: {err}");
     }
 
-    let data = build_arena_payload(&threads, &errors, serve);
+    let data = build_arena_payload(&threads, &errors, false);
 
     if let Some(ref out_p) = out_file {
         let html = render_arena_html(&data);
@@ -2906,7 +2948,11 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
         }
         println!("arena: wrote {out_p} ({} thread(s))", threads.len());
         if !serve {
-            return ExitCode::SUCCESS;
+            return if !errors.is_empty() && threads.is_empty() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
         }
     }
 
@@ -2922,9 +2968,18 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let app = arena_router(port, data);
+        let live_data = build_arena_payload(&threads, &errors, true);
+        let app = arena_router_live(
+            port,
+            live_data,
+            ArenaRefreshConfig {
+                urls: urls.clone(),
+                repo: repo.clone(),
+                limit,
+            },
+        );
+        let addr = format!("127.0.0.1:{port}");
         return rt.block_on(async move {
-            let addr = format!("127.0.0.1:{port}");
             let listener = match tokio::net::TcpListener::bind(&addr).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -2945,9 +3000,15 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
     match format.as_str() {
         "json" => {
             println!("{}", dmb_core::json::to_pretty(&data));
+            if !errors.is_empty() && threads.is_empty() {
+                return ExitCode::FAILURE;
+            }
         }
         "html" => {
             print!("{}", render_arena_html(&data));
+            if !errors.is_empty() && threads.is_empty() {
+                return ExitCode::FAILURE;
+            }
         }
         "frames" => {
             if !errors.is_empty() && threads.is_empty() {
@@ -2979,13 +3040,17 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
             }
         }
         _ => {
+            if !errors.is_empty() && threads.is_empty() {
+                eprintln!("pr-thread: could not load any thread");
+                return ExitCode::FAILURE;
+            }
             for t in &threads {
                 println!(
                     "{}\n{}",
                     printable(&format!("{} · {} · {}", t.label, t.state, t.title)),
                     t.url
                 );
-                let voices_view: Vec<Voice> = t
+                let mut voices_view: Vec<Voice> = t
                     .turns
                     .iter()
                     .filter(|turn| turn.id > since)
@@ -3010,6 +3075,12 @@ pub fn run_pr_thread(args: &[String], default_frames: bool) -> ExitCode {
                         },
                     })
                     .collect();
+                if let Some(n) = last {
+                    if voices_view.len() > n {
+                        let start = voices_view.len() - n;
+                        voices_view.drain(..start);
+                    }
+                }
                 for line in digest(&voices_view, full) {
                     println!("{line}");
                 }

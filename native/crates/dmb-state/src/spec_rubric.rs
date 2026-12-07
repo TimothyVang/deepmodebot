@@ -3,7 +3,7 @@ use dmb_core::paths::{atomic_write_text, ensure_scratch_dir, real_path, validate
 use dmb_core::process::new_command;
 use dmb_core::windows_job::JobGuard;
 use regex::Regex;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::OnceLock;
+use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -621,61 +621,348 @@ fn is_trivial_js_code(code: &str) -> bool {
     parts.is_empty() || parts.iter().all(|p| rx().js_trivial_stmt.is_match(p))
 }
 
-fn is_trivial_interpreter_cmd(cmd: &str, depth: usize) -> bool {
-    if depth > 3 {
+fn split_shell_segments(cmd: &str) -> Result<Vec<String>, ()> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut chars = cmd.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            }
+            cur.push(c);
+            continue;
+        }
+        if in_double {
+            cur.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            } else if c == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match c {
+            '\\' => {
+                cur.push(c);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            '\'' => {
+                in_single = true;
+                cur.push(c);
+            }
+            '"' => {
+                in_double = true;
+                cur.push(c);
+            }
+            ';' | '\n' => {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+            }
+            '&' => {
+                if cur.ends_with('>') || cur.ends_with('<') || chars.peek() == Some(&'>') {
+                    cur.push(c);
+                    continue;
+                }
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                }
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+            }
+            '|' => {
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if in_single || in_double {
+        return Err(());
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        segments.push(trimmed.to_string());
+    }
+    Ok(segments)
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
         return false;
-    }
-    let Ok(tokens) = shlex_split(cmd) else {
-        // Fail closed on malformed/unbalanced shell quoting.
-        return true;
     };
-    if tokens.is_empty() {
-        return true;
-    }
-    let raw_base = tokens[0]
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn cmd_base_name(tok: &str) -> String {
+    let raw = tok
         .replace('\\', "/")
         .rsplit('/')
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let base = raw_base.strip_suffix(".exe").unwrap_or(&raw_base);
+    raw.strip_suffix(".exe").unwrap_or(&raw).to_string()
+}
 
-    if matches!(base, "python" | "python3" | "py") || rx().py_ver.is_match(base) {
-        for (i, tok) in tokens.iter().enumerate().skip(1) {
-            if tok == "-c" && i + 1 < tokens.len() {
-                return is_trivial_python_code(&tokens[i + 1]);
+fn skip_wrapper_flags(
+    tokens: &[String],
+    mut i: usize,
+    value_opts: &[&str],
+    stop_single_dash: bool,
+) -> usize {
+    while i < tokens.len() && tokens[i].starts_with('-') {
+        let opt = tokens[i].as_str();
+        i += 1;
+        if opt == "--" || (stop_single_dash && opt == "-") {
+            break;
+        }
+        if value_opts.contains(&opt) && i < tokens.len() {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn strip_env_and_wrappers(tokens: &[String]) -> &[String] {
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if is_env_assignment(&tokens[i]) {
+            i += 1;
+            continue;
+        }
+        match cmd_base_name(&tokens[i]).as_str() {
+            "env" => {
+                i = skip_wrapper_flags(
+                    tokens,
+                    i + 1,
+                    &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
+                    true,
+                );
             }
-            if let Some(rest) = tok.strip_prefix("-c") {
-                if !rest.is_empty() {
-                    return is_trivial_python_code(rest);
+            "nice" => {
+                i = skip_wrapper_flags(tokens, i + 1, &["-n", "--adjustment"], false);
+            }
+            "timeout" => {
+                i = skip_wrapper_flags(tokens, i + 1, &["-k", "-s", "--kill-after", "--signal"], false);
+                if i < tokens.len() {
+                    i += 1;
+                }
+            }
+            "command" => {
+                i += 1;
+                while i < tokens.len() && matches!(tokens[i].as_str(), "-p" | "--") {
+                    let end = tokens[i] == "--";
+                    i += 1;
+                    if end {
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    &tokens[i..]
+}
+
+fn extract_python_code_arg(tokens: &[String]) -> Option<&str> {
+    let mut i = 1usize;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "--" || tok == "-m" {
+            break;
+        }
+        if matches!(tok, "-W" | "-X") {
+            i += 2;
+            continue;
+        }
+        if tok == "-c" {
+            return tokens.get(i + 1).map(String::as_str);
+        }
+        if let Some(rest) = tok.strip_prefix("-c") {
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+        if tok.starts_with('-') && !tok.starts_with("--") && tok.len() > 2 {
+            let flags = &tok[1..];
+            for (off, ch) in flags.char_indices() {
+                if ch == 'c' {
+                    let tail = &flags[off + 1..];
+                    return if tail.is_empty() {
+                        tokens.get(i + 1).map(String::as_str)
+                    } else {
+                        Some(tail)
+                    };
+                }
+                if !matches!(
+                    ch,
+                    'B' | 'b' | 'd' | 'E' | 'i' | 'I' | 'O' | 'P' | 'q' | 's' | 'S' | 'u' | 'v'
+                ) {
+                    break;
                 }
             }
         }
+        if !tok.starts_with('-') {
+            break;
+        }
+        i += 1;
     }
-    if matches!(base, "node" | "bun" | "deno") {
-        for (i, tok) in tokens.iter().enumerate().skip(1) {
-            if matches!(tok.as_str(), "-e" | "--eval" | "-p" | "--print") && i + 1 < tokens.len() {
-                return is_trivial_js_code(&tokens[i + 1]);
+    None
+}
+
+fn extract_js_code_arg<'a>(base: &str, tokens: &'a [String]) -> Option<&'a str> {
+    if base == "deno" && tokens.get(1).map(String::as_str) == Some("eval") {
+        let mut j = 2usize;
+        while j < tokens.len() {
+            let tok = tokens[j].as_str();
+            if tok == "--" {
+                return tokens.get(j + 1).map(String::as_str);
             }
+            if !tok.starts_with('-') {
+                return Some(tok);
+            }
+            j += 1;
+        }
+        return None;
+    }
+    let mut i = 1usize;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "--" {
+            break;
+        }
+        if matches!(tok, "-e" | "--eval" | "-p" | "--print") {
+            return tokens.get(i + 1).map(String::as_str);
+        }
+        for prefix in ["--eval=", "-e=", "--print=", "-p="] {
+            if let Some(rest) = tok.strip_prefix(prefix) {
+                return Some(rest);
+            }
+        }
+        if tok.starts_with('-') && !tok.starts_with("--") && tok.len() > 2 {
+            let flags = &tok[1..];
+            if flags
+                .chars()
+                .all(|c| matches!(c, 'e' | 'p' | 'c' | 'i' | 'v'))
+                && (flags.contains('e') || flags.contains('p'))
+            {
+                return tokens.get(i + 1).map(String::as_str);
+            }
+        }
+        if !tok.starts_with('-') {
+            break;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_shell_code_arg(base: &str, tokens: &[String]) -> Option<String> {
+    for (i, tok) in tokens.iter().enumerate().skip(1) {
+        let low = tok.to_ascii_lowercase();
+        if base == "cmd" && low == "/c" && i + 1 < tokens.len() {
+            return Some(tokens[i + 1..].join(" "));
+        }
+        if matches!(base, "pwsh" | "powershell")
+            && matches!(low.as_str(), "-c" | "-command")
+            && i + 1 < tokens.len()
+        {
+            return Some(tokens[i + 1].clone());
+        }
+        if matches!(base, "sh" | "bash" | "zsh" | "dash") && i + 1 < tokens.len() {
+            let is_c_flag = tok == "-c"
+                || (tok.starts_with('-')
+                    && !tok.starts_with("--")
+                    && tok.len() > 2
+                    && tok[1..].chars().all(|c| c.is_ascii_alphabetic())
+                    && tok.ends_with('c'));
+            if is_c_flag {
+                return Some(tokens[i + 1].clone());
+            }
+        }
+    }
+    None
+}
+
+fn is_trivial_segment(seg: &str, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    let trimmed = seg.trim();
+    if trimmed.is_empty() || rx().trivial_proof.is_match(trimmed) {
+        return true;
+    }
+    let Ok(tokens) = shlex_split(trimmed) else {
+        // Fail closed on malformed/unbalanced shell quoting.
+        return true;
+    };
+    let core = strip_env_and_wrappers(&tokens);
+    if core.is_empty() {
+        return true;
+    }
+    let base = cmd_base_name(&core[0]);
+    if matches!(
+        base.as_str(),
+        "true" | ":" | "echo" | "printf" | "rem" | "write-output"
+    ) {
+        return true;
+    }
+    if base == "exit" && core.get(1).is_none_or(|a| a == "0") {
+        return true;
+    }
+    if matches!(base.as_str(), "python" | "python3" | "py") || rx().py_ver.is_match(&base) {
+        if let Some(code) = extract_python_code_arg(core) {
+            return is_trivial_python_code(code);
+        }
+    }
+    if matches!(base.as_str(), "node" | "bun" | "deno") {
+        if let Some(code) = extract_js_code_arg(&base, core) {
+            return is_trivial_js_code(code);
         }
     }
     if matches!(
-        base,
+        base.as_str(),
         "sh" | "bash" | "zsh" | "dash" | "pwsh" | "powershell" | "cmd"
     ) {
-        for (i, tok) in tokens.iter().enumerate().skip(1) {
-            if matches!(tok.to_ascii_lowercase().as_str(), "-c" | "-command" | "/c")
-                && i + 1 < tokens.len()
-            {
-                let inner = tokens[i + 1].trim();
-                return inner.is_empty()
-                    || rx().trivial_proof.is_match(inner)
-                    || rx().reward_hack_proof.is_match(inner)
-                    || is_trivial_interpreter_cmd(inner, depth + 1);
-            }
+        if let Some(inner) = extract_shell_code_arg(&base, core) {
+            return is_trivial_or_hack_inner(&inner, depth + 1);
         }
     }
     false
+}
+
+fn is_trivial_or_hack_inner(cmd: &str, depth: usize) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || rx().reward_hack_proof.is_match(trimmed) {
+        return true;
+    }
+    let Ok(segs) = split_shell_segments(trimmed) else {
+        return true;
+    };
+    segs.is_empty() || segs.iter().all(|s| is_trivial_segment(s, depth))
 }
 
 pub fn validate_proof_cmd(proof_cmd: &str) -> Result<String, String> {
@@ -683,14 +970,17 @@ pub fn validate_proof_cmd(proof_cmd: &str) -> Result<String, String> {
     if cmd.is_empty() {
         return Err("cmd proof requires a non-empty verification command".to_string());
     }
-    if rx().trivial_proof.is_match(cmd) || is_trivial_interpreter_cmd(cmd, 0) {
-        return Err(format!("trivial no-op proof command rejected: {cmd:?}"));
-    }
     if let Some(m) = rx().reward_hack_proof.find(cmd) {
         return Err(format!(
             "reward-hacking proof command rejected ({:?}): {cmd:?}",
             m.as_str()
         ));
+    }
+    let Ok(segments) = split_shell_segments(cmd) else {
+        return Err(format!("trivial no-op proof command rejected: {cmd:?}"));
+    };
+    if segments.is_empty() || segments.iter().all(|s| is_trivial_segment(s, 0)) {
+        return Err(format!("trivial no-op proof command rejected: {cmd:?}"));
     }
     Ok(cmd.to_string())
 }
@@ -1023,7 +1313,7 @@ fn normalize_rel_target(root: &Path, raw: &str) -> String {
     s
 }
 
-fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value, String> {
+pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Value, String> {
     let db = db_path(root, slug)?;
     if !db.is_file() {
         return Err(format!("spec board {slug:?} does not exist"));
@@ -1442,6 +1732,11 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let Ok(mut child) = cmd.spawn() else {
         return (127, "failed to spawn proof command".to_string());
@@ -1452,24 +1747,38 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
     }
 
     // Drain stdout & stderr concurrently on dedicated threads so large outputs never deadlock pipes.
-    let out_handle = child
-        .stdout
-        .take()
-        .map(|s| thread::spawn(move || drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES)));
-    let err_handle = child
-        .stderr
-        .take()
-        .map(|s| thread::spawn(move || drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES)));
+    let out_pipe = child.stdout.take().map(|s| {
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let _ = tx.send(drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES));
+        });
+        (rx, handle)
+    });
+    let err_pipe = child.stderr.take().map(|s| {
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let _ = tx.send(drain_pipe_bounded(s, MAX_PIPE_CAPTURE_BYTES));
+        });
+        (rx, handle)
+    });
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let out_bytes = out_handle
-                    .and_then(|h| h.join().ok())
+                let out_bytes = out_pipe
+                    .map(|(rx, h)| {
+                        let bytes = rx.recv().unwrap_or_default();
+                        let _ = h.join();
+                        bytes
+                    })
                     .unwrap_or_default();
-                let err_bytes = err_handle
-                    .and_then(|h| h.join().ok())
+                let err_bytes = err_pipe
+                    .map(|(rx, h)| {
+                        let bytes = rx.recv().unwrap_or_default();
+                        let _ = h.join();
+                        bytes
+                    })
                     .unwrap_or_default();
                 let stdout = String::from_utf8_lossy(&out_bytes);
                 let stderr = String::from_utf8_lossy(&err_bytes);
@@ -1485,11 +1794,12 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
                     dmb_core::process::kill_process_tree(pid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(h) = out_handle {
-                        let _ = h.join();
+                    let wait_cap = Duration::from_millis(200);
+                    if let Some((rx, _handle)) = out_pipe {
+                        let _ = rx.recv_timeout(wait_cap);
                     }
-                    if let Some(h) = err_handle {
-                        let _ = h.join();
+                    if let Some((rx, _handle)) = err_pipe {
+                        let _ = rx.recv_timeout(wait_cap);
                     }
                     return (124, format!("timed out after {timeout_secs}s"));
                 }
@@ -1511,7 +1821,7 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
 fn verify_one(
     root: &Path,
     slug: &str,
-    conn: &Connection,
+    conn: &mut Connection,
     row: &SpecRow,
     timeout: u64,
     artifact: Option<&str>,
@@ -1523,8 +1833,6 @@ fn verify_one(
     let proof_cmd = &row.proof_cmd;
     let now = now_f64();
     let tree_sha = compute_tree_fingerprint(root);
-    let rounds = row.rounds + 1;
-
     if kind == "cmd" {
         validate_proof_cmd(proof_cmd)?;
         let (rc, combined) = run_shell_with_timeout(proof_cmd, root, timeout);
@@ -1556,18 +1864,27 @@ fn verify_one(
                 ck.passed = true;
             }
             let sc_json = serde_json::to_string(&subchecks).unwrap_or_else(|_| "[]".to_string());
-            conn.execute(
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            tx.execute(
                 "UPDATE specs SET score = 100, status = 'verified', gap_to_100 = '', next_action = '',
-                 proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = ?4,
-                 subchecks_json = ?5, updated_at = ?6 WHERE id = ?7",
-                params![receipt, rcpt_sha, tree_sha, rounds, sc_json, now, sid],
+                 proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = rounds + 1,
+                 subchecks_json = ?4, updated_at = ?5 WHERE id = ?6",
+                params![receipt, rcpt_sha, tree_sha, sc_json, now, sid],
             )
             .map_err(|e| e.to_string())?;
-            conn.execute(
+            tx.execute(
                 "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'verify-pass', 100, ?2, ?3)",
                 params![sid, &out_sha[..16.min(out_sha.len())], now],
             )
             .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
+                params![now, slug],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
             return Ok((
                 true,
                 json!({"id": sid, "passed": true, "score": 100, "exit_code": 0, "output_tail": tail}),
@@ -1587,25 +1904,33 @@ fn verify_one(
         } else {
             50
         };
-        conn.execute(
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute(
             "UPDATE specs SET score = ?1, status = 'open', gap_to_100 = ?2, next_action = ?3,
-             proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', rounds = ?4, updated_at = ?5 WHERE id = ?6",
+             proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', rounds = rounds + 1, updated_at = ?4 WHERE id = ?5",
             params![
                 new_score,
                 fail_gap,
                 format!("Fix failing proof for {sid} and re-run verify"),
-                rounds,
                 now,
                 sid
             ],
         )
         .map_err(|e| e.to_string())?;
         let detail_short: String = fail_gap.chars().take(200).collect();
-        conn.execute(
+        tx.execute(
             "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'verify-fail', ?2, ?3, ?4)",
             params![sid, new_score, detail_short, now],
         )
         .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
+            params![now, slug],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         return Ok((
             false,
             json!({"id": sid, "passed": false, "score": new_score, "exit_code": rc, "output_tail": tail}),
@@ -1661,17 +1986,26 @@ fn verify_one(
     }))
     .expect("checked invariant");
     let rcpt_sha = receipt_digest(slug, sid, kind, proof_cmd, &receipt, &tree_sha);
-    conn.execute(
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    tx.execute(
         "UPDATE specs SET score = 100, status = 'verified', gap_to_100 = '', next_action = '',
-         proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = ?4, updated_at = ?5 WHERE id = ?6",
-        params![receipt, rcpt_sha, tree_sha, rounds, now, sid],
+         proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = rounds + 1, updated_at = ?4 WHERE id = ?5",
+        params![receipt, rcpt_sha, tree_sha, now, sid],
     )
     .map_err(|e| e.to_string())?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'verify-pass', 100, ?2, ?3)",
         params![sid, &art_sha[..16.min(art_sha.len())], now],
     )
     .map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
+        params![now, slug],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok((
         true,
         json!({"id": sid, "passed": true, "score": 100, "artifact_sha256": art_sha}),
@@ -2618,7 +2952,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 .transpose()?;
             let checks = flag_multi(rest, "--check");
             let now = now_f64();
-            let conn = connect(&db_path(&root, &slug)?)?;
+            let mut conn = connect(&db_path(&root, &slug)?)?;
             let row = fetch_spec_row(&conn, &sid)?
                 .ok_or_else(|| format!("unknown spec id {sid:?} in board {slug:?}"))?;
             if row.proof_kind == "artifact" && flag_val(rest, "--artifact").is_some() {
@@ -2676,7 +3010,10 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             };
 
             let sc_json = serde_json::to_string(&subchecks).unwrap_or_else(|_| "[]".into());
-            conn.execute(
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            tx.execute(
                 "UPDATE specs SET score = ?1, status = 'open', gap_to_100 = ?2, next_action = ?3,
                  subchecks_json = ?4, proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '',
                  updated_at = ?5 WHERE id = ?6",
@@ -2684,16 +3021,17 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             )
             .map_err(|e| e.to_string())?;
             let gap_short: String = gap.chars().take(200).collect();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'update', ?2, ?3, ?4)",
                 params![sid, score, gap_short, now],
             )
             .map_err(|e| e.to_string())?;
-            conn.execute(
+            tx.execute(
                 "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
                 params![now, slug],
             )
             .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
             drop(conn);
 
             let state = sync_markdown(&root, &slug)?;
@@ -2723,24 +3061,19 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let critic_verdict = flag_val(rest, "--critic-verdict");
             let critic_notes = flag_val(rest, "--critic-notes");
 
-            let conn = connect(&db_path(&root, &slug)?)?;
+            let mut conn = connect(&db_path(&root, &slug)?)?;
             let row = fetch_spec_row(&conn, &sid)?
                 .ok_or_else(|| format!("unknown spec id {sid:?} in board {slug:?}"))?;
             let (ok, detail) = verify_one(
                 &root,
                 &slug,
-                &conn,
+                &mut conn,
                 &row,
                 timeout,
                 artifact.as_deref(),
                 critic_verdict.as_deref(),
                 critic_notes.as_deref(),
             )?;
-            conn.execute(
-                "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
-                params![now_f64(), slug],
-            )
-            .map_err(|e| e.to_string())?;
             drop(conn);
 
             let state = sync_markdown(&root, &slug)?;
@@ -2824,7 +3157,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 .unwrap_or(120);
             let mut results = Vec::new();
             let mut all_ok = true;
-            let conn = connect(&db_path(&root, &slug)?)?;
+            let mut conn = connect(&db_path(&root, &slug)?)?;
             let rows: Vec<SpecRow> = fetch_all_specs(&conn)?
                 .into_iter()
                 .filter(|r| r.status == "verified")
@@ -2833,7 +3166,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let now = now_f64();
             for row in rows {
                 if row.proof_kind == "cmd" {
-                    let (ok, detail) = verify_one(&root, &slug, &conn, &row, timeout, None, None, None)?;
+                    let (ok, detail) = verify_one(&root, &slug, &mut conn, &row, timeout, None, None, None)?;
                     results.push(detail);
                     if !ok {
                         all_ok = false;
@@ -3695,6 +4028,76 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_proof_cmd_hardening_and_sql_rounds_increment() {
+        for bad in [
+            "true && true",
+            ": && :",
+            "echo ok && echo ok",
+            "echo ok 2>&1",
+            "FOO=1 true",
+            "env FOO=1 python3 -Bc \"pass\"",
+            "nice -n 5 timeout 10 command python3 -uBc \"print(1)\"",
+            "node --eval=\"console.log('ok')\"",
+            "node -e=true",
+            "node -pe \"0\"",
+            "sh -lc \"true && :\"",
+        ] {
+            assert!(
+                validate_proof_cmd(bad).is_err(),
+                "expected rejection for hardened proof bypass: {bad}"
+            );
+        }
+        for good in [
+            "cargo test -p dmb-state",
+            "FOO=1 cargo test",
+            "env RUST_BACKTRACE=1 cargo test",
+            "python3 -m pytest -c pytest.ini",
+            "pytest && echo passed",
+        ] {
+            assert!(
+                validate_proof_cmd(good).is_ok(),
+                "expected valid proof command to pass: {good}"
+            );
+        }
+
+        let root = mk_repo("rounds-sql");
+        let root_s = root.to_string_lossy().to_string();
+        assert_eq!(
+            run_cli_inner(&[
+                "init".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                "rounds-test".into(),
+                "--title".into(),
+                "Verify rounds".into(),
+                "--spec".into(),
+                "S1|Check value|cmd:git grep -q VALUE=1 app.txt".into(),
+            ])
+            .unwrap(),
+            0
+        );
+        for expected_round in [1i64, 2i64] {
+            assert_eq!(
+                run_cli_inner(&[
+                    "verify".into(),
+                    "--root".into(),
+                    root_s.clone(),
+                    "--slug".into(),
+                    "rounds-test".into(),
+                    "--id".into(),
+                    "S1".into(),
+                ])
+                .unwrap(),
+                0
+            );
+            let st = evaluate_board(&root, "rounds-test", false).unwrap();
+            assert_eq!(st["specs"][0]["rounds"].as_i64(), Some(expected_round));
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -40,6 +40,7 @@ pub struct Server {
     pub evals: Arc<evals::Runner>,
     pub arena: Arc<arena::Manager>,
     pub mcp_bridge: Arc<mcpclient::Bridge>,
+    pub webhook_replay: memory_rules::WebhookReplayCache,
 }
 
 impl Server {
@@ -73,6 +74,7 @@ impl Server {
             evals: evals_runner,
             arena: arena_mgr,
             mcp_bridge: bridge,
+            webhook_replay: memory_rules::WebhookReplayCache::new(),
         })
     }
 
@@ -328,6 +330,20 @@ async fn handle_index_html() -> Response<Body> {
 use crate::config::split_host_only;
 pub use crate::config::is_loopback_bind_addr as is_loopback_host;
 
+pub fn apply_bound_local_addr(configured: &str, local_addr: std::net::SocketAddr) -> String {
+    let (host, port) = crate::config::split_host_port(configured);
+    if port == Some(0) || port.is_none() {
+        if host.is_empty() {
+            return local_addr.to_string();
+        }
+        if host.contains(':') {
+            return format!("[{host}]:{}", local_addr.port());
+        }
+        return format!("{host}:{}", local_addr.port());
+    }
+    configured.to_string()
+}
+
 pub fn is_allowed_origin(origin: &str, bind_addr: &str) -> bool {
     if origin.is_empty() {
         return false;
@@ -343,14 +359,15 @@ pub fn is_allowed_origin(origin: &str, bind_addr: &str) -> bool {
         .unwrap_or("")
         .trim_matches(|c| c == '[' || c == ']')
         .to_ascii_lowercase();
-    if !is_loopback_host(&h) {
+    if h != "localhost" && h != "127.0.0.1" && h != "::1" {
         return false;
     }
     let (_, bound_port) = crate::config::split_host_port(bind_addr);
-    if let Some(expected_port) = bound_port.filter(|&p| p != 0) {
-        if u.port_or_known_default() != Some(expected_port) {
-            return false;
-        }
+    let Some(expected_port) = bound_port.filter(|&p| p != 0) else {
+        return false;
+    };
+    if u.port_or_known_default() != Some(expected_port) {
+        return false;
     }
     true
 }
@@ -363,6 +380,24 @@ fn is_public_route(path: &str) -> bool {
         || path == "/"
         || path == "/index.html"
         || path.starts_with("/webhooks/")
+}
+
+fn has_valid_auth_token(headers: &axum::http::HeaderMap, auth_token: &str) -> bool {
+    if auth_token.is_empty() {
+        return false;
+    }
+    let mut tok = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.strip_prefix("Bearer ").unwrap_or(s))
+        .unwrap_or("");
+    if tok.is_empty() {
+        tok = headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+    }
+    dmb_core::crypto::constant_time_eq(tok.as_bytes(), auth_token.as_bytes())
 }
 
 async fn cors_and_auth_middleware(
@@ -378,6 +413,7 @@ async fn cors_and_auth_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let is_mutating = method != Method::GET && method != Method::HEAD && method != Method::OPTIONS;
+    let has_valid_auth = has_valid_auth_token(req.headers(), &auth_token);
 
     // 1. DNS rebinding protection via Host header
     match req.headers().get("host") {
@@ -400,9 +436,13 @@ async fn cors_and_auth_middleware(
             if !is_loopback_host(trimmed) {
                 let allowed_bind = split_host_only(&bind_addr);
                 let req_host = split_host_only(trimmed);
-                let wildcard_with_auth =
-                    (allowed_bind == "0.0.0.0" || allowed_bind == "::") && !auth_token.is_empty();
-                if !wildcard_with_auth && (allowed_bind.is_empty() || req_host != allowed_bind) {
+                let is_wildcard = allowed_bind == "0.0.0.0" || allowed_bind == "::";
+                let allow_wildcard_host = is_wildcard
+                    && !auth_token.is_empty()
+                    && (!is_public_route(&path) || has_valid_auth);
+                if !allow_wildcard_host
+                    && (allowed_bind.is_empty() || is_wildcard || req_host != allowed_bind)
+                {
                     return json_resp(
                         StatusCode::FORBIDDEN,
                         json!({"error": "forbidden host header"}),
@@ -457,27 +497,12 @@ async fn cors_and_auth_middleware(
     }
 
     // 2. Optional AuthToken check
-    if !auth_token.is_empty() && !is_public_route(&path) {
-        let mut tok = req
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.strip_prefix("Bearer ").unwrap_or(s))
-            .unwrap_or("");
-        if tok.is_empty() {
-            tok = req
-                .headers()
-                .get("x-api-key")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
+    if !auth_token.is_empty() && !is_public_route(&path) && !has_valid_auth {
+        let mut resp = json_resp(StatusCode::UNAUTHORIZED, json!({"error": "unauthorized"}));
+        if let Some(ref orig) = allowed_origin {
+            apply_cors_headers(resp.headers_mut(), orig);
         }
-        if !dmb_core::crypto::constant_time_eq(tok.as_bytes(), auth_token.as_bytes()) {
-            let mut resp = json_resp(StatusCode::UNAUTHORIZED, json!({"error": "unauthorized"}));
-            if let Some(ref orig) = allowed_origin {
-                apply_cors_headers(resp.headers_mut(), orig);
-            }
-            return resp;
-        }
+        return resp;
     }
 
     let mut resp = next.run(req).await;
@@ -528,5 +553,19 @@ mod tests {
         assert!(!is_allowed_origin("http://127.0.0.1:3000", "127.0.0.1:8765"));
         assert!(!is_allowed_origin("https://example.com:8765", "127.0.0.1:8765"));
         assert!(!is_allowed_origin("https://evil.example", "127.0.0.1:8765"));
+    }
+
+    #[test]
+    fn allowed_origin_rejects_ephemeral_zero_port_and_non_canonical_loopback() {
+        assert!(is_allowed_origin("http://[::1]:8765", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("http://127.0.0.2:8765", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("http://127.1.2.3:8765", "127.0.0.1:8765"));
+        assert!(!is_allowed_origin("http://127.0.0.1:8765", "127.0.0.1:0"));
+        assert!(!is_allowed_origin("http://localhost:3000", "127.0.0.1:0"));
+
+        let bound: std::net::SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        assert_eq!(apply_bound_local_addr("127.0.0.1:0", bound), "127.0.0.1:54321");
+        assert_eq!(apply_bound_local_addr("localhost:0", bound), "localhost:54321");
+        assert_eq!(apply_bound_local_addr("127.0.0.1:8765", bound), "127.0.0.1:8765");
     }
 }

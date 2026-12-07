@@ -70,8 +70,31 @@ test("deepmodebot gate reward blocks threshold zeroing and enforces provenance +
 
   const blockedVerdict = spawnSync(process.execPath, [cliBin, "gate", "reward", "verdict", "--root", demo, "--slug", "corsair", "--strict"], { encoding: "utf8" });
   assert.equal(blockedVerdict.status, 1);
-  const rejectSelfJudge = spawnSync(process.execPath, [cliBin, "gate", "reward", "record-judge", "--slug", "corsair"], { encoding: "utf8" });
+  const rejectSelfJudge = spawnSync(
+    process.execPath,
+    [
+      cliBin,
+      "gate",
+      "reward",
+      "record-judge",
+      "--root",
+      demo,
+      "--slug",
+      "corsair",
+      "--verdict",
+      "PASS",
+      "--evidence",
+      "refs/concept.png",
+      "--judge",
+      "dgx-spark",
+    ],
+    { encoding: "utf8" },
+  );
   assert.notEqual(rejectSelfJudge.status, 0);
+  assert.match(
+    rejectSelfJudge.stderr + rejectSelfJudge.stdout,
+    /self-reported `record-judge` is banned.*run-judge/i,
+  );
 });
 
 test("deepmodebot gate perf blocks high findings unless advisory", () => {

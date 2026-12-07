@@ -1,4 +1,7 @@
-use crate::common::{find_sub_floor_min_flag, scrub_commit_messages, word_base};
+use crate::common::{
+    find_sub_floor_min_flag, is_windows_path_token, is_windows_path_value, scrub_commit_messages,
+    word_base,
+};
 use dmb_core::paths::lexically_normalize;
 use dmb_core::process::new_command;
 use regex::Regex;
@@ -15,7 +18,7 @@ const DEFAULT_GIT_GUARD_PATTERNS: &str = r#"# Commands the git guard blocks.
 # Discards uncommitted work
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +reset( +[^ ;&|]+)* +--hard
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +clean( +[^ ;&|]+)* +(-[a-zA-Z]*f|--force)
-git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +(checkout|restore)( +[^ ;&|]+)* +(\.|"\."|'\.')( |;|&|\||\)|$)
+git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +(checkout|restore)( +[^ ;&|]+)* +(\.[/\\]*|"\.[/\\]*"|'\.[/\\]*'|:/|":/"|':/'|:\(top\)\.?|":\(top\)\.?"|':\(top\)\.?')( |;|&|\||\)|$)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +stash +(clear|drop)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +worktree +remove( +[^ ;&|]+)* +(-f|--force)
 
@@ -57,6 +60,8 @@ struct GitGuardRegexes {
     benign_search: Regex,
     cd_re: Regex,
     git_c_re: Regex,
+    git_dir_re: Regex,
+    env_git_dir_re: Regex,
     git_destructive_prefix: Regex,
     reward_hack_hint: Regex,
 }
@@ -68,8 +73,13 @@ fn grx() -> &'static GitGuardRegexes {
         benign_search: Regex::new(r"^ *(grep|rg|echo|printf) +[^;&|<>()`$]*$").expect("valid regex"),
         cd_re: Regex::new(r#"(?:^|[;&|(\s])cd +(?:(?:-L|-P) +)*("[^"]*"|'[^']*'|[^ ;&|)]+)"#)
             .expect("valid regex"),
-        git_c_re: Regex::new(r#"\bgit\b(?: +[^ ;&|]+)*? +-C +("[^"]*"|'[^']*'|[^ ;&|]+)"#)
+        git_c_re: Regex::new(r#" +-C +("[^"]*"|'[^']*'|[^ ;&|]+)"#).expect("valid regex"),
+        git_dir_re: Regex::new(r#" +--git-dir(?:=| +)("[^"]*"|'[^']*'|[^ ;&|]+)"#)
             .expect("valid regex"),
+        env_git_dir_re: Regex::new(
+            r#"(?:^|[;&|(\s])(?:export +)?GIT_DIR=("[^"]*"|'[^']*'|[^ ;&|)]+)"#,
+        )
+        .expect("valid regex"),
         git_destructive_prefix: Regex::new(
             r"^ *git +(reset|clean|checkout|restore|stash|worktree|branch|filter|update-ref|reflog|gc|push)\b",
         )
@@ -128,43 +138,96 @@ fn unquote(token: &str) -> &str {
     }
 }
 
-fn resolve_effective_cwd(line: &str, match_start: usize, match_text: &str, base_cwd: &Path) -> PathBuf {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum EffectiveGitTarget {
+    UnresolvedVar,
+    GitDir { git_dir: PathBuf, cwd: PathBuf },
+    WorkDir(PathBuf),
+}
+
+fn has_unexpanded_var(target: &str) -> bool {
+    target.contains('$') || target.contains('%') || target.contains('`')
+}
+
+fn resolve_path_against(base: &Path, target: &str) -> PathBuf {
+    let p = Path::new(target);
+    if p.is_absolute() {
+        lexically_normalize(p)
+    } else {
+        lexically_normalize(&base.join(p))
+    }
+}
+
+fn resolve_effective_git_target(
+    line: &str,
+    match_start: usize,
+    match_text: &str,
+    base_cwd: &Path,
+) -> EffectiveGitTarget {
     let mut cwd = if base_cwd.is_absolute() {
         lexically_normalize(base_cwd)
     } else {
         let cur = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         lexically_normalize(&cur.join(base_cwd))
     };
+    let mut git_dir: Option<PathBuf> = None;
     let before = &line[..match_start];
     for caps in grx().cd_re.captures_iter(before) {
         let target = unquote(&caps[1]);
+        if has_unexpanded_var(target) {
+            return EffectiveGitTarget::UnresolvedVar;
+        }
         if !target.is_empty() && target != "-" {
-            let p = Path::new(target);
-            cwd = if p.is_absolute() {
-                lexically_normalize(p)
-            } else {
-                lexically_normalize(&cwd.join(p))
-            };
+            cwd = resolve_path_against(&cwd, target);
+        }
+    }
+    for caps in grx().env_git_dir_re.captures_iter(before) {
+        let target = unquote(&caps[1]);
+        if has_unexpanded_var(target) {
+            return EffectiveGitTarget::UnresolvedVar;
+        }
+        if !target.is_empty() {
+            git_dir = Some(resolve_path_against(&cwd, target));
         }
     }
     for caps in grx().git_c_re.captures_iter(match_text) {
         let target = unquote(&caps[1]);
+        if has_unexpanded_var(target) {
+            return EffectiveGitTarget::UnresolvedVar;
+        }
         if !target.is_empty() {
-            let p = Path::new(target);
-            cwd = if p.is_absolute() {
-                lexically_normalize(p)
-            } else {
-                lexically_normalize(&cwd.join(p))
-            };
+            cwd = resolve_path_against(&cwd, target);
         }
     }
-    cwd
+    for caps in grx().git_dir_re.captures_iter(match_text) {
+        let target = unquote(&caps[1]);
+        if has_unexpanded_var(target) {
+            return EffectiveGitTarget::UnresolvedVar;
+        }
+        if !target.is_empty() {
+            git_dir = Some(resolve_path_against(&cwd, target));
+        }
+    }
+    match git_dir {
+        Some(gd) => EffectiveGitTarget::GitDir { git_dir: gd, cwd },
+        None => EffectiveGitTarget::WorkDir(cwd),
+    }
 }
 
-fn checked_out_branch(cwd: &Path) -> Option<String> {
+fn checked_out_branch(cwd: &Path, git_dir: Option<&Path>) -> Option<String> {
     let mut cmd = new_command("git");
-    cmd.args(["symbolic-ref", "--short", "-q", "HEAD"])
-        .current_dir(cwd);
+    if let Some(gd) = git_dir {
+        cmd.arg("--git-dir").arg(gd);
+        if cwd.is_dir() {
+            cmd.current_dir(cwd);
+        }
+    } else {
+        if !cwd.is_dir() {
+            return None;
+        }
+        cmd.current_dir(cwd);
+    }
+    cmd.args(["symbolic-ref", "--short", "-q", "HEAD"]);
     let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
@@ -174,6 +237,18 @@ fn checked_out_branch(cwd: &Path) -> Option<String> {
         None
     } else {
         Some(s)
+    }
+}
+
+fn resolve_branch_for_target(target: &EffectiveGitTarget, base_cwd: &Path) -> Option<String> {
+    match target {
+        EffectiveGitTarget::UnresolvedVar => None,
+        EffectiveGitTarget::GitDir { git_dir, cwd } => {
+            checked_out_branch(cwd, Some(git_dir)).or_else(|| checked_out_branch(base_cwd, None))
+        }
+        EffectiveGitTarget::WorkDir(cwd) => {
+            checked_out_branch(cwd, None).or_else(|| checked_out_branch(base_cwd, None))
+        }
     }
 }
 
@@ -193,7 +268,7 @@ fn consume_backtick_escape(
     }
 }
 
-fn unescape_and_unquote_token(raw: &str) -> (String, bool) {
+fn unescape_and_unquote_slice(raw: &str, preserve_backslashes: bool) -> (String, bool) {
     let mut unquoted = String::with_capacity(raw.len());
     let mut changed = false;
     let mut quote: Option<char> = None;
@@ -210,6 +285,11 @@ fn unescape_and_unquote_token(raw: &str) -> (String, bool) {
         if ch == '`' {
             changed = true;
             consume_backtick_escape(&mut chars, &mut unquoted);
+        } else if quote.is_none() && ch == '\\' && !preserve_backslashes {
+            changed = true;
+            if let Some(next) = chars.next() {
+                unquoted.push(next);
+            }
         } else if quote == Some('"') && ch == '"' {
             quote = None;
         } else if quote.is_none() && (ch == '\'' || ch == '"') {
@@ -220,6 +300,20 @@ fn unescape_and_unquote_token(raw: &str) -> (String, bool) {
         }
     }
     (unquoted, changed)
+}
+
+fn unescape_and_unquote_token(raw: &str, preserve_path: bool) -> (String, bool) {
+    if preserve_path || is_windows_path_value(raw) {
+        return unescape_and_unquote_slice(raw, true);
+    }
+    if let Some((lhs, rhs)) = raw.split_once('=') {
+        if is_windows_path_value(rhs) {
+            let (lhs_unq, lhs_changed) = unescape_and_unquote_slice(lhs, false);
+            let (rhs_unq, rhs_changed) = unescape_and_unquote_slice(rhs, true);
+            return (format!("{lhs_unq}={rhs_unq}"), lhs_changed || rhs_changed);
+        }
+    }
+    unescape_and_unquote_slice(raw, false)
 }
 
 fn is_env_assign_token(tok: &str) -> bool {
@@ -233,10 +327,23 @@ fn is_env_assign_token(tok: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn normalize_git_guard_token(raw: &str, at_cmd_pos: &mut bool) -> String {
-    let (unq, changed) = unescape_and_unquote_token(raw);
+fn normalize_git_guard_token(
+    raw: &str,
+    at_cmd_pos: &mut bool,
+    next_is_path: &mut bool,
+) -> String {
+    let preserve_path = *next_is_path;
+    *next_is_path = false;
+    let (unq, changed) = unescape_and_unquote_token(raw, preserve_path);
     if *at_cmd_pos {
         if is_env_assign_token(&unq) {
+            if changed
+                && !unq
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || is_cmd_delim_byte(b))
+            {
+                return unq;
+            }
             return raw.to_string();
         }
         let base = word_base(&unq);
@@ -247,9 +354,17 @@ fn normalize_git_guard_token(raw: &str, at_cmd_pos: &mut bool) -> String {
             return base;
         }
         *at_cmd_pos = false;
+        if base == "cd" {
+            *next_is_path = true;
+            return "cd".to_string();
+        }
         if base == "git" {
             return "git".to_string();
         }
+    } else if matches!(unq.as_str(), "-C" | "--git-dir" | "--work-tree")
+        || (preserve_path && matches!(unq.as_str(), "-L" | "-P"))
+    {
+        *next_is_path = true;
     }
     if changed
         && !unq.is_empty()
@@ -279,9 +394,14 @@ fn push_quoted_step(
     }
 }
 
-fn flush_git_token(out: &mut String, tok: &mut String, at_cmd_pos: &mut bool) {
+fn flush_git_token(
+    out: &mut String,
+    tok: &mut String,
+    at_cmd_pos: &mut bool,
+    next_is_path: &mut bool,
+) {
     if !tok.is_empty() {
-        out.push_str(&normalize_git_guard_token(tok, at_cmd_pos));
+        out.push_str(&normalize_git_guard_token(tok, at_cmd_pos, next_is_path));
         tok.clear();
     }
 }
@@ -291,6 +411,7 @@ fn normalize_git_guard_line(line: &str) -> String {
     let mut tok = String::new();
     let mut quote: Option<char> = None;
     let mut at_cmd_pos = true;
+    let mut next_is_path = false;
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
         if quote.is_some() {
@@ -299,9 +420,24 @@ fn normalize_git_guard_line(line: &str) -> String {
         }
         let is_delim = ch.is_ascii() && is_cmd_delim_byte(ch as u8);
         if ch.is_ascii_whitespace() || is_delim {
-            flush_git_token(&mut out, &mut tok, &mut at_cmd_pos);
+            flush_git_token(&mut out, &mut tok, &mut at_cmd_pos, &mut next_is_path);
             out.push(ch);
             at_cmd_pos |= is_delim;
+            if is_delim {
+                next_is_path = false;
+            }
+            continue;
+        }
+        if ch == '\\' && !next_is_path && !is_windows_path_token(&tok) {
+            tok.push(ch);
+            if chars.peek().is_some_and(|&next| {
+                !next.is_ascii_whitespace()
+                    && !(next.is_ascii() && is_cmd_delim_byte(next as u8))
+            }) {
+                if let Some(next) = chars.next() {
+                    tok.push(next);
+                }
+            }
             continue;
         }
         if ch == '\'' || ch == '"' {
@@ -309,7 +445,7 @@ fn normalize_git_guard_line(line: &str) -> String {
         }
         tok.push(ch);
     }
-    flush_git_token(&mut out, &mut tok, &mut at_cmd_pos);
+    flush_git_token(&mut out, &mut tok, &mut at_cmd_pos, &mut next_is_path);
     out
 }
 
@@ -343,23 +479,25 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
         norm_lines.push(line);
     }
 
-    let mut branch_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut branch_cache: HashMap<EffectiveGitTarget, Option<String>> = HashMap::new();
     for rule in rules {
         for line in &norm_lines {
             let Some(hit) = rule.command.find(line) else {
                 continue;
             };
             if let Some(ref branch_re) = rule.branch {
-                let target_cwd =
-                    resolve_effective_cwd(line, hit.start(), hit.as_str(), base_cwd);
-                let branch = branch_cache
-                    .entry(target_cwd.clone())
-                    .or_insert_with(|| checked_out_branch(&target_cwd));
-                let Some(ref b) = branch else {
-                    continue;
-                };
-                if !branch_re.is_match(b) {
-                    continue;
+                let target =
+                    resolve_effective_git_target(line, hit.start(), hit.as_str(), base_cwd);
+                if target != EffectiveGitTarget::UnresolvedVar {
+                    let branch = branch_cache
+                        .entry(target.clone())
+                        .or_insert_with(|| resolve_branch_for_target(&target, base_cwd));
+                    let Some(ref b) = branch else {
+                        continue;
+                    };
+                    if !branch_re.is_match(b) {
+                        continue;
+                    }
                 }
             }
             let matched = hit.as_str();
@@ -455,13 +593,13 @@ fn extract_command_and_cwd(val: &Value, default_cwd: &Path) -> (Option<String>, 
             {
                 cwd = PathBuf::from(ic.trim());
             }
-            if tool_name == "bash" {
+            if matches!(tool_name, "bash" | "sh" | "omp_sh" | "omp_bash") {
                 return (
                     inp.get("command").and_then(Value::as_str).map(String::from),
                     cwd,
                 );
             }
-            if tool_name == "eval" {
+            if matches!(tool_name, "eval" | "omp_eval") {
                 return (
                     inp.get("code").and_then(Value::as_str).map(String::from),
                     cwd,
@@ -574,5 +712,37 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_command_and_cwd_handles_sh_omp_sh_omp_bash_and_omp_eval() {
+        let default_cwd = Path::new("/default");
+        for tool in ["sh", "omp_sh", "omp_bash", "bash"] {
+            let ev = json!({
+                "event": {
+                    "toolName": tool,
+                    "input": { "command": "git reset --hard", "cwd": "/work" }
+                }
+            });
+            let (cmd, cwd) = extract_command_and_cwd(&ev, default_cwd);
+            assert_eq!(cmd.as_deref(), Some("git reset --hard"), "tool={tool}");
+            assert_eq!(cwd, PathBuf::from("/work"), "tool={tool}");
+        }
+        for tool in ["eval", "omp_eval"] {
+            let ev = json!({
+                "event": {
+                    "toolName": tool,
+                    "input": { "code": "sh('git push --force')", "cwd": "/eval-work" }
+                }
+            });
+            let (code, cwd) = extract_command_and_cwd(&ev, default_cwd);
+            assert_eq!(code.as_deref(), Some("sh('git push --force')"), "tool={tool}");
+            assert_eq!(cwd, PathBuf::from("/eval-work"), "tool={tool}");
+        }
     }
 }

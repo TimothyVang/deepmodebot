@@ -13,7 +13,7 @@ All deepmodebot rules apply (`skill://deepmodebot`). Three matter most here:
 - **Restate the goal first** with the **in-your-own-words** technique (`skill://deepmodebot/references/techniques/in-your-own-words.md`).
 - **Prove it on the real app** and put the evidence in the PR.
 
-Shell notes: all work stays inside the project's clone (deepmodebot's "Contain the work" section). Scratch files go in its git-excluded `.scratch/` (`f=$(mktemp -p .scratch)` in bash; `New-Item -ItemType Directory -Force .scratch | Out-Null; $f = ".scratch/claim.md"` in PowerShell), never `/tmp`, system temp, or your home folder. Below, `R` is `owner/name` and `N` is the issue number.
+Shell notes: all work stays inside the project's clone (deepmodebot's `## Hard invariants, Containment & Autonomy` section). Scratch files go in its git-excluded `.scratch/` (`f=$(mktemp -p .scratch)` in bash; `New-Item -ItemType Directory -Force .scratch | Out-Null; $f = ".scratch/claim.md"` in PowerShell), never `/tmp`, system temp, or your home folder. Below, `R` is `owner/name` and `N` is the issue number.
 
 ## Claim & overlap contract
 
@@ -28,7 +28,7 @@ Read `skill://project-brief/references/claim-contract.md` for the exact `<!-- de
 
 2. **Read the project.** From the repo root, read whichever exist: `docs/PROJECT_BRIEF.md`, `STACK.md`, `CONTRIBUTING.md`, `AGENTS.md` (or `CLAUDE.md`), `ROADMAP.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and the verify skill (`.omp/skills/verify-*/SKILL.md`, `.claude/skills/verify-*/SKILL.md`, `.agents/skills/verify-*/SKILL.md` for Antigravity/Codex, or the path the brief names).
    - No `docs/PROJECT_BRIEF.md` → tell the human the maintainer hasn't run `project-brief`, so there is no curated brief or claim board yet. Learn the project with the **how** technique (`skill://deepmodebot/references/techniques/how.md`) instead, and still use the overlap tool's plugin copy for PRs and claims.
-   - No verify skill → note it; you'll prove changes by hand in step 7 (deepmodebot's **Prove it on the real artifact** rule covers the options).
+   - No verify skill → note it; you'll prove changes by hand in step 7 (deepmodebot's `## Hard invariants, Containment & Autonomy` real-artifact proof rule covers the options).
 
 3. **Brief the human in plain words.** Five to ten sentences, no jargon dump:
    - What the project is and who uses it.

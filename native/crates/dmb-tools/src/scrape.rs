@@ -776,12 +776,23 @@ pub fn render_items(
         .map_err(|e| format!("failed reading {}: {e}", items_path.display()))?;
     let mut raw_records: Vec<Value> = Vec::new();
     let trimmed = raw.trim();
-    if trimmed.starts_with('{') && !trimmed.contains('\n') {
-        let v: Value = serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON: {e}"))?;
-        if let Some(arr) = v.get("items").and_then(Value::as_array) {
-            raw_records.extend(arr.iter().cloned());
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(arr) = v.get("items").and_then(Value::as_array) {
+                raw_records.extend(arr.iter().cloned());
+            } else {
+                raw_records.push(v);
+            }
         } else {
-            raw_records.push(v);
+            for line in raw.lines() {
+                let l = line.trim();
+                if l.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(l) {
+                    raw_records.push(v);
+                }
+            }
         }
     } else if trimmed.starts_with('[') {
         let arr: Vec<Value> = serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON array: {e}"))?;
@@ -1342,7 +1353,7 @@ pub fn run_yt_meta(args: &[String]) -> ExitCode {
 pub fn run_yt_enrich(args: &[String]) -> ExitCode {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         println!(
-            "Usage: dmb yt-enrich [--out FILE] <oembed|feed|inspect|api-video|channel-tabs|batch|thumbs|render|gemini|links> [args...]"
+            "Usage: dmb yt-enrich [--out FILE] <oembed|feed|inspect|channel-tabs|thumbs|render|gemini|links> [args...]"
         );
         return ExitCode::SUCCESS;
     }
@@ -1388,6 +1399,53 @@ pub fn run_yt_enrich(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             };
             fetch_channel_feed(cid)
+        }
+        "channel-tabs" => {
+            let mut channel = String::new();
+            let mut tab = "videos".to_string();
+            let mut k = 0;
+            while k < sub_args.len() {
+                match sub_args[k].as_str() {
+                    "--tab" if k + 1 < sub_args.len() => {
+                        tab = sub_args[k + 1].to_ascii_lowercase();
+                        k += 2;
+                    }
+                    s if !s.starts_with('-') && channel.is_empty() => {
+                        channel = s.to_string();
+                        k += 1;
+                    }
+                    _ => k += 1,
+                }
+            }
+            if channel.is_empty() {
+                return ExitCode::from(2);
+            }
+            if !matches!(tab.as_str(), "videos" | "shorts" | "streams" | "playlists" | "featured") {
+                Err(ScrapeError::Other(format!("invalid channel tab: {tab:?}")))
+            } else {
+                let target_url = if channel.starts_with("https://") || channel.starts_with("http://") {
+                    channel
+                } else if let Some(handle) = channel.strip_prefix('@') {
+                    if handle.is_empty()
+                        || !handle
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    {
+                        return ExitCode::from(2);
+                    }
+                    format!("https://www.youtube.com/@{handle}/{tab}")
+                } else if channel
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    format!("https://www.youtube.com/channel/{channel}/{tab}")
+                } else {
+                    return ExitCode::from(2);
+                };
+                http_get_once(&target_url, Some("SOCS=CAI")).and_then(|(_, html)| {
+                    parse_channel_tab_html(&html, &tab, &target_url).map_err(ScrapeError::Other)
+                })
+            }
         }
         "links" => {
             let mut texts = Vec::new();
@@ -1452,23 +1510,43 @@ pub fn run_yt_enrich(args: &[String]) -> ExitCode {
                     _ => k += 1,
                 }
             }
-            parse_video_id(&target)
-                .map_err(ScrapeError::Other)
-                .map(|vid| {
-                    let urls = static_thumbnail_urls(&vid);
-                    let dest = PathBuf::from(&out_dir).join(&vid);
-                    let _ = fs::create_dir_all(&dest);
-                    let manifest = json!({
-                        "id": vid,
-                        "thumbnails": urls,
-                        "manifest_sha256": sha256_hex(vid.as_bytes()),
-                    });
-                    let _ = atomic_write_text(
-                        &dest.join("thumbs_manifest.json"),
-                        &dmb_core::json::to_pretty(&manifest),
-                    );
-                    manifest
-                })
+            if out_dir.trim().is_empty() {
+                Err(ScrapeError::Other("thumbs requires non-empty --out-dir".to_string()))
+            } else {
+                parse_video_id(&target)
+                    .map_err(ScrapeError::Other)
+                    .and_then(|vid| {
+                        let urls = static_thumbnail_urls(&vid);
+                        let files: Vec<Value> = urls
+                            .iter()
+                            .map(|(kind, url)| {
+                                let fname = url.rsplit('/').next().unwrap_or("thumb.jpg");
+                                json!({
+                                    "kind": kind,
+                                    "file": format!("{vid}/{fname}"),
+                                    "url": url,
+                                })
+                            })
+                            .collect();
+                        let files_canonical = serde_json::to_string(&files).unwrap_or_default();
+                        let manifest_sha256 = sha256_hex(files_canonical.as_bytes());
+                        let dest = PathBuf::from(&out_dir).join(&vid);
+                        fs::create_dir_all(&dest)
+                            .map_err(|e| ScrapeError::Other(format!("failed creating {}: {e}", dest.display())))?;
+                        let manifest = json!({
+                            "id": vid,
+                            "thumbnails": urls,
+                            "files": files,
+                            "manifest_sha256": manifest_sha256,
+                        });
+                        atomic_write_text(
+                            &dest.join("thumbs_manifest.json"),
+                            &dmb_core::json::to_pretty(&manifest),
+                        )
+                        .map_err(|e| ScrapeError::Other(format!("failed writing thumbs_manifest.json: {e}")))?;
+                        Ok(manifest)
+                    })
+            }
         }
         "gemini" => {
             let mut video = String::new();

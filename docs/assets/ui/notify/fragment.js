@@ -1,24 +1,53 @@
 // notify: one cycle (about 3 s): a notification slides in at the top and the oldest fades out at the
 // bottom (FLIP for the shift); hold. What slides in is the page's own: opts.items [[icon, title, body]]
-// (HTML) when given, else the oldest notification of the stack comes round to the top again. The times
-// stay with their places ("now" at the top), and only the top one keeps its button.
+// (icon Node or plain text, title, body) when given, else the oldest notification of the stack comes
+// round to the top again. The times stay with their places ("now" at the top), and only the top one
+// keeps its button.
 import { loop } from '../ui.js';
+
+function buildNotificationItem([ico, title, body]) {
+  const li = document.createElement('li');
+  li.className = 'ui-note';
+  if (ico instanceof Node) {
+    li.append(ico.cloneNode(true));
+  } else if (ico != null && String(ico) !== '') {
+    const icoEl = document.createElement('span');
+    icoEl.className = 'ui-note__ico';
+    icoEl.textContent = String(ico);
+    li.append(icoEl);
+  }
+  const textEl = document.createElement('span');
+  textEl.className = 'ui-note__text';
+  const titleEl = document.createElement('span');
+  titleEl.className = 'ui-note__title';
+  titleEl.textContent = title == null ? '' : String(title);
+  const timeEl = document.createElement('time');
+  titleEl.append(timeEl);
+  const bodyEl = document.createElement('span');
+  bodyEl.className = 'ui-note__body';
+  bodyEl.textContent = body == null ? '' : String(body);
+  textEl.append(titleEl, bodyEl);
+  li.append(textEl);
+  return li;
+}
 
 export default function init(root, opts = {}) {
   const list = root.querySelector('[data-notify-list]');
   if (!list || !list.children.length) return null;
   const keep = list.children.length;
-  const list0 = list.innerHTML;
+  const initialNodes = [...list.children].map(li => li.cloneNode(true));
   const times = [...list.children].map(li => li.querySelector('time')?.textContent ?? null);
-  const fresh = opts.items ? opts.items.map(([ico, title, body]) => {
-    const li = document.createElement('li');
-    li.className = 'ui-note';
-    li.innerHTML = `${ico}<span class="ui-note__text"><span class="ui-note__title">${title}<time></time></span><span class="ui-note__body">${body}</span></span>`;
-    return li;
-  }) : null;
+  const fresh = opts.items ? opts.items.map(buildNotificationItem) : null;
   // the finished picture is the stack as written
   let n = 0;
-  const still = () => { n = 0; if (list.innerHTML !== list0) list.innerHTML = list0; };
+  let dirty = false;
+  const still = () => {
+    n = 0;
+    if (dirty) {
+      list.replaceChildren(...initialNodes.map(li => li.cloneNode(true)));
+      dirty = false;
+    }
+  };
   // one cycle (2.82 s): three notifications slide in in turn, the oldest leaving; the third is held 0.4 s
   return loop(root, async api => { for (let step = 0; step < 3; step++) {
     const kids = [...list.children];
@@ -32,6 +61,7 @@ export default function init(root, opts = {}) {
     await api.wait(260);
     old.style.position = 'absolute';
     old.style.visibility = 'hidden';
+    dirty = true;
     list.prepend(li);
     kids.forEach((k, i) => {
       if (k === old) return;

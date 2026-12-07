@@ -2,7 +2,6 @@ use dmb_core::paths::find_git_root;
 use dmb_core::process::run_cmd;
 use serde_json::{json, Value};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -72,12 +71,6 @@ fn slug_from_title(title: &str) -> String {
     } else {
         trimmed
     }
-}
-
-fn read_board_state(root: &Path, slug: &str) -> Option<Value> {
-    let p = root.join(".scratch/spec-rubric").join(slug).join("state.json");
-    let raw = fs::read_to_string(p).ok()?;
-    serde_json::from_str(&raw).ok()
 }
 
 /// Runs `dmb spec <args...>` via self-exec when running as the `dmb` binary so `--json`
@@ -195,7 +188,7 @@ fn init_board_for_start(
         return Err(ExitCode::from(code.clamp(1, 255) as u8));
     }
     let board = parsed
-        .or_else(|| read_board_state(root, &derived_slug))
+        .or_else(|| dmb_state::spec_rubric::evaluate_board(root, &derived_slug, false).ok())
         .unwrap_or(Value::Null);
     let banner = if board.is_object() {
         dmb_state::spec_rubric::format_resume_banner(&board)
@@ -624,14 +617,17 @@ pub fn cmd_checkpoint(args: &[String]) -> ExitCode {
 
     let board_val = resolved_slug
         .as_deref()
-        .and_then(|sl| read_board_state(&root, sl))
+        .and_then(|sl| dmb_state::spec_rubric::evaluate_board(&root, sl, false).ok())
         .unwrap_or(Value::Null);
     let banner = if board_val.is_object() {
         dmb_state::spec_rubric::format_resume_banner(&board_val)
     } else {
         "No active Spec-to-100 board.".to_string()
     };
-    let paused = dmb_state::spec_rubric::is_board_paused(&root, session_opt.as_deref().unwrap_or(""));
+    let paused = board_val
+        .get("paused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let base_opt = opt_val(args, "base");
     let cq = code_quality_snapshot(&root, base_opt.as_deref(), has_flag(args, "staged"), false);
 
@@ -689,5 +685,56 @@ pub fn cmd_resume(args: &[String]) -> ExitCode {
             eprintln!("ERROR: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dmb_core::crypto::random_hex;
+    use dmb_core::git::git;
+
+    #[test]
+    fn checkpoint_reads_live_board_and_paused_flag_for_resolved_slug() {
+        let root = env::temp_dir().join(format!("dmb-cli-dw-{}", random_hex(6)));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(git(&root, &["init", "-q", "-b", "main"]).code, 0);
+        assert_eq!(git(&root, &["config", "user.name", "t"]).code, 0);
+        assert_eq!(git(&root, &["config", "user.email", "t@example.com"]).code, 0);
+        std::fs::write(root.join("a.txt"), "1\n").unwrap();
+        assert_eq!(git(&root, &["add", "a.txt"]).code, 0);
+        assert_eq!(git(&root, &["commit", "-q", "-m", "init"]).code, 0);
+
+        let root_s = root.to_string_lossy().into_owned();
+        for slug in ["alpha", "beta"] {
+            let rc = dmb_state::spec_rubric::run_cli(&[
+                "init".into(),
+                "--root".into(),
+                root_s.clone(),
+                "--slug".into(),
+                slug.into(),
+                "--title".into(),
+                format!("Board {slug}"),
+                "--spec".into(),
+                "S1|Check|cmd:cargo test -p dmb-core".into(),
+            ]);
+            assert_eq!(rc, ExitCode::SUCCESS);
+        }
+        dmb_state::spec_rubric::pause_board(&root, Some("alpha"), None, "waiting").unwrap();
+
+        let alpha = dmb_state::spec_rubric::evaluate_board(&root, "alpha", false).unwrap();
+        let beta = dmb_state::spec_rubric::evaluate_board(&root, "beta", false).unwrap();
+        assert_eq!(alpha.get("paused").and_then(Value::as_bool), Some(true));
+        assert_eq!(beta.get("paused").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            cmd_checkpoint(&["--root".into(), root_s.clone(), "--slug".into(), "alpha".into()]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            cmd_checkpoint(&["--root".into(), root_s, "--slug".into(), "beta".into()]),
+            ExitCode::SUCCESS
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -80,12 +80,27 @@ pub fn plugin_root() -> Option<PathBuf> {
     None
 }
 
-pub fn deepmode_repo_root() -> Option<PathBuf> {
-    if let Ok(v) = env::var("DMB_DEEPMODE_ROOT") {
-        let p = PathBuf::from(v.trim());
-        if p.exists() {
-            return Some(p);
+fn first_existing_env_path(keys: &[&str], lookup: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    for key in keys {
+        if let Some(v) = lookup(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
         }
+    }
+    None
+}
+
+pub fn deepmode_repo_root() -> Option<PathBuf> {
+    if let Some(p) = first_existing_env_path(
+        &["DMB_DEEPMODE_ROOT", "DEEPMODE_REPO_ROOT"],
+        |k| env::var(k).ok(),
+    ) {
+        return Some(p);
     }
     if let Ok(exe) = env::current_exe() {
         for anc in exe.ancestors() {
@@ -109,4 +124,34 @@ pub fn resolve_dmb_binary() -> PathBuf {
         return bin;
     }
     PathBuf::from(format!("dmb{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deepmode_repo_root_supports_both_env_vars_in_priority_order() {
+        let tmp = env::temp_dir().join(format!("dmb-env-root-{}", crate::crypto::random_hex(6)));
+        let first = tmp.join("first");
+        let second = tmp.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+
+        let both = first_existing_env_path(&["DMB_DEEPMODE_ROOT", "DEEPMODE_REPO_ROOT"], |k| match k {
+            "DMB_DEEPMODE_ROOT" => Some(first.to_string_lossy().into_owned()),
+            "DEEPMODE_REPO_ROOT" => Some(second.to_string_lossy().into_owned()),
+            _ => None,
+        });
+        assert_eq!(both, Some(first));
+
+        let fallback = first_existing_env_path(&["DMB_DEEPMODE_ROOT", "DEEPMODE_REPO_ROOT"], |k| match k {
+            "DMB_DEEPMODE_ROOT" => Some("  ".to_string()),
+            "DEEPMODE_REPO_ROOT" => Some(second.to_string_lossy().into_owned()),
+            _ => None,
+        });
+        assert_eq!(fallback, Some(second));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

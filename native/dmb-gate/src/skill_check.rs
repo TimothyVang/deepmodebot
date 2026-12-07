@@ -215,42 +215,68 @@ pub fn check_one_skill(skill_dir: &Path, siblings: &HashSet<String>) -> Vec<Stri
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    run_with_default_parent(args, Path::new("plugins/deepmodebot/skills"))
+}
+
+fn collect_skill_dirs(args: &[String], default_parent: &Path) -> (bool, Vec<PathBuf>) {
     let mut as_json = false;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for a in args {
         if a == "--json" {
             as_json = true;
         } else if !a.starts_with("--") {
-            dirs.push(PathBuf::from(a));
+            dirs.push(dmb_core::paths::real_path(Path::new(a)));
         }
     }
     if dirs.is_empty() {
-        let default_parent = PathBuf::from("plugins/deepmodebot/skills");
-        if let Ok(rd) = fs::read_dir(&default_parent) {
-            for e in rd.flatten() {
-                if e.path().is_dir() {
-                    dirs.push(e.path());
-                }
-            }
+        let default_real = dmb_core::paths::real_path(default_parent);
+        if let Ok(rd) = fs::read_dir(&default_real) {
+            dirs.extend(
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .map(|p| dmb_core::paths::real_path(&p)),
+            );
         }
         dirs.sort();
     }
+    (as_json, dirs)
+}
 
-    let mut siblings: HashSet<String> = HashSet::new();
-    for d in &dirs {
-        if let Some(parent) = d.parent() {
-            if let Ok(rd) = fs::read_dir(parent) {
-                for e in rd.flatten() {
-                    if e.path().is_dir() {
-                        siblings.insert(e.file_name().to_string_lossy().into_owned());
-                    }
-                }
-            }
+fn collect_sibling_names(dirs: &[PathBuf]) -> HashSet<String> {
+    let mut siblings = HashSet::new();
+    for parent in dirs.iter().filter_map(|d| d.parent()) {
+        if let Ok(rd) = fs::read_dir(parent) {
+            siblings.extend(
+                rd.flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned()),
+            );
         }
     }
+    siblings
+}
 
-    let per_skill = parallel_map(&dirs, |d| check_one_skill(d, &siblings));
-    let problems: Vec<String> = per_skill.into_iter().flatten().collect();
+fn run_with_default_parent(args: &[String], default_parent: &Path) -> ExitCode {
+    let (as_json, dirs) = collect_skill_dirs(args, default_parent);
+    if dirs.is_empty() {
+        let msg = "no skill directories found";
+        if as_json {
+            println!(
+                "{{\"engine\":\"rust-parallel\",\"skills\":0,\"ok\":false,\"problems\":[{}]}}",
+                json_escape(msg)
+            );
+        } else {
+            println!("dmb-gate skill-check [FAIL]: {msg}");
+        }
+        return ExitCode::from(1);
+    }
+
+    let siblings = collect_sibling_names(&dirs);
+    let problems: Vec<String> = parallel_map(&dirs, |d| check_one_skill(d, &siblings))
+        .into_iter()
+        .flatten()
+        .collect();
     let ok = problems.is_empty();
 
     if as_json {
@@ -269,12 +295,7 @@ pub fn run(args: &[String]) -> ExitCode {
             println!("  - {}", p);
         }
     }
-
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    ExitCode::from(u8::from(!ok))
 }
 
 #[cfg(test)]
@@ -361,5 +382,19 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fails_when_no_skill_dirs_found_and_resolves_siblings_via_real_path() {
+        let missing = std::env::temp_dir().join(format!(
+            "dmb-skill-empty-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&missing);
+        assert_eq!(
+            run_with_default_parent(&[], &missing),
+            ExitCode::from(1),
+            "empty skill directory list must exit non-zero"
+        );
     }
 }

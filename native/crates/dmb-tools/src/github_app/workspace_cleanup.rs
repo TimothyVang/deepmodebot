@@ -176,6 +176,9 @@ fn git_clean_env(cwd: &Path, args: &[&str]) -> Result<String, String> {
 pub fn check_plain(path: &Path) -> Result<(), String> {
     let mut cur = Some(path);
     while let Some(part) = cur {
+        if part.as_os_str().is_empty() {
+            break;
+        }
         let meta = fs::symlink_metadata(part)
             .map_err(|e| format!("cannot stat {}: {e}", part.display()))?;
         if meta.file_type().is_symlink() {
@@ -184,7 +187,8 @@ pub fn check_plain(path: &Path) -> Result<(), String> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            if (meta.file_attributes() & 0x400) != 0 {
+            let attrs = meta.file_attributes();
+            if (attrs & 0x400) != 0 && (attrs & 0x0040_0000) == 0 {
                 return Err(format!("linked/reparse path: {}", part.display()));
             }
         }

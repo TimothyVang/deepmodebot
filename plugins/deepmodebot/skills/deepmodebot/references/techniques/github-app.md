@@ -40,13 +40,13 @@ dmb github-app once --repo <owner/repo> --dry-run         # preview one cycle, p
 dmb github-app once --repo <owner>/<name> --item pr:<n>   # one item now; --item needs --repo
 dmb github-app watch                                      # poll every interval
 dmb github-app install-autostart                          # optional: start watch at logon
-dmb github-app update --dry-run                           # show what an update would run
+dmb github-app update --target <dir> --dry-run            # show what an update would run
 dmb github-app status
 ```
 
-- `install-autostart` is optional. It registers `deepmodebot-bot` with Task Scheduler (Windows), launchd (macOS), or a systemd user unit or crontab `@reboot` entry (Linux); `uninstall-autostart` removes it.
-  - Installed as an omp plugin, the task or launcher points at `~/.omp/plugins/node_modules/deepmodebot/...`, the link omp keeps on the current version, so an upgrade never leaves it on a deleted folder.
-- On Windows a logon task usually needs an elevated terminal. When Task Scheduler refuses it, `install-autostart` writes `deepmodebot-bot.cmd` to your Startup folder instead, which needs no admin rights. It runs `watch` in a minimized window and appends its output to `logs/watch.log` in the cache directory. `status` reports which entry is there as `autostartKind`: `schtasks` or `startup-folder`.
+- `install-autostart` is optional. It registers `deepmodebot-bot` to run `<dmb> github-app watch` using the active native `dmb` executable; `uninstall-autostart` removes it.
+  - On Windows it writes `deepmodebot-bot.cmd` into the user Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`, requiring no admin rights) and appends logs to `logs/watch.log` in the cache directory.
+  - On Linux/Unix it writes a user systemd unit (`~/.config/systemd/user/deepmodebot-bot.service`, and `render_launchd_plist` supports macOS launchd). `dmb github-app status [--json]` reports `brand`, `config_dir`, `cache_dir`, `bot_config_exists`, `app_configured`, `bot_login`, `tracked_items`, and `since`.
 - Repos are polled side by side, `parallelRepos` at a time (default 4). Items within one repo run one at a time, so one long conversation never stalls the other repos.
 - The first run records a start time; a repo added to the app later starts at its first poll. Only events after it get a turn. That first poll lists every open PR and records each older PR's head as backlog; any head seen after it is new, whatever its commit dates, including on a PR first seen later (reopened). `--backlog` takes older open PRs and issues too.
 - Each cycle lists every open PR and issue and takes non-draft PRs with an unhandled head SHA, new issues, and new human comments that mention `@deepmodebot` or come from the owner after the bots' last turn. On the owner's own PRs only the owner's comments count. On an issue that an own PR's merge waits on, any human comment since the bots' last reply counts, however old. An item whose turn fails (an agent, GitHub or network error) is retried on the next cycles, three attempts in all, with the comments that triggered it.
