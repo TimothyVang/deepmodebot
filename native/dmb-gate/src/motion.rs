@@ -214,7 +214,7 @@ fn init_storyboard(root: &Path, overwrite: bool, json_mode: bool) -> ExitCode {
     if target.is_file() && !overwrite {
         if json_mode {
             println!(
-                "{{\"ok\":true,\"status\":\"exists\",\"path\":\"{}\"}}",
+                "{{\"ok\":true,\"status\":\"exists\",\"path\":{}}}",
                 json_escape(&target.to_string_lossy())
             );
         } else {
@@ -228,7 +228,7 @@ fn init_storyboard(root: &Path, overwrite: bool, json_mode: bool) -> ExitCode {
     }
     if json_mode {
         println!(
-            "{{\"ok\":true,\"status\":\"created\",\"path\":\"{}\"}}",
+            "{{\"ok\":true,\"status\":\"created\",\"path\":{}}}",
             json_escape(&target.to_string_lossy())
         );
     } else {
@@ -260,6 +260,41 @@ fn collect_motion_targets(root: &Path, explicit_files: &[String], target_path: O
     walk_files(&scan_root, Some(MOTION_EXTS), SKIP_DIRS)
 }
 
+fn format_motion_report_json(
+    findings: &[MotionFinding],
+    scanned_motion_files: usize,
+    storyboard_ok: bool,
+    blocked: bool,
+) -> String {
+    let p0 = findings.iter().filter(|f| f.severity == "P0").count();
+    let p1 = findings.iter().filter(|f| f.severity == "P1").count();
+    let p2 = findings.iter().filter(|f| f.severity == "P2").count();
+    let items: Vec<String> = findings
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"severity\":\"{}\",\"rule\":\"{}\",\"file\":{},\"line\":{},\"message\":{},\"fix\":{}}}",
+                f.severity,
+                f.rule,
+                json_escape(&f.file),
+                f.line,
+                json_escape(f.message),
+                json_escape(f.fix),
+            )
+        })
+        .collect();
+    format!(
+        "{{\"ok\":{},\"motion_files\":{},\"storyboard_present\":{},\"p0\":{},\"p1\":{},\"p2\":{},\"findings\":[{}]}}",
+        !blocked,
+        scanned_motion_files,
+        storyboard_ok,
+        p0,
+        p1,
+        p2,
+        items.join(",")
+    )
+}
+
 fn print_motion_report(
     findings: &[MotionFinding],
     scanned_motion_files: usize,
@@ -267,36 +302,13 @@ fn print_motion_report(
     blocked: bool,
     json_mode: bool,
 ) {
+    if json_mode {
+        println!("{}", format_motion_report_json(findings, scanned_motion_files, storyboard_ok, blocked));
+        return;
+    }
     let p0 = findings.iter().filter(|f| f.severity == "P0").count();
     let p1 = findings.iter().filter(|f| f.severity == "P1").count();
     let p2 = findings.iter().filter(|f| f.severity == "P2").count();
-    if json_mode {
-        let items: Vec<String> = findings
-            .iter()
-            .map(|f| {
-                format!(
-                    "{{\"severity\":\"{}\",\"rule\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"fix\":\"{}\"}}",
-                    f.severity,
-                    f.rule,
-                    json_escape(&f.file),
-                    f.line,
-                    json_escape(f.message),
-                    json_escape(f.fix),
-                )
-            })
-            .collect();
-        println!(
-            "{{\"ok\":{},\"motion_files\":{},\"storyboard_present\":{},\"p0\":{},\"p1\":{},\"p2\":{},\"findings\":[{}]}}",
-            !blocked,
-            scanned_motion_files,
-            storyboard_ok,
-            p0,
-            p1,
-            p2,
-            items.join(",")
-        );
-        return;
-    }
     let tag = if blocked { "BLOCKED" } else { "OK" };
     println!(
         "dmb-gate motion [{tag}]: {scanned_motion_files} motion file(s), storyboard={storyboard_ok} — P0:{p0} P1:{p1} P2:{p2}"
@@ -499,5 +511,19 @@ export const Dashboard = () => {
             "--json".to_string(),
         ]);
         assert_eq!(scan_rc, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn motion_json_report_is_strictly_valid_json() {
+        let findings = scan_motion(
+            "compositions/Bad.tsx",
+            "import { useCurrentFrame } from 'remotion';\nexport const Bad = () => <div className='animate-bounce'>{Math.random() + useCurrentFrame()}</div>;\n",
+        );
+        let raw = format_motion_report_json(&findings, 1, false, true);
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("motion JSON must parse cleanly");
+        assert_eq!(parsed["ok"], serde_json::json!(false));
+        assert_eq!(parsed["p0"], serde_json::json!(1));
+        assert_eq!(parsed["p1"], serde_json::json!(1));
+        assert_eq!(parsed["findings"][0]["file"], serde_json::json!("compositions/Bad.tsx"));
     }
 }
