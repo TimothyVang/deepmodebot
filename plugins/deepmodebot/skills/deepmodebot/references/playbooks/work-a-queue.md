@@ -123,6 +123,16 @@ A queue of PRs is built and verified with full autonomy, one owner per PR. In mo
 14. On the operator's stop, stand down at once. Send every owner a zero-writes order (`write agent://<id>` in omp; `SendMessage` in Claude Code; `send_message`/`post_message` in Antigravity); each reports where it stands and keeps its brief until released.
     Done when every owner has reported where it stands after the order and no push lands after it.
 
+### Trust Ladder & Two-Way vs One-Way Door Sampling Matrix
+
+Scale autonomy only as fast as the repo's deterministic environment and runtime verification allow (`https://www.youtube.com/watch?v=6hxp0SpGxz8`, `10:37`-`15:35`, `48:46`-`56:45`):
+
+| Change class | Reversibility | Verifiability | Allowed review posture |
+|---|---|---|---|
+| Gardening, refactors, UI/perf fixes behind a `verify-<app>` control CLI & tests | **Two-way door** (clean `git revert`) | High (runtime fuzzer/verifier swarm + deterministic checks) | Independent panel pass -> merge in `merge` mode -> **operator samples merged history daily** and turns recurring agent shortcuts into lints/types/architecture via **correct** (`references/techniques/correct.md`). |
+| Schema/data migrations, auth/secrets/permissions, billing, external APIs/writes | **One-way door** (hard/impossible to undo) | Partial or high-consequence | Mandatory **pre-merge** human approval (`stack-only` / `hold`) or formal proof gate (`references/techniques/formal-verification.md`); never rely on post-merge sampling. |
+| Unverified domain / subjective UX direction | Either | Low (no runnable oracle) | Human-in-the-loop before scaling (`stack-only` or **sme-review**). |
+
 ### Gates
 
 - Merge only in `merge` mode, only queue items, only on a panel pass at the head and trunk it lands on. Green CI alone never authorizes a merge.

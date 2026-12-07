@@ -21,6 +21,7 @@ The task date is 2026-11-13; some host capture timestamps are 2026-11-14 UTC. Se
 - [The Next New Thing](https://www.youtube.com/watch?v=pnZh5PAF3VE) and [Github Awesome](https://www.youtube.com/watch?v=i5OYXeCUHwY) add 920 channel entries with full descriptions and two focused transcript reads, not 920 reviewed talks. The [reference library](../../../plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json) contains 52 primary repository inspections.
 - [Startup references](../../../plugins/deepmodebot/skills/deepmodebot/references/startup-ideas.md) include five research leads and the synthetic-data doctor-administration concept. The anonymous business anecdote is not revenue, clinical or demand validation.
 - [Boundary / AI That Works (`pg9lbGDUZUs`)](boundary-code-quality.md) adds a fullscope single-video capture (426 segments across 17 chapters, 20 stills, 4 verified primary sources) driving deepmodebot's standalone polyglot `code_quality.py` engine and automatic check-as-you-go backpressure.
+- [Outer-Loop 30-Agent Operations & Proof-Carrying Code (`6hxp0SpGxz8`)](outer-loop-30-agents-ops.md) adds a full single-video capture (525 segments across 8 chapters, 388 storyboard tiles scanned, 4 verified primary repos logged in `assets/repo-references.json` and `NOTICE.md`) driving `outer-loop-intake`, `automate-me`, the Trust Ladder / Two-Way vs One-Way Door sampling matrix, Bend 2 proof-carrying references, and polyglot `reward-guard:tautological-test` Rust enforcement.
 
 ## Durable findings
 

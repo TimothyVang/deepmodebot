@@ -13,6 +13,7 @@
    - **Mathematical theorem or algorithmic property at every size** → **Lean 4** (`lake build` + `#print axioms` restricted to `[propext, Classical.choice, Quot.sound]`), **Coq/Rocq**, or **Z3/SMT**, verified with `dmb verify-proof audit-static`.
    - **Multi-lemma proof or multi-module invariant** → initialize a **Claim-DAG ledger** (`dmb verify-proof dag init`), prove tractable `ready_leaves` first, and discharge temporary `sorry` stubs bottom-up (`Prove2Me` / `Fable 5.2` pattern).
    - **UI state invariants under arbitrary interaction** → property-based UI explorer (**Bombadil** `always(...)` invariants over real browser state).
+   - **Proof-carrying agent-oriented code (greenfield/kernel modules)** → evaluate **Bend 2** ([`bendlang/bend`](https://github.com/bendlang/bend), Apache-2.0), which pairs functional code with inline proofs so compilation itself rejects invalid AI edits without maintaining a separate model file (`https://www.youtube.com/watch?v=6hxp0SpGxz8`, `57:10`-`58:55`).
    - **No formal kernel fits** → run generated/exhaustive checks via `dmb verify-proof able-to-fail --script <verify-script>`, never a detached toy model.
    Done when the tool, exact command, and scope bounds/assumptions are named.
 
