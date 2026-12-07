@@ -1108,6 +1108,57 @@
         "https://www.youtube.com/watch?v=pnZh5PAF3VE&t=907s"
       ],
       "caution": "Not investment advice or accuracy proof; data/provider limits; screening subtree Apache2 while root MIT."
+    },
+    "bendlang/bend": {
+      "github_id": 684776900,
+      "topics": [
+        "proof-carrying code",
+        "formal verification",
+        "agent-oriented programming language"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=6hxp0SpGxz8&t=3441s"
+      ],
+      "caution": "Apache-2.0; fast-moving language ecosystem (`HigherOrderCO/Bend2` moved to `bendlang/bend`). Evaluate toolchain stability and FFI boundaries before production adoption."
+    },
+    "cursor/plugins": {
+      "github_id": 1140229822,
+      "topics": [
+        "pstack",
+        "agent skills",
+        "outer-loop automation",
+        "verification workflows"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=6hxp0SpGxz8&t=187s"
+      ],
+      "caution": "Monorepo with per-plugin licenses (`pstack/LICENSE` is MIT; root reports no single license). Cursor-native primitives and Slack automations require harness adaptation and credential isolation."
+    },
+    "mattpocock/skills": {
+      "github_id": 1148788086,
+      "topics": [
+        "agent skills",
+        "wayfinder",
+        "tdd",
+        "grill-with-docs",
+        "codebase-design"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=6hxp0SpGxz8&t=3570s"
+      ],
+      "caution": "MIT; prose workflow skills reflect author conventions — verify trigger conflicts and convert mechanical rules into deterministic checks before adopting."
+    },
+    "poteto/noodle": {
+      "github_id": 1163725218,
+      "topics": [
+        "agent orchestration",
+        "brain directory",
+        "skills"
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=6hxp0SpGxz8&t=200s"
+      ],
+      "caution": "MIT; Go orchestrator predecessor to `pstack` (last pushed 2026-03-19). Inspect as historical architecture reference, not active runtime."
     }
   }
 }

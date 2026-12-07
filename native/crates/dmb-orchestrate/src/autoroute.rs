@@ -31,7 +31,8 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "model-setup", "modernize-pr", "expand-contract", "release-and-canary", "mutation-testing",
     "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
     "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
-    "create-formal-verification-skill", "maintain-formal-verification-skill",
+    "create-formal-verification-skill", "maintain-formal-verification-skill", "outer-loop-intake",
+    "automate-me",
 ];
 
 pub const DEFAULT_PANEL_SEATS: &[&str] = &[
@@ -116,7 +117,7 @@ fn rx() -> &'static AutorouteRegexes {
             ("variant-analysis", Regex::new(r"(?i)\b(?:variant[- ]analysis|hunt\s+(?:for\s+)?(?:all\s+)?sibling\s+(?:bugs|vulnerabilities)|find\s+every\s+variant\s+of\s+this\s+(?:bug|vuln))\b").expect("valid regex")),
             ("mutation-testing", Regex::new(r"(?i)\b(?:mutation[- ]test(?:ing|s)?|kill\s+surviving\s+mutants|cargo[- ]mutants|mutmut|stryker)\b").expect("valid regex")),
             ("statechart", Regex::new(r"(?i)(?:^\s*/?statechart\b|\b(?:tla\+?\s+statechart|mermaid\s+statechart\b.*\bcounterexample|draw\b.*\btla\+?\s+model\s+as\s+a?\s*statechart)\b)").expect("valid regex")),
-            ("formal-verification", Regex::new(r"(?i)\btla\+(?:$|[^A-Za-z0-9_])|\b(?:tlc|statechart|lean\s*4?|lean\s+proof|mathlib|coq|rocq|isabelle|smt2|z3|comparator|nanoda|bombadil|model[- ]check|property[- ]based\s+ui|(?:formalize|prove)\s+(?:this|the)\s+(?:theorem|lemma|conjecture|invariant))\b|(?:^|[^A-Za-z0-9_])\.(?:lean|tla|smt2)\b").expect("valid regex")),
+            ("formal-verification", Regex::new(r"(?i)\btla\+(?:$|[^A-Za-z0-9_])|\b(?:tlc|statechart|lean\s*4?|lean\s+proof|mathlib|coq|rocq|isabelle|smt2|z3|comparator|nanoda|bombadil|bend\s*2|bendlang|proof[- ]carrying|model[- ]check|property[- ]based\s+ui|(?:formalize|prove)\s+(?:this|the)\s+(?:theorem|lemma|conjecture|invariant))\b|(?:^|[^A-Za-z0-9_])\.(?:lean|tla|smt2)\b").expect("valid regex")),
             ("suggest", Regex::new(r"(?i)\b(?:deepmode\s+suggest|suggest\s+(?:me\s+)?(?:some\s+)?(?:full[- ]scope\s+)?prompts?|what\s+prompts?\s+should\s+i\s+run|what\s+should\s+i\s+(?:fix|work\s+on)\s+next)\b").expect("valid regex")),
             ("research", Regex::new(r"(?i)(?:^\s*/?(?:deepmodebot:)?research\b|\b(?:adversarial\s+research|sota\s+(?:research|gap\s+matrix|gaps?)|research\b.{0,45}\b(?:gaps?\s+in|vs\s+our\s+repo|differential\s+gap)|sweep\s+(?:github\s+)?orgs?\b|university\s+(?:research|stud(?:y|ies)|papers?)|peer[- ]reviewed\s+(?:stud(?:y|ies)|papers?|research)|literature\s+review|clinical\s+trials?\s+(?:study|studies|search|data)|(?:search|query|look\s+up)\b.{0,35}\b(?:openalex|pubmed|europe\s*pmc|crossref|semantic\s+scholar|openreview|clinicaltrials|arxiv\s+and\s+pubmed|university\s+studies))\b)").expect("valid regex")),
             ("prompt-upgrade", Regex::new(r"(?i)\b(?:make\s+my\s+prompt\s+better|(?:review|improve|upgrade|rewrite|fix)\s+(?:my|this)\s+prompt|convert\b.*\bdeepmode\s*prompt)\b").expect("valid regex")),
@@ -125,6 +126,8 @@ fn rx() -> &'static AutorouteRegexes {
             ("worktree-cleanup", Regex::new(r"(?i)\b(?:clean\s+up|prune|delete|remove)\b.{0,25}\bworktrees?\b").expect("valid regex")),
             ("code-quality", Regex::new(r"(?i)\b(?:code[- ]quality\s+(?:metrics?|check|audit|diff|report)|cognitive\s+complexity|cyclomatic\s+complexity|npath(?:\s+complexity)?|structural\s+erosion|slop\s*code\s*bench)\b").expect("valid regex")),
             ("ontology-systems", Regex::new(r"(?i)\b(?:ontolog(?:y|ies|ical)|shacl|pyshacl|linkml|object\s+types?\b.*\baction\s+types?|action\s+gate|knowledge\s+graph|semantic\s+layer|palantir[- ]style|fabric\s+iq)\b").expect("valid regex")),
+            ("outer-loop-intake", Regex::new(r"(?i)\b(?:outer[- ]loop\s+intake|benny\s+automation|chief\s+of\s+staff\s+agent|slack\s+(?:bug|issue)\s+(?:triage|repro|intake)|reproduce[- ]and[- ]fix[- ]issues|credential[- ]isolated\s+fix\s+worker)\b").expect("valid regex")),
+            ("automate-me", Regex::new(r"(?i)\b(?:automate[- ]me|automate\s+me|personal\s+-?mode\s+skill|mine\s+(?:my|recent)\s+(?:chats?|transcripts?)\b.*\b(?:skill|rules?|conventions?)|turn\s+my\s+(?:working\s+style|workflow|conventions?)\s+into\s+a\s+skill)\b").expect("valid regex")),
         ],
         self_grill_base: Regex::new(
             r"(?i)\b(?:self[- ]grill|check\s+theater|mocking\s+stuff|tests\s+are\s+actually\s+catching|grill\s+(?:my|our|the|this)\s+(?:checks?|diff|tests?|code|work|implementation)|what\s+(?:gaps?\s+)?did\s+(?:you|we)\s+miss)\b|(?i)^\s*are\s+you\s+sure\s*[?!.]*$",

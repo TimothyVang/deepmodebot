@@ -12,6 +12,7 @@ Use when: creating or modifying a skill (`SKILL.md` plus references). You own th
    - Tell it to do the thing; skip the reason unless the rule is confusing without one.
    - Match tone to scope.
    - Point at structural sources (types, READMEs, config) instead of restating them.
+   - **Deterministic-CLI vs judgment split:** extract mechanical plumbing (Playwright/CDP drivers, trace capture, AST codemods, fixture setup) into a skill-bundled CLI script (`references/principles/build-the-lever.md`) so agents stop reinventing scripts per run; leave only ordered workflow steps and judgment in `SKILL.md`, and prune low-level command essays as frontier models improve (`https://www.youtube.com/watch?v=6hxp0SpGxz8`, `18:55`-`24:15`, `1:03:10`-`1:04:05`).
    - Delegate to other skills by path; don't restate them.
    - Route on the request's wording. A file in the repo is evidence for a route, never its trigger, or unrelated work in that repo gets captured.
    - One owner per trigger: search every installed skill's description and the router's rows for the new trigger words, and narrow the ones that lose.

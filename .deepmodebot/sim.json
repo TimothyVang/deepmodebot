@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 21,
+  "next_id": 22,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -1883,6 +1883,55 @@
       ],
       "id": "P20",
       "name": "deepmodebot /research only implemented 2 live sources (arXiv XML and GitHub trending), lacked university institutional lookup, peer-reviewed vs preprint tiers, structured DOI/PMID/NCT/ROR/CVE/RFC receipts, scientific disconfirmation checks, and a multi-domain primary source catalog",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "repo-checks-and-rust-workspace",
+          "cause_key": "deepmodebot lacked outer-loop signal intake and triage contracts (frozen source threads, Chief-of-Staff signal clustering, trusted-identity triage markers, Verify-Existing-Fix mode, external-channel credential isolation), workspace-scoped transcript mining (automate-me with deterministic-CLI vs judgment split and skill compaction), two-way vs one-way door trust-ladder review sampling, Bend 2 proof-carrying code references, and polyglot tautological-assertion detection in dmb-state reward guard",
+          "domain": "agent-ops-and-outer-loop-intake",
+          "files": [
+            "native/crates/dmb-orchestrate/src/autoroute.rs",
+            "native/crates/dmb-state/src/memory.rs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/authoring-a-skill.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/automate-me.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/formal-verification.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/outer-loop-intake.md"
+          ],
+          "fixed": [
+            "polyglot-tautological-test-guard",
+            "autoroute-outer-loop-automate-me-bend2",
+            "dmb-check-and-agents-ok",
+            "npm-test-14-pass",
+            "rust-workspace-and-slop-green"
+          ],
+          "missed": [],
+          "passed": 5,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "polyglot-tautological-test-guard",
+            "autoroute-outer-loop-automate-me-bend2",
+            "dmb-check-and-agents-ok",
+            "npm-test-14-pass",
+            "rust-workspace-and-slop-green"
+          ],
+          "proposal_sha256": "3fa321617a7b75b08d97993f1f9a6f1bc2335af1187930749d62e42e83ea6e7a",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Add techniques/outer-loop-intake.md and techniques/automate-me.md; extend work-a-queue.md (trust-ladder two-way vs one-way door sampling), authoring-a-skill.md (deterministic-CLI split + compaction), formal-verification.md (Bend 2), assets/repo-references.json + native/crates/dmb-tools/data/repo-references.json + NOTICE.md, catalog.md + SKILL.md + README.md (77 techniques) + docs/llms-full.txt; expand dmb-state/src/memory.rs tautological_assert regex to polyglot Python/Rust/JS/Go tautologies + unit test; wire outer-loop-intake, automate-me, and bend-2 signals into dmb-orchestrate/src/autoroute.rs + unit tests"
+        }
+      ],
+      "id": "P21",
+      "name": "deepmodebot lacked outer-loop signal intake and triage contracts (frozen source threads, Chief-of-Staff signal clustering, trusted-identity triage markers, Verify-Existing-Fix mode, external-channel credential isolation), workspace-scoped transcript mining (automate-me with deterministic-CLI vs judgment split and skill compaction), two-way vs one-way door trust-ladder review sampling, Bend 2 proof-carrying code references, and polyglot tautological-assertion detection in dmb-state reward guard",
       "opened_round": 1
     }
   ],

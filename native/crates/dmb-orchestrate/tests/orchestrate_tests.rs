@@ -2345,3 +2345,37 @@ fn test_autoroute_surfaces_research_for_university_and_peer_reviewed_studies() {
         );
     }
 }
+
+#[test]
+fn test_autoroute_surfaces_outer_loop_intake_automate_me_and_bend2() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+
+    let cases = [
+        ("Set up an outer-loop intake pipeline for Slack bug triage and repro with a chief of staff agent", "outer-loop-intake"),
+        ("Automate me: mine my recent transcripts for recurring corrections and build my personal -mode skill", "automate-me"),
+        ("Evaluate Bend 2 proof-carrying code for our critical state transition kernel", "formal-verification"),
+    ];
+    for (prompt, want) in cases {
+        let pkt = autoroute::build_menu_packet(prompt, Some(repo_root)).expect("menu packet");
+        let spec_hints = pkt["advisory_prior"]["specialized_hints"]
+            .as_array()
+            .expect("specialized_hints array");
+        assert!(
+            spec_hints.iter().any(|v| v.as_str() == Some(want)),
+            "expected {want} hint for {prompt:?}, got {spec_hints:?}"
+        );
+    }
+
+    // Near-miss: ordinary typo fix must NOT trigger outer-loop-intake or automate-me
+    let near = autoroute::build_menu_packet("Fix a typo in README.md", Some(repo_root)).expect("near-miss packet");
+    let near_hints = near["advisory_prior"]["specialized_hints"]
+        .as_array()
+        .expect("specialized_hints array");
+    assert!(!near_hints.iter().any(|v| v.as_str() == Some("outer-loop-intake")));
+    assert!(!near_hints.iter().any(|v| v.as_str() == Some("automate-me")));
+}

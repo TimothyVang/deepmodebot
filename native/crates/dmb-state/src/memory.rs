@@ -319,7 +319,7 @@ fn screen_rx() -> &'static ScreenRegexes {
             )
             .expect("valid regex"),
             tautological_assert: Regex::new(
-                r"^\s*(?:assert\s+True\s*(?:[,;#]|$)|self\.assertTrue\(\s*True\s*\)|assert!\(\s*true\s*\))",
+                r"^\s*(?:assert\s+(?:True|1\s*==\s*1|0\s*==\s*0)\s*(?:[,;#]|$)|self\.assertTrue\(\s*True\s*\)|self\.assertEqual\(\s*(?:True\s*,\s*True|1\s*,\s*1|0\s*,\s*0)\s*\)|assert!\(\s*true\s*\)|assert_eq!\(\s*(?:true\s*,\s*true|1\s*,\s*1|0\s*,\s*0)\s*\)|expect\(\s*true\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*true\s*\)|expect\(\s*true\s*\)\.toBeTruthy\(\s*\)|expect\(\s*1\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*1\s*\)|expect\(\s*0\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*0\s*\)|assert\.(?:ok\(\s*true\s*\)|(?:strictEqual|equal)\(\s*true\s*,\s*true\s*\))|(?:assert|require)\.True\(\s*t\s*,\s*true\s*\))",
             )
             .expect("valid regex"),
             test_skip_dec: Regex::new(
@@ -2296,5 +2296,47 @@ mod tests {
         drop(conn2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn polyglot_tautological_assertions_detected_without_false_positives() {
+        let bad_cases = [
+            concat!("assert", " True"),
+            concat!("assert", " 1 == 1"),
+            concat!("self.assert", "Equal(True, True)"),
+            concat!("assert", "!(true);"),
+            concat!("assert", "_eq!(true, true);"),
+            concat!("assert", "_eq!(1, 1);"),
+            concat!("expect(", "true).toBe(true);"),
+            concat!("expect(", "true).toBeTruthy();"),
+            concat!("expect(", "1).toEqual(1);"),
+            concat!("assert", ".ok(true);"),
+            concat!("assert", ".True(t, true)"),
+        ];
+        for sample in bad_cases {
+            let mut found = BTreeSet::new();
+            scan_reward_guard_view(&[sample.to_string()], &mut found);
+            assert!(
+                found.contains("reward-guard:tautological-test"),
+                "expected tautological-test on {sample:?}, got {found:?}"
+            );
+        }
+
+        let good_cases = [
+            "assert result == expected",
+            "assert_eq!(actual, true);",
+            "expect(result.ok).toBe(true);",
+            "expect(count).toBe(1);",
+            "assert.ok(res.valid);",
+            "assert.True(t, got)",
+        ];
+        for sample in good_cases {
+            let mut found = BTreeSet::new();
+            scan_reward_guard_view(&[sample.to_string()], &mut found);
+            assert!(
+                !found.contains("reward-guard:tautological-test"),
+                "unexpected false positive on {sample:?}: {found:?}"
+            );
+        }
     }
 }
