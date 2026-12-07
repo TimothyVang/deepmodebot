@@ -53,19 +53,30 @@ fn list_files(root: &Path, include_ignored: bool) -> BTreeMap<String, PathBuf> {
     out
 }
 
-fn files_equal(pa: &Path, pb: &Path, size: u64) -> bool {
-    if size == 0 {
-        return true;
+fn read_chunk_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        match reader.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
-    let (Ok(mut fa), Ok(mut fb)) = (File::open(pa), File::open(pb)) else {
-        return false;
-    };
-    let cap = (size as usize).min(CHUNK_BYTES);
+    Ok(total)
+}
+
+fn readers_equal<R1: Read, R2: Read>(mut ra: R1, mut rb: R2, cap: usize) -> bool {
+    let cap = cap.max(1).min(CHUNK_BYTES);
     let mut ba = vec![0u8; cap];
     let mut bb = vec![0u8; cap];
     loop {
-        let na = fa.read(&mut ba).unwrap_or(0);
-        let nb = fb.read(&mut bb).unwrap_or(0);
+        let (Ok(na), Ok(nb)) = (
+            read_chunk_exact_or_eof(&mut ra, &mut ba),
+            read_chunk_exact_or_eof(&mut rb, &mut bb),
+        ) else {
+            return false;
+        };
         if na != nb || ba[..na] != bb[..nb] {
             return false;
         }
@@ -73,6 +84,16 @@ fn files_equal(pa: &Path, pb: &Path, size: u64) -> bool {
             return true;
         }
     }
+}
+
+fn files_equal(pa: &Path, pb: &Path, size: u64) -> bool {
+    if size == 0 {
+        return true;
+    }
+    let (Ok(fa), Ok(fb)) = (File::open(pa), File::open(pb)) else {
+        return false;
+    };
+    readers_equal(fa, fb, size as usize)
 }
 
 fn prune_empty_dirs(dir: &Path, root: &Path) {
@@ -195,5 +216,49 @@ mod tests {
         assert!(!dst.join("obsolete").exists());
         assert!(dst.join("node_modules/pkg/index.js").is_file());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        step: usize,
+        interrupt_every: usize,
+        reads: usize,
+        fail_at: Option<usize>,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            if self.fail_at == Some(self.reads) {
+                return Err(std::io::Error::other("boom"));
+            }
+            if self.interrupt_every > 0 && self.reads % self.interrupt_every == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "eintr"));
+            }
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let take = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+            self.pos += take;
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn readers_equal_handles_short_reads_eintr_and_io_errors() {
+        let payload = b"hello deepmodebot short-read chunk verification";
+        let ra = ChunkedReader { data: payload, pos: 0, step: 2, interrupt_every: 3, reads: 0, fail_at: None };
+        let rb = ChunkedReader { data: payload, pos: 0, step: 7, interrupt_every: 2, reads: 0, fail_at: None };
+        assert!(readers_equal(ra, rb, 16));
+
+        let rc = ChunkedReader { data: b"hello deepmodebot DIFFERENT", pos: 0, step: 3, interrupt_every: 0, reads: 0, fail_at: None };
+        let rd = ChunkedReader { data: payload, pos: 0, step: 5, interrupt_every: 0, reads: 0, fail_at: None };
+        assert!(!readers_equal(rc, rd, 16));
+
+        let err_a = ChunkedReader { data: payload, pos: 0, step: 4, interrupt_every: 0, reads: 0, fail_at: Some(1) };
+        let err_b = ChunkedReader { data: payload, pos: 0, step: 4, interrupt_every: 0, reads: 0, fail_at: Some(1) };
+        assert!(!readers_equal(err_a, err_b, 16));
     }
 }

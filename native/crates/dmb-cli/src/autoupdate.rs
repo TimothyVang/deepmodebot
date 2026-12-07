@@ -22,6 +22,17 @@ pub fn cron_with_line(crontab: &str, line: Option<&str>) -> String {
     }
 }
 
+fn vbs_run_script(bin_s: &str) -> String {
+    let escaped = bin_s.replace('"', "\"\"");
+    format!("CreateObject(\"WScript.Shell\").Run \"\"\"{escaped}\"\" update --quiet\", 0, False\r\n")
+}
+
+fn cron_command_line(bin_s: &str) -> String {
+    let sh_quoted = format!("'{}'", bin_s.replace('\'', "'\\''"));
+    let cron_safe = sh_quoted.replace('%', "\\%");
+    format!("17 * * * * {cron_safe} update --quiet")
+}
+
 pub fn enable_auto_update<F: Fn(&str, &[&str]) -> CmdResult>(
     run: F,
     dmb_bin: &Path,
@@ -29,12 +40,14 @@ pub fn enable_auto_update<F: Fn(&str, &[&str]) -> CmdResult>(
     let bin_s = dmb_bin.to_string_lossy();
     if cfg!(windows) {
         let dir = state_dir();
-        let _ = fs::create_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            return (false, format!("failed creating {}: {e}", dir.display()));
+        }
         let vbs = dir.join("auto-update.vbs");
-        let body = format!(
-            "CreateObject(\"WScript.Shell\").Run \"\"\"{bin_s}\"\" update --quiet\", 0, False\r\n"
-        );
-        let _ = fs::write(&vbs, body);
+        let body = vbs_run_script(&bin_s);
+        if let Err(e) = fs::write(&vbs, body) {
+            return (false, format!("failed writing {}: {e}", vbs.display()));
+        }
         let tr = format!("wscript.exe //B //Nologo \"{}\"", vbs.display());
         let r = run(
             "schtasks",
@@ -48,13 +61,17 @@ pub fn enable_auto_update<F: Fn(&str, &[&str]) -> CmdResult>(
         return (r.code == 0, detail);
     }
     let current = run("crontab", &["-l"]);
-    let cur_text = if current.code == 0 { &current.out } else { "" };
-    let line = format!("17 * * * * \"{bin_s}\" update --quiet");
+    let cur_text = if current.code == 0 { &current.stdout } else { "" };
+    let line = cron_command_line(&bin_s);
     let next = cron_with_line(cur_text, Some(&line));
     let dir = state_dir();
-    let _ = fs::create_dir_all(&dir);
-    let tmp = dir.join("crontab.tmp");
-    let _ = fs::write(&tmp, next);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return (false, format!("failed creating {}: {e}", dir.display()));
+    }
+    let tmp = dir.join(format!("crontab.{}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, next) {
+        return (false, format!("failed writing {}: {e}", tmp.display()));
+    }
     let tmp_s = tmp.to_string_lossy().to_string();
     let r = run("crontab", &[&tmp_s]);
     let _ = fs::remove_file(&tmp);
@@ -76,8 +93,14 @@ pub fn disable_auto_update<F: Fn(&str, &[&str]) -> CmdResult>(run: F) {
     if current.code != 0 {
         return;
     }
-    let tmp = state_dir().join("crontab.tmp");
-    let _ = fs::write(&tmp, cron_with_line(&current.out, None));
+    let dir = state_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!("crontab.{}.tmp", std::process::id()));
+    if fs::write(&tmp, cron_with_line(&current.stdout, None)).is_err() {
+        return;
+    }
     let tmp_s = tmp.to_string_lossy().to_string();
     let _ = run("crontab", &[&tmp_s]);
     let _ = fs::remove_file(&tmp);
@@ -95,5 +118,17 @@ mod tests {
         assert_eq!(once, twice);
         assert_eq!(twice.matches(CRON_TAG).count(), 1);
         assert_eq!(cron_with_line(&twice, None), base);
+    }
+
+    #[test]
+    fn cron_and_vbs_escape_metacharacters() {
+        let cron = cron_command_line("/opt/my's 100% $(id)/dmb");
+        assert_eq!(cron, "17 * * * * '/opt/my'\\''s 100\\% $(id)/dmb' update --quiet");
+
+        let vbs = vbs_run_script(r#"C:\tools\a"b\dmb.exe"#);
+        assert_eq!(
+            vbs,
+            "CreateObject(\"WScript.Shell\").Run \"\"\"C:\\tools\\a\"\"b\\dmb.exe\"\" update --quiet\", 0, False\r\n"
+        );
     }
 }

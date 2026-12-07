@@ -1193,16 +1193,61 @@ fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+const PROJECT_SETUP_USAGE: &str = "usage: dmb init [--root <dir>] [--check] [--dependabot] [--install-hooks] [--verify-bootstrap-tests] [--json] [--help]";
+
 pub fn run_project_setup_cli(args: &[String]) -> ExitCode {
-    let root_arg = flag_val(args, "--root").unwrap_or_else(|| ".".to_string());
-    if has_flag(args, "--verify-bootstrap-tests") {
-        let root = real_path(Path::new(&root_arg));
+    let mut root_arg = ".".to_string();
+    let mut check_only = false;
+    let mut dependabot = false;
+    let mut install_hooks = false;
+    let mut verify_tests = false;
+    let mut as_json = false;
+    let mut show_help = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" | "help" => show_help = true,
+            "--root" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("setup: --root requires a directory path\n{PROJECT_SETUP_USAGE}");
+                    return ExitCode::from(2);
+                };
+                root_arg = val.clone();
+                i += 1;
+            }
+            "--check" => check_only = true,
+            "--dependabot" => dependabot = true,
+            "--install-hooks" => install_hooks = true,
+            "--verify-bootstrap-tests" => verify_tests = true,
+            "--json" => as_json = true,
+            other => {
+                if let Some(val) = other.strip_prefix("--root=") {
+                    if val.trim().is_empty() {
+                        eprintln!("setup: --root= requires a non-empty path\n{PROJECT_SETUP_USAGE}");
+                        return ExitCode::from(2);
+                    }
+                    root_arg = val.to_string();
+                } else {
+                    eprintln!("setup: unrecognized argument {other:?}\n{PROJECT_SETUP_USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if show_help {
+        println!("{PROJECT_SETUP_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+
+    let root = real_path(Path::new(&root_arg));
+    if verify_tests {
         return ExitCode::from(verify_bootstrap_tests(&root) as u8);
     }
-    let root = real_path(Path::new(&root_arg));
-    let as_json = has_flag(args, "--json");
 
-    if has_flag(args, "--check") {
+    if check_only {
         match check_setup(&root) {
             Ok(res) => {
                 let init = res["initialized"].as_bool().unwrap_or(false);
@@ -1226,11 +1271,7 @@ pub fn run_project_setup_cli(args: &[String]) -> ExitCode {
         }
     }
 
-    match bootstrap_project(
-        &root,
-        has_flag(args, "--dependabot"),
-        has_flag(args, "--install-hooks"),
-    ) {
+    match bootstrap_project(&root, dependabot, install_hooks) {
         Ok(res) => {
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&res).expect("valid json"));
@@ -2160,6 +2201,43 @@ mod tests {
             assert!(err.contains("symlink"), "expected symlink error, got: {err}");
             assert_eq!(fs::read_to_string(&outside).unwrap(), "{\"sentinel\":true}\n");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_setup_cli_handles_help_and_rejects_unknown_flags_without_mutating() {
+        let dir = std::env::temp_dir().join(format!("dmb-setup-cli-help-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().into_owned();
+
+        for help_args in [
+            vec!["--root".to_string(), dir_s.clone(), "--help".to_string()],
+            vec!["--root".to_string(), dir_s.clone(), "-h".to_string()],
+            vec!["help".to_string()],
+        ] {
+            assert_eq!(run_project_setup_cli(&help_args), ExitCode::SUCCESS);
+            assert!(
+                fs::read_dir(&dir).unwrap().next().is_none(),
+                "help must not mutate directory for {help_args:?}"
+            );
+        }
+
+        for bad_args in [
+            vec!["--root".to_string(), dir_s.clone(), "--unknown-flag".to_string()],
+            vec!["--root".to_string()],
+            vec!["--root=".to_string()],
+        ] {
+            assert_eq!(
+                run_project_setup_cli(&bad_args),
+                ExitCode::from(2),
+                "expected exit 2 for {bad_args:?}"
+            );
+            assert!(
+                fs::read_dir(&dir).unwrap().next().is_none(),
+                "invalid args must not mutate directory for {bad_args:?}"
+            );
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

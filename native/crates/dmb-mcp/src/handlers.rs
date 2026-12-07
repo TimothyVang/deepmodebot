@@ -200,7 +200,7 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
         cli_args.push("--no-skills".to_string());
     }
 
-    let use_subscription = raw_args.get("useSubscription") != Some(&Value::Bool(false));
+    let use_subscription = effective_use_subscription(raw_args, env);
     let resolved_cwd = resolve_path_from_str(cwd);
     let result = execute_omp(
         &cli_args,
@@ -239,6 +239,19 @@ pub fn handle_omp_run(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value {
         "isError": !result.ok,
         "content": [{ "type": "text", "text": text }],
     })
+}
+fn server_allows_api_keys(env: &ServerEnv) -> bool {
+    env.get("DMB_MCP_ALLOW_API_KEYS")
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
+fn effective_use_subscription(raw_args: &Map<String, Value>, env: &ServerEnv) -> bool {
+    let caller_opted_out = raw_args.get("useSubscription") == Some(&Value::Bool(false));
+    !(caller_opted_out && server_allows_api_keys(env))
 }
 
 fn build_omp_task_cli_args(
@@ -311,7 +324,7 @@ pub fn handle_omp_task(raw_args: &Map<String, Value>, env: &ServerEnv) -> Value 
     } else {
         task_text.to_string()
     };
-    let use_subscription = raw_args.get("useSubscription") != Some(&Value::Bool(false));
+    let use_subscription = effective_use_subscription(raw_args, env);
     let resolved_cwd = resolve_path_from_str(cwd);
     let result = execute_omp(
         &cli_args,

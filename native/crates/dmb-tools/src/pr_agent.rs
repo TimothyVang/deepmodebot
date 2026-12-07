@@ -716,6 +716,7 @@ pub fn verify_positions(repo: &Path, findings_path: &Path) -> Result<Vec<String>
         Vec::new()
     };
 
+    let repo_real = dmb_core::paths::real_path(repo);
     let mut errors = Vec::new();
     let mut line_cache: HashMap<String, Option<usize>> = HashMap::new();
     for (idx_zero, item) in items.iter().enumerate() {
@@ -730,8 +731,29 @@ pub fn verify_positions(repo: &Path, findings_path: &Path) -> Result<Vec<String>
             errors.push(format!("finding #{idx}: missing path"));
             continue;
         }
+        let rel_path = Path::new(&rel);
+        let has_traversal = rel_path.is_absolute()
+            || rel.starts_with('/')
+            || rel.starts_with('\\')
+            || rel_path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            });
+        if has_traversal {
+            errors.push(format!("finding #{idx}: path outside repo rejected: {rel}"));
+            continue;
+        }
+        let target = repo.join(&rel);
+        let target_real = dmb_core::paths::real_path(&target);
+        if !dmb_core::paths::inside(&target_real, &repo_real) {
+            errors.push(format!("finding #{idx}: path escapes repo: {rel}"));
+            continue;
+        }
         let max_lines = *line_cache.entry(rel.clone()).or_insert_with(|| {
-            let target = repo.join(&rel);
             if !target.is_file() {
                 None
             } else {
@@ -786,6 +808,51 @@ fn normalize_cov_path(raw: &str) -> String {
     s.trim_start_matches('/').to_string()
 }
 
+fn unquote_diff_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let bytes = after_quote.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => break,
+                b'\\' if i + 1 < bytes.len() => {
+                    i += 1;
+                    match bytes[i] {
+                        b'a' => { out.push(0x07); i += 1; }
+                        b'b' => { out.push(0x08); i += 1; }
+                        b't' => { out.push(b'\t'); i += 1; }
+                        b'n' => { out.push(b'\n'); i += 1; }
+                        b'v' => { out.push(0x0b); i += 1; }
+                        b'f' => { out.push(0x0c); i += 1; }
+                        b'r' => { out.push(b'\r'); i += 1; }
+                        b'"' => { out.push(b'"'); i += 1; }
+                        b'\\' => { out.push(b'\\'); i += 1; }
+                        b'0'..=b'7' => {
+                            let mut val: u32 = 0;
+                            let mut count = 0;
+                            while i < bytes.len() && count < 3 && (b'0'..=b'7').contains(&bytes[i]) {
+                                val = val * 8 + (bytes[i] - b'0') as u32;
+                                i += 1;
+                                count += 1;
+                            }
+                            out.push((val & 0xFF) as u8);
+                        }
+                        other => { out.push(other); i += 1; }
+                    }
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    } else {
+        trimmed.split('\t').next().unwrap_or(trimmed).trim().to_string()
+    }
+}
 pub fn parse_unified_diff_added_lines(diff_text: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut added: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
@@ -843,11 +910,11 @@ pub fn parse_unified_diff_added_lines(diff_text: &str) -> BTreeMap<String, BTree
             continue;
         }
         if let Some(rest) = line.strip_prefix("+++ ") {
-            let trimmed = rest.trim();
-            if trimmed == "/dev/null" {
+            let unquoted = unquote_diff_path(rest);
+            if unquoted == "/dev/null" {
                 current_file = None;
             } else {
-                let p = trimmed.strip_prefix("b/").unwrap_or(trimmed);
+                let p = unquoted.strip_prefix("b/").unwrap_or(&unquoted);
                 current_file = Some(normalize_cov_path(p));
             }
             in_hunk = false;
@@ -1083,7 +1150,7 @@ pub fn compute_diff_coverage(
         covered_changed_lines += file_cov;
         let file_uncov = file_inst.saturating_sub(file_cov);
         let pct = if file_inst == 0 {
-            100.0
+            if changed_count > 0 { 0.0 } else { 100.0 }
         } else {
             ((file_cov as f64) * 10000.0 / (file_inst as f64)).round() / 100.0
         };
@@ -1100,12 +1167,11 @@ pub fn compute_diff_coverage(
 
     let uncovered_changed_lines = instrumented_changed_lines.saturating_sub(covered_changed_lines);
     let coverage_percent = if instrumented_changed_lines == 0 {
-        100.0
+        if total_changed_lines > 0 { 0.0 } else { 100.0 }
     } else {
         ((covered_changed_lines as f64) * 10000.0 / (instrumented_changed_lines as f64)).round()
             / 100.0
     };
-
     DiffCoverageReport {
         format: format.to_string(),
         total_changed_lines,
@@ -2009,7 +2075,7 @@ fn cli_coverage_report(args: &[String]) -> ExitCode {
             (Some(b), None) => b.to_string(),
             _ => "HEAD".to_string(),
         };
-        let res = run_git_nopager(&root, &["diff", "--no-color", "-U0", &range]);
+        let res = run_git_nopager(&root, &["-c", "core.quotepath=false", "diff", "--no-color", "-U0", &range]);
         if res.code != 0 {
             eprintln!("diff-coverage report: git diff failed: {}", res.stderr.trim());
             return ExitCode::FAILURE;

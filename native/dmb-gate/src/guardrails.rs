@@ -300,7 +300,7 @@ pub fn load_custom_rules(root: Option<&Path>) -> Vec<Rule> {
     let Some(root) = root else {
         return Vec::new();
     };
-    let resolved = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolved = dmb_core::paths::real_path(root);
     let guard_dir = resolved.join(".deepmodebot").join("guardrails");
     let Ok(meta) = fs::symlink_metadata(&guard_dir) else {
         return Vec::new();
@@ -688,7 +688,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
             if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
                 out.push(v);
                 i += 3;
@@ -1643,14 +1647,18 @@ fn resolve_scope(
             .collect();
         return (files, None);
     }
+    let collect_nul = |stdout: &str, set: &mut BTreeSet<String>| {
+        for entry in stdout.split('\0') {
+            let n = norm_rel(entry);
+            if !n.is_empty() {
+                set.insert(n);
+            }
+        }
+    };
     if staged {
-        let res = dmb_git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMR"]);
-        let files: BTreeSet<String> = res
-            .stdout
-            .lines()
-            .map(|l| norm_rel(l))
-            .filter(|l| !l.is_empty())
-            .collect();
+        let res = dmb_git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"]);
+        let mut files = BTreeSet::new();
+        collect_nul(&res.stdout, &mut files);
         return (files.into_iter().collect(), Some("INDEX".to_string()));
     }
     let mut baseline = if let Some(b) = base {
@@ -1670,32 +1678,20 @@ fn resolve_scope(
     };
     let mut changed = BTreeSet::new();
     if let Some(ref b) = baseline {
-        let diff = dmb_git(root, &["diff", "--name-only", "--diff-filter=ACMR", b]);
-        for l in diff.stdout.lines() {
-            let n = norm_rel(l);
-            if !n.is_empty() {
-                changed.insert(n);
-            }
-        }
+        let diff = dmb_git(root, &["diff", "--name-only", "--diff-filter=ACMR", "-z", b]);
+        collect_nul(&diff.stdout, &mut changed);
     }
-    let untracked = dmb_git(root, &["ls-files", "--others", "--exclude-standard"]);
-    for l in untracked.stdout.lines() {
-        let n = norm_rel(l);
-        if !n.is_empty() {
-            changed.insert(n);
-        }
-    }
+    let untracked = dmb_git(root, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    collect_nul(&untracked.stdout, &mut changed);
     if changed.is_empty() && baseline.is_some() {
         let prev = dmb_git(root, &["rev-parse", "--verify", "HEAD~1"]);
         if prev.code == 0 && !prev.stdout.trim().is_empty() {
             let p = prev.stdout.trim().to_string();
-            let committed = dmb_git(root, &["diff", "--name-only", "--diff-filter=ACMR", &p, "HEAD"]);
-            for l in committed.stdout.lines() {
-                let n = norm_rel(l);
-                if !n.is_empty() {
-                    changed.insert(n);
-                }
-            }
+            let committed = dmb_git(
+                root,
+                &["diff", "--name-only", "--diff-filter=ACMR", "-z", &p, "HEAD"],
+            );
+            collect_nul(&committed.stdout, &mut changed);
             baseline = Some(p);
         }
     }
@@ -2175,5 +2171,21 @@ mod tests {
                 "embedded guardrails catalog still references legacy script {stale}"
             );
         }
+    }
+
+    #[test]
+    fn percent_decode_handles_multibyte_utf8_and_git_z_handles_non_ascii_paths() {
+        assert_eq!(percent_decode("%é"), "%é");
+        assert_eq!(percent_decode("%2e%2e/a"), "../a");
+        assert_eq!(percent_decode("x%aé"), "x%aé");
+
+        let repo = crate::tests::TestRepo::new("guardrails-git-z");
+        assert_eq!(dmb_git(&repo.0, &["init", "-q"]).code, 0);
+        fs::write(repo.0.join("café.py"), "x = 1\n").unwrap();
+        let (changed, _) = resolve_scope(&repo.0, false, None, &[], false);
+        assert!(
+            changed.iter().any(|p| p == "café.py"),
+            "expected non-ASCII path from git -z, got {changed:?}"
+        );
     }
 }

@@ -236,6 +236,72 @@ fn strip_c_like_comments(text: &str) -> Vec<(usize, String)> {
         .map(|(idx, l)| (idx + 1, l.to_string()))
         .collect()
 }
+fn scan_raw_rust_string_end(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut j = if bytes[i] == b'b' && bytes.get(i + 1) == Some(&b'r') {
+        i + 2
+    } else if bytes[i] == b'r' {
+        i + 1
+    } else {
+        return None;
+    };
+    if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"'
+            && j + hashes < bytes.len()
+            && bytes[j + 1..=j + hashes].iter().all(|b| *b == b'#')
+        {
+            return Some(j + 1 + hashes);
+        }
+        j += 1;
+    }
+    Some(j)
+}
+
+fn scan_quoted_rust_string_end(bytes: &[u8], start: usize) -> usize {
+    let mut j = start + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+            j += 2;
+            continue;
+        }
+        if bytes[j] == b'"' {
+            return j + 1;
+        }
+        j += 1;
+    }
+    j
+}
+
+fn strip_rust_string_literals(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(end) = scan_raw_rust_string_end(bytes, i) {
+            out.resize(out.len() + (end - i), b' ');
+            i = end;
+        } else if bytes[i] == b'"' {
+            let end = scan_quoted_rust_string_end(bytes, i);
+            out.resize(out.len() + (end - i), b' ');
+            i = end;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 pub fn scan_code_text(rel: &str, ext: &str, text: &str) -> Vec<SecFinding> {
     let pats = sec_patterns();
@@ -246,10 +312,16 @@ pub fn scan_code_text(rel: &str, ext: &str, text: &str) -> Vec<SecFinding> {
         strip_c_like_comments(text)
     };
     let raw_lines: Vec<&str> = text.lines().collect();
+    let rs_test_ranges = (ext == "rs").then(|| crate::slop::rust_cfg_test_ranges(text));
 
     for (ln, line) in &lines {
         if line.trim().is_empty() {
             continue;
+        }
+        if let Some(ref ranges) = rs_test_ranges {
+            if ranges.iter().any(|&(s, e)| *ln >= s && *ln <= e) {
+                continue;
+            }
         }
         let raw_line = raw_lines.get(ln.saturating_sub(1)).copied().unwrap_or("");
         if ext == "py" {
@@ -349,7 +421,12 @@ pub fn scan_code_text(rel: &str, ext: &str, text: &str) -> Vec<SecFinding> {
                 message: "Outbound HTTP request interpolates dynamic URL; validate host against an allowlist and block private IPs".to_string(),
             });
         }
-        if pats.tls_verify_disabled.is_match(line) {
+        let tls_line = if ext == "rs" {
+            std::borrow::Cow::Owned(strip_rust_string_literals(line))
+        } else {
+            std::borrow::Cow::Borrowed(line.as_str())
+        };
+        if pats.tls_verify_disabled.is_match(&tls_line) {
             findings.push(SecFinding {
                 file: rel.to_string(),
                 line: *ln,
@@ -570,8 +647,9 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    let rep = scan_repo(&root);
+    let mut rep = scan_repo(&root);
     let failed = !rep.ok || (strict && rep.warnings > 0);
+    rep.ok = !failed;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep).expect("valid json"));
     } else {
@@ -677,5 +755,38 @@ mod tests {
             .map(|f| f.line)
             .collect();
         assert_eq!(xss_lines, vec![6], "string-embedded `/*` must not blind line 6: {findings:?}");
+    }
+
+    #[test]
+    fn rust_tls_scan_ignores_string_literals_and_cfg_test_but_flags_real_bypass() {
+        let rs = r#"
+pub fn scanner_rule(low: &str) -> bool {
+    let msg = "Production code disables TLS (verify=False / InsecureSkipVerify)";
+    let _ = msg;
+    low.contains("danger_accept_invalid_certs(true)")
+}
+pub fn real_bypass() {
+    let _ = Client::builder().danger_accept_invalid_certs(true);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fixture() {
+        let _ = "requests.get(url, verify=False)";
+        let _ = Client::builder().danger_accept_invalid_certs(true);
+    }
+}
+"#;
+        let findings = scan_code_text("src/scanner.rs", "rs", rs);
+        let tls_lines: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.rule == "tls-verify-disabled")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(
+            tls_lines,
+            vec![8],
+            "only real production danger_accept_invalid_certs(true) on line 8 should trigger: {findings:?}"
+        );
     }
 }

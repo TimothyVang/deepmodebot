@@ -325,16 +325,17 @@ pub async fn fetch_prs_via_api(
         }
         Ok(())
     };
-    if tokio::time::timeout(Duration::from_secs(30), collect_all)
-        .await
-        .map_err(|_| {
+    let collect_result = tokio::time::timeout(Duration::from_secs(30), collect_all).await;
+    match collect_result {
+        Err(_) => {
             tasks.abort_all();
-            "PR files fetch timed out after 30s".to_string()
-        })?
-        .is_err()
-    {
-        tasks.abort_all();
-        return Err("failed fetching PR files".to_string());
+            return Err("PR files fetch timed out after 30s".to_string());
+        }
+        Ok(Err(err)) => {
+            tasks.abort_all();
+            return Err(err);
+        }
+        Ok(Ok(())) => {}
     }
     Ok(pulls
         .into_iter()

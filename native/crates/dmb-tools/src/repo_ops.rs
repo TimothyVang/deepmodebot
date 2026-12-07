@@ -20,7 +20,7 @@ pub const UNCLAIM_MARKER: &str = "<!-- deepmodebot:unclaim -->";
 pub const OVERLAP_MARKER: &str = "<!-- deepmodebot:overlap -->";
 pub const ROADMAP_LABEL: &str = "help wanted";
 pub const ROADMAP_HEADER: &str =
-    "Generated from GitHub Issues by sync-roadmap.py. Edit issues, not this file.";
+    "Generated from GitHub Issues by dmb sync-roadmap. Edit issues, not this file.";
 
 pub const KEEP_DAYS: i64 = 120;
 pub const RECENT_DAYS: i64 = 30;
@@ -1234,7 +1234,7 @@ pub fn render_overlap_comment(pr_number: u64, overlaps: &[OverlapHit]) -> String
         }
     }
     lines.push(String::new());
-    lines.push("<sub>Updated by scripts/pr-overlap.py.</sub>".to_string());
+    lines.push("<sub>Updated by dmb pr-overlap.</sub>".to_string());
     lines.join("\n") + "\n"
 }
 
@@ -1274,6 +1274,39 @@ fn gh_api_paginated(path: &str) -> Result<Vec<Value>, String> {
     }
     Ok(items)
 }
+fn fetch_active_claims_for_repo(
+    repo: &str,
+    today: NaiveDate,
+) -> Result<Vec<(u64, String, String, ActiveClaim)>, String> {
+    let issues = gh_api_paginated(&format!(
+        "repos/{repo}/issues?state=open&labels=help%20wanted&per_page=100"
+    ))?;
+    let mut out = Vec::new();
+    for iss in issues {
+        if iss.get("pull_request").is_some() {
+            continue;
+        }
+        let num = iss.get("number").and_then(Value::as_u64).unwrap_or(0);
+        let title = iss
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let url = iss
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if let Ok(comments) =
+            gh_api_paginated(&format!("repos/{repo}/issues/{num}/comments?per_page=100"))
+        {
+            for c in active_claims_from_comments(&comments, today) {
+                out.push((num, title.clone(), url.clone(), c));
+            }
+        }
+    }
+    Ok(out)
+}
 
 pub fn run_pr_overlap(args: &[String]) -> ExitCode {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
@@ -1299,6 +1332,7 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
     let mut repo = String::new();
     let mut files_csv = String::new();
     let mut exclude_pr: Option<u64> = None;
+    let mut exclude_issue: Option<u64> = None;
     let mut pr_num: Option<u64> = None;
     let mut as_json = false;
     let mut i = 0;
@@ -1316,7 +1350,10 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
                 exclude_pr = rest[i + 1].trim_start_matches('#').parse().ok();
                 i += 2;
             }
-            "--exclude-issue" if i + 1 < rest.len() => i += 2,
+            "--exclude-issue" if i + 1 < rest.len() => {
+                exclude_issue = rest[i + 1].trim_start_matches('#').parse().ok();
+                i += 2;
+            }
             "--pr" if i + 1 < rest.len() => {
                 pr_num = rest[i + 1].trim_start_matches('#').parse().ok();
                 i += 2;
@@ -1338,40 +1375,28 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
 
     match first {
         "claims" => {
-            let issues = match gh_api_paginated(&format!(
-                "repos/{repo}/issues?state=open&labels=help%20wanted&per_page=100"
-            )) {
+            let claims = match fetch_active_claims_for_repo(&repo, today) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("pr-overlap claims: {e}");
                     return ExitCode::from(2);
                 }
             };
-            let mut all_claims = Vec::new();
-            for iss in issues {
-                if iss.get("pull_request").is_some() {
-                    continue;
-                }
-                let num = iss.get("number").and_then(Value::as_u64).unwrap_or(0);
-                let title = iss.get("title").and_then(Value::as_str).unwrap_or("");
-                let url = iss.get("html_url").and_then(Value::as_str).unwrap_or("");
-                if let Ok(comments) = gh_api_paginated(&format!(
-                    "repos/{repo}/issues/{num}/comments?per_page=100"
-                )) {
-                    for c in active_claims_from_comments(&comments, today) {
-                        all_claims.push(json!({
-                            "issue": num,
-                            "title": title,
-                            "url": url,
-                            "author": c.author,
-                            "kind": "comment",
-                            "plan": c.plan,
-                            "files": c.files,
-                            "expires": c.expires,
-                        }));
-                    }
-                }
-            }
+            let all_claims: Vec<Value> = claims
+                .into_iter()
+                .map(|(num, title, url, c)| {
+                    json!({
+                        "issue": num,
+                        "title": title,
+                        "url": url,
+                        "author": c.author,
+                        "kind": "comment",
+                        "plan": c.plan,
+                        "files": c.files,
+                        "expires": c.expires,
+                    })
+                })
+                .collect();
             if as_json {
                 println!("{}", dmb_core::json::to_pretty(&all_claims));
             } else if all_claims.is_empty() {
@@ -1424,6 +1449,24 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
                     });
                 }
             }
+            if let Ok(claims) = fetch_active_claims_for_repo(&repo, today) {
+                for (num, title, url, claim) in claims {
+                    if Some(num) == exclude_issue {
+                        continue;
+                    }
+                    let shared = overlapping(&files, &claim.files);
+                    if !shared.is_empty() {
+                        hits.push(OverlapHit {
+                            kind: "issue".into(),
+                            number: num,
+                            title,
+                            author: claim.author,
+                            url,
+                            overlapping: shared,
+                        });
+                    }
+                }
+            }
             if as_json {
                 println!("{}", dmb_core::json::to_pretty(&hits));
             } else if hits.is_empty() {
@@ -1473,7 +1516,7 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
                 .unwrap_or_default();
             let mut hits = Vec::new();
             for pr in prs {
-                if pr.number == num {
+                if pr.number == num || Some(pr.number) == exclude_pr {
                     continue;
                 }
                 let shared = overlapping(&my_files, &pr.files);
@@ -1488,22 +1531,51 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
                     });
                 }
             }
+            if let Ok(claims) = fetch_active_claims_for_repo(&repo, today) {
+                for (iss_num, title, url, claim) in claims {
+                    if Some(iss_num) == exclude_issue {
+                        continue;
+                    }
+                    let shared = overlapping(&my_files, &claim.files);
+                    if !shared.is_empty() {
+                        hits.push(OverlapHit {
+                            kind: "issue".into(),
+                            number: iss_num,
+                            title,
+                            author: claim.author,
+                            url,
+                            overlapping: shared,
+                        });
+                    }
+                }
+            }
+            let existing_comment_id = gh_api_paginated(&format!(
+                "repos/{repo}/issues/{num}/comments?per_page=100"
+            ))
+            .ok()
+            .and_then(|comments| {
+                comments.into_iter().find_map(|c| {
+                    let b = c.get("body").and_then(Value::as_str).unwrap_or("");
+                    if b.contains(OVERLAP_MARKER) {
+                        c.get("id").and_then(Value::as_u64)
+                    } else {
+                        None
+                    }
+                })
+            });
             let body = render_overlap_comment(num, &hits);
-            if hits.is_empty() {
+            if hits.is_empty() && existing_comment_id.is_none() {
                 println!("No overlap for #{num}; nothing posted.");
                 return ExitCode::SUCCESS;
             }
             let payload = json!({"body": body}).to_string();
+            let (method, endpoint) = match existing_comment_id {
+                Some(cid) => ("PATCH", format!("repos/{repo}/issues/comments/{cid}")),
+                None => ("POST", format!("repos/{repo}/issues/{num}/comments")),
+            };
             let res = run_cmd_full(
                 "gh",
-                &[
-                    "api",
-                    "--method",
-                    "POST",
-                    &format!("repos/{repo}/issues/{num}/comments"),
-                    "--input",
-                    "-",
-                ],
+                &["api", "--method", method, &endpoint, "--input", "-"],
                 None,
                 None,
                 Some(payload.as_bytes()),
@@ -1512,7 +1584,11 @@ pub fn run_pr_overlap(args: &[String]) -> ExitCode {
                 eprintln!("pr-overlap comment failed: {}", res.stderr.trim());
                 return ExitCode::from(2);
             }
-            println!("Posted overlap comment on #{num} ({} overlap(s)).", hits.len());
+            if let Some(cid) = existing_comment_id {
+                println!("Updated overlap comment {cid} on #{num} ({} overlap(s)).", hits.len());
+            } else {
+                println!("Posted overlap comment on #{num} ({} overlap(s)).", hits.len());
+            }
             ExitCode::SUCCESS
         }
         _ => ExitCode::from(2),

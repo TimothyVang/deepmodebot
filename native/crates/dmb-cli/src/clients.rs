@@ -384,18 +384,38 @@ fn ensure_agy<F: Fn(&str, &[&str]) -> CmdResult>(
     }
 }
 
+fn format_uninstall_failure(r1: &CmdResult, r2: &CmdResult) -> String {
+    let d1: String = r1.out.trim().chars().take(160).collect();
+    let d2: String = r2.out.trim().chars().take(160).collect();
+    match (d1.is_empty(), d2.is_empty()) {
+        (false, false) => format!("plugin uninstall failed ({d1}); marketplace remove failed ({d2})"),
+        (false, true) => format!("plugin uninstall failed ({d1})"),
+        (true, false) => format!("marketplace remove failed ({d2})"),
+        (true, true) => format!(
+            "plugin uninstall exited {} and marketplace remove exited {}",
+            r1.code, r2.code
+        ),
+    }
+}
+
 pub fn uninstall_client<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> ClientResult {
     match id {
         "agy" => {
             let r = run("agy", &["plugin", "uninstall", PLUGIN]);
+            let detail = if r.code == 0 {
+                "removed plugin".to_string()
+            } else {
+                let trimmed = r.out.trim();
+                if trimmed.is_empty() {
+                    format!("agy plugin uninstall exited {}", r.code)
+                } else {
+                    trimmed.chars().take(200).collect()
+                }
+            };
             ClientResult {
                 id: id.to_string(),
                 ok: r.code == 0,
-                detail: if r.code == 0 {
-                    "removed plugin".to_string()
-                } else {
-                    r.out.chars().take(200).collect()
-                },
+                detail,
             }
         }
         "claude" | "omp" | "codex" => {
@@ -407,10 +427,16 @@ pub fn uninstall_client<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) ->
             };
             let r1 = run(meta.bin, u_args);
             let r2 = run(meta.bin, &["plugin", "marketplace", "remove", MARKETPLACE]);
+            let ok = r1.code == 0 || r2.code == 0;
+            let detail = if ok {
+                "removed plugin and marketplace".to_string()
+            } else {
+                format_uninstall_failure(&r1, &r2)
+            };
             ClientResult {
                 id: id.to_string(),
-                ok: r1.code == 0 || r2.code == 0,
-                detail: "removed plugin and marketplace".to_string(),
+                ok,
+                detail,
             }
         }
         _ => ClientResult {
@@ -560,5 +586,40 @@ mod tests {
         assert!(installed.is_file(), "expected omp-contain-link.ts to be installed");
         assert_eq!(fs::read_to_string(&installed).unwrap(), "export default {};\n");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn uninstall_client_reports_real_error_details_when_commands_fail() {
+        let fail_both = |_bin: &str, args: &[&str]| {
+            let msg = if args.contains(&"marketplace") {
+                "marketplace locked"
+            } else {
+                "plugin busy"
+            };
+            CmdResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: msg.into(),
+                out: msg.into(),
+            }
+        };
+        let claude_res = uninstall_client("claude", &fail_both);
+        assert!(!claude_res.ok);
+        assert!(claude_res.detail.contains("plugin busy"), "{}", claude_res.detail);
+        assert!(claude_res.detail.contains("marketplace locked"), "{}", claude_res.detail);
+
+        let fail_empty = |_bin: &str, _args: &[&str]| CmdResult {
+            code: 2,
+            stdout: String::new(),
+            stderr: String::new(),
+            out: String::new(),
+        };
+        let codex_res = uninstall_client("codex", &fail_empty);
+        assert!(!codex_res.ok);
+        assert!(codex_res.detail.contains("exited 2"), "{}", codex_res.detail);
+
+        let agy_res = uninstall_client("agy", &fail_empty);
+        assert!(!agy_res.ok);
+        assert!(agy_res.detail.contains("exited 2"), "{}", agy_res.detail);
     }
 }

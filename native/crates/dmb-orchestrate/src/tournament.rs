@@ -1004,14 +1004,26 @@ fn is_global_ip(ip: IpAddr) -> bool {
                 && !v4.is_documentation()
                 && !v4.is_unspecified()
                 && !v4.is_multicast()
+                && v4.octets()[0] != 0
                 && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
         }
         IpAddr::V6(v6) => {
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (v6.segments()[0] & 0xfe00) != 0xfc00
-                && (v6.segments()[0] & 0xffc0) != 0xfe80
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+                return false;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return is_global_ip(IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            let is_nat64 = segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && ((segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0)
+                    || segs[2] == 1);
+            (segs[0] & 0xfe00) != 0xfc00
+                && (segs[0] & 0xffc0) != 0xfe80
+                && !is_doc
+                && !is_nat64
         }
     }
 }

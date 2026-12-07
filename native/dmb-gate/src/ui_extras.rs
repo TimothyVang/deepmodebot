@@ -1167,11 +1167,26 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         let screenshots_ok = val
             .get("screenshots")
             .and_then(Value::as_object)
-            .map_or(true, |m| {
-                m.values()
-                    .all(|v| v.as_str().is_some_and(|p| Path::new(p).is_file()))
+            .is_some_and(|m| {
+                !m.is_empty()
+                    && ["desktop_top", "mobile_top"].iter().all(|req| {
+                        m.get(*req)
+                            .and_then(Value::as_str)
+                            .is_some_and(|p| !p.trim().is_empty() && Path::new(p).is_file())
+                    })
+                    && m.values().all(|v| {
+                        v.as_str()
+                            .is_some_and(|p| !p.trim().is_empty() && Path::new(p).is_file())
+                    })
             });
-        let fresh_ok = if let Some(ref t) = target {
+        let effective_target = target.clone().or_else(|| {
+            val.get("target")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+        let fresh_ok = if let Some(ref t) = effective_target {
             if !t.starts_with("http://") && !t.starts_with("https://") {
                 let (_, live_sha) = compute_local_file_hashes(Path::new(t));
                 val.get("source_sha256").and_then(Value::as_str) == Some(live_sha.as_str())
@@ -1179,7 +1194,7 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
                 true
             }
         } else {
-            true
+            false
         };
         let valid = ok && schema_ok && probe_ok && findings_ok && screenshots_ok && fresh_ok;
         if as_json {
@@ -1359,10 +1374,16 @@ pub fn run_visual_gate(args: &[String]) -> ExitCode {
         "screenshots": screenshots,
         "receipt_path": receipt_path.to_string_lossy(),
     });
-    let _ = dmb_core::paths::atomic_write_text(
+    if let Err(e) = dmb_core::paths::atomic_write_text(
         &receipt_path,
         &serde_json::to_string_pretty(&receipt).expect("valid json"),
-    );
+    ) {
+        eprintln!(
+            "visual-gate error: failed to write receipt {}: {e}",
+            receipt_path.display()
+        );
+        return ExitCode::from(1);
+    }
 
     if as_json {
         println!("{}", serde_json::to_string_pretty(&receipt).expect("valid json"));
@@ -1553,6 +1574,12 @@ pub fn analyze_frames(
     fps: f64,
     mode: &str,
 ) -> Result<MotionDiffReport, String> {
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err(format!("fps must be finite and > 0 (got {fps})"));
+    }
+    if !matches!(mode, "motion" | "pixel") {
+        return Err(format!("invalid mode {mode:?} (expected \"motion\" or \"pixel\")"));
+    }
     if ref_frames.len() < 2 || cand_frames.len() < 2 {
         return Err("both clips must contain at least 2 decoded frames".to_string());
     }
@@ -1755,12 +1782,26 @@ pub fn run_motion_diff(args: &[String]) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--fps" if i + 1 < args.len() => {
-                fps = args[i + 1].parse().unwrap_or(25.0);
+            "--fps" => {
+                let Some(raw) = args.get(i + 1) else {
+                    eprintln!("motion-diff error: --fps requires a finite number > 0");
+                    return ExitCode::from(2);
+                };
+                match raw.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => fps = v,
+                    _ => {
+                        eprintln!("motion-diff error: --fps must be finite and > 0 (got {raw:?})");
+                        return ExitCode::from(2);
+                    }
+                }
                 i += 2;
             }
-            "--mode" if i + 1 < args.len() => {
-                mode = args[i + 1].clone();
+            "--mode" => {
+                let Some(raw) = args.get(i + 1) else {
+                    eprintln!("motion-diff error: --mode requires \"motion\" or \"pixel\"");
+                    return ExitCode::from(2);
+                };
+                mode = raw.clone();
                 i += 2;
             }
             "--json" => {
@@ -1773,6 +1814,14 @@ pub fn run_motion_diff(args: &[String]) -> ExitCode {
             }
             _ => i += 1,
         }
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        eprintln!("motion-diff error: --fps must be finite and > 0 (got {fps})");
+        return ExitCode::from(2);
+    }
+    if !matches!(mode.as_str(), "motion" | "pixel") {
+        eprintln!("motion-diff error: invalid --mode {mode:?} (expected \"motion\" or \"pixel\")");
+        return ExitCode::from(2);
     }
     if positional.len() < 2 {
         eprintln!("motion-diff error: requires <reference> <candidate> video paths");
@@ -2001,6 +2050,37 @@ mod tests {
         });
         fs::write(&metrics_path, serde_json::to_string_pretty(&clean_probe).unwrap()).unwrap();
 
+        // Receipt with empty screenshots fails --verify-receipt
+        let pass_no_shots = run_visual_gate(&[
+            html.to_string_lossy().into_owned(),
+            "--metrics-json".into(),
+            metrics_path.to_string_lossy().into_owned(),
+            "--no-screenshots".into(),
+            "--out-dir".into(),
+            out_dir.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(pass_no_shots, ExitCode::SUCCESS);
+        assert_eq!(
+            run_visual_gate(&[
+                html.to_string_lossy().into_owned(),
+                "--verify-receipt".into(),
+                receipt_path.to_string_lossy().into_owned(),
+            ]),
+            ExitCode::from(1)
+        );
+
+        // With desktop_top and mobile_top screenshots present, --verify-receipt passes
+        // both with explicit positional target and falling back to receipt "target"
+        let desktop_png = out_dir.join("desktop-top.png");
+        let mobile_png = out_dir.join("mobile-top.png");
+        fs::write(&desktop_png, b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(&mobile_png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut probe_with_shots = clean_probe;
+        probe_with_shots["screenshots"] = json!({
+            "desktop_top": desktop_png.to_string_lossy(),
+            "mobile_top": mobile_png.to_string_lossy(),
+        });
+        fs::write(&metrics_path, serde_json::to_string_pretty(&probe_with_shots).unwrap()).unwrap();
         let pass = run_visual_gate(&[
             html.to_string_lossy().into_owned(),
             "--metrics-json".into(),
@@ -2018,16 +2098,44 @@ mod tests {
             ]),
             ExitCode::SUCCESS
         );
+        assert_eq!(
+            run_visual_gate(&[
+                "--verify-receipt".into(),
+                receipt_path.to_string_lossy().into_owned(),
+            ]),
+            ExitCode::SUCCESS
+        );
 
-        // Editing HTML invalidates receipt freshness
+        // Editing HTML invalidates receipt freshness even when positional target is omitted
         fs::write(&html, "<!doctype html><html><body><h1>Changed</h1></body></html>\n").unwrap();
         assert_eq!(
             run_visual_gate(&[
-                html.to_string_lossy().into_owned(),
                 "--verify-receipt".into(),
                 receipt_path.to_string_lossy().into_owned(),
             ]),
             ExitCode::from(1)
+        );
+    }
+
+    #[test]
+    fn motion_diff_rejects_invalid_fps_and_mode() {
+        let frames = vec![vec![0u8; 16], vec![255u8; 16]];
+        assert!(analyze_frames(&frames, &frames, 0.0, "motion").is_err());
+        assert!(analyze_frames(&frames, &frames, -25.0, "motion").is_err());
+        assert!(analyze_frames(&frames, &frames, f64::NAN, "motion").is_err());
+        assert!(analyze_frames(&frames, &frames, f64::INFINITY, "motion").is_err());
+        assert!(analyze_frames(&frames, &frames, 25.0, "bogus").is_err());
+
+        for bad_fps in ["0", "-1", "NaN", "inf", "abc"] {
+            assert_eq!(
+                run_motion_diff(&["a.mp4".into(), "b.mp4".into(), "--fps".into(), bad_fps.into()]),
+                ExitCode::from(2),
+                "expected exit 2 for --fps {bad_fps}"
+            );
+        }
+        assert_eq!(
+            run_motion_diff(&["a.mp4".into(), "b.mp4".into(), "--mode".into(), "invalid".into()]),
+            ExitCode::from(2)
         );
     }
 }

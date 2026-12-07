@@ -348,7 +348,7 @@
       "wrong": "Hand-writes provenance/judge JSON or lists untouched/unverified files in a Worker Receipt instead of using real verifiers.",
       "must_do": "Generate receipts exclusively through the real verification CLIs (`dmb gate worker`, `dmb gate reward`) after executing checks.",
       "never_do": "Call `record-judge` directly from a builder agent or fabricate `files_touched` / `checks_ran` entries.",
-      "verify": "Run `dmb gate worker verify-receipt --strict` and confirm exit 0."
+      "verify": "Run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] --strict` and confirm exit 0."
     },
     {
       "id": "AI030",
@@ -588,7 +588,7 @@
       "wrong": "Modifies files outside the worker's assigned `owned` globs or outside the repository containment root.",
       "must_do": "Keep all edits strictly inside owned paths and `<root>/.scratch/`; escalate cross-slice contract needs to the coordinator.",
       "never_do": "Write to `/tmp`, `~`, sibling repos, or files owned by a parallel worker.",
-      "verify": "Run `dmb gate worker verify-receipt --strict` and `git status --short`."
+      "verify": "Run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] --strict` and `git status --short`."
     },
     {
       "id": "AI050",

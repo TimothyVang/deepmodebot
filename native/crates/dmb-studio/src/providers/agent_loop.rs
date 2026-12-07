@@ -1041,13 +1041,17 @@ async fn exec_workspace_tool(
             }
             let q = get_str("query");
             let mut hits = Vec::new();
-            walk_files(Path::new(work_dir), Path::new(work_dir), &mut |rel, full| {
-                if let Ok(meta) = std::fs::metadata(full) {
-                    if meta.len() > 512 * 1024 {
-                        return true;
-                    }
+            walk_files(Path::new(work_dir), Path::new(work_dir), &mut |rel, _full| {
+                let Ok(safe_path) = resolve_safe_path(work_dir, rel) else {
+                    return true;
+                };
+                let Ok(meta) = std::fs::metadata(&safe_path) else {
+                    return true;
+                };
+                if !meta.is_file() || meta.len() > 512 * 1024 {
+                    return true;
                 }
-                if let Ok(content) = std::fs::read_to_string(full) {
+                if let Ok(content) = std::fs::read_to_string(&safe_path) {
                     for (idx, ln) in content.lines().enumerate() {
                         if ln.contains(&q) {
                             hits.push(format!("{rel}:{}:{}", idx + 1, ln.trim()));
@@ -1066,7 +1070,8 @@ async fn exec_workspace_tool(
             #[cfg(windows)]
             let mut cmd = {
                 let mut c = Command::new("cmd");
-                c.arg("/C").raw_arg(format!("\"{cmdline}\""));
+                c.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+                c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{cmdline}\""));
                 c
             };
             #[cfg(not(windows))]
@@ -1076,21 +1081,12 @@ async fn exec_workspace_tool(
                 c
             };
             cmd.kill_on_drop(true);
-            for secret_var in [
-                "DMB_STUDIO_TOKEN",
-                "DMB_WEBHOOK_SECRET",
-                "ANTHROPIC_API_KEY",
-                "ANTHROPIC_AUTH_TOKEN",
-                "OPENAI_API_KEY",
-                "CODEX_API_KEY",
-                "GEMINI_API_KEY",
-                "GOOGLE_API_KEY",
-                "OPENROUTER_API_KEY",
-                "GITHUB_TOKEN",
-                "GH_TOKEN",
-            ] {
-                cmd.env_remove(secret_var);
-            }
+            cmd.env_clear();
+            cmd.envs(
+                crate::config::scrubbed_child_env(true)
+                    .into_iter()
+                    .filter(|(k, _)| !k.eq_ignore_ascii_case("OPENROUTER_API_KEY")),
+            );
             if !work_dir.is_empty() {
                 cmd.current_dir(work_dir);
             }
@@ -1123,25 +1119,43 @@ async fn exec_workspace_tool(
     }
 }
 
+const MAX_WALK_DEPTH: usize = 32;
+
 fn walk_files<F>(root: &Path, dir: &Path, cb: &mut F) -> bool
 where
     F: FnMut(&str, &Path) -> bool,
 {
+    walk_files_depth(root, dir, 0, cb)
+}
+
+fn walk_files_depth<F>(root: &Path, dir: &Path, depth: usize, cb: &mut F) -> bool
+where
+    F: FnMut(&str, &Path) -> bool,
+{
+    if depth >= MAX_WALK_DEPTH {
+        return true;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return true;
     };
     for ent in entries.flatten() {
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
         let path = ent.path();
+        if ft.is_symlink() || std::fs::read_link(&path).is_ok() {
+            continue;
+        }
         let name = ent.file_name();
         let name_str = name.to_string_lossy();
-        if path.is_dir() {
+        if ft.is_dir() {
             if name_str == ".git" || name_str == "node_modules" || name_str == ".venv" {
                 continue;
             }
-            if !walk_files(root, &path, cb) {
+            if !walk_files_depth(root, &path, depth + 1, cb) {
                 return false;
             }
-        } else {
+        } else if ft.is_file() {
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -1153,4 +1167,64 @@ where
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_files_skips_symlinks_and_caps_recursion_depth() {
+        let base = std::env::temp_dir().join(format!(
+            "dmb-walk-{}",
+            dmb_core::crypto::random_hex(6)
+        ));
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(ws.join("inside.txt"), "hello inside").unwrap();
+        std::fs::write(outside.join("secret.txt"), "TOP_SECRET_OUTSIDE").unwrap();
+
+        // Create a symlink / junction pointing outside AND a cyclic symlink back to ws
+        let out_link = ws.join("escape_dir");
+        let cycle_link = ws.join("cycle_self");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&outside, &out_link);
+            let _ = std::os::unix::fs::symlink(&ws, &cycle_link);
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&out_link)
+                .arg(&outside)
+                .output();
+            let _ = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&cycle_link)
+                .arg(&ws)
+                .output();
+        }
+
+        // Create a directory chain deeper than MAX_WALK_DEPTH
+        let mut deep = ws.clone();
+        for i in 0..=MAX_WALK_DEPTH + 2 {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("too_deep.txt"), "deep").unwrap();
+
+        let mut seen = Vec::new();
+        walk_files(&ws, &ws, &mut |rel, _| {
+            seen.push(rel.to_string());
+            true
+        });
+        assert!(seen.iter().any(|p| p == "inside.txt"), "seen={seen:?}");
+        assert!(!seen.iter().any(|p| p.contains("secret.txt")), "symlink escape in {seen:?}");
+        assert!(!seen.iter().any(|p| p.contains("too_deep.txt")), "depth cap bypassed in {seen:?}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

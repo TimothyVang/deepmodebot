@@ -7,10 +7,10 @@ pub mod research_sources;
 pub mod trending;
 pub mod webhook;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
-
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
@@ -192,6 +192,93 @@ pub fn is_loopback_host(host: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn is_allowed_ipv4(v4: Ipv4Addr, allow_local: bool) -> bool {
+    if v4.is_loopback() {
+        return allow_local;
+    }
+    let o = v4.octets();
+    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+    let is_this_network = o[0] == 0;
+    let is_ietf_protocol = o[0] == 192 && o[1] == 0 && o[2] == 0;
+    let is_benchmarking = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+    let is_reserved = o[0] >= 240;
+    !(v4.is_unspecified()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || is_cgnat
+        || is_this_network
+        || is_ietf_protocol
+        || is_benchmarking
+        || is_reserved)
+}
+
+fn is_allowed_ipv6(v6: Ipv6Addr, allow_local: bool) -> bool {
+    if v6.is_loopback() {
+        return allow_local;
+    }
+    if v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    let s = v6.segments();
+    let is_unique_local = (s[0] & 0xfe00) == 0xfc00;
+    let is_link_local = (s[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (s[0] & 0xffc0) == 0xfec0;
+    let is_ipv4_mapped = s[0..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff;
+    let is_ipv4_compat = s[0..6] == [0, 0, 0, 0, 0, 0];
+    let is_ipv4_translated = s[0..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0;
+    let is_nat64 = s[0] == 0x0064
+        && s[1] == 0xff9b
+        && ((s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) || s[2] == 1);
+    let is_documentation = s[0] == 0x2001 && s[1] == 0x0db8;
+    !(is_unique_local
+        || is_link_local
+        || is_site_local
+        || is_ipv4_mapped
+        || is_ipv4_compat
+        || is_ipv4_translated
+        || is_nat64
+        || is_documentation)
+}
+
+pub fn is_allowed_egress_ip(ip: IpAddr, allow_local: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_allowed_ipv4(v4, allow_local),
+        IpAddr::V6(v6) => is_allowed_ipv6(v6, allow_local),
+    }
+}
+
+struct SafeDnsResolver {
+    allow_local: bool,
+}
+
+impl reqwest::dns::Resolve for SafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let allow_local = self.allow_local;
+        let host = name
+            .as_str()
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_string();
+        Box::pin(async move {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .filter(|addr| is_allowed_egress_ip(addr.ip(), allow_local))
+                .collect();
+            if resolved.is_empty() {
+                let err = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("DNS resolution for \"{host}\" yielded no allowed egress IP addresses"),
+                );
+                return Err(Box::new(err) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(resolved.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 pub fn validate_egress_url_with_opts(raw_url: &str, allow_local: bool) -> Result<Url, String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
@@ -293,6 +380,8 @@ pub fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
     });
 
     reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(SafeDnsResolver { allow_local }))
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -306,7 +395,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use axum::extract::{Path, Query, State};
@@ -1281,6 +1370,111 @@ mod tests {
             .expect("exact limit webhook");
         assert_eq!(r_exact.status(), reqwest::StatusCode::ACCEPTED);
 
+        handle.abort();
+    }
+
+    #[test]
+    fn test_is_allowed_egress_ip_filters_private_loopback_cgnat_mapped_and_compat() {
+        let disallowed_always = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:93.184.216.34",
+            "::127.0.0.1",
+            "::10.0.0.1",
+            "::93.184.216.34",
+        ];
+        for raw in disallowed_always {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(
+                !is_allowed_egress_ip(ip, false),
+                "{raw} must be blocked when allow_local=false"
+            );
+            assert!(
+                !is_allowed_egress_ip(ip, true),
+                "{raw} must be blocked even when allow_local=true"
+            );
+        }
+
+        for loopback in ["127.0.0.1", "127.0.0.2", "::1"] {
+            let ip: IpAddr = loopback.parse().expect("valid loopback");
+            assert!(
+                !is_allowed_egress_ip(ip, false),
+                "{loopback} must be blocked when allow_local=false"
+            );
+            assert!(
+                is_allowed_egress_ip(ip, true),
+                "{loopback} must be allowed when allow_local=true"
+            );
+        }
+
+        for public in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
+            let ip: IpAddr = public.parse().expect("valid public ip");
+            assert!(is_allowed_egress_ip(ip, false), "{public} must be allowed");
+            assert!(is_allowed_egress_ip(ip, true), "{public} must be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_safe_dns_resolver_filters_loopback_unless_allow_local() {
+        use reqwest::dns::Resolve;
+        let blocked = SafeDnsResolver { allow_local: false }
+            .resolve("localhost".parse().expect("valid dns name"))
+            .await;
+        assert!(
+            blocked.is_err(),
+            "localhost must be rejected when allow_local=false"
+        );
+
+        let allowed = SafeDnsResolver { allow_local: true }
+            .resolve("localhost".parse().expect("valid dns name"))
+            .await;
+        assert!(
+            allowed.is_ok(),
+            "localhost must be allowed when allow_local=true"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pr_overlap_preserves_concrete_fetch_error() {
+        let _local = LocalApiBaseGuard::enable().await;
+        let app = Router::new()
+            .route(
+                "/repos/acme/demo/pulls",
+                get(|| async {
+                    Json(json!([{
+                        "number": 42,
+                        "title": "Test PR",
+                        "user": { "login": "alice" }
+                    }]))
+                }),
+            )
+            .route(
+                "/repos/acme/demo/pulls/42/files",
+                get(|| async { (StatusCode::FORBIDDEN, "rate limit exceeded") }),
+            );
+        let (base_url, handle) = spawn_mock_server(app).await;
+        let client = build_http_client(Duration::from_secs(5)).expect("client");
+        let err = pr_overlap::fetch_prs_via_api(&client, &base_url, "acme/demo", None)
+            .await
+            .expect_err("must surface concrete HTTP 403 error");
+        assert!(
+            err.contains("PR #42 files status 403"),
+            "expected concrete error with status 403, got: {err}"
+        );
         handle.abort();
     }
 }

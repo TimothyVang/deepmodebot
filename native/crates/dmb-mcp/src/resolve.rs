@@ -6,8 +6,30 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub const MAX_SKILL_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let open_meta = file.metadata().map_err(|e| e.to_string())?;
+    if !open_meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("file exceeds maximum size of {max_bytes} bytes"));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
+}
 #[derive(Debug, Clone)]
 pub struct DiscoveredSkill {
     pub name: String,
@@ -280,10 +302,16 @@ fn load_discovered_skill(
         return None;
     }
     let skill_md = skill_dir.join("SKILL.md");
-    if !skill_md.exists() || (is_workspace && !dmb_core::paths::inside(&skill_md, &skill_dir)) {
+    if is_workspace && !dmb_core::paths::inside(&skill_md, &skill_dir) {
         return None;
     }
-    let meta = fs::read_to_string(&skill_md)
+    let Ok(skill_meta) = fs::metadata(&skill_md) else {
+        return None;
+    };
+    if !skill_meta.is_file() {
+        return None;
+    }
+    let meta = read_bounded_regular_file(&skill_md, MAX_SKILL_FILE_BYTES)
         .map(|txt| parse_frontmatter_summary(&txt))
         .unwrap_or_default();
     let skill_name = meta
@@ -329,7 +357,11 @@ fn json_quote(s: &str) -> String {
 
 pub fn resolve_skill_uri(uri: &str, cwd: Option<&Path>, env: &ServerEnv) -> SkillUriResult {
     let trimmed = uri.trim();
-    if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("skill://") {
+    if !trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"skill://"))
+    {
         return SkillUriResult::Error {
             error: format!(
                 "Expected a skill://<name>[/<path>] URI, got {}.",
@@ -338,7 +370,6 @@ pub fn resolve_skill_uri(uri: &str, cwd: Option<&Path>, env: &ServerEnv) -> Skil
             available_skills: None,
         };
     }
-
     let rest = trimmed[8..].trim_start_matches('/');
     if rest.is_empty() {
         return SkillUriResult::Error {
@@ -450,8 +481,17 @@ pub fn resolve_skill_uri(uri: &str, cwd: Option<&Path>, env: &ServerEnv) -> Skil
             entries,
         };
     }
+    if !meta.is_file() {
+        return SkillUriResult::Error {
+            error: format!(
+                "Path {} is not a regular file in skill://{skill_name}.",
+                json_quote(rel_subpath)
+            ),
+            available_skills: None,
+        };
+    }
 
-    match fs::read_to_string(&joined) {
+    match read_bounded_regular_file(&joined, MAX_SKILL_FILE_BYTES) {
         Ok(content) => SkillUriResult::File {
             uri: format!("skill://{skill_name}/{rel_subpath}"),
             source: found.source.clone(),

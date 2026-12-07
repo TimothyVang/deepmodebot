@@ -4,10 +4,10 @@
 //! Uses a compiled native Rust mock `omp` binary (zero Node/Python spawned!).
 
 use dmb_mcp::{
-    build_child_env, discover_skills, handle_request, handle_request_with_env, inspect_mcp_servers,
-    parse_frontmatter_summary, parse_ndjson_output, parse_timeout_seconds, quote_win_cmd_arg,
-    resolve_omp_executable, serve_io_with_env, Framing, ServerEnv, MAX_NON_JSON_CHARS,
-    MAX_STDERR_CHARS,
+    build_child_env, discover_skills, execute_omp, handle_request, handle_request_with_env,
+    inspect_mcp_servers, parse_frontmatter_summary, parse_ndjson_output, parse_timeout_seconds,
+    quote_win_cmd_arg, resolve_omp_executable, serve_io_with_env, Framing, ServerEnv,
+    MAX_NON_JSON_CHARS, MAX_STDERR_CHARS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -878,13 +878,14 @@ fn test_omp_run_strips_api_keys_by_default_and_passes_flags() {
     assert!(!args1.contains(&"Check status"));
     assert_eq!(inner1["stdin"], json!("Check status"));
 
+    // Without server-side DMB_MCP_ALLOW_API_KEYS=1, caller useSubscription=false MUST still strip keys
     let res2: Value =
         serde_json::from_str(by_id[&2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let inner2: Value = serde_json::from_str(res2["response"].as_str().unwrap()).unwrap();
-    assert_eq!(inner2["has_anthropic_key"], json!(true));
-    assert_eq!(inner2["has_anthropic_auth_token"], json!(true));
-    assert_eq!(inner2["has_openai_key"], json!(true));
-    assert_eq!(inner2["has_codex_key"], json!(true));
+    assert_eq!(inner2["has_anthropic_key"], json!(false));
+    assert_eq!(inner2["has_anthropic_auth_token"], json!(false));
+    assert_eq!(inner2["has_openai_key"], json!(false));
+    assert_eq!(inner2["has_codex_key"], json!(false));
     let args2: Vec<&str> = inner2["args"]
         .as_array()
         .unwrap()
@@ -892,6 +893,36 @@ fn test_omp_run_strips_api_keys_by_default_and_passes_flags() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(args2.contains(&"--no-tools"));
+
+    // When server explicitly sets DMB_MCP_ALLOW_API_KEYS=1, caller useSubscription=false passes keys
+    let mut allow_map = fx.env.snapshot();
+    allow_map.insert("DMB_MCP_ALLOW_API_KEYS".to_string(), "1".to_string());
+    let allow_env = ServerEnv::Custom(allow_map);
+    let resp_allow = handle_request_with_env(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "omp_run",
+                "arguments": {
+                    "prompt": "Server-permitted key opt-in",
+                    "cwd": fx.workspace.to_string_lossy(),
+                    "useSubscription": false,
+                    "tools": [],
+                },
+            },
+        }),
+        &allow_env,
+    )
+    .unwrap();
+    let res3: Value =
+        serde_json::from_str(resp_allow["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let inner3: Value = serde_json::from_str(res3["response"].as_str().unwrap()).unwrap();
+    assert_eq!(inner3["has_anthropic_key"], json!(true));
+    assert_eq!(inner3["has_anthropic_auth_token"], json!(true));
+    assert_eq!(inner3["has_openai_key"], json!(true));
+    assert_eq!(inner3["has_codex_key"], json!(true));
 }
 
 #[test]
@@ -1892,7 +1923,7 @@ fn test_oversized_content_length_and_ndjson_frames_return_jsonrpc_error() {
 fn test_timeout_headroom_concurrency_cap_and_symlink_skill_escape() {
     // 1. MAX_TIMEOUT_SECONDS reserves 300s teardown headroom below 3600s MCP client timeout
     assert_eq!(dmb_mcp::MAX_TIMEOUT_SECONDS, 3300.0);
-    assert!(dmb_mcp::MAX_TIMEOUT_SECONDS < 3600.0);
+    assert!(parse_timeout_seconds(Some(&json!(99999))).unwrap() < 3600.0);
     let schema_str = dmb_mcp::tools_schema().to_string();
     assert!(
         schema_str.contains("max: 3300"),
@@ -2059,4 +2090,143 @@ fn test_timeout_headroom_concurrency_cap_and_symlink_skill_escape() {
     // Clean up directory junctions before TempFixture Drop
     let _ = fs::remove_dir(&escaped_link);
     let _ = fs::remove_dir(&escaped_agents_skills);
+}
+
+#[test]
+fn test_resolve_utf8_uri_and_oversized_skill_file_cap() {
+    let fx = TestFixture::new("utf8-and-size-cap");
+
+    // Non-ASCII 9-byte string whose byte index 8 falls mid-codepoint must return Error, not panic
+    match dmb_mcp::resolve_skill_uri("€€€", Some(&fx.workspace), &fx.env) {
+        dmb_mcp::SkillUriResult::Error { error, .. } => {
+            assert!(error.contains("skill://"), "unexpected error: {error}");
+        }
+        other => panic!("expected Error for non-ASCII non-skill URI, got {other:?}"),
+    }
+
+    // Oversized file (> 2 MiB) inside a skill directory must be rejected cleanly
+    let big_file = fx
+        .workspace
+        .join(".omp")
+        .join("skills")
+        .join("ws-demo")
+        .join("huge.txt");
+    fs::write(&big_file, vec![b'x'; 2 * 1024 * 1024 + 64]).unwrap();
+    match dmb_mcp::resolve_skill_uri("skill://ws-demo/huge.txt", Some(&fx.workspace), &fx.env) {
+        dmb_mcp::SkillUriResult::Error { error, .. } => {
+            assert!(error.contains("maximum size"), "unexpected error: {error}");
+        }
+        other => panic!("expected Error for oversized skill file, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_content_length_header_count_and_size_break_immediately() {
+    // More than MAX_HEADERS (64) header lines must fail closed with FatalError
+    let mut too_many = String::from("Content-Length: 2\r\n");
+    for i in 0..(dmb_mcp::MAX_HEADERS + 5) {
+        too_many.push_str(&format!("X-Extra-{i}: value\r\n"));
+    }
+    too_many.push_str("\r\n{}");
+    let mut cursor = Cursor::new(too_many.as_bytes());
+    let ev = dmb_mcp::protocol::read_next_frame_event(&mut cursor).unwrap();
+    match ev {
+        dmb_mcp::ProtocolFrameEvent::FatalError { message, .. } => {
+            assert!(
+                message.contains("maximum count"),
+                "expected max header count error, got: {message}"
+            );
+        }
+        other => panic!("expected FatalError for too many headers, got {other:?}"),
+    }
+    assert!(
+        (cursor.position() as usize) < too_many.len(),
+        "must break immediately instead of reading remaining headers"
+    );
+
+    // Oversized header block must break immediately instead of reading trailing headers
+    let big_val = "A".repeat(dmb_mcp::MAX_HEADER_BYTES + 16);
+    let oversized = format!("Content-Length: 2\r\nX-Big: {big_val}\r\nX-Trail: never-read\r\n\r\n{{}}");
+    let mut cursor2 = Cursor::new(oversized.as_bytes());
+    let ev2 = dmb_mcp::protocol::read_next_frame_event(&mut cursor2).unwrap();
+    match ev2 {
+        dmb_mcp::ProtocolFrameEvent::FatalError { message, .. } => {
+            assert!(
+                message.contains("maximum size"),
+                "expected max header size error, got: {message}"
+            );
+        }
+        other => panic!("expected FatalError for oversized headers, got {other:?}"),
+    }
+    assert!(
+        (cursor2.position() as usize) < oversized.len(),
+        "must break immediately on oversized header"
+    );
+
+    // Cumulative multi-line header bytes exceeding MAX_HEADER_BYTES must also break immediately
+    let mut cumulative = String::from("Content-Length: 2\r\n");
+    let chunk = "B".repeat(4096);
+    for i in 0..24 {
+        cumulative.push_str(&format!("X-Chunk-{i}: {chunk}\r\n"));
+    }
+    cumulative.push_str("X-Never-Read: tail\r\n\r\n{}");
+    let mut cursor3 = Cursor::new(cumulative.as_bytes());
+    let ev3 = dmb_mcp::protocol::read_next_frame_event(&mut cursor3).unwrap();
+    match ev3 {
+        dmb_mcp::ProtocolFrameEvent::FatalError { message, .. } => {
+            assert!(
+                message.contains("maximum size"),
+                "expected max header size error on cumulative lines, got: {message}"
+            );
+        }
+        other => panic!("expected FatalError for cumulative oversized headers, got {other:?}"),
+    }
+    assert!(
+        (cursor3.position() as usize) < cumulative.len(),
+        "must break immediately once cumulative header bytes exceed MAX_HEADER_BYTES"
+    );
+}
+
+#[test]
+fn test_omp_bin_rejects_dir_missing_omp_skips_scratch_and_win_cmd_quoting() {
+    let fx = TestFixture::new("omp-bin-dir-and-quote");
+    let clean_cwd = fx.root.join("clean-cwd");
+    fs::create_dir_all(&clean_cwd).unwrap();
+
+    // OMP_BIN pointing to a directory must not resolve, and missing omp must not create .scratch/tmp
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "OMP_BIN".to_string(),
+        fx.workspace.to_string_lossy().to_string(),
+    );
+    env_map.insert("PATH".to_string(), String::new());
+    assert!(resolve_omp_executable(&env_map).is_none());
+
+    let res = execute_omp(
+        &["--version".to_string()],
+        &clean_cwd,
+        true,
+        "hi",
+        5.0,
+        &ServerEnv::Custom(env_map),
+    );
+    assert!(!res.ok);
+    assert_eq!(res.exit_code, 127);
+    assert!(
+        !clean_cwd.join(".scratch").exists(),
+        "missing omp must not create <cwd>/.scratch/tmp"
+    );
+
+    // Windows cmd quoting must escape '!' inside quotes and delimiters after '\"'
+    let bang = quote_win_cmd_arg("!SECRET!");
+    assert!(
+        bang.contains("\"^^!\""),
+        "expected delayed-expansion '!' escape inside quotes, got: {bang}"
+    );
+    let after_quote = quote_win_cmd_arg(r#"a" b;c=d,e!f"#);
+    assert!(after_quote.contains("^^^ "), "expected escaped space: {after_quote}");
+    assert!(after_quote.contains("^^^;"), "expected escaped semicolon: {after_quote}");
+    assert!(after_quote.contains("^^^="), "expected escaped equals: {after_quote}");
+    assert!(after_quote.contains("^^^,"), "expected escaped comma: {after_quote}");
+    assert!(after_quote.contains("^^^!"), "expected escaped bang: {after_quote}");
 }

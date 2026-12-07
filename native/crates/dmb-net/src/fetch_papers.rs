@@ -6,7 +6,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use url::form_urlencoded;
 
 use crate::flags::parse_flags;
 use crate::{collapse_spaces, read_bounded_body, split_csv, truncate_chars, VERSION};
@@ -504,6 +503,27 @@ pub fn parse_arxiv_xml(xml_input: &str) -> Result<Vec<Paper>, String> {
     Ok(papers)
 }
 
+fn build_arxiv_request_url(
+    api_base: &str,
+    id_list: Option<&str>,
+    search_query: Option<&str>,
+    limit: usize,
+) -> Result<url::Url, String> {
+    let mut req_url = crate::validate_egress_url(api_base)?;
+    req_url.set_fragment(None);
+    {
+        let mut pairs = req_url.query_pairs_mut();
+        if let Some(ids) = id_list.filter(|s| !s.is_empty()) {
+            pairs.append_pair("id_list", ids);
+        }
+        if let Some(q) = search_query.filter(|s| !s.is_empty()) {
+            pairs.append_pair("search_query", q);
+        }
+        pairs.append_pair("max_results", &limit.to_string());
+    }
+    Ok(req_url)
+}
+
 async fn fetch_arxiv_endpoint(
     client: &reqwest::Client,
     api_base: &str,
@@ -511,23 +531,10 @@ async fn fetch_arxiv_endpoint(
     search_query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Paper>, String> {
-    crate::validate_egress_url(api_base)?;
-    let qs = {
-        let mut serializer = form_urlencoded::Serializer::new(String::new());
-        if let Some(ids) = id_list.filter(|s| !s.is_empty()) {
-            serializer.append_pair("id_list", ids);
-        }
-        if let Some(q) = search_query.filter(|s| !s.is_empty()) {
-            serializer.append_pair("search_query", q);
-        }
-        serializer.append_pair("max_results", &limit.to_string());
-        serializer.finish()
-    };
-    let sep = if api_base.contains('?') { '&' } else { '?' };
-    let req_url = format!("{api_base}{sep}{qs}");
+    let req_url = build_arxiv_request_url(api_base, id_list, search_query, limit)?;
 
     let resp = client
-        .get(&req_url)
+        .get(req_url.as_str())
         .header("User-Agent", format!("deepmodebot-dmb-net/{VERSION}"))
         .send()
         .await
@@ -709,4 +716,30 @@ pub async fn run_fetch_papers(args: &[String]) -> Result<(), String> {
     let output = execute_fetch_papers(args).await?;
     print!("{output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_arxiv_request_url_handles_fragments_and_existing_query() {
+        let url = build_arxiv_request_url(
+            "https://export.arxiv.org/api/query?sortBy=submittedDate#section",
+            Some("2106.06981"),
+            None,
+            5,
+        )
+        .expect("valid arxiv url");
+        assert_eq!(url.fragment(), None);
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("sortBy".to_string(), "submittedDate".to_string()),
+                ("id_list".to_string(), "2106.06981".to_string()),
+                ("max_results".to_string(), "5".to_string()),
+            ]
+        );
+    }
 }

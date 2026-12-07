@@ -272,7 +272,7 @@ pub async fn handle_studio_prompts(
             Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
         };
         let meta = match std::fs::metadata(&full) {
-            Ok(m) if !m.is_dir() => m,
+            Ok(m) if m.is_file() => m,
             _ => return json_resp(StatusCode::NOT_FOUND, json!({"error": "prompt file not found"})),
         };
         if meta.len() > (1 << 20) {
@@ -281,9 +281,12 @@ pub async fn handle_studio_prompts(
                 json!({"error": "prompt file exceeds 1 MiB snapshot limit"}),
             );
         }
-        let content_bytes = match std::fs::read(&full) {
+        let content_bytes = match crate::config::read_file_capped(&full, 1 << 20) {
             Ok(b) => b,
-            Err(e) => return json_resp(StatusCode::NOT_FOUND, json!({"error": e.to_string()})),
+            Err(e) if e.contains("limit") => {
+                return json_resp(StatusCode::PAYLOAD_TOO_LARGE, json!({"error": e}));
+            }
+            Err(e) => return json_resp(StatusCode::NOT_FOUND, json!({"error": e})),
         };
         let hash = dmb_core::crypto::sha256_hex(&content_bytes)[..16].to_string();
         let snap = json!({
@@ -302,6 +305,7 @@ pub async fn handle_studio_prompts(
         );
     }
 
+    const MAX_PROMPT_FILE_BYTES: usize = 1 << 20;
     let mut candidates = vec![
         "AGENTS.md".to_string(),
         "CLAUDE.md".to_string(),
@@ -309,15 +313,31 @@ pub async fn handle_studio_prompts(
     ];
     if !repo.is_empty() {
         let repo_p = Path::new(&repo);
+        let repo_real = dmb_core::paths::real_path(repo_p);
         // plugins/*/skills/*/SKILL.md
-        if let Ok(plugins) = std::fs::read_dir(repo_p.join("plugins")) {
-            for p_ent in plugins.flatten() {
-                if let Ok(skills) = std::fs::read_dir(p_ent.path().join("skills")) {
-                    for s_ent in skills.flatten() {
-                        let f = s_ent.path().join("SKILL.md");
-                        if f.is_file() {
-                            if let Ok(rel) = f.strip_prefix(repo_p) {
-                                candidates.push(rel.to_string_lossy().replace('\\', "/"));
+        if let Ok(plugins_dir) =
+            crate::config::resolve_contained_fs_path(repo_p, Path::new("plugins"))
+        {
+            if let Ok(plugins) = std::fs::read_dir(&plugins_dir) {
+                for p_ent in plugins.flatten() {
+                    let Ok(skills_dir) = crate::config::resolve_contained_fs_path(
+                        repo_p,
+                        &p_ent.path().join("skills"),
+                    ) else {
+                        continue;
+                    };
+                    if let Ok(skills) = std::fs::read_dir(&skills_dir) {
+                        for s_ent in skills.flatten() {
+                            let f = s_ent.path().join("SKILL.md");
+                            let Ok(resolved) =
+                                crate::config::resolve_contained_fs_path(repo_p, &f)
+                            else {
+                                continue;
+                            };
+                            if resolved.is_file() {
+                                if let Ok(rel) = f.strip_prefix(&repo_real).or_else(|_| f.strip_prefix(repo_p)) {
+                                    candidates.push(rel.to_string_lossy().replace('\\', "/"));
+                                }
                             }
                         }
                     }
@@ -325,23 +345,37 @@ pub async fn handle_studio_prompts(
             }
         }
         // integrations/*/instructions.md
-        if let Ok(ints) = std::fs::read_dir(repo_p.join("integrations")) {
-            for ent in ints.flatten() {
-                let f = ent.path().join("instructions.md");
-                if f.is_file() {
-                    if let Ok(rel) = f.strip_prefix(repo_p) {
-                        candidates.push(rel.to_string_lossy().replace('\\', "/"));
+        if let Ok(ints_dir) =
+            crate::config::resolve_contained_fs_path(repo_p, Path::new("integrations"))
+        {
+            if let Ok(ints) = std::fs::read_dir(&ints_dir) {
+                for ent in ints.flatten() {
+                    let f = ent.path().join("instructions.md");
+                    let Ok(resolved) = crate::config::resolve_contained_fs_path(repo_p, &f) else {
+                        continue;
+                    };
+                    if resolved.is_file() {
+                        if let Ok(rel) = f.strip_prefix(&repo_real).or_else(|_| f.strip_prefix(repo_p)) {
+                            candidates.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
                     }
                 }
             }
         }
         // .agents/skills/*/SKILL.md
-        if let Ok(skills) = std::fs::read_dir(repo_p.join(".agents").join("skills")) {
-            for ent in skills.flatten() {
-                let f = ent.path().join("SKILL.md");
-                if f.is_file() {
-                    if let Ok(rel) = f.strip_prefix(repo_p) {
-                        candidates.push(rel.to_string_lossy().replace('\\', "/"));
+        if let Ok(skills_dir) =
+            crate::config::resolve_contained_fs_path(repo_p, Path::new(".agents/skills"))
+        {
+            if let Ok(skills) = std::fs::read_dir(&skills_dir) {
+                for ent in skills.flatten() {
+                    let f = ent.path().join("SKILL.md");
+                    let Ok(resolved) = crate::config::resolve_contained_fs_path(repo_p, &f) else {
+                        continue;
+                    };
+                    if resolved.is_file() {
+                        if let Ok(rel) = f.strip_prefix(&repo_real).or_else(|_| f.strip_prefix(repo_p)) {
+                            candidates.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
                     }
                 }
             }
@@ -350,18 +384,21 @@ pub async fn handle_studio_prompts(
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
+    let repo_p = Path::new(&repo);
     for rel in candidates {
         if repo.is_empty() || !seen.insert(rel.clone()) {
             continue;
         }
-        let full = Path::new(&repo).join(&rel);
+        let Ok(full) = crate::config::resolve_contained_fs_path(repo_p, Path::new(&rel)) else {
+            continue;
+        };
         let Ok(meta) = std::fs::metadata(&full) else {
             continue;
         };
-        if meta.is_dir() {
+        if !meta.is_file() || meta.len() > MAX_PROMPT_FILE_BYTES as u64 {
             continue;
         }
-        let Ok(raw) = std::fs::read(&full) else {
+        let Ok(raw) = crate::config::read_file_capped(&full, MAX_PROMPT_FILE_BYTES) else {
             continue;
         };
         let hash = dmb_core::crypto::sha256_hex(&raw)[..16].to_string();
@@ -450,14 +487,25 @@ pub async fn handle_studio_rules_decide(
         Ok(r) => r,
         Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
     };
-    let ledger_path = Path::new(&repo)
-        .join(".deepmodebot")
-        .join("rules")
-        .join("ledger.json");
-    let mut doc: Value = std::fs::read(&ledger_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| json!({"schema_version": 1, "entries": {}, "history": []}));
+    const MAX_LEDGER_BYTES: usize = 1 << 20;
+    let repo_p = Path::new(&repo);
+    let ledger_rel = Path::new(".deepmodebot").join("rules").join("ledger.json");
+    let ledger_path = match crate::config::resolve_contained_fs_path(repo_p, &ledger_rel) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
+    let mut doc: Value = if std::fs::symlink_metadata(&ledger_path).is_ok() {
+        match crate::config::read_file_capped(&ledger_path, MAX_LEDGER_BYTES) {
+            Ok(b) => serde_json::from_slice(&b)
+                .unwrap_or_else(|_| json!({"schema_version": 1, "entries": {}, "history": []})),
+            Err(e) if e.contains("limit") => {
+                return json_resp(StatusCode::PAYLOAD_TOO_LARGE, json!({"error": e}));
+            }
+            Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+        }
+    } else {
+        json!({"schema_version": 1, "entries": {}, "history": []})
+    };
 
     if !doc.is_object() {
         doc = json!({"schema_version": 1, "entries": {}, "history": []});
@@ -466,7 +514,11 @@ pub async fn handle_studio_rules_decide(
     if !obj.get("entries").map(|v| v.is_object()).unwrap_or(false) {
         obj.insert("entries".to_string(), json!({}));
     }
-    let entries = obj.get_mut("entries").expect("checked invariant").as_object_mut().expect("checked invariant");
+    let entries = obj
+        .get_mut("entries")
+        .expect("checked invariant")
+        .as_object_mut()
+        .expect("checked invariant");
     let mut entry = entries
         .get(&req.rule_id)
         .and_then(|v| v.as_object())
@@ -485,11 +537,28 @@ pub async fn handle_studio_rules_decide(
     entries.insert(req.rule_id.clone(), Value::Object(entry));
 
     if let Some(parent) = ledger_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return json_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": e.to_string()}),
+            );
+        }
+    }
+    let write_path = match crate::config::resolve_contained_fs_path(repo_p, &ledger_rel) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
+    if let Ok(meta) = std::fs::metadata(&write_path) {
+        if !meta.is_file() {
+            return json_resp(
+                StatusCode::FORBIDDEN,
+                json!({"error": "ledger path is not a regular file"}),
+            );
+        }
     }
     let mut out = serde_json::to_vec_pretty(&doc).unwrap_or_default();
     out.push(b'\n');
-    if let Err(e) = std::fs::write(&ledger_path, &out) {
+    if let Err(e) = std::fs::write(&write_path, &out) {
         return json_resp(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({"error": e.to_string()}),

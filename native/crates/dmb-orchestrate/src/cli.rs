@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -292,6 +292,123 @@ impl LimitedRunOutput {
     }
 }
 
+#[cfg(windows)]
+fn which_in_env(
+    bin: &str,
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, String>>,
+) -> Option<PathBuf> {
+    let p = Path::new(bin);
+    if p.components().count() > 1 {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        if let Some(dir) = cwd {
+            let joined = dir.join(p);
+            if joined.is_file() {
+                return Some(joined);
+            }
+        }
+        return None;
+    }
+    let Some(map) = env else {
+        if let Some(found) = dmb_core::process::which(bin) {
+            return Some(found);
+        }
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        return cwd.map(|d| d.join(p)).filter(|c| c.is_file());
+    };
+    let path_val = map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_str());
+    if let Some(path_str) = path_val {
+        let exts: Vec<&str> = if p.extension().is_some() {
+            vec![""]
+        } else {
+            vec![".exe", ".cmd", ".bat", ".com", ""]
+        };
+        for dir in std::env::split_paths(path_str) {
+            for ext in &exts {
+                let cand = dir.join(format!("{bin}{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    if p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    cwd.map(|d| d.join(p)).filter(|c| c.is_file())
+}
+
+#[cfg(windows)]
+fn comspec_for_env(env: Option<&BTreeMap<String, String>>) -> String {
+    if let Some(map) = env {
+        if let Some((_, v)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case("COMSPEC")) {
+            if !v.trim().is_empty() {
+                return v.clone();
+            }
+        }
+    }
+    std::env::var("COMSPEC")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "cmd.exe".to_string())
+}
+
+fn build_limited_command(
+    argv: &[String],
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, String>>,
+) -> Result<Command, String> {
+    let program = &argv[0];
+    let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let resolved = which_in_env(program, cwd, env);
+        let batch_target = resolved
+            .as_deref()
+            .filter(|p| dmb_core::process::is_win_batch_script(p))
+            .or_else(|| {
+                let raw = Path::new(program);
+                if dmb_core::process::is_win_batch_script(raw) {
+                    Some(raw)
+                } else {
+                    None
+                }
+            });
+        let cmd = if let Some(script_path) = batch_target {
+            let cmd_line = dmb_core::process::quote_win_cmd_cmdline(script_path, &rest)?;
+            let comspec = comspec_for_env(env);
+            let mut c = new_command(&comspec);
+            c.args(["/d", "/s", "/c"]);
+            c.raw_arg(&cmd_line);
+            c
+        } else if let Some(ref exe) = resolved {
+            let mut c = new_command(&exe.to_string_lossy());
+            c.args(&rest);
+            c
+        } else {
+            let mut c = new_command(program);
+            c.args(&rest);
+            c
+        };
+        Ok(cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cwd, env);
+        let mut cmd = new_command(program);
+        cmd.args(&rest);
+        Ok(cmd)
+    }
+}
+
 pub fn run_cmd_limited(
     argv: &[String],
     timeout_secs: f64,
@@ -303,10 +420,7 @@ pub fn run_cmd_limited(
         return Err("empty command".to_string());
     }
     let job = JobGuard::new_kill_on_close().ok();
-    let mut cmd = new_command(&argv[0]);
-    if argv.len() > 1 {
-        cmd.args(&argv[1..]);
-    }
+    let mut cmd = build_limited_command(argv, cwd, env)?;
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -320,6 +434,11 @@ pub fn run_cmd_limited(
         cmd.stdin(Stdio::null());
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = cmd
         .spawn()
@@ -340,19 +459,21 @@ pub fn run_cmd_limited(
 
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
+    let (out_tx, out_rx) = mpsc::channel();
+    let (err_tx, err_rx) = mpsc::channel();
     let out_handle = thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = out_pipe {
             let _ = p.read_to_end(&mut buf);
         }
-        String::from_utf8_lossy(&buf).into_owned()
+        let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
     });
     let err_handle = thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = err_pipe {
             let _ = p.read_to_end(&mut buf);
         }
-        String::from_utf8_lossy(&buf).into_owned()
+        let _ = err_tx.send(String::from_utf8_lossy(&buf).into_owned());
     });
 
     let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.05));
@@ -381,14 +502,26 @@ pub fn run_cmd_limited(
                 if let Some(ref guard) = job {
                     guard.terminate(1);
                 }
+                kill_process_tree(pid);
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(format!("wait failed: {e}"));
             }
         }
     }
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let (stdout, stderr) = if timed_out {
+        let wait_cap = Duration::from_millis(250);
+        let stdout = out_rx.recv_timeout(wait_cap).unwrap_or_default();
+        let stderr = err_rx.recv_timeout(wait_cap).unwrap_or_default();
+        (stdout, stderr)
+    } else {
+        let stdout = out_rx.recv().unwrap_or_default();
+        let stderr = err_rx.recv().unwrap_or_default();
+        let _ = out_handle.join();
+        let _ = err_handle.join();
+        (stdout, stderr)
+    };
     Ok(LimitedRunOutput {
         exit_code,
         timed_out,

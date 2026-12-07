@@ -6,7 +6,7 @@ Checked 2026-11-13 against primary documentation, source, and the installed CLI.
 
 Use an existing agent-browser executable for isolated, operator-authored interactions and native recording. Use existing ffprobe/ffmpeg for bounded video samples. Keep the wrapper and evidence loader Python standard-library-only. Use the existing subscription harness for separate visual review, not a new credential provider or model SDK.
 
-The recorder is [record.py](../../plugins/deepmodebot/skills/deepmodebot/assets/e2e/record.py). Its consumer boundary is [evidence.py](../../plugins/deepmodebot/skills/deepmodebot/assets/e2e/evidence.py). The runnable procedure is [visual E2E verification](../../.omp/skills/verify-deepmodebot/features/visual-e2e.md).
+The recorder is [dmb e2e record](../../native/crates/dmb-orchestrate/src/e2e.rs). Its consumer boundary is [dmb e2e evidence](../../native/crates/dmb-orchestrate/src/e2e.rs). The runnable procedure is [visual E2E verification](../../.omp/skills/verify-deepmodebot/features/visual-e2e.md).
 
 ## rea-video
 

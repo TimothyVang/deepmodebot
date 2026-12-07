@@ -1,13 +1,14 @@
 use crate::cli::{
-    atomic_write_text_contained, ensure_contained, is_git_root_or_worktree, is_valid_slug, next_val,
-    norm_posix, reject_unsafe_root, run_cmd_limited, run_git, run_shell_limited, shlex_split,
+    atomic_write_text_contained, ensure_contained, find_bash_exe, is_git_root_or_worktree,
+    is_valid_slug, next_val, norm_posix, reject_unsafe_root, run_cmd_limited, run_git,
+    run_shell_limited, shlex_split,
 };
 use dmb_core::time::now_iso8601;
 use dmb_core::walk::{walk_files, SKIP_DIRS};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -346,7 +347,11 @@ pub fn check_formalization_alignment(
         errors.push(format!("{fname} is not valid YAML: {err}"));
     }
     for name in challenge_decls.keys() {
-        let pat = Regex::new(&format!(r"\b{}\b", regex::escape(name))).ok();
+        let pat = Regex::new(&format!(
+            r"(?:^|[^A-Za-z0-9_'.]){}(?:$|[^A-Za-z0-9_'.])",
+            regex::escape(name)
+        ))
+        .ok();
         if !pat.map(|p| p.is_match(&txt)).unwrap_or(false) {
             errors.push(format!(
                 "challenge declaration '{name}' is undocumented in {fname} (missing NL-to-formal alignment)"
@@ -434,21 +439,32 @@ pub fn run_able_to_fail(
     }
 
     let (clean_res, mut_res) = if let Some(scr) = script {
-        let script_path = if scr.is_absolute() {
+        let raw_script_path = if scr.is_absolute() {
             scr.to_path_buf()
         } else {
             safe_root.join(scr)
         };
+        let script_path = ensure_contained(&raw_script_path, &safe_root)?;
         let ext = script_path
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let base_argv = if cfg!(windows) && matches!(ext.as_str(), "cmd" | "bat") {
-            vec!["cmd".into(), "/C".into(), script_path.to_string_lossy().into_owned()]
-        } else if ext == "sh" {
-            vec!["sh".into(), script_path.to_string_lossy().into_owned()]
+        let base_argv = if ext == "sh" {
+            let sh = if cfg!(windows) {
+                find_bash_exe()
+                    .ok_or_else(|| {
+                        "no bash/sh executable found on Windows to run .sh script".to_string()
+                    })?
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                "sh".to_string()
+            };
+            vec![sh, script_path.to_string_lossy().into_owned()]
         } else {
+            // On Windows, `run_cmd_limited` resolves `.cmd`/`.bat` scripts via
+            // `dmb_core::process::quote_win_cmd_cmdline` + `cmd /d /s /c` (`raw_arg`).
             vec![script_path.to_string_lossy().into_owned()]
         };
         let mut mut_argv = base_argv.clone();
@@ -608,15 +624,68 @@ fn detect_dag_cycle(nodes: &BTreeMap<String, DagNode>) -> Vec<String> {
     errors
 }
 
+fn normalized_auditors(auditors: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in auditors {
+        let norm = raw.trim().to_ascii_lowercase();
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn is_proved_status(status: &str) -> bool {
+    matches!(status, "proved_dual_verified" | "kernel_verified")
+}
+
+fn is_claim_proved_status(status: &str) -> bool {
+    matches!(
+        status,
+        "proved_single" | "proved_dual_verified" | "kernel_verified"
+    )
+}
+
 pub fn compute_dag_status(dag: &ClaimDag) -> Value {
-    let errors = detect_dag_cycle(&dag.nodes);
-    let is_proved = |st: &str| matches!(st, "proved_dual_verified" | "kernel_verified");
+    let mut errors = detect_dag_cycle(&dag.nodes);
     let mut ready_leaves = Vec::new();
     let mut falsified = Vec::new();
     let mut pending_dual_audit = Vec::new();
     let mut sorry_stubs = Vec::new();
 
     for (nid, info) in &dag.nodes {
+        if nid.trim().is_empty() || info.id.trim().is_empty() {
+            errors.push("node id must be non-empty".to_string());
+        }
+        if !VALID_NODE_STATUSES.contains(&info.status.as_str()) {
+            errors.push(format!("node '{nid}' has invalid status {:?}", info.status));
+        }
+        if is_claim_proved_status(&info.status) {
+            if info.receipt.trim().is_empty() {
+                errors.push(format!(
+                    "node '{nid}' status '{}' requires a non-empty receipt",
+                    info.status
+                ));
+            }
+            if info.status == "proved_dual_verified"
+                && normalized_auditors(&info.auditors).len() < 2
+            {
+                errors.push(format!(
+                    "node '{nid}' status 'proved_dual_verified' requires >=2 distinct auditors"
+                ));
+            }
+            for dep in &info.depends_on {
+                if let Some(dep_node) = dag.nodes.get(dep) {
+                    if !is_proved_status(&dep_node.status) {
+                        errors.push(format!(
+                            "node '{nid}' cannot be marked '{}' while dependency '{dep}' is '{}'",
+                            info.status, dep_node.status
+                        ));
+                    }
+                }
+            }
+        }
         match info.status.as_str() {
             "falsified" => falsified.push(nid.clone()),
             "sorry_stub" => sorry_stubs.push(nid.clone()),
@@ -627,7 +696,7 @@ pub fn compute_dag_status(dag: &ClaimDag) -> Value {
             && info
                 .depends_on
                 .iter()
-                .all(|d| dag.nodes.get(d).map(|n| is_proved(&n.status)).unwrap_or(false))
+                .all(|d| dag.nodes.get(d).map(|n| is_proved_status(&n.status)).unwrap_or(false))
         {
             ready_leaves.push(nid.clone());
         }
@@ -635,7 +704,7 @@ pub fn compute_dag_status(dag: &ClaimDag) -> Value {
 
     let theorem_proved = !dag.nodes.is_empty()
         && errors.is_empty()
-        && dag.nodes.values().all(|n| is_proved(&n.status));
+        && dag.nodes.values().all(|n| is_proved_status(&n.status));
 
     json!({
         "slug": dag.slug,
@@ -704,22 +773,33 @@ pub fn dag_init(
     if let Some(list) = initial_nodes {
         for raw in list {
             let nid = raw.id.trim().to_string();
+            if nid.is_empty() {
+                return Err("node id must be non-empty".to_string());
+            }
             if !VALID_NODE_STATUSES.contains(&raw.status.as_str()) {
                 return Err(format!("invalid status {:?}", raw.status));
+            }
+            let mut clean_auditors = Vec::new();
+            let mut seen_auditors = HashSet::new();
+            for a in &raw.auditors {
+                let trimmed = a.trim();
+                if !trimmed.is_empty() && seen_auditors.insert(trimmed.to_ascii_lowercase()) {
+                    clean_auditors.push(trimmed.to_string());
+                }
             }
             nodes.insert(
                 nid.clone(),
                 DagNode {
                     id: nid.clone(),
-                    statement: if raw.statement.is_empty() {
+                    statement: if raw.statement.trim().is_empty() {
                         nid
                     } else {
                         raw.statement.clone()
                     },
                     depends_on: raw.depends_on.clone(),
                     status: raw.status.clone(),
-                    auditors: raw.auditors.clone(),
-                    receipt: raw.receipt.clone(),
+                    auditors: clean_auditors,
+                    receipt: raw.receipt.trim().to_string(),
                 },
             );
         }
@@ -765,6 +845,10 @@ pub fn dag_update(
     receipt: &str,
     auditor: &str,
 ) -> Result<Value, String> {
+    let node_id = node_id.trim();
+    if node_id.is_empty() {
+        return Err("node_id must be non-empty".to_string());
+    }
     if !VALID_NODE_STATUSES.contains(&status) {
         return Err(format!(
             "invalid status {status:?}; choose from {VALID_NODE_STATUSES:?}"
@@ -793,21 +877,26 @@ pub fn dag_update(
     if let Some(deps) = depends_on {
         entry.depends_on = deps;
     }
-    if !receipt.is_empty() {
-        entry.receipt = receipt.to_string();
+    let clean_receipt = receipt.trim();
+    if !clean_receipt.is_empty() {
+        entry.receipt = clean_receipt.to_string();
     }
-    if !auditor.is_empty() && !entry.auditors.iter().any(|a| a == auditor) {
-        entry.auditors.push(auditor.to_string());
+    let clean_auditor = auditor.trim();
+    if !clean_auditor.is_empty()
+        && !entry
+            .auditors
+            .iter()
+            .any(|a| a.trim().eq_ignore_ascii_case(clean_auditor))
+    {
+        entry.auditors.push(clean_auditor.to_string());
     }
-    if status == "proved_dual_verified" && entry.auditors.len() < 2 {
+    let distinct_auditors = normalized_auditors(&entry.auditors).len();
+    if status == "proved_dual_verified" && distinct_auditors < 2 {
         return Err(format!(
-            "node '{node_id}' cannot be marked 'proved_dual_verified' with {} auditor(s); Siege dual-audit gate requires >=2 distinct independent auditors (or use 'kernel_verified' with Lean/TLC/Z3 receipt)",
-            entry.auditors.len()
+            "node '{node_id}' cannot be marked 'proved_dual_verified' with {distinct_auditors} distinct auditor(s); Siege dual-audit gate requires >=2 distinct independent auditors (or use 'kernel_verified' with Lean/TLC/Z3 receipt)"
         ));
     }
-    if matches!(status, "proved_single" | "proved_dual_verified" | "kernel_verified")
-        && entry.receipt.is_empty()
-    {
+    if is_claim_proved_status(status) && entry.receipt.trim().is_empty() {
         return Err(format!(
             "node '{node_id}' status '{status}' requires a non-empty --receipt"
         ));

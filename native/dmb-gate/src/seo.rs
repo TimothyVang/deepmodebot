@@ -116,7 +116,12 @@ fn parse_attrs(raw: &str) -> BTreeMap<String, String> {
                     }
                     i += 1;
                 }
-                raw[vs..i.saturating_sub(1)]
+                let end = if depth == 0 {
+                    i.saturating_sub(1)
+                } else {
+                    i
+                };
+                raw[vs..end.max(vs)]
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_string()
@@ -784,7 +789,7 @@ pub fn run(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
-    let rep = match audit_target(&target) {
+    let mut rep = match audit_target(&target) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
@@ -792,6 +797,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let failed = !rep.ok || (strict && rep.warnings > 0);
+    rep.ok = !failed;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep).expect("valid json"));
     } else {
@@ -896,5 +902,16 @@ mod tests {
         let ins = inspect_html(html);
         assert_eq!(ins.ld_blocks.len(), 1);
         assert!(ins.ld_blocks[0].contains("<1234567é"));
+    }
+
+    #[test]
+    fn parse_attrs_handles_unclosed_jsx_brace_and_multibyte_utf8_without_panic() {
+        let attrs = parse_attrs("alt={");
+        assert_eq!(attrs.get("alt").map(String::as_str), Some(""));
+        let attrs_utf8 = parse_attrs("alt={café");
+        assert_eq!(attrs_utf8.get("alt").map(String::as_str), Some("café"));
+        let attrs_closed = parse_attrs("alt={\"hero\"} width={400}");
+        assert_eq!(attrs_closed.get("alt").map(String::as_str), Some("hero"));
+        assert_eq!(attrs_closed.get("width").map(String::as_str), Some("400"));
     }
 }

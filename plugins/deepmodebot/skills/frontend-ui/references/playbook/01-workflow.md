@@ -20,7 +20,7 @@
    - **Spacing & declutter pass:** strip unrequested chips, redundant badges, nested box borders, and dead chrome; tighten container proportions directly on the rendered DOM.
    - **Motion pass (`references/playbook/05-motion.md`):** add purposeful transform/opacity transitions and springs; verify zero animation on Escape/⌘K/100+/day actions.
 6. **Verify live in a real browser at `1440×900` and `390×844` (and record full E2E video for flows/motion):**
-   - Capture desktop and mobile screenshots, run a keyboard-only Tab/Escape pass, inspect the accessibility tree, check every reachable state, and read the browser console for zero errors.
+   - Capture desktop and mobile screenshots, run a keyboard-only Tab/Escape pass, inspect the accessibility tree, check every reachable state, and read the browser console to confirm it passes configured checks with no console errors.
    - For any multi-step flow or animated UI, record the **complete continuous video** and watch the entire video together (never judge from isolated single frames alone) to catch digit pop-ins, font-load jumps, awkward pacing, and seam flicker; track versions `v1..v25` via `dmb e2e rehearsal`.
    - Never claim visual quality from code alone. For agent UI, replay scripted streams (`approve`, `deny`, `error`, `preliminary`, `stopped`) through the real UI before testing a live model.
 7. **Clean-context visual critique & Round 2+ polish (`references/playbook/02-review-rubric.md`):**

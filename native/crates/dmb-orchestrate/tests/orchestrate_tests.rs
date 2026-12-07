@@ -2419,3 +2419,520 @@ fn test_autoroute_enforces_motion_graphics_skill_and_ignores_backend_prompts() {
         "backend DB prompt must not trigger skill://motion-graphics: {near_refs:?}"
     );
 }
+
+#[test]
+fn test_self_grill_rust_lifetimes_non_git_stale_tree_and_spec_rubric_bundle() {
+    // 1. Rust lifetimes must not toggle single-quote scanning in comment_body
+    assert_eq!(
+        self_grill::comment_body(
+            "src/lib.rs",
+            "fn foo<'a>(s: &'a str) -> &'a str { s } // trailing lifetime note"
+        )
+        .as_deref(),
+        Some("trailing lifetime note")
+    );
+    assert_eq!(
+        self_grill::comment_body(
+            "src/lib.rs",
+            "const U: &'static str = \"https://example.com\"; // real comment"
+        )
+        .as_deref(),
+        Some("real comment")
+    );
+    assert_eq!(
+        self_grill::comment_body("src/lib.rs", "let slash = '/'; // after char lit").as_deref(),
+        Some("after char lit")
+    );
+    assert_eq!(
+        self_grill::comment_body("src/lib.rs", r#"let q = '\''; // after escaped quote"#)
+            .as_deref(),
+        Some("after escaped quote")
+    );
+
+    // 2. Non-git workspace stale_tree detection in evaluate_verdict
+    let non_git = TempDir::new("self-grill-nongit");
+    fs::create_dir_all(non_git.path().join("src")).unwrap();
+    fs::write(non_git.path().join("src/app.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+    let init = self_grill::init_session(
+        non_git.path(),
+        "nongit-check",
+        "checks",
+        None,
+        false,
+        None,
+        false,
+        true,
+    )
+    .expect("non-git init_session");
+    let gdir = non_git.path().join(".scratch/self-grill/nongit-check");
+    for q in init["questions"].as_array().expect("questions") {
+        let qid = q["id"].as_str().unwrap();
+        self_grill::answer_question(&gdir, qid, "proven", "Checked directly", "src/app.rs:1")
+            .expect("answer_question");
+    }
+    let state_raw: Value =
+        serde_json::from_str(&fs::read_to_string(gdir.join("grill.json")).unwrap()).unwrap();
+    let v_fresh =
+        self_grill::evaluate_verdict(&state_raw, Some(non_git.path()), false).expect("fresh");
+    assert_eq!(v_fresh["stale_tree"].as_bool(), Some(false));
+    assert_eq!(v_fresh["verdict"].as_str(), Some("PASS"));
+
+    fs::write(non_git.path().join("src/app.rs"), "pub fn v() -> i32 { 2 }\n").unwrap();
+    let v_stale =
+        self_grill::evaluate_verdict(&state_raw, Some(non_git.path()), false).expect("stale");
+    assert_eq!(v_stale["stale_tree"].as_bool(), Some(true));
+    assert_eq!(v_stale["verdict"].as_str(), Some("NEEDS_WORK"));
+
+    // 3. Prosecutor bundle populates real Spec-to-100 status via HookCheckRequest event="stop"
+    let repo = TempDir::new("self-grill-spec-bundle");
+    git_init_with_commit(repo.path(), &[("app.txt", "VALUE=1\n")]);
+    let root_s = repo.path().to_string_lossy().into_owned();
+    assert_eq!(
+        dmb_state::spec_rubric::run_cli(&args(&[
+            "init",
+            "--root",
+            &root_s,
+            "--slug",
+            "bundle-board",
+            "--title",
+            "Verify value",
+            "--spec",
+            "S1|Check value|cmd:git grep -q VALUE=1 app.txt",
+        ])),
+        ExitCode::SUCCESS
+    );
+    let bundle = self_grill::build_prosecutor_bundle(
+        repo.path(),
+        "pros-check",
+        "Claim: value checked",
+        "",
+        None,
+        None,
+        Some("bundle-board"),
+    )
+    .expect("build_prosecutor_bundle");
+    assert_eq!(bundle["spec_rubric"]["total"].as_u64(), Some(1));
+    assert_eq!(bundle["spec_rubric"]["verified_fresh"].as_u64(), Some(0));
+    assert_eq!(
+        bundle["spec_rubric"]["verdict"].as_str(),
+        Some("specs 0/1 @100%")
+    );
+    let md = fs::read_to_string(bundle["bundle_path"].as_str().unwrap()).unwrap();
+    assert!(
+        md.contains("status: `specs 0/1 @100%` | verified_fresh: `0/1`"),
+        "unexpected prosecutor bundle md:\n{md}"
+    );
+}
+
+#[test]
+fn test_quota_rejects_narrowing_and_noop_extra_flags() {
+    for bad in [
+        "cargo test --no-run",
+        "cargo test --list",
+        "cargo test --help",
+        "cargo test -h",
+        "cargo test --version",
+        "cargo test -V",
+        "cargo test -- --skip slow_case",
+    ] {
+        assert!(
+            !quota::command_matches("cargo test", bad),
+            "Goodhart flag must not satisfy `cargo test`: {bad}"
+        );
+    }
+    for bad in [
+        "pytest --version",
+        "pytest --collect-only",
+        "pytest --co",
+        "pytest -k only_one",
+        "pytest -konly_one",
+        "pytest --deselect=tests/test_a.py",
+        "pytest --deselect tests/test_a.py",
+        "pytest --skip",
+    ] {
+        assert!(
+            !quota::command_matches("pytest", bad),
+            "Goodhart flag must not satisfy `pytest`: {bad}"
+        );
+    }
+    // Benign extra flags (and explicitly claimed narrowing flags) still match
+    assert!(quota::command_matches("cargo test", "cargo test -- --nocapture"));
+    assert!(quota::command_matches("pytest", "pytest -v"));
+    assert!(quota::command_matches("pytest -k auth", "pytest -k auth -v"));
+
+    let claims = vec![quota::ReceiptCheck {
+        cmd: "cargo test".into(),
+        exit_code: 0,
+    }];
+    let ev = vec![quota::TraceEvent {
+        tool: "bash".into(),
+        command: "cargo test --no-run".into(),
+        exit_code: Some(0),
+        output_hash: None,
+        index: 0,
+    }];
+    assert!(!quota::check_claims(&ev, &claims).is_empty());
+}
+
+#[test]
+fn test_cli_run_cmd_limited_cmd_shim_and_timeout_no_hang() {
+    #[cfg(windows)]
+    {
+        let tmp = TempDir::new("cli-cmd-shim");
+        let shim = tmp.path().join("dmbtestlimited.cmd");
+        fs::write(&shim, "@echo off\r\necho OK:%~1\r\n").unwrap();
+        let mut env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let orig_path = env_map
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(k, v)| (k.clone(), v.clone()));
+        if let Some((pk, pv)) = orig_path {
+            env_map.insert(pk, format!("{};{}", tmp.path().display(), pv));
+        } else {
+            env_map.insert("PATH".to_string(), tmp.path().display().to_string());
+        }
+        let out = cli::run_cmd_limited(
+            &args(&["dmbtestlimited", "hello world"]),
+            10.0,
+            None,
+            Some(&env_map),
+            None,
+        )
+        .expect("run .cmd shim");
+        assert_eq!(out.exit_code, Some(0), "stderr={}", out.stderr);
+        assert!(out.stdout.contains("OK:hello world"), "stdout={}", out.stdout);
+    }
+
+    let start = std::time::Instant::now();
+    let sleep_cmd = if cfg!(windows) && cli::find_bash_exe().is_none() {
+        "ping -n 6 127.0.0.1"
+    } else {
+        "sleep 5"
+    };
+    let res = cli::run_shell_limited(sleep_cmd, 0.15, None, None).expect("timeout run");
+    assert!(res.timed_out);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(4),
+        "timed-out process took too long to unwind: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn test_loop_runner_and_autoroute_strip_all_api_keys_and_validate_flags() {
+    let fake_vars: Vec<(String, String)> = dmb_core::env::STRIPPED_API_KEYS
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let cased = if i % 2 == 0 {
+                k.to_ascii_lowercase()
+            } else {
+                (*k).to_string()
+            };
+            (cased, "secret-val".to_string())
+        })
+        .chain(std::iter::once(("SAFE_VAR".to_string(), "keep".to_string())))
+        .collect();
+
+    let auto_env = autoroute::strip_subscription_api_keys(fake_vars.clone());
+    assert_eq!(auto_env.get("SAFE_VAR").map(String::as_str), Some("keep"));
+    assert_eq!(auto_env.len(), 1, "autoroute leaked keys: {auto_env:?}");
+
+    let loop_env =
+        loop_runner::merged_env_from(fake_vars, &[], dmb_core::env::STRIPPED_API_KEYS);
+    assert_eq!(loop_env.get("SAFE_VAR").map(String::as_str), Some("keep"));
+    assert_eq!(loop_env.len(), 1, "loop_runner leaked keys: {loop_env:?}");
+
+    for bad_args in [
+        vec!["loop", "run", "goal.md", "--max-iterations", "0"],
+        vec!["loop", "run", "goal.md", "--max-iterations", "abc"],
+        vec!["loop", "run", "goal.md", "--cycles", "0"],
+        vec!["loop", "run", "goal.md", "--cycles", "nope"],
+        vec!["loop", "run", "goal.md", "--harness"],
+    ] {
+        assert_eq!(
+            run_cli(&args(&bad_args)),
+            ExitCode::from(2),
+            "expected exit 2 for {bad_args:?}"
+        );
+    }
+}
+
+#[test]
+fn test_e2e_rehearsal_reinit_clears_runs_concurrency_and_record_failure() {
+    let tmp = TempDir::new("e2e-hardened");
+    git_init_with_commit(tmp.path(), &[("README.md", "# App\n")]);
+    let vid = tmp.path().join(".scratch/rehearsal/run.mp4");
+    fs::create_dir_all(vid.parent().unwrap()).unwrap();
+    fs::write(&vid, vec![0u8; 4096]).unwrap();
+
+    e2e::rehearsal_init(
+        tmp.path(),
+        "reinit-app",
+        "App",
+        "cli",
+        "First workflow",
+        &["beat-1".into()],
+        &[],
+        "",
+        10,
+    )
+    .expect("init 1");
+    e2e::rehearsal_approve(tmp.path(), "reinit-app", "Approved v1").expect("approve 1");
+    e2e::rehearsal_record_run(
+        tmp.path(),
+        "reinit-app",
+        ".scratch/rehearsal/run.mp4",
+        12.0,
+        &["beat-1".into()],
+        1440,
+        390,
+        true,
+        true,
+        "Watched complete 12s capture with zero defects.",
+        "approve",
+        0,
+        "Clean.",
+        "",
+        &[],
+    )
+    .expect("record 1");
+    assert_eq!(
+        e2e::rehearsal_verdict(tmp.path(), "reinit-app").unwrap()["verdict"].as_str(),
+        Some("REHEARSAL_PASSED")
+    );
+
+    // Re-init clears prior rehearsal runs inside the same transaction
+    e2e::rehearsal_init(
+        tmp.path(),
+        "reinit-app",
+        "App",
+        "cli",
+        "Redefined workflow",
+        &["beat-1".into(), "beat-2".into()],
+        &[],
+        "",
+        10,
+    )
+    .expect("init 2");
+    let v_reinit = e2e::rehearsal_verdict(tmp.path(), "reinit-app").expect("verdict reinit");
+    assert_eq!(v_reinit["verdict"].as_str(), Some("REHEARSAL_BLOCKED"));
+    assert_eq!(v_reinit["version"].as_i64(), Some(0));
+
+    // Concurrent rehearsal_record_run calls serialize cleanly via BEGIN IMMEDIATE
+    e2e::rehearsal_approve(tmp.path(), "reinit-app", "Approved v2").expect("approve 2");
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let root = tmp.path().to_path_buf();
+            std::thread::spawn(move || {
+                e2e::rehearsal_record_run(
+                    &root,
+                    "reinit-app",
+                    ".scratch/rehearsal/run.mp4",
+                    12.0,
+                    &["beat-1".into(), "beat-2".into()],
+                    1440,
+                    390,
+                    true,
+                    true,
+                    "Watched complete 12s capture concurrently with zero defects.",
+                    "approve",
+                    0,
+                    "Clean.",
+                    "",
+                    &[],
+                )
+            })
+        })
+        .collect();
+    for h in handles {
+        let r = h.join().expect("thread join");
+        assert!(r.is_ok(), "concurrent rehearsal_record_run failed: {r:?}");
+    }
+    let v_after = e2e::rehearsal_verdict(tmp.path(), "reinit-app").expect("verdict after");
+    assert_eq!(v_after["version"].as_i64(), Some(4));
+
+    // record_scenario returns Err instead of reporting preflight-only output as completed
+    let sc = json!({
+        "schema_version": 1,
+        "intent": "Verify open",
+        "allowed_origins": ["https://127.0.0.1:3000"],
+        "steps": [{
+            "id": "open-home",
+            "action": {"type": "open", "url": "https://127.0.0.1:3000/"},
+            "expected": {"url": "https://127.0.0.1:3000/"}
+        }]
+    });
+    let sc_bytes = serde_json::to_vec(&sc).unwrap();
+    let rec_out = tmp.path().join("rec-out");
+    let rec_res = e2e::record_scenario(
+        &sc,
+        &sc_bytes,
+        &rec_out,
+        "nonexistent-agent-browser-binary-xyz",
+        10,
+        5,
+        10,
+        None,
+        None,
+    );
+    assert!(rec_res.is_err());
+    let sealed: Value =
+        serde_json::from_str(&fs::read_to_string(rec_out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(sealed["state"].as_str(), Some("unavailable"));
+    assert!(sealed["failure_reason"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn test_verify_proof_prime_lean_alignment_containment_and_dag_invariants() {
+    let tmp = TempDir::new("verify-proof-hardened");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Proofs\n")]);
+
+    // 1. Prime-suffixed Lean declaration aligns with formalization.yaml
+    let chal = tmp.path().join("Chal.lean");
+    let sol = tmp.path().join("Sol.lean");
+    let yaml = tmp.path().join("formalization.yaml");
+    fs::write(&chal, "theorem foo' (n : Nat) : n + 0 = n := by sorry\n").unwrap();
+    fs::write(&sol, "theorem foo' (n : Nat) : n + 0 = n := rfl\n").unwrap();
+    fs::write(
+        &yaml,
+        "nl_statement: \"n + 0 = n\"\ntarget_declarations:\n  - name: foo'\n    kind: theorem\n",
+    )
+    .unwrap();
+    let aligned = verify_proof::audit_static(&sol, Some(&chal), Some(&sol), Some(&yaml));
+    assert_eq!(aligned["valid"].as_bool(), Some(true), "aligned: {aligned}");
+
+    // 2. run_able_to_fail enforces ensure_contained on --script
+    let outside = TempDir::new("outside-script");
+    let outside_script = outside.path().join("escape.sh");
+    fs::write(&outside_script, "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(verify_proof::run_able_to_fail(
+        tmp.path(),
+        "escape-check",
+        Some(&outside_script),
+        None,
+        None,
+        None,
+        &[],
+    )
+    .is_err());
+
+    // 3. DAG invariants across dag_init and dag_update
+    let empty_id = vec![verify_proof::DagNode {
+        id: "   ".into(),
+        statement: "Bad".into(),
+        status: "open".into(),
+        depends_on: vec![],
+        receipt: String::new(),
+        auditors: vec![],
+    }];
+    assert!(verify_proof::dag_init(tmp.path(), "bad-empty", "g", Some(&empty_id)).is_err());
+
+    let no_receipt = vec![verify_proof::DagNode {
+        id: "N1".into(),
+        statement: "No receipt".into(),
+        status: "kernel_verified".into(),
+        depends_on: vec![],
+        receipt: "   ".into(),
+        auditors: vec![],
+    }];
+    assert!(verify_proof::dag_init(tmp.path(), "bad-rec", "g", Some(&no_receipt)).is_err());
+
+    let dup_auditors = vec![verify_proof::DagNode {
+        id: "N1".into(),
+        statement: "Dup auditors".into(),
+        status: "proved_dual_verified".into(),
+        depends_on: vec![],
+        receipt: "Sol.lean:1".into(),
+        auditors: vec!["Alice".into(), " alice ".into()],
+    }];
+    assert!(verify_proof::dag_init(tmp.path(), "bad-aud", "g", Some(&dup_auditors)).is_err());
+
+    let valid_init = vec![
+        verify_proof::DagNode {
+            id: "L1".into(),
+            statement: "Leaf".into(),
+            status: "open".into(),
+            depends_on: vec![],
+            receipt: String::new(),
+            auditors: vec![],
+        },
+        verify_proof::DagNode {
+            id: "T1".into(),
+            statement: "Root".into(),
+            status: "open".into(),
+            depends_on: vec!["L1".into()],
+            receipt: String::new(),
+            auditors: vec![],
+        },
+    ];
+    verify_proof::dag_init(tmp.path(), "dep-gate", "Prove T1", Some(&valid_init)).unwrap();
+    // Cannot mark T1 proved before L1 is proved
+    assert!(verify_proof::dag_update(
+        tmp.path(),
+        "dep-gate",
+        "T1",
+        "kernel_verified",
+        None,
+        None,
+        "Sol.lean:1",
+        "lean",
+    )
+    .is_err());
+    // Whitespace-only receipt rejected
+    assert!(verify_proof::dag_update(
+        tmp.path(),
+        "dep-gate",
+        "L1",
+        "proved_single",
+        None,
+        None,
+        "   ",
+        "Auditor-A",
+    )
+    .is_err());
+    verify_proof::dag_update(
+        tmp.path(),
+        "dep-gate",
+        "L1",
+        "proved_single",
+        None,
+        None,
+        "Sol.lean:1",
+        "Auditor-A",
+    )
+    .unwrap();
+    // Case/whitespace variant of the same auditor rejected for dual audit
+    assert!(verify_proof::dag_update(
+        tmp.path(),
+        "dep-gate",
+        "L1",
+        "proved_dual_verified",
+        None,
+        None,
+        "Sol.lean:1",
+        "  auditor-a  ",
+    )
+    .is_err());
+}
+
+#[test]
+fn test_tournament_rejects_ipv4_mapped_and_reserved_ipv6_urls() {
+    for bad in [
+        "https://[::ffff:127.0.0.1]/",
+        "https://[::ffff:10.0.0.1]/",
+        "https://[::1]/",
+        "https://[::127.0.0.1]/",
+        "https://[2001:db8::1]/",
+        "https://[64:ff9b::127.0.0.1]/",
+        "https://0.0.0.1/",
+    ] {
+        assert!(
+            tournament::validate_https_url(bad).is_err(),
+            "expected non-public URL to be rejected: {bad}"
+        );
+    }
+    assert!(tournament::validate_https_url("https://example.com/receipt").is_ok());
+}

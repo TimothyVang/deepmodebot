@@ -15,17 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-pub const BILLING_API_KEY_VARS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-];
+pub const BILLING_API_KEY_VARS: &[&str] = dmb_core::env::STRIPPED_API_KEYS;
 
 fn quota_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -232,17 +222,7 @@ impl Manager {
 
     pub fn build_child_env(&self) -> Vec<(String, String)> {
         let cfg = self.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut env_list = Vec::new();
-        for (k, v) in std::env::vars() {
-            if cfg.use_subscription
-                && BILLING_API_KEY_VARS
-                    .iter()
-                    .any(|b| b.eq_ignore_ascii_case(&k))
-            {
-                continue;
-            }
-            env_list.push((k, v));
-        }
+        let mut env_list = crate::config::scrubbed_child_env(cfg.use_subscription);
         if !cfg.ca_bundle.is_empty() {
             env_list.push(("SSL_CERT_FILE".to_string(), cfg.ca_bundle.clone()));
             env_list.push(("NODE_EXTRA_CA_CERTS".to_string(), cfg.ca_bundle.clone()));

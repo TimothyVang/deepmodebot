@@ -4,7 +4,7 @@ Use when: something is slow or heavy and needs a one-off fix tied to a measureme
 
 ## Steps
 1. Capture a baseline trace and static hot-path audit on the matching surface:
-   - Run `dmb gate perf --root "<root>" --json` and check `domain-rules/references/high-scale-server-optimization.md` and `domain-rules/references/data-structures-and-cache-optimization.md`.
+   - Run `dmb gate perf --root "<root>" --json` and check `skill://domain-rules/references/high-scale-server-optimization.md` and `skill://domain-rules/references/data-structures-and-cache-optimization.md`.
    - Measure via the repo's `verify-<app>` skill (in `.omp/skills/`, `.claude/skills/`, or `.agents/skills/`), `dmb gate bench` (`http` or `cmd`), DB `EXPLAIN (ANALYZE, BUFFERS)` + query-count assertions, CPU/alloc profilers, omp `eval` `browser`, Playwright/CDP, or bash.
    - Vet it, and every later number, with **benchmark-checklist** (`references/techniques/benchmark-checklist.md`).
    Done when `dmb gate perf` has run and a saved baseline artifact passes every benchmark-checklist item.

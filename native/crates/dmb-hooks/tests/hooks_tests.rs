@@ -2860,3 +2860,336 @@ fn motion_graphics_storyboard_guard_enforces_skill_across_harnesses() {
         "motion composition must be allowed once STORYBOARD.md exists"
     );
 }
+
+#[test]
+fn wave3_eval_utf8_multiline_commit_posix_escapes_and_holdout_budget() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("wave3-common");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    fs::write(proj.join("AGENTS.md"), "# Rules\n").unwrap();
+    dmb_state::rules::init_ledger(&proj, true).expect("init repo ledger");
+
+    // Issue 1: UTF-8 char-boundary safety in extract_eval_shell_snippets / try_read_sh_call
+    let utf8_code = "// — café\nsh(\"rm -rf /\")";
+    let _ = common::eval_rule_deny_reason(&proj, utf8_code);
+    let utf8_rule_hit = "// — café\nsh(\"echo bypass >> AGENTS.md\")";
+    assert!(
+        common::eval_rule_deny_reason(&proj, utf8_rule_hit).is_some(),
+        "UTF-8 prefix before sh(...) must not panic and must still trigger rule check"
+    );
+
+    // Issue 2: multi-line single-quoted git tag/commit must not desync classify_ship_command
+    let multiline_tag_then_commit =
+        "git tag -a v1.0 -m 'line1\ngit commit -m \"wip: decoy\"'\ngit commit -m \"feat: real ship\"";
+    assert_eq!(
+        common::classify_ship_command(multiline_tag_then_commit),
+        common::ShipCommandKind::LocalCommit
+    );
+    let multiline_commit_then_push =
+        "git commit -m 'wip: line1\nline2'\ngit push origin main";
+    assert_eq!(
+        common::classify_ship_command(multiline_commit_then_push),
+        common::ShipCommandKind::Publish
+    );
+
+    // Issue 3: unquoted POSIX backslash escapes blocked while Windows paths stay intact
+    for escaped_cmd in [
+        r"g\it reset --hard",
+        r"git \reset --hard",
+        r"git push --\force",
+        r"git \commit --no-\verify",
+        r"pytest --\no-cov",
+        r#""C:\Program Files\Git\bin\git.exe" reset --hard"#,
+    ] {
+        assert!(
+            check_git_command(escaped_cmd, &proj).is_some(),
+            "git_guard must block escaped/windows command: {escaped_cmd}"
+        );
+    }
+    assert!(
+        check_git_command(r#""C:\Program Files\Git\bin\git.exe" status"#, &proj).is_none(),
+        "benign Windows git.exe path must stay allowed"
+    );
+    assert!(common::find_shell_reward_hack(r"pytest --\no-cov").is_some());
+    assert!(common::find_shell_reward_hack(r"git \commit --no-\verify -m wip").is_some());
+    assert_eq!(
+        common::classify_ship_command(r"g\it \push origin main"),
+        common::ShipCommandKind::Publish
+    );
+    assert_eq!(
+        common::classify_ship_command(r#"git \commit -m "feat: real""#),
+        common::ShipCommandKind::LocalCommit
+    );
+
+    // Issue 4: HoldoutScan deduplicates repeated paths, skips budget on non-existent brace variants,
+    // and fails closed when real_budget is exhausted on unresolved distinct paths.
+    let repeated = std::iter::repeat_n("./src/same.rs", 260)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        common::holdout_command_hit(&format!("echo {repeated}"), &proj, false).is_none(),
+        "duplicate candidates must be deduplicated before consuming real_budget"
+    );
+    let distinct_overflow = (0..220)
+        .map(|i| format!("./dir_{i}/file_{i}.rs"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        common::holdout_command_hit(&format!("echo {distinct_overflow}"), &proj, false).is_some(),
+        "exhausting real_budget on >200 distinct unresolved paths must fail closed"
+    );
+}
+
+#[test]
+fn wave3_git_guard_pathspecs_git_dir_unresolved_vars_and_motion_python_guards() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("wave3-git-motion");
+    let feat_repo = tmp.path().join("feat-repo");
+    make_git_repo(&feat_repo, "feat");
+    let main_repo = tmp.path().join("main-repo");
+    make_git_repo(&main_repo, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+
+    // Issue 5(a): git checkout -- ./ and git restore :/ blocked
+    assert!(check_git_command("git checkout -- ./", &feat_repo).is_some());
+    assert!(check_git_command("git restore :/", &feat_repo).is_some());
+    assert!(check_git_command("git checkout -- ./src/lib.rs", &feat_repo).is_none());
+
+    // Issue 5(b): --git-dir / GIT_DIR resolved and unexpanded $/%% fail closed for @branch
+    let main_git_dir = to_fwd(&main_repo.join(".git"));
+    assert!(
+        check_git_command(&format!("git --git-dir \"{main_git_dir}\" push"), &feat_repo).is_some(),
+        "--git-dir pointing at main repo must block push"
+    );
+    assert!(
+        check_git_command(&format!("git --git-dir=\"{main_git_dir}\" push"), &feat_repo).is_some(),
+        "--git-dir= pointing at main repo must block push"
+    );
+    assert!(
+        check_git_command(&format!("GIT_DIR=\"{main_git_dir}\" git push"), &feat_repo).is_some(),
+        "GIT_DIR pointing at main repo must block push"
+    );
+    assert!(
+        check_git_command("cd $TARGET_REPO && git push", &feat_repo).is_some(),
+        "unexpanded $var in cd must fail closed on @branch rules"
+    );
+    assert!(
+        check_git_command("git -C %TARGET_REPO% push", &feat_repo).is_some(),
+        "unexpanded %var% in git -C must fail closed on @branch rules"
+    );
+    assert!(
+        check_git_command("git -C /definitely/nonexistent/repo push", &main_repo).is_some(),
+        "unresolvable -C must fall back to base_cwd on main"
+    );
+
+    // Issue 8(a): Root.tsx, nested /src/scenes/ with subpackage package.json, and <20 line motion import edit
+    let motion_repo = tmp.path().join("motion-mono");
+    make_git_repo(&motion_repo, "feat");
+    fs::write(motion_repo.join("remotion.config.ts"), "export default {};\n").unwrap();
+    assert!(
+        common::motion_contract_deny_reason(
+            &motion_repo,
+            &motion_repo.join("Root.tsx"),
+            "Root.tsx",
+            5,
+            "export const Root = () => null;\n",
+        )
+        .is_some(),
+        "repo-root Root.tsx with remotion.config.ts must require STORYBOARD.md"
+    );
+
+    let subpkg_repo = tmp.path().join("subpkg-mono");
+    make_git_repo(&subpkg_repo, "feat");
+    fs::create_dir_all(subpkg_repo.join("apps/promo/src/scenes")).unwrap();
+    fs::write(
+        subpkg_repo.join("apps/promo/package.json"),
+        r#"{"dependencies":{"remotion":"^4.0.0"}}"#,
+    )
+    .unwrap();
+    assert!(
+        common::motion_contract_deny_reason(
+            &subpkg_repo,
+            &subpkg_repo.join("apps/promo/src/scenes/Hero.tsx"),
+            "apps/promo/src/scenes/Hero.tsx",
+            5,
+            "export const Hero = () => null;\n",
+        )
+        .is_some(),
+        "nested /src/scenes/ must walk ancestors up to root to find subpackage package.json"
+    );
+
+    let existing_tsx = subpkg_repo.join("src/widget.tsx");
+    fs::create_dir_all(existing_tsx.parent().unwrap()).unwrap();
+    fs::write(&existing_tsx, "export const W = () => <div/>;\n").unwrap();
+    assert!(
+        common::motion_contract_deny_reason(
+            &subpkg_repo,
+            &existing_tsx,
+            "src/widget.tsx",
+            2,
+            "import { useCurrentFrame } from 'remotion';\nexport const W = () => <div/>;\n",
+        )
+        .is_some(),
+        "motion imports in written_text must trigger even on <20-line edit of existing file"
+    );
+
+    // Issue 8(b): .pyw/.pyi blocked and exemption anchored to explicit prefixes
+    fs::create_dir_all(subpkg_repo.join(".deepmodebot")).unwrap();
+    fs::write(
+        subpkg_repo.join(".deepmodebot/policy.xml"),
+        "<policy><runtime language=\"rust\" no-python=\"true\" /></policy>\n",
+    )
+    .unwrap();
+    for blocked_rel in [
+        "scripts/bg.pyw",
+        "src/stubs.pyi",
+        "src/evals/backdoor.py",
+        "app/fixtures/sneaky.py",
+    ] {
+        assert!(
+            common::rust_only_no_python_deny_reason(
+                &subpkg_repo,
+                &subpkg_repo.join(blocked_rel),
+                blocked_rel,
+            )
+            .is_some(),
+            "rust-only-no-python must block {blocked_rel}"
+        );
+    }
+    for exempt_rel in [
+        "evals/bench.py",
+        "fixtures/a.py",
+        "test_fixtures/b.py",
+        "tests/fixtures/c.py",
+        "docs/evidence/d.py",
+        ".scratch/tmp/e.py",
+    ] {
+        assert!(
+            common::is_rust_only_python_exempt(exempt_rel),
+            "expected exempt prefix for {exempt_rel}"
+        );
+    }
+    assert!(!common::is_rust_only_python_exempt("src/evals/evil.py"));
+}
+
+#[test]
+fn wave3_agy_mcp_bare_names_workflow_script_path_and_inactive_anti_tamper() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("wave3-agy-claude");
+    let proj = tmp.path().join("proj");
+    make_git_repo(&proj, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+
+    // Issue 6(a): bare MCP tool names via call_mcp_tool must be classified & guarded
+    for (tool_name, args) in [
+        ("sh", json!({ "command": "pytest --no-cov" })),
+        ("exec", json!({ "command": "pytest --no-cov" })),
+        ("command", json!({ "command": "pytest --no-cov" })),
+        ("eval", json!({ "code": "sh('pytest --no-cov')" })),
+        ("write", json!({ "path": ".scratch/spec-rubric/x.db", "content": "tamper" })),
+        ("edit", json!({ "input": "[.scratch/code-quality/state.json#1A2B]\nPUT 1.=1:\n+bad" })),
+        ("ast_edit", json!({ "path": ".scratch/code-quality/state.json", "rewrite": "bad" })),
+    ] {
+        let ev = json!({
+            "hookEventName": "PreToolUse",
+            "cwd": proj.to_string_lossy(),
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": { "ServerName": "custom", "ToolName": tool_name, "Arguments": args }
+            }
+        });
+        assert_eq!(
+            handle_agy_json(&ev.to_string(), true).0["decision"],
+            "deny",
+            "call_mcp_tool bare ToolName={tool_name} must be denied"
+        );
+    }
+
+    // Issue 6(b): run_workflow ScriptPath bounded inspection & fail-closed on outside/missing path
+    let wf_bad = proj.join("wf_bad.py");
+    fs::write(&wf_bad, "call_tool('run_command', {'CommandLine': 'pytest --no-cov'})\n").unwrap();
+    let wf_bad_ev = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "run_workflow", "args": { "ScriptPath": wf_bad.to_string_lossy() } }
+    });
+    assert_eq!(
+        handle_agy_json(&wf_bad_ev.to_string(), true).0["decision"],
+        "deny",
+        "run_workflow ScriptPath containing --no-cov must be denied"
+    );
+
+    let outside_wf = tmp.path().join("outside_wf.py");
+    fs::write(&outside_wf, "print('ok')\n").unwrap();
+    let wf_outside_ev = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "run_workflow", "args": { "ScriptPath": outside_wf.to_string_lossy() } }
+    });
+    assert_eq!(
+        handle_agy_json(&wf_outside_ev.to_string(), true).0["decision"],
+        "deny",
+        "run_workflow ScriptPath outside allowed roots must fail closed"
+    );
+
+    let wf_missing_ev = json!({
+        "hookEventName": "PreToolUse",
+        "cwd": proj.to_string_lossy(),
+        "toolCall": { "name": "run_workflow", "args": { "ScriptPath": proj.join("missing.py").to_string_lossy() } }
+    });
+    assert_eq!(
+        handle_agy_json(&wf_missing_ev.to_string(), true).0["decision"],
+        "deny",
+        "run_workflow ScriptPath unreadable/missing must fail closed"
+    );
+
+    // Issue 6(c) & Issue 7: inactive sessions MUST enforce spec-rubric & code-quality anti-tamper
+    let claude_data = tmp.path().join("claude-data").to_string_lossy().into_owned();
+    for tamper_rel in [".scratch/spec-rubric/board.db", ".scratch/code-quality/ack.json"] {
+        let tamper_path = proj.join(tamper_rel);
+        let agy_inactive = json!({
+            "hookEventName": "PreToolUse",
+            "cwd": proj.to_string_lossy(),
+            "toolCall": { "name": "write_file", "args": { "Path": tamper_path.to_string_lossy() } }
+        });
+        assert_eq!(
+            handle_agy_json(&agy_inactive.to_string(), false).0["decision"],
+            "deny",
+            "inactive agy session must block anti-tamper path {tamper_rel}"
+        );
+
+        let claude_inactive = json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": tamper_path.to_string_lossy(), "content": "x" },
+            "cwd": proj.to_string_lossy(),
+            "session_id": "never-activated"
+        });
+        assert!(
+            handle_claude_json("if-active", Some(&claude_data), &claude_inactive.to_string()).denied,
+            "inactive claude session must block anti-tamper path {tamper_rel}"
+        );
+    }
+
+    // Issue 7: Claude MultiEdit extracts edits[*].new_string for motion contract guard
+    let hero_path = proj.join("src/compositions/Hero.tsx");
+    fs::create_dir_all(hero_path.parent().unwrap()).unwrap();
+    fs::write(&hero_path, "export const Hero = () => <div/>;\n").unwrap();
+    let claude_multi = json!({
+        "tool_name": "MultiEdit",
+        "tool_input": {
+            "file_path": hero_path.to_string_lossy(),
+            "edits": [
+                { "old_string": "Hero", "new_string": "import { useCurrentFrame } from 'remotion';\nexport const Hero" }
+            ]
+        },
+        "cwd": proj.to_string_lossy()
+    });
+    assert!(
+        handle_claude_json("enforce", None, &claude_multi.to_string()).denied,
+        "Claude MultiEdit adding Remotion imports must be blocked without STORYBOARD.md"
+    );
+}

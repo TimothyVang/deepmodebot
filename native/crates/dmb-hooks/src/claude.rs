@@ -1,16 +1,14 @@
 use crate::common::{
-    allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
-    code_quality_directive, code_quality_enabled, containment_deny_reason,
-    extra_write_roots_for, find_shell_reward_hack, ui_or_motion_contract_deny_reason,
-    holdout_command_hit, holdout_reason_backticked, holdout_tool_hit, is_code_quality_path,
-    is_nested_env, is_non_scratch_repo_write, is_ship_command, is_spec_rubric_path,
-    path_inside_any, prune_old_files, record_thrash_signal, resolve_project_roots,
-    rule_deny_reason, rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id,
-    slice_deny_reason, spec_hook_check, spec_rubric_directive, spec_rubric_mode,
+    allow_nested_subagents, anti_tamper_write_deny_reason, check_pre_ship_verdict_for_cmd,
+    check_stop_verdict, code_quality_directive, code_quality_enabled, containment_deny_reason,
+    extra_write_roots_for, find_shell_reward_hack, holdout_command_hit, holdout_reason_backticked,
+    holdout_tool_hit, is_nested_env, is_non_scratch_repo_write, is_ship_command, path_inside_any,
+    prune_old_files, record_thrash_signal, resolve_project_roots, rule_deny_reason,
+    rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
+    spec_hook_check, spec_rubric_directive, spec_rubric_mode, ui_or_motion_contract_deny_reason,
     unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
-    ThrashSignal, ThrashState, CLAUDE_NESTED_REASON, CODE_QUALITY_ANTI_TAMPER_REASON,
-    MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
-    SPEC_ANTI_TAMPER_REASON,
+    ThrashSignal, ThrashState, CLAUDE_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
+    REWARD_HACK_SUFFIX_AGY_CLAUDE,
 };
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
 use regex::Regex;
@@ -205,18 +203,7 @@ fn allowed_roots_claude(roots: &[PathBuf]) -> Vec<PathBuf> {
     allowed.into_iter().map(|p| real_path(&p)).collect()
 }
 
-fn written_line_count(tool_name: &str, tool_input: &Value) -> usize {
-    let text = match tool_name {
-        "Write" => tool_input
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        "Edit" => tool_input
-            .get("new_string")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        _ => "",
-    };
+fn count_non_empty_lines(text: &str) -> usize {
     if text.is_empty() {
         0
     } else {
@@ -224,11 +211,70 @@ fn written_line_count(tool_name: &str, tool_input: &Value) -> usize {
     }
 }
 
-fn written_text_sample<'a>(tool_name: &str, tool_input: &'a Value) -> &'a str {
+fn written_line_count(tool_name: &str, tool_input: &Value) -> usize {
     match tool_name {
-        "Write" => tool_input.get("content").and_then(Value::as_str).unwrap_or(""),
-        "Edit" => tool_input.get("new_string").and_then(Value::as_str).unwrap_or(""),
-        _ => "",
+        "Write" => count_non_empty_lines(
+            tool_input
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+        "Edit" => count_non_empty_lines(
+            tool_input
+                .get("new_string")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+        "MultiEdit" => tool_input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|edits| {
+                edits
+                    .iter()
+                    .filter_map(|e| e.get("new_string").and_then(Value::as_str))
+                    .map(count_non_empty_lines)
+                    .sum()
+            })
+            .unwrap_or(0),
+        "NotebookEdit" => count_non_empty_lines(
+            tool_input
+                .get("new_source")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+        _ => 0,
+    }
+}
+
+fn written_text_sample(tool_name: &str, tool_input: &Value) -> String {
+    match tool_name {
+        "Write" => tool_input
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        "Edit" => tool_input
+            .get("new_string")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        "MultiEdit" => tool_input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|edits| {
+                edits
+                    .iter()
+                    .filter_map(|e| e.get("new_string").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default(),
+        "NotebookEdit" => tool_input
+            .get("new_source")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
     }
 }
 
@@ -478,12 +524,13 @@ fn claude_write_deny_reason(
         return Some(containment_deny_reason(root, target));
     }
     if target_inside_allowed {
+        let sample = written_text_sample(tool_name, tool_input);
         if let Some(reason) = ui_or_motion_contract_deny_reason(
             root,
             resolved_path,
             target,
             written_line_count(tool_name, tool_input),
-            written_text_sample(tool_name, tool_input),
+            &sample,
         ) {
             return Some(reason);
         }
@@ -491,18 +538,7 @@ fn claude_write_deny_reason(
             return Some(py_reason);
         }
     }
-    let res_str = resolved_path.to_string_lossy();
-    if is_spec_rubric_path(target) || is_spec_rubric_path(&abs_str) || is_spec_rubric_path(&res_str)
-    {
-        return Some(SPEC_ANTI_TAMPER_REASON.to_string());
-    }
-    if is_code_quality_path(target)
-        || is_code_quality_path(&abs_str)
-        || is_code_quality_path(&res_str)
-    {
-        return Some(CODE_QUALITY_ANTI_TAMPER_REASON.to_string());
-    }
-    None
+    anti_tamper_write_deny_reason(target, target_abs, resolved_path)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,6 +560,9 @@ fn handle_claude_write_tool(
     let resolved_path = real_path(&target_abs);
 
     if !(active || has_worker || spec_enforced) {
+        if let Some(reason) = anti_tamper_write_deny_reason(target, &target_abs, &resolved_path) {
+            return ClaudeOutput::deny(&reason);
+        }
         return match rust_only_no_python_deny_reason(root, &resolved_path, target) {
             Some(py_reason) => ClaudeOutput::deny(&py_reason),
             None => ClaudeOutput::allow(),
@@ -736,4 +775,31 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         println!("{stdout}");
     }
     ExitCode::from(out.exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_written_line_count_and_sample_for_multiedit_and_notebookedit() {
+        let multi = json!({
+            "file_path": "src/compositions/Hero.tsx",
+            "edits": [
+                { "old_string": "a", "new_string": "import { useCurrentFrame } from 'remotion';\nconst x = 1;" },
+                { "old_string": "b", "new_string": "const y = 2;\nconst z = 3;\nconst w = 4;" }
+            ]
+        });
+        assert_eq!(written_line_count("MultiEdit", &multi), 5);
+        let sample = written_text_sample("MultiEdit", &multi);
+        assert!(sample.contains("from 'remotion'"));
+        assert!(sample.contains("const w = 4;"));
+
+        let nb = json!({
+            "notebook_path": "demo.ipynb",
+            "new_source": "import { useCurrentFrame } from 'remotion';\nline2\nline3"
+        });
+        assert_eq!(written_line_count("NotebookEdit", &nb), 3);
+        assert!(written_text_sample("NotebookEdit", &nb).contains("from 'remotion'"));
+    }
 }

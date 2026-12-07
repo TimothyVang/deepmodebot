@@ -54,6 +54,9 @@ pub fn is_healthy(addr: &str) -> bool {
     } else {
         addr
     };
+    if validate_bind_addr(addr).is_err() {
+        return false;
+    }
     let Ok(mut addrs) = addr.to_socket_addrs() else {
         return false;
     };
@@ -78,16 +81,106 @@ pub fn is_healthy(addr: &str) -> bool {
 }
 
 fn validate_bind_addr(addr: &str) -> Result<(), String> {
-    if addr.chars().any(|c| " \t\r\n\"'`;|&$".contains(c)) {
-        return Err(format!("invalid bind address \"{addr}\""));
+    if addr.parse::<std::net::SocketAddr>().is_ok() {
+        return Ok(());
     }
     let Some((host, port)) = addr.rsplit_once(':') else {
         return Err(format!("invalid bind address \"{addr}\""));
     };
-    if host.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains("..")
+        || port.is_empty()
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || port.parse::<u16>().is_err()
+    {
+        return Err(format!("invalid bind address \"{addr}\""));
+    }
+    if host.starts_with('[') || host.ends_with(']') {
+        let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return Err(format!("invalid bind address \"{addr}\""));
+        };
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(format!("invalid bind address \"{addr}\""));
+        }
+        return Ok(());
+    }
+    if host.contains(':')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
         return Err(format!("invalid bind address \"{addr}\""));
     }
     Ok(())
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_macos_plist(bin_str: &str, addr: &str) -> String {
+    let bin_xml = xml_escape(bin_str);
+    let addr_xml = xml_escape(addr);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.deepmodebot.studio</string>
+  <key>ProgramArguments</key><array>
+    <string>{bin_xml}</string><string>serve</string><string>--addr</string><string>{addr_xml}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+"#
+    )
+}
+
+fn systemd_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '\r' | '\n' | '\0' => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn render_systemd_unit(bin_str: &str, addr: &str) -> String {
+    let quoted_bin = systemd_quote(bin_str);
+    format!(
+        "[Unit]\nDescription=Deepmode Studio Self-Hosted Runtime\nAfter=network.target\n\n[Service]\nExecStart={quoted_bin} serve --addr {addr}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+
+fn render_windows_vbs(bin_str: &str, addr: &str) -> Result<String, String> {
+    if bin_str.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+        return Err("invalid control character in binary path".to_string());
+    }
+    validate_bind_addr(addr)?;
+    let escaped_bin = bin_str.replace('"', "\"\"");
+    let escaped_addr = addr.replace('"', "\"\"");
+    Ok(format!(
+        "CreateObject(\"WScript.Shell\").Run \"\"\"{escaped_bin}\"\" serve --addr {escaped_addr} --if-not-running\", 0, False\r\n"
+    ))
 }
 
 pub fn enable(addr: &str) -> Result<String, String> {
@@ -104,9 +197,7 @@ pub fn enable(addr: &str) -> Result<String, String> {
 
     if cfg!(windows) {
         let vbs = state_dir.join("studio-autostart.vbs");
-        let vbs_body = format!(
-            "CreateObject(\"WScript.Shell\").Run \"\"\"{bin_str}\"\" serve --addr {addr} --if-not-running\", 0, False\r\n"
-        );
+        let vbs_body = render_windows_vbs(&bin_str, addr)?;
         std::fs::write(&vbs, &vbs_body).map_err(|e| format!("write vbs: {e}"))?;
         let tr = format!("wscript.exe //B //Nologo \"{}\"", vbs.to_string_lossy());
         let out = Command::new("schtasks")
@@ -147,19 +238,7 @@ pub fn enable(addr: &str) -> Result<String, String> {
             .join("LaunchAgents");
         let _ = std::fs::create_dir_all(&plist_dir);
         let plist_path = plist_dir.join("com.deepmodebot.studio.plist");
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.deepmodebot.studio</string>
-  <key>ProgramArguments</key><array>
-    <string>{bin_str}</string><string>serve</string><string>--addr</string><string>{addr}</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-</dict></plist>
-"#
-        );
+        let plist = render_macos_plist(&bin_str, addr);
         std::fs::write(&plist_path, plist).map_err(|e| format!("write plist: {e}"))?;
         let p_str = plist_path.to_string_lossy().to_string();
         let _ = Command::new("launchctl").args(["unload", &p_str]).output();
@@ -181,9 +260,7 @@ pub fn enable(addr: &str) -> Result<String, String> {
             .join("user");
         let _ = std::fs::create_dir_all(&unit_dir);
         let unit_path = unit_dir.join("deepmodebot-studio.service");
-        let unit = format!(
-            "[Unit]\nDescription=Deepmode Studio Self-Hosted Runtime\nAfter=network.target\n\n[Service]\nExecStart={bin_str} serve --addr {addr}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
-        );
+        let unit = render_systemd_unit(&bin_str, addr);
         std::fs::write(&unit_path, unit).map_err(|e| format!("write unit: {e}"))?;
         let _ = Command::new("systemctl")
             .args(["--user", "daemon-reload"])
@@ -199,20 +276,23 @@ pub fn enable(addr: &str) -> Result<String, String> {
 }
 
 fn start_detached_windows(bin: &str, addr: &str) -> Result<(), String> {
-    let escaped = bin.replace('\'', "''");
-    let ps_cmd = format!(
-        "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = '\"{escaped}\" serve --addr {addr} --if-not-running' }} | Out-Null"
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-        .output()
-        .map_err(|e| format!("start detached daemon: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "start detached daemon failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    use std::process::Stdio;
+    validate_bind_addr(addr)?;
+    let mut cmd = Command::new(bin);
+    cmd.args(["serve", "--addr", addr, "--if-not-running"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_DETACHED_PROCESS | CREATE_NO_WINDOW);
     }
+    let _child = cmd
+        .spawn()
+        .map_err(|e| format!("start detached daemon: {e}"))?;
     for _ in 0..30 {
         if is_healthy(addr) {
             return Ok(());
@@ -313,4 +393,37 @@ pub fn status(addr: &str) -> Value {
         "url": format!("http://{addr}"),
         "stable_binary": stable_binary_path().to_string_lossy().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_addr_validation_is_strict() {
+        assert!(validate_bind_addr("127.0.0.1:8765").is_ok());
+        assert!(validate_bind_addr("[::1]:8765").is_ok());
+        assert!(validate_bind_addr("localhost:8765").is_ok());
+        assert!(validate_bind_addr("studio.local:9000").is_ok());
+        assert!(validate_bind_addr("127.0.0.1:8765\r\nX-Inject: 1").is_err());
+        assert!(validate_bind_addr("host<xml>:8765").is_err());
+        assert!(validate_bind_addr("127.0.0.1:+8765").is_err());
+        assert!(validate_bind_addr("-flag:8765").is_err());
+        assert!(validate_bind_addr("a/b:8765").is_err());
+        assert!(validate_bind_addr("bad;cmd:8765").is_err());
+    }
+
+    #[test]
+    fn autostart_renderers_escape_paths_and_addresses() {
+        let plist = render_macos_plist("/Users/a&b/<dir>/dmb-studio", "127.0.0.1:8765");
+        assert!(plist.contains("<string>/Users/a&amp;b/&lt;dir&gt;/dmb-studio</string>"));
+        assert!(!plist.contains("<dir>"));
+
+        let unit = render_systemd_unit("/home/my user/bin/dmb-studio", "127.0.0.1:8765");
+        assert!(unit.contains("ExecStart=\"/home/my user/bin/dmb-studio\" serve --addr 127.0.0.1:8765"));
+
+        let vbs = render_windows_vbs(r#"C:\Users\a"b\dmb-studio.exe"#, "127.0.0.1:8765").unwrap();
+        assert!(vbs.contains(r#"C:\Users\a""b\dmb-studio.exe"#));
+        assert!(render_windows_vbs("C:\\bad\npath\\dmb.exe", "127.0.0.1:8765").is_err());
+    }
 }

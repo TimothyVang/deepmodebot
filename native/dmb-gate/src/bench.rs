@@ -58,7 +58,21 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
-    let (host, port) = if let Some((h, p)) = host_port.rsplit_once(':') {
+    let (host, port) = if host_port.starts_with('[') {
+        let close = host_port
+            .find(']')
+            .ok_or_else(|| format!("unclosed IPv6 bracket in {url:?}"))?;
+        let h = &host_port[..=close];
+        let after = &host_port[close + 1..];
+        if after.is_empty() {
+            (h.to_string(), 80u16)
+        } else if let Some(p) = after.strip_prefix(':') {
+            let port_n = p.parse::<u16>().map_err(|_| format!("invalid port in {url:?}"))?;
+            (h.to_string(), port_n)
+        } else {
+            return Err(format!("invalid host/port in {url:?}"));
+        }
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
         let port_n = p.parse::<u16>().map_err(|_| format!("invalid port in {url:?}"))?;
         (h.to_string(), port_n)
     } else {
@@ -109,8 +123,13 @@ fn read_http_response(stream: &mut TcpStream) -> Result<(u16, bool), String> {
             let hex_part = sz_line.split(';').next().unwrap_or("").trim();
             let sz = usize::from_str_radix(hex_part, 16).map_err(|e| e.to_string())?;
             if sz == 0 {
-                let mut trail = String::new();
-                let _ = reader.read_line(&mut trail);
+                loop {
+                    let mut trail = String::new();
+                    let n = reader.read_line(&mut trail).map_err(|e| e.to_string())?;
+                    if n == 0 || trail == "\r\n" || trail == "\n" {
+                        break;
+                    }
+                }
                 break;
             }
             let mut buf = vec![0u8; sz + 2];
@@ -475,5 +494,31 @@ mod tests {
         let _ = srv.join();
         assert_eq!(res.errors, 0);
         assert!(res.requests > 0, "expected requests > 0");
+    }
+
+    #[test]
+    fn parses_portless_ipv6_urls_and_drains_chunked_trailers() {
+        assert_eq!(
+            parse_http_url("http://[::1]/health").unwrap(),
+            ("[::1]".to_string(), 80, "/health".to_string())
+        );
+        assert_eq!(
+            parse_http_url("http://[::1]:8080/metrics").unwrap(),
+            ("[::1]".to_string(), 8080, "/metrics".to_string())
+        );
+        assert!(parse_http_url("http://[::1/health").is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2\r\nok\r\n0\r\nX-Trailer-One: 1\r\nX-Trailer-Two: 2\r\n\r\n";
+            s.write_all(resp).unwrap();
+            s.write_all(resp).unwrap();
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        assert_eq!(read_http_response(&mut client).unwrap(), (200, true));
+        assert_eq!(read_http_response(&mut client).unwrap(), (200, true));
+        let _ = srv.join();
     }
 }

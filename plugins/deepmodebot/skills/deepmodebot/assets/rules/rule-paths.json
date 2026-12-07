@@ -1,5 +1,5 @@
 {
-  "_comment": "Agent rule files tracked by rule_ledger.py and the deepmodebot write guards. Matching is case-insensitive on repo-relative paths: `names` match a file's basename at any depth, `dirs` match any file below that folder pair at any depth, `files` match one path from the repo root. Paths with a .git, node_modules, .scratch or .worktrees segment never count.",
+  "_comment": "Agent rule files tracked by dmb rules and the deepmodebot write guards. Matching is case-insensitive on repo-relative paths: `names` match a file's basename at any depth, `dirs` match any file below that folder pair at any depth, `files` match one path from the repo root. Paths with a .git, node_modules, .scratch or .worktrees segment never count.",
   "names": [
     "AGENTS.md",
     "AGENTS.override.md",

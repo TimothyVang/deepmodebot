@@ -123,7 +123,7 @@ pub async fn handle_thread_by_id(
             _ => json_resp(StatusCode::NOT_FOUND, json!({"error": "thread not found"})),
         },
         Method::DELETE => {
-            let _ = srv.store.delete_thread(&tid);
+            let _ = srv.orchestrator.delete_thread(&tid).await;
             json_resp(StatusCode::OK, json!({"deleted": tid}))
         }
         _ => json_resp(

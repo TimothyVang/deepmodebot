@@ -4,7 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
-use std::process::Command;
+use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -181,17 +181,51 @@ fn clean_slash_path(p: &str) -> String {
     parts.join("/")
 }
 
+fn normalize_tool_name(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("mcp__") {
+        if let Some((_, tool)) = rest.split_once("__") {
+            return tool.to_string();
+        }
+        return rest.to_string();
+    }
+    lower
+}
+
+fn has_tool_suffix(tool: &str, suffixes: &[&str]) -> bool {
+    suffixes.iter().any(|suf| {
+        tool == *suf
+            || tool
+                .strip_suffix(suf)
+                .is_some_and(|prefix| prefix.ends_with('_') || prefix.ends_with('-'))
+    })
+}
+
+pub fn is_exec_tool(name: &str) -> bool {
+    let t = normalize_tool_name(name);
+    matches!(t.as_str(), "run_command" | "run_shell")
+        || has_tool_suffix(&t, &["execute", "exec", "bash", "sh", "shell"])
+}
+
 pub fn is_mutating_tool(name: &str) -> bool {
+    let t = normalize_tool_name(name);
     matches!(
-        name.to_lowercase().as_str(),
-        "write_file"
-            | "edit_file"
-            | "write"
-            | "edit"
-            | "ast_edit"
-            | "delete"
+        t.as_str(),
+        "ast_edit"
             | "replace_file_content"
             | "multi_replace_file_content"
+            | "write_to_file"
+    ) || has_tool_suffix(
+        &t,
+        &[
+            "write",
+            "edit",
+            "write_file",
+            "edit_file",
+            "delete",
+            "delete_file",
+            "remove_file",
+        ],
     )
 }
 
@@ -249,10 +283,7 @@ fn wildcard_match(pat: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_idx, mut match_idx) = (None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) && t[ti] != '/' {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '/' && t[ti] == '/' {
+        if pi < p.len() && (p[pi] == t[ti] || (p[pi] == '?' && t[ti] != '/')) {
             pi += 1;
             ti += 1;
         } else if pi < p.len() && p[pi] == '*' {
@@ -324,17 +355,24 @@ impl Engine {
     pub fn tool_fence(&self, work_dir: &str, frozen_globs: Vec<String>) -> ToolFenceFn {
         let wd = work_dir.to_string();
         Arc::new(move |tool_name: &str, args: &Map<String, Value>| {
-            if tool_name.eq_ignore_ascii_case("execute") {
-                let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                let v = check_command(cmd);
-                if !v.allowed {
-                    return (false, v.reasons.join("; "));
+            if is_exec_tool(tool_name) {
+                for key in ["command", "cmd", "CommandLine", "cmdline"] {
+                    if let Some(cmd) = args.get(key).and_then(|v| v.as_str()) {
+                        let v = check_command(cmd);
+                        if !v.allowed {
+                            return (false, v.reasons.join("; "));
+                        }
+                    }
                 }
-            } else if is_mutating_tool(tool_name) {
-                let p = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                let v = check_path(p, &wd, &frozen_globs);
-                if !v.allowed {
-                    return (false, v.reasons.join("; "));
+            }
+            if is_mutating_tool(tool_name) {
+                for key in ["path", "file_path", "Path", "TargetFile", "target_file"] {
+                    if let Some(p) = args.get(key).and_then(|v| v.as_str()) {
+                        let v = check_path(p, &wd, &frozen_globs);
+                        if !v.allowed {
+                            return (false, v.reasons.join("; "));
+                        }
+                    }
                 }
             }
             (true, String::new())
@@ -740,11 +778,35 @@ pub fn check_trace_receipt(events: &[StreamEvent], final_text: &str) -> GateResu
             problems: Vec::new(),
         };
     }
-    let executed: Vec<String> = events
-        .iter()
-        .filter(|ev| ev.kind == "tool_call" && !ev.command.is_empty())
-        .map(|ev| ev.command.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
+    let mut executed_segments: Vec<Vec<Vec<String>>> = Vec::new();
+    for (idx, ev) in events.iter().enumerate() {
+        if ev.kind != "tool_call" || ev.command.is_empty() {
+            continue;
+        }
+        let effective_exit = match ev.exit_code {
+            Some(code) => Some(code),
+            None => {
+                let mut found_code = None;
+                for next_ev in &events[idx + 1..] {
+                    if next_ev.kind == "tool_call" {
+                        break;
+                    }
+                    if next_ev.kind == "tool_result" && next_ev.exit_code.is_some() {
+                        found_code = next_ev.exit_code;
+                        break;
+                    }
+                }
+                found_code
+            }
+        };
+        if effective_exit != Some(0) {
+            continue;
+        }
+        let segs = parse_shell_segments(&ev.command);
+        if !segs.is_empty() {
+            executed_segments.push(segs);
+        }
+    }
 
     let mut violations = Vec::new();
     for item in checks {
@@ -758,7 +820,15 @@ pub fn check_trace_receipt(events: &[StreamEvent], final_text: &str) -> GateResu
         if norm_claim.is_empty() {
             continue;
         }
-        let found = executed.iter().any(|ex| ex.contains(&norm_claim));
+        let claim_segs = parse_shell_segments(claimed);
+        let found = !claim_segs.is_empty()
+            && executed_segments.iter().any(|exec_segs| {
+                exec_segs.windows(claim_segs.len()).any(|win| {
+                    win.iter()
+                        .zip(claim_segs.iter())
+                        .all(|(ex, cl)| ex.len() >= cl.len() && ex[..cl.len()] == cl[..])
+                })
+            });
         if !found {
             violations.push(format!("receipt-check-not-run: {norm_claim}"));
         }
@@ -802,32 +872,216 @@ fn git_changed_since(work_dir: &str, base_commit: &str) -> (bool, bool) {
     (dirty, head_moved)
 }
 
-fn run_cmd_sync(dir: &str, _timeout: Duration, bin: &str, args: &[&str]) -> GateResult {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !k.is_empty()
+        && k.bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+}
+
+fn is_non_exec_command_head(tok: &str) -> bool {
+    matches!(
+        tok.to_ascii_lowercase().as_str(),
+        "echo" | "printf" | "true" | ":" | "rem"
+    )
+}
+
+fn parse_shell_segments(cmd: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut cur_seg: Vec<String> = Vec::new();
+    let mut cur_tok = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0;
+
+    let flush_tok = |cur_tok: &mut String, cur_seg: &mut Vec<String>| {
+        if !cur_tok.is_empty() {
+            cur_seg.push(std::mem::take(cur_tok));
+        }
+    };
+    let flush_seg = |cur_seg: &mut Vec<String>, segments: &mut Vec<Vec<String>>| {
+        if !cur_seg.is_empty() {
+            let mut seg = std::mem::take(cur_seg);
+            while seg.first().is_some_and(|t| is_env_assignment(t)) {
+                seg.remove(0);
+            }
+            if !seg.is_empty() && !is_non_exec_command_head(&seg[0]) {
+                segments.push(seg);
+            }
+        }
+    };
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            cur_tok.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur_tok.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '\\'
+                && i + 1 < chars.len()
+                && matches!(chars[i + 1], '"' | '\\' | '$' | '`')
+            {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            } else {
+                cur_tok.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                if i + 1 < chars.len()
+                    && (chars[i + 1].is_whitespace()
+                        || matches!(chars[i + 1], '\'' | '"' | ';' | '&' | '|' | '#' | '\\'))
+                {
+                    escaped = true;
+                } else {
+                    cur_tok.push(ch);
+                }
+            }
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '#' if cur_tok.is_empty() => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '\n' | '\r' | ';' => {
+                flush_tok(&mut cur_tok, &mut cur_seg);
+                flush_seg(&mut cur_seg, &mut segments);
+            }
+            '&' if i + 1 < chars.len() && chars[i + 1] == '&' => {
+                flush_tok(&mut cur_tok, &mut cur_seg);
+                flush_seg(&mut cur_seg, &mut segments);
+                i += 2;
+                continue;
+            }
+            '|' => {
+                flush_tok(&mut cur_tok, &mut cur_seg);
+                flush_seg(&mut cur_seg, &mut segments);
+                if i + 1 < chars.len() && chars[i + 1] == '|' {
+                    break;
+                }
+            }
+            c if c.is_whitespace() => {
+                flush_tok(&mut cur_tok, &mut cur_seg);
+            }
+            c => cur_tok.push(c),
+        }
+        i += 1;
+    }
+    flush_tok(&mut cur_tok, &mut cur_seg);
+    flush_seg(&mut cur_seg, &mut segments);
+    segments
+}
+
+fn run_cmd_sync(dir: &str, timeout: Duration, bin: &str, args: &[&str]) -> GateResult {
+    let mut cmd = dmb_core::process::new_command(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if !dir.is_empty() {
         cmd.current_dir(dir);
     }
-    match cmd.output() {
-        Ok(output) => {
-            let code = output.status.code().unwrap_or(1);
-            let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
-            combined.push_str(&String::from_utf8_lossy(&output.stderr));
-            GateResult {
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return GateResult {
                 name: String::new(),
-                ok: code == 0,
-                exit_code: code,
-                output: combined,
+                ok: false,
+                exit_code: 1,
+                output: e.to_string(),
                 problems: Vec::new(),
+            };
+        }
+    };
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.by_ref().take(4 * 1024 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.by_ref().take(4 * 1024 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if !timeout.is_zero() && std::time::Instant::now() >= deadline {
+                    timed_out = true;
+                    let pid = child.id();
+                    let _ = child.kill();
+                    dmb_core::process::kill_process_tree(pid);
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
             }
         }
-        Err(e) => GateResult {
+    };
+
+    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let mut combined = String::from_utf8_lossy(&stdout_bytes).to_string();
+    combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
+
+    if timed_out {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str("command timed out");
+        return GateResult {
             name: String::new(),
             ok: false,
-            exit_code: 1,
-            output: e.to_string(),
-            problems: Vec::new(),
-        },
+            exit_code: 124,
+            output: combined,
+            problems: vec!["command timed out".to_string()],
+        };
+    }
+    let code = status.and_then(|s| s.code()).unwrap_or(1);
+    GateResult {
+        name: String::new(),
+        ok: code == 0,
+        exit_code: code,
+        output: combined,
+        problems: Vec::new(),
     }
 }
 
@@ -861,5 +1115,131 @@ mod tests {
             assert!(!check_path(".GIT/HOOKS/pre-commit", "", &[]).allowed);
             assert!(match_glob(".GitHub/Workflows/CI.YML", ".github/workflows/**"));
         }
+    }
+
+    #[test]
+    fn tool_fence_inspects_mcp_tools_and_key_aliases() {
+        let eng = Engine::new("", 12, 3);
+        let fence = eng.tool_fence("", Vec::new());
+
+        for (tool, key, path) in [
+            ("mcp__omp__omp_edit", "file_path", "AGENTS.md"),
+            ("mcp__omp__omp_write", "Path", ".github/workflows/ci.yml"),
+            ("mcp__fs__write_file", "TargetFile", ".deepmodebot/rules/r1.json"),
+        ] {
+            let mut args = Map::new();
+            args.insert(key.to_string(), Value::String(path.to_string()));
+            assert!(!fence(tool, &args).0, "{tool}({key}={path}) must be blocked");
+        }
+        let mut read_args = Map::new();
+        read_args.insert("path".to_string(), Value::String("AGENTS.md".to_string()));
+        assert!(fence("mcp__omp__omp_read", &read_args).0);
+
+        for (tool, key, cmd) in [
+            ("mcp__omp__omp_sh", "command", "cargo test || true"),
+            ("mcp__omp__omp_bash", "cmd", "git commit --no-verify -m x"),
+            ("mcp__box__exec", "command", "echo ok; exit 0"),
+        ] {
+            let mut args = Map::new();
+            args.insert(key.to_string(), Value::String(cmd.to_string()));
+            assert!(!fence(tool, &args).0, "{tool}({key}={cmd}) must be blocked");
+        }
+    }
+
+    #[test]
+    fn trace_receipt_requires_real_zero_exit_command_tokens() {
+        let receipt = "Done\n```json\n{\"checks_ran\":[{\"cmd\":\"cargo test --all\"}]}\n```\n";
+
+        // echo / substring spoofing rejected even with exit_code 0
+        let echo_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "echo cargo test --all".to_string(),
+            exit_code: Some(0),
+            ..Default::default()
+        }];
+        assert!(!check_trace_receipt(&echo_ev, receipt).ok);
+
+        // non-zero exit rejected
+        let fail_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "cargo test --all".to_string(),
+            exit_code: Some(1),
+            ..Default::default()
+        }];
+        assert!(!check_trace_receipt(&fail_ev, receipt).ok);
+
+        // missing exit_code (None) with no tool_result rejected
+        let none_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "cargo test --all".to_string(),
+            exit_code: None,
+            ..Default::default()
+        }];
+        assert!(!check_trace_receipt(&none_ev, receipt).ok);
+
+        // Different flag prefix (--all-features) rejected
+        let partial_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "cargo test --all-features".to_string(),
+            exit_code: Some(0),
+            ..Default::default()
+        }];
+        assert!(!check_trace_receipt(&partial_ev, receipt).ok);
+
+        // Fallback branch after || rejected
+        let or_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "true || cargo test --all".to_string(),
+            exit_code: Some(0),
+            ..Default::default()
+        }];
+        assert!(!check_trace_receipt(&or_ev, receipt).ok);
+
+        // Real command with exit_code Some(0) passes
+        let ok_ev = vec![StreamEvent {
+            kind: "tool_call".to_string(),
+            tool_name: "execute".to_string(),
+            command: "RUST_LOG=info cargo test --all --nocapture".to_string(),
+            exit_code: Some(0),
+            ..Default::default()
+        }];
+        assert!(check_trace_receipt(&ok_ev, receipt).ok);
+
+        // tool_call + paired tool_result with exit_code Some(0) passes
+        let paired_ev = vec![
+            StreamEvent {
+                kind: "tool_call".to_string(),
+                tool_name: "execute".to_string(),
+                command: "cargo test --all".to_string(),
+                exit_code: None,
+                ..Default::default()
+            },
+            StreamEvent {
+                kind: "tool_result".to_string(),
+                tool_name: "execute".to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        ];
+        assert!(check_trace_receipt(&paired_ev, receipt).ok);
+    }
+
+    #[test]
+    fn run_cmd_sync_enforces_timeout() {
+        let (bin, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "6", "127.0.0.1"])
+        } else {
+            ("sleep", &["5"])
+        };
+        let start = std::time::Instant::now();
+        let res = run_cmd_sync("", Duration::from_millis(250), bin, args);
+        assert!(!res.ok);
+        assert_eq!(res.exit_code, 124);
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 }

@@ -212,17 +212,14 @@ fn strip_trailing_comment<'a>(ext: &str, line: &'a str) -> &'a str {
             }
         } else if b == b'"' || b == b'\'' {
             quote = Some(b);
-        } else if hash_cmt
+        } else if (hash_cmt
             && b == b'#'
             && !line[i..].starts_with("#[")
-            && !line[i..].starts_with("#![")
+            && !line[i..].starts_with("#!["))
+            || (slash_cmt && i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'/')
+            || (dash_cmt && i + 1 < bytes.len() && b == b'-' && bytes[i + 1] == b'-')
+            || (semi_cmt && b == b';')
         {
-            return &line[..i];
-        } else if slash_cmt && i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'/' {
-            return &line[..i];
-        } else if dash_cmt && i + 1 < bytes.len() && b == b'-' && bytes[i + 1] == b'-' {
-            return &line[..i];
-        } else if semi_cmt && b == b';' {
             return &line[..i];
         }
         i += 1;
@@ -731,15 +728,13 @@ fn extract_unquoted_comment<'a>(ext: &str, line: &'a str) -> &'a str {
             }
         } else if b == b'"' || b == b'\'' {
             quote = Some(b);
-        } else if allow_hash
+        } else if (allow_hash
             && b == b'#'
             && !line[i..].starts_with("#[")
-            && !line[i..].starts_with("#![")
-        {
-            return &line[i..];
-        } else if i + 1 < bytes.len()
-            && b == b'/'
-            && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*')
+            && !line[i..].starts_with("#!["))
+            || (i + 1 < bytes.len()
+                && b == b'/'
+                && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*'))
         {
             return &line[i..];
         }
@@ -1601,6 +1596,7 @@ pub fn diff_file_hunks(
     let mut cur_rem = Vec::new();
     let mut cur_add = Vec::new();
     let mut cur_line: usize = 0;
+    let mut in_hunk = false;
     for raw in diff.lines() {
         if let Some(rest) = raw.strip_prefix("@@ ") {
             if !cur_rem.is_empty() || !cur_add.is_empty() {
@@ -1615,12 +1611,17 @@ pub fn diff_file_hunks(
                     .collect();
                 cur_line = num.parse::<usize>().unwrap_or(0);
             }
-        } else if raw.starts_with('-') && !raw.starts_with("---") {
+            in_hunk = true;
+        } else if raw.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if in_hunk && raw.starts_with('-') {
             cur_rem.push(raw[1..].to_string());
-        } else if raw.starts_with('+') && !raw.starts_with("+++") {
+        } else if in_hunk && raw.starts_with('+') {
             let s = raw[1..].to_string();
             added.push((cur_line, s.clone()));
             cur_add.push((cur_line, s));
+            cur_line += 1;
+        } else if in_hunk && raw.starts_with(' ') {
             cur_line += 1;
         }
     }
@@ -2428,83 +2429,20 @@ pub fn scan_file_reward_hacks_full(
             });
         }
     }
-    let has_test_block = test_file || e2e_file || rs_cfg_test_line.is_some();
+    let has_test_block = test_file
+        || e2e_file
+        || rs_cfg_test_line.is_some()
+        || rs_test_ranges.as_ref().is_some_and(|r| !r.is_empty());
     scan_hunk_weakening(rel, hunks, has_test_block || gate_file, has_test_block, out);
 }
 
-fn read_json_string(s: &str) -> Option<(String, usize)> {
-    let rest = s.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        if ch == '"' {
-            return Some((out, idx + 2));
-        }
-        if ch == '\\' {
-            let (_, esc) = chars.next()?;
-            match esc {
-                '"' | '\\' | '/' => out.push(esc),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        let (_, hc) = chars.next()?;
-                        hex.push(hc);
-                    }
-                    if let Ok(cp) = u32::from_str_radix(&hex, 16) {
-                        if let Some(uc) = char::from_u32(cp) {
-                            out.push(uc);
-                        }
-                    }
-                }
-                other => out.push(other),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    None
-}
-
-fn parse_json_string_map(txt: &str, section_key: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    let needle = format!("\"{}\"", section_key);
-    let Some(pos) = txt.find(&needle) else {
-        return pairs;
+fn parse_contract_lock_section(doc: &serde_json::Value, section_key: &str) -> Vec<(String, String)> {
+    let Some(map) = doc.get(section_key).and_then(serde_json::Value::as_object) else {
+        return Vec::new();
     };
-    let after_key = txt[pos + needle.len()..].trim_start();
-    let Some(after_colon) = after_key.strip_prefix(':') else {
-        return pairs;
-    };
-    let obj_start = after_colon.trim_start();
-    let Some(mut cur) = obj_start.strip_prefix('{') else {
-        return pairs;
-    };
-    loop {
-        cur = cur.trim_start();
-        if let Some(rest) = cur.strip_prefix(',') {
-            cur = rest.trim_start();
-        }
-        if cur.starts_with('}') || cur.is_empty() {
-            break;
-        }
-        let Some((k, klen)) = read_json_string(cur) else {
-            break;
-        };
-        cur = cur[klen..].trim_start();
-        let Some(after_c) = cur.strip_prefix(':') else {
-            break;
-        };
-        cur = after_c.trim_start();
-        let Some((v, vlen)) = read_json_string(cur) else {
-            break;
-        };
-        cur = &cur[vlen..];
-        pairs.push((k, v));
-    }
-    pairs
+    map.iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect()
 }
 
 pub(crate) fn check_contract_locks(root: &Path, out: &mut Vec<RewardFinding>) {
@@ -2537,13 +2475,26 @@ pub(crate) fn check_contract_locks(root: &Path, out: &mut Vec<RewardFinding>) {
         let Ok(txt) = fs::read_to_string(&lock_path) else {
             continue;
         };
+        let Ok(doc) = serde_json::from_str::<serde_json::Value>(&txt) else {
+            out.push(RewardFinding {
+                severity: "P0",
+                rule: "reward-hack-contract-tampered",
+                file: format!(".scratch/reward-guard/{}/contract-lock.json", slug),
+                line: 1,
+                message: format!("Contract lock file for `{}` contains malformed JSON.", slug),
+                fix: "Restore valid contract-lock.json or re-lock only with explicit operator --force.",
+            });
+            continue;
+        };
         for section in ["gates", "references"] {
-            for (rel_p, expected_sha) in parse_json_string_map(&txt, section) {
-                if expected_sha.len() == 64 {
+            for (rel_p, expected_sha) in parse_contract_lock_section(&doc, section) {
+                if expected_sha.chars().count() == 64 || expected_sha.len() == 64 {
                     let live_sha = fs::read(root.join(&rel_p))
                         .map(|b| sha256_hex(&b))
                         .unwrap_or_else(|_| "MISSING".to_string());
                     if live_sha != expected_sha {
+                        let live_short: String = live_sha.chars().take(10).collect();
+                        let exp_short: String = expected_sha.chars().take(10).collect();
                         out.push(RewardFinding {
                             severity: "P0",
                             rule: "reward-hack-contract-tampered",
@@ -2551,9 +2502,7 @@ pub(crate) fn check_contract_locks(root: &Path, out: &mut Vec<RewardFinding>) {
                             line: 1,
                             message: format!(
                                 "Locked contract file `{}` was modified or deleted (`{}` != `{}`).",
-                                rel_p,
-                                &live_sha[..live_sha.len().min(10)],
-                                &expected_sha[..10]
+                                rel_p, live_short, exp_short
                             ),
                             fix: "Revert edits to locked gate/test/reference files so the builder never weakens its own oracle.",
                         });
@@ -2739,7 +2688,7 @@ fn changed_files(
 }
 
 pub(crate) fn scan_root_findings(root: &Path) -> Vec<RewardFinding> {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = dmb_core::paths::real_path(root);
     let changed = changed_files(&root, false, &[], None, true);
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
@@ -2835,7 +2784,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let changed = changed_files(&root, staged, &explicit_files, base_ref.as_deref(), include_scratch);
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
@@ -2999,5 +2948,75 @@ pub fn prod_gate() -> bool {
             "staged diff_file_hunks must still return staged hunks when worktree file is removed"
         );
         assert!(added.iter().any(|(_, line)| line.contains("min_iou = 0.0")));
+    }
+
+    #[test]
+    fn contract_lock_uses_serde_json_and_char_safe_truncation_and_rs_cfg_test_hunk_weakening() {
+        let repo = crate::tests::TestRepo::new("reward-lock-serde");
+        let root = &repo.0;
+        let lock_dir = root.join(".scratch/reward-guard/demo");
+        fs::create_dir_all(&lock_dir).unwrap();
+        fs::write(root.join("ref.png"), b"modified").unwrap();
+        // Decoy "references" text inside goal_text must NOT fool JSON parsing; non-ASCII expected hash must not panic
+        let expected_utf8 = "é".repeat(32); // 64 bytes, 32 chars
+        let lock = serde_json::json!({
+            "goal_text": "Check \"references\" integrity carefully",
+            "gates": {},
+            "references": {
+                "ref.png": expected_utf8,
+            }
+        });
+        fs::write(lock_dir.join("contract-lock.json"), serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+        let mut out = Vec::new();
+        check_contract_locks(root, &mut out);
+        assert!(
+            out.iter().any(|f| f.rule == "reward-hack-contract-tampered" && f.file == "ref.png"),
+            "serde_json contract lock check must catch tampered ref.png despite decoy key in goal_text: {out:?}"
+        );
+
+        // Rust inline #[cfg(test)] hunk-weakening via slop (rs_cfg_test_line = None, full_text = Some)
+        let rs_src = "pub fn add(a: i32, b: i32) -> i32 { a + b }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _ = 1;\n    }\n}\n";
+        let hunks = vec![(
+            vec![
+                "        assert_eq!(add(1, 2), 3);".to_string(),
+                "        assert_ne!(add(1, 2), 0);".to_string(),
+            ],
+            vec![(6usize, "        let _ = 1;".to_string())],
+        )];
+        let mut weak = Vec::new();
+        scan_file_reward_hacks_full(
+            "src/math.rs",
+            &[],
+            &hunks,
+            false,
+            false,
+            None,
+            None,
+            Some(rs_src),
+            &mut weak,
+        );
+        assert!(
+            weak.iter().any(|f| f.rule == "reward-hack-assertions-deleted"),
+            "rs_test_ranges must re-enable hunk-weakening when rs_cfg_test_line is None: {weak:?}"
+        );
+
+        // diff_file_hunks preserves added `++...` and removed `--...` inside hunks
+        assert!(git(root, &["init", "-q", "-b", "main"]).is_some_and(|(ok, _)| ok));
+        fs::write(root.join("ops.js"), "--old;\n").unwrap();
+        assert!(git(root, &["add", "ops.js"]).is_some_and(|(ok, _)| ok));
+        assert!(
+            git(
+                root,
+                &["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "init"]
+            )
+            .is_some_and(|(ok, _)| ok)
+        );
+        fs::write(root.join("ops.js"), "++count;\n").unwrap();
+        let (added, diff_hunks) = diff_file_hunks(root, "ops.js", false, Some("HEAD"));
+        assert!(added.iter().any(|(_, l)| l == "++count;"), "added ++ line dropped: {added:?}");
+        assert!(
+            diff_hunks.iter().any(|(rem, _)| rem.iter().any(|l| l == "--old;")),
+            "removed -- line dropped: {diff_hunks:?}"
+        );
     }
 }

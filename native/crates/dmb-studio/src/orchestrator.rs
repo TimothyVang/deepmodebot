@@ -69,7 +69,7 @@ pub struct Engine {
     pub guard: Arc<guard::Engine>,
     pub sandbox: Arc<sandbox::Manager>,
 
-    cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
+    cancels: Mutex<HashMap<String, (String, watch::Sender<bool>)>>,
     subs: Arc<Mutex<HashMap<String, HashMap<u64, mpsc::Sender<Arc<ThreadEvent>>>>>>,
     next_sub_id: AtomicU64,
     thread_mu: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -98,9 +98,23 @@ impl Engine {
 
     fn thread_lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.thread_mu.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, mu| Arc::strong_count(mu) > 1);
         map.entry(thread_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn prune_thread_lock(&self, thread_id: &str) {
+        let mut map = self.thread_mu.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mu) = map.get(thread_id) {
+            if Arc::strong_count(mu) == 1 {
+                map.remove(thread_id);
+            }
+        }
+    }
+
+    pub fn thread_lock_count(&self) -> usize {
+        self.thread_mu.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn subscribe(&self, thread_id: &str) -> Subscription {
@@ -166,11 +180,35 @@ impl Engine {
 
     pub fn cancel_run(&self, run_id: &str) -> bool {
         let guard = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = guard.get(run_id) {
+        if let Some((_, tx)) = guard.get(run_id) {
             let _ = tx.send(true);
             return true;
         }
         false
+    }
+
+    pub fn cancel_thread_runs(&self, thread_id: &str) -> usize {
+        let guard = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = 0usize;
+        for (tid, tx) in guard.values() {
+            if tid == thread_id {
+                let _ = tx.send(true);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub async fn delete_thread(&self, thread_id: &str) -> Result<(), String> {
+        let _ = self.cancel_thread_runs(thread_id);
+        self.store.delete_thread(thread_id)?;
+        {
+            let mut map = self.thread_mu.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(thread_id);
+            map.retain(|_, mu| Arc::strong_count(mu) > 1);
+        }
+        let _ = self.sandbox.delete_for_thread(thread_id).await;
+        Ok(())
     }
 
     pub async fn create_thread(
@@ -220,7 +258,7 @@ impl Engine {
             let sb = self
                 .sandbox
                 .create(
-                    &format!("th-{}", &tid[..8]),
+                    &format!("th-{}", tid.chars().take(8).collect::<String>()),
                     sandbox_tier,
                     &resolved_repo_root,
                     &tid,
@@ -300,6 +338,22 @@ impl Engine {
         thread_id: &str,
         input: RunInput,
     ) -> Result<RunRecord, String> {
+        if self.store.get_thread(thread_id)?.is_none() {
+            return Err(format!("thread \"{thread_id}\" not found"));
+        }
+        struct ThreadLockCleanup<'a> {
+            engine: &'a Engine,
+            thread_id: String,
+        }
+        impl Drop for ThreadLockCleanup<'_> {
+            fn drop(&mut self) {
+                self.engine.prune_thread_lock(&self.thread_id);
+            }
+        }
+        let _lock_cleanup = ThreadLockCleanup {
+            engine: self,
+            thread_id: thread_id.to_string(),
+        };
         let tlock = self.thread_lock(thread_id);
         let _thread_guard = tlock.lock().await;
 
@@ -317,8 +371,7 @@ impl Engine {
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(run_id.clone(), cancel_tx);
-
+            .insert(run_id.clone(), (thread_id.to_string(), cancel_tx));
         struct CancelCleanup<'a> {
             engine: &'a Engine,
             run_id: String,
@@ -651,7 +704,10 @@ impl Engine {
         if verified && root_run.status == "success" {
             let git_commit = self.sandbox.checkpoint_commit(
                 &t.worktree_path,
-                &format!("deepmode-studio checkpoint {}", &run_id[..8.min(run_id.len())]),
+                &format!(
+                    "deepmode-studio checkpoint {}",
+                    run_id.chars().take(8).collect::<String>()
+                ),
             );
             let (parent_cp, next_turn) = match self
                 .store
@@ -701,13 +757,13 @@ impl Engine {
             .filter(|d| d.installed && d.allowed && !tried.contains(&d.id))
             .map(|d| d.id)
             .collect();
-        let priority = self.cfg.read().unwrap_or_else(|e| e.into_inner()).harness_priority.clone();
-        for pref in priority {
-            if avail.contains(&pref) {
-                return Some(pref);
-            }
-        }
-        None
+        let priority = self
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .harness_priority
+            .clone();
+        priority.into_iter().find(|pref| avail.contains(pref))
     }
 }
 

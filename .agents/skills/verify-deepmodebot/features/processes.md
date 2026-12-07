@@ -1,0 +1,13 @@
+# Windows process ownership
+
+Run `dmb verify-control doctor` first. Use Windows, repo-local `TMP`/`TEMP`/`TMPDIR`, and an exclusive build lease. Never terminate another session's processes.
+
+The native Rust Windows Job Object and process-tree tests (`cargo test --manifest-path native/Cargo.toml -p dmb-core`) create finite benign child process trees, named events and held process handles. Verify stdin closure, supervisor termination, an exited intermediate retaining stdout, direct/shell deadlines and nested descendants. Every observed descendant must exit and pipes must drain; exit code alone is insufficient.
+
+Deadline fixtures first reach actual tree readiness before the bounded deadline begins. Bootstrap remains bounded by the fixture lifetime and is reported separately from the deadline phase. No fake processes/PIDs, mocked timeout/kill/clock, sleep-based synchronization, removed assertions or retry-until-green.
+
+Argument/stdin and unsigned-exit propagation checks use a separate bounded 15-second process-start/exit allowance; they still require exact output, environment and exit values. That allowance is not a product latency target.
+
+The supervisor assigns child trees to a kill-on-close Win32 Job Object without silent launcher breakaway. Verify process death and pipe drain directly; process ownership does not establish OS credential isolation or provider-side generation/billing cancellation.
+
+Retain any readiness/cleanup failure and controller diagnostics. Fresh verification follows any ownership/coordination repair; do not erase or reclassify prior failures.

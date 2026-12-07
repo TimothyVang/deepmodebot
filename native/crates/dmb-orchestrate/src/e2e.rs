@@ -6,7 +6,7 @@ use dmb_core::crypto::{sha256_file, sha256_hex};
 use dmb_core::paths::{inside, norm_compare_key, real_path};
 use dmb_core::process::which;
 use regex::Regex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 use uuid::Uuid;
 
@@ -1299,6 +1299,8 @@ fn rehearsal_db_path(root: &Path, slug: &str) -> Result<PathBuf, String> {
 
 fn connect_rehearsal(db_file: &Path) -> Result<Connection, String> {
     let conn = Connection::open(db_file).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
@@ -1474,8 +1476,11 @@ pub fn rehearsal_init(
     if !required_producer.trim().is_empty() {
         std_obj["required_producer"] = json!(required_producer.trim());
     }
-    let conn = connect_rehearsal(&dbf)?;
-    conn.execute(
+    let mut conn = connect_rehearsal(&dbf)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    tx.execute(
         "INSERT INTO workflows(slug, app_name, target_kind, intent, beats_json, standard_json, approved_by_user, max_rounds, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)
          ON CONFLICT(slug) DO UPDATE SET
@@ -1500,6 +1505,9 @@ pub fn rehearsal_init(
         ],
     )
     .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM rehearsals WHERE slug = ?1", params![clean_slug])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     drop(conn);
     let md_path = render_rehearsal_md(root, &clean_slug)?;
     Ok(json!({
@@ -1579,8 +1587,11 @@ pub fn rehearsal_record_run(
     }
     let comp_norm: Vec<String> = comp_set.into_iter().collect();
 
-    let conn = connect_rehearsal(&dbf)?;
-    let wf: Option<(String, String, i64, i64)> = conn
+    let mut conn = connect_rehearsal(&dbf)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let wf: Option<(String, String, i64, i64)> = tx
         .query_row(
             "SELECT beats_json, standard_json, approved_by_user, max_rounds FROM workflows WHERE slug = ?1",
             params![clean_slug],
@@ -1591,7 +1602,7 @@ pub fn rehearsal_record_run(
     let Some((beats_json, std_json, approved_by_user, max_rounds)) = wf else {
         return Err(format!("workflow {clean_slug:?} not found; run init first"));
     };
-    let last_v: i64 = conn
+    let last_v: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM rehearsals WHERE slug = ?1",
             params![clean_slug],
@@ -1634,7 +1645,7 @@ pub fn rehearsal_record_run(
             && prov_ok,
     );
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO rehearsals(
              slug, version, video_path, video_sha256, video_bytes, video_duration_sec,
              desktop_width, mobile_width, beats_covered_json, automated_gate_ok,
@@ -1664,6 +1675,7 @@ pub fn rehearsal_record_run(
         ],
     )
     .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     drop(conn);
     render_rehearsal_md(root, &clean_slug)?;
     rehearsal_verdict(root, &clean_slug)
@@ -2147,13 +2159,15 @@ pub fn record_scenario(
                 return Err(format!("browser lacks required capability {opt}"));
             }
         }
-        Ok(())
+        Err("native browser step execution not implemented: browser preflight passed, but recording scenario steps requires an external capture harness".to_string())
     })();
 
-    if let Err(err) = capture_res {
-        if let Some(arr) = manifest["limitations"].as_array_mut() {
-            arr.push(json!(format!("Capture failure: {err}")));
-        }
+    let failure_msg = capture_res.err().unwrap_or_else(|| {
+        "native browser step execution not implemented".to_string()
+    });
+    manifest["failure_reason"] = json!(failure_msg);
+    if let Some(arr) = manifest["limitations"].as_array_mut() {
+        arr.push(json!(format!("Capture failure: {failure_msg}")));
     }
 
     fs::write(
@@ -2175,7 +2189,10 @@ pub fn record_scenario(
     }
     manifest["artifacts"] = json!(arts);
     let digest = seal_bundle(&root, &manifest)?;
-    Ok((manifest, digest))
+    Err(format!(
+        "{failure_msg} (preflight bundle sealed at {} sha256={digest})",
+        root.display()
+    ))
 }
 
 pub fn replay_scenario(

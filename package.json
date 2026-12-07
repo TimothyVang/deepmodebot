@@ -24,9 +24,9 @@
   "bin": {
     "deepmodebot": "bin/deepmodebot.mjs",
     "dmb": "bin/deepmodebot.mjs",
-    "dmb-gate": "bin/deepmodebot.mjs",
-    "dmb-net": "bin/deepmodebot.mjs",
-    "dmb-studio": "bin/deepmodebot.mjs"
+    "dmb-gate": "bin/dmb-gate.mjs",
+    "dmb-net": "bin/dmb-net.mjs",
+    "dmb-studio": "bin/dmb-studio.mjs"
   },
   "files": [
     "bin",

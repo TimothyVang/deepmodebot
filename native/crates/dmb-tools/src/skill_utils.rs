@@ -1372,7 +1372,7 @@ pub fn check_antigravity_env(home: &Path, workspace: Option<&Path>) -> AgyCheckR
             }
         }
     } else {
-        warnings.push(format!("settings.json not found at {}", settings_path.display()));
+        errors.push(format!("settings.json not found at {}", settings_path.display()));
         false
     };
 
@@ -1383,15 +1383,24 @@ pub fn check_antigravity_env(home: &Path, workspace: Option<&Path>) -> AgyCheckR
             .map_err(|e| e.to_string())
             .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
         {
-            Ok(v) => v.get("name").and_then(Value::as_str).is_some()
-                && v.get("version").and_then(Value::as_str).is_some(),
+            Ok(v) => {
+                let valid = v.get("name").and_then(Value::as_str).is_some()
+                    && v.get("version").and_then(Value::as_str).is_some();
+                if !valid {
+                    errors.push(format!(
+                        "{}: plugin.json missing required name or version",
+                        plugin_manifest.display()
+                    ));
+                }
+                valid
+            }
             Err(e) => {
                 errors.push(format!("invalid plugin.json: {e}"));
                 false
             }
         }
     } else {
-        warnings.push(format!(
+        errors.push(format!(
             "deepmodebot plugin not installed at {}",
             plugin_dir.display()
         ));
@@ -1422,7 +1431,13 @@ pub fn check_antigravity_env(home: &Path, workspace: Option<&Path>) -> AgyCheckR
                 false
             }
         },
-        None => false,
+        None => {
+            errors.push(format!(
+                "hooks.json not found under {}",
+                plugin_dir.display()
+            ));
+            false
+        }
     };
 
     let read_mcp_servers = |p: &Path, errs: &mut Vec<String>| -> Vec<String> {
@@ -1459,11 +1474,39 @@ pub fn check_antigravity_env(home: &Path, workspace: Option<&Path>) -> AgyCheckR
         }
     }
 
-    // Parity with check_antigravity.py custom tool Unicode code-point check
-    let tool_dispatch_self_test = "SDK check".chars().count() == 9;
+    let probe_bin = |bin: &Path, args: &[&str]| -> bool {
+        let s = bin.to_string_lossy();
+        run_cmd(&s, args).code == 0
+    };
+    let sibling_dmb = std::env::current_exe().ok().and_then(|exe| {
+        let bin_name = if cfg!(windows) { "dmb.exe" } else { "dmb" };
+        let mut candidates = Vec::new();
+        if let Some(p) = exe.parent() {
+            candidates.push(p.join(bin_name));
+            if let Some(gp) = p.parent() {
+                candidates.push(gp.join(bin_name));
+            }
+        }
+        candidates.into_iter().find(|c| c.is_file())
+    });
+    let tool_dispatch_self_test = agy_version.is_some()
+        || which("dmb").is_some_and(|p| probe_bin(&p, &["--version"]))
+        || sibling_dmb.is_some_and(|p| probe_bin(&p, &["--version"]));
+    if !tool_dispatch_self_test {
+        errors.push(
+            "tool dispatch probe failed: neither `agy --version` nor `dmb --version` succeeded"
+                .to_string(),
+        );
+    }
+
+    let ok = errors.is_empty()
+        && settings_valid
+        && plugin_valid
+        && hooks_valid
+        && tool_dispatch_self_test;
 
     AgyCheckReport {
-        ok: errors.is_empty() && tool_dispatch_self_test,
+        ok,
         agy_cli: agy_bin.map(|p| p.to_string_lossy().into_owned()),
         agy_version,
         settings_path: settings_path.to_string_lossy().into_owned(),
@@ -1661,12 +1704,31 @@ mod tests {
         .unwrap();
 
         let agy = check_antigravity_env(&fake_home, Some(&fake_ws));
-        assert!(agy.ok);
         assert!(agy.settings_valid);
         assert!(agy.plugin_valid);
         assert!(agy.hooks_valid);
-        assert!(agy.tool_dispatch_self_test);
+        assert_eq!(
+            agy.ok,
+            agy.errors.is_empty()
+                && agy.settings_valid
+                && agy.plugin_valid
+                && agy.hooks_valid
+                && agy.tool_dispatch_self_test
+        );
+        if agy.agy_version.is_some() || which("dmb").is_some() {
+            assert!(agy.tool_dispatch_self_test);
+            assert!(agy.ok);
+        }
         assert!(agy.warnings.iter().any(|w| w.contains("shadowed")));
+
+        let empty_home = tmp.join("empty-home");
+        fs::create_dir_all(&empty_home).unwrap();
+        let missing = check_antigravity_env(&empty_home, None);
+        assert!(!missing.ok);
+        assert!(!missing.settings_valid);
+        assert!(!missing.plugin_valid);
+        assert!(!missing.hooks_valid);
+        assert!(!missing.errors.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }

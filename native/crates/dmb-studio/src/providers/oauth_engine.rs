@@ -270,35 +270,53 @@ impl OAuthManager {
                         res = ln.accept() => {
                             let Ok((mut stream, _)) = res else { break; };
                             let mut buf = vec![0u8; 8192];
-                            let n = match stream.read(&mut buf).await {
-                                Ok(n) if n > 0 => n,
+                            let n = match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                stream.read(&mut buf),
+                            )
+                            .await
+                            {
+                                Ok(Ok(n)) if n > 0 => n,
                                 _ => continue,
                             };
                             let req_str = String::from_utf8_lossy(&buf[..n]);
-                            let first_line = req_str.lines().next().unwrap_or("");
-                            let target = first_line.split_whitespace().nth(1).unwrap_or("/");
-                            let parsed = Url::parse(&format!("http://localhost{target}"));
-                            let Ok(parsed_url) = parsed else {
-                                let _ = write_http_resp(&mut stream, 400, "text/plain", "Bad request").await;
-                                continue;
+                            let code = match parse_oauth_callback_request(
+                                &req_str,
+                                &expected_path,
+                                &expected_state,
+                            ) {
+                                OAuthCallbackOutcome::Code(c) => c,
+                                OAuthCallbackOutcome::Error(msg) => {
+                                    fail_session_map(&sessions, &sid, &msg);
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(5),
+                                        write_http_resp(
+                                            &mut stream,
+                                            400,
+                                            "text/plain",
+                                            "Deepmode OAuth failed. You may close this window.",
+                                        ),
+                                    )
+                                    .await;
+                                    break;
+                                }
+                                OAuthCallbackOutcome::NotFound => {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(5),
+                                        write_http_resp(&mut stream, 404, "text/plain", "Not found"),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                OAuthCallbackOutcome::BadRequest(msg) => {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(5),
+                                        write_http_resp(&mut stream, 400, "text/plain", msg),
+                                    )
+                                    .await;
+                                    continue;
+                                }
                             };
-                            if parsed_url.path() != expected_path {
-                                let _ = write_http_resp(&mut stream, 404, "text/plain", "Not found").await;
-                                continue;
-                            }
-                            let params: HashMap<String, String> = parsed_url.query_pairs().into_owned().collect();
-                            if let Some(err_param) = params.get("error") {
-                                let desc = params.get("error_description").cloned().unwrap_or_default();
-                                fail_session_map(&sessions, &sid, &format!("oauth error: {err_param} {desc}"));
-                                let _ = write_http_resp(&mut stream, 400, "text/plain", "Deepmode OAuth failed. You may close this window.").await;
-                                break;
-                            }
-                            let code = params.get("code").cloned().unwrap_or_default();
-                            let got_state = params.get("state").cloned().unwrap_or_default();
-                            if code.is_empty() || got_state.is_empty() || !dmb_core::crypto::constant_time_eq(got_state.as_bytes(), expected_state.as_bytes()) {
-                                let _ = write_http_resp(&mut stream, 400, "text/plain", "Invalid or mismatched OAuth callback state.").await;
-                                continue;
-                            }
                             match exchange_code_inner(&pool, &rule_clone, &expected_state, &verifier_clone, &redirect_clone, &code).await {
                                 Ok(()) => {
                                     mark_complete_map(&sessions, &sid);
@@ -984,6 +1002,53 @@ fn parse_and_verify_manual_code(pasted: &str, expected_state: &str) -> Result<St
     Ok(code)
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum OAuthCallbackOutcome {
+    Code(String),
+    Error(String),
+    NotFound,
+    BadRequest(&'static str),
+}
+
+fn parse_oauth_callback_request(
+    req_str: &str,
+    expected_path: &str,
+    expected_state: &str,
+) -> OAuthCallbackOutcome {
+    let first_line = req_str.lines().next().unwrap_or("");
+    let Some(target) = first_line.split_whitespace().nth(1) else {
+        return OAuthCallbackOutcome::BadRequest("Bad request");
+    };
+    if !target.starts_with('/') || target.starts_with("//") {
+        return OAuthCallbackOutcome::BadRequest("Bad request");
+    }
+    let Ok(parsed_url) = Url::parse(&format!("http://localhost{target}")) else {
+        return OAuthCallbackOutcome::BadRequest("Bad request");
+    };
+    if parsed_url.host_str() != Some("localhost") {
+        return OAuthCallbackOutcome::BadRequest("Bad request");
+    }
+    if parsed_url.path() != expected_path {
+        return OAuthCallbackOutcome::NotFound;
+    }
+    let params: HashMap<String, String> = parsed_url.query_pairs().into_owned().collect();
+    let got_state = params.get("state").map(String::as_str).unwrap_or("");
+    if got_state.is_empty()
+        || !dmb_core::crypto::constant_time_eq(got_state.as_bytes(), expected_state.as_bytes())
+    {
+        return OAuthCallbackOutcome::BadRequest("Invalid or mismatched OAuth callback state.");
+    }
+    if let Some(err_param) = params.get("error") {
+        let desc = params.get("error_description").cloned().unwrap_or_default();
+        return OAuthCallbackOutcome::Error(format!("oauth error: {err_param} {desc}"));
+    }
+    let code = params.get("code").cloned().unwrap_or_default();
+    if code.is_empty() {
+        return OAuthCallbackOutcome::BadRequest("Missing OAuth authorization code.");
+    }
+    OAuthCallbackOutcome::Code(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1105,5 +1170,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn oauth_callback_validates_target_and_state_before_error_param() {
+        assert_eq!(
+            parse_oauth_callback_request("GET @evil.com/cb?state=s1&code=c1 HTTP/1.1\r\n", "/cb", "s1"),
+            OAuthCallbackOutcome::BadRequest("Bad request")
+        );
+        assert_eq!(
+            parse_oauth_callback_request("GET //evil.com/cb?state=s1&code=c1 HTTP/1.1\r\n", "/cb", "s1"),
+            OAuthCallbackOutcome::BadRequest("Bad request")
+        );
+        assert_eq!(
+            parse_oauth_callback_request("GET http://evil.com/cb?state=s1&code=c1 HTTP/1.1\r\n", "/cb", "s1"),
+            OAuthCallbackOutcome::BadRequest("Bad request")
+        );
+        assert_eq!(
+            parse_oauth_callback_request("GET /cb?error=access_denied HTTP/1.1\r\n", "/cb", "expected-state"),
+            OAuthCallbackOutcome::BadRequest("Invalid or mismatched OAuth callback state.")
+        );
+        assert_eq!(
+            parse_oauth_callback_request("GET /cb?error=access_denied&state=wrong HTTP/1.1\r\n", "/cb", "expected-state"),
+            OAuthCallbackOutcome::BadRequest("Invalid or mismatched OAuth callback state.")
+        );
+        assert_eq!(
+            parse_oauth_callback_request(
+                "GET /cb?error=access_denied&error_description=nope&state=expected-state HTTP/1.1\r\n",
+                "/cb",
+                "expected-state"
+            ),
+            OAuthCallbackOutcome::Error("oauth error: access_denied nope".to_string())
+        );
+        assert_eq!(
+            parse_oauth_callback_request("GET /cb?code=auth123&state=expected-state HTTP/1.1\r\n", "/cb", "expected-state"),
+            OAuthCallbackOutcome::Code("auth123".to_string())
+        );
     }
 }

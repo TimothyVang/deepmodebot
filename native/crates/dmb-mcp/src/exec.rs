@@ -147,7 +147,7 @@ pub fn resolve_omp_executable(env_map: &BTreeMap<String, String>) -> Option<Path
         let trimmed = bin.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.exists() {
+            if p.is_file() {
                 return Some(resolve_path_from_str(trimmed));
             }
         }
@@ -184,10 +184,15 @@ fn push_backslashes(out: &mut String, count: usize) {
     }
 }
 
-fn push_win_cmd_char(out: &mut String, ch: char, in_q: &mut bool) {
+fn push_win_cmd_char(out: &mut String, ch: char, in_q: bool) {
     if ch == '%' {
-        out.push_str(if *in_q { "\"^%\"" } else { "^^^%" });
-    } else if !*in_q && matches!(ch, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '!') {
+        out.push_str(if in_q { "\"^%\"" } else { "^^^%" });
+    } else if ch == '!' {
+        out.push_str(if in_q { "\"^^!\"" } else { "^^^!" });
+    } else if !in_q
+        && (ch.is_whitespace()
+            || matches!(ch, '&' | '|' | '<' | '>' | '^' | '(' | ')' | ';' | ',' | '='))
+    {
         out.push_str("^^^");
         out.push(ch);
     } else {
@@ -229,7 +234,7 @@ pub fn quote_win_cmd_arg(arg: &str) -> String {
         }
         push_backslashes(&mut out, bs);
         bs = 0;
-        push_win_cmd_char(&mut out, ch, &mut in_q);
+        push_win_cmd_char(&mut out, ch, in_q);
     }
     push_backslashes(&mut out, bs * 2);
     out.push('"');
@@ -687,8 +692,8 @@ pub fn execute_omp(
         };
     }
 
-    let env_map = build_child_env(server_env, use_subscription, Some(cwd));
-    let Some(exe) = resolve_omp_executable(&env_map) else {
+    let base_env = server_env.snapshot();
+    let Some(exe) = resolve_omp_executable(&base_env) else {
         return OmpExecResult {
             ok: false,
             exit_code: 127,
@@ -702,7 +707,7 @@ pub fn execute_omp(
             stderr: "omp executable not found on PATH.".to_string(),
         };
     };
-
+    let env_map = build_child_env(server_env, use_subscription, Some(cwd));
     let mut cmd = match build_omp_command(&exe, args, Some(cwd), &env_map) {
         Ok(c) => c,
         Err(msg) => {

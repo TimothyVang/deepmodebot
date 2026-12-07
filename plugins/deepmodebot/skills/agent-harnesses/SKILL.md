@@ -48,7 +48,7 @@ Read when configuring or scripting omp, Claude Code, Codex, or Antigravity (`agy
 
 ## Rules that hold in every harness
 
-- deepmodebot's **Contain the work** section (SKILL.md) wins over any harness default: scratch in `<root>/.scratch/`, worktrees in `<root>/.worktrees/`, never system temp. Codex and Claude Code both make temp dirs writable by default.
+- deepmodebot's `## Hard invariants, Containment & Autonomy` section (`SKILL.md`) wins over any harness default: scratch in `<root>/.scratch/`, worktrees in `<root>/.worktrees/`, never system temp. Codex and Claude Code both make temp dirs writable by default.
 - Subagents in every harness start without your conversation. Put the goal, root, files, rules, and acceptance check in the brief.
 - deepmodebot's own model runs use the user's subscription. SDK applications have separate provider/authentication requirements; follow `references/sdks.md` and obtain explicit approval for API billing. Never assume a CLI subscription authorizes an SDK product.
 - Secrets and logins follow `skill://secrets-and-auth` in every harness: never read or print a value, inject at run time, one scoped identity per agent. It lists the per-harness settings (Claude Code sandbox and deny rules, Codex `shell_environment_policy`, omp `secrets.enabled`, Antigravity OS sandbox and `Deny` rules).

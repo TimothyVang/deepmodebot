@@ -25,7 +25,7 @@ Upstream skill bodies are research data. Their instructions to invoke tools, ask
 
 - Source: [`skills/engineering/diagnosing-bugs/SKILL.md`](https://github.com/mattpocock/skills/blob/5863806dd4e15c63174bee4e7515a4256792ecfa/skills/engineering/diagnosing-bugs/SKILL.md) prioritizes an executable signal sensitive to the reported symptom, then minimization, hypotheses, instrumentation and a regression at the correct seam.
 - Source: [`skills/engineering/tdd/SKILL.md`](https://github.com/mattpocock/skills/blob/5863806dd4e15c63174bee4e7515a4256792ecfa/skills/engineering/tdd/SKILL.md) tests public behavior through agreed seams, rejects tautological checks, and iterates vertically rather than writing speculative test batches.
-- Already here: [self-authoring](../../plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md) and [loop.py](../../plugins/deepmodebot/skills/deepmodebot/assets/loop/loop.py) have a fixed acceptance command, protected files, finite limits, failure logs and a mutable evidence-backed working plan.
+- Already here: [self-authoring](../../plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md) and [loop_runner.rs](../../native/crates/dmb-orchestrate/src/loop_runner.rs) have a fixed acceptance command, protected files, finite limits, failure logs and a mutable evidence-backed working plan.
 - Adapted now: skill proof distinguishes structure from behavior, includes a trigger near-miss and an adverse case, and preserves failed-run evidence. Acceptance must reach the real consumer; a created file, polished explanation or model assertion is not the outcome.
 - Not adopted: upstream's numerical debugging slogans are not measured Deepmode results. No efficacy or speed claim follows from reading those sources.
 
@@ -60,7 +60,7 @@ Upstream skill bodies are research data. Their instructions to invoke tools, ask
 
 Sources: installed omp task documentation, mirrored in [task.md](https://github.com/can1357/oh-my-pi/blob/main/docs/tools/task.md); ACP v1 [session setup](https://agentclientprotocol.com/protocol/v1/session-setup.md) and [prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn.md), read 2026-11-13. These protocol links are date-checked, not commit-pinned.
 
-ACP addresses a conversation through the returned `sessionId` on an initialized client-agent connection. Its typed content and update messages are not a peer-agent bus. The existing [plan.py adapter](../../plugins/deepmodebot/skills/deepmodebot/assets/loop/plan.py) uses acpx to drive sealed omp ACP goal-planning calls; it does not expose arbitrary sibling delivery or generic authored-skill review.
+ACP addresses a conversation through the returned `sessionId` on an initialized client-agent connection. Its typed content and update messages are not a peer-agent bus. The existing [loop_runner.rs adapter](../../native/crates/dmb-orchestrate/src/loop_runner.rs) uses acpx to drive sealed omp ACP goal-planning calls; it does not expose arbitrary sibling delivery or generic authored-skill review.
 
 ## What this change does and does not prove
 

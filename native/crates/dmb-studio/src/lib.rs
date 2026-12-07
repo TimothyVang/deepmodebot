@@ -236,8 +236,16 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
             .map_err(|e| format!("bind {bind_addr}: {e}"))?;
+        let effective_bind_addr = listener
+            .local_addr()
+            .map(|local| api::apply_bound_local_addr(&bind_addr, local))
+            .unwrap_or_else(|_| bind_addr.clone());
+        {
+            let mut cfg_w = srv.cfg.write().unwrap_or_else(|e| e.into_inner());
+            cfg_w.bind_addr = effective_bind_addr.clone();
+        }
 
-        let url = format!("http://{bind_addr}");
+        let url = format!("http://{effective_bind_addr}");
         println!("Deepmode Studio v{VERSION} listening on {url}");
         println!(
             "  LangSmith Endpoint (keyless): LANGSMITH_ENDPOINT={url} LANGSMITH_TRACING=true"
@@ -492,8 +500,8 @@ fn cmd_threads(_args: &[String]) -> Result<(), String> {
     let srv = boot("")?;
     let list = srv.store.list_threads(50)?;
     for t in list {
-        let tid_short = &t.thread_id[..8.min(t.thread_id.len())];
-        let upd_short = &t.updated_at[..19.min(t.updated_at.len())];
+        let tid_short: String = t.thread_id.chars().take(8).collect();
+        let upd_short: String = t.updated_at.chars().take(19).collect();
         let base = Path::new(&t.repo_root)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())

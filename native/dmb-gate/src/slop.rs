@@ -1,4 +1,4 @@
-use crate::util::{glob_match, json_escape, parallel_map};
+use crate::util::{glob_match, json_escape, parallel_map, strip_xml_comments};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1246,7 +1246,8 @@ fn is_python_runtime_target(root: &Path, rel: &str, staged: bool) -> bool {
 }
 
 fn xml_enables_no_python(xml: &str) -> bool {
-    let mut rest = xml;
+    let stripped = strip_xml_comments(xml);
+    let mut rest = stripped.as_str();
     while let Some(idx) = rest.find("<runtime") {
         let after = &rest[idx..];
         let Some(end) = after.find('>') else { break };
@@ -1259,6 +1260,124 @@ fn xml_enables_no_python(xml: &str) -> bool {
         rest = &after[end + 1..];
     }
     false
+}
+
+fn extract_quoted_specifier(s: &str) -> Option<String> {
+    let t = s.trim_start();
+    let q = t.bytes().next().filter(|b| *b == b'\'' || *b == b'"')?;
+    let rest = &t[1..];
+    let end = rest.find(q as char)?;
+    let spec = rest[..end].trim();
+    if spec.is_empty() {
+        None
+    } else {
+        Some(spec.trim_start_matches("./").to_string())
+    }
+}
+
+fn find_es_from_specifier(t: &str) -> Option<String> {
+    let bytes = t.as_bytes();
+    let mut idx = 0;
+    while let Some(pos) = t[idx..].find("from") {
+        let abs = idx + pos;
+        let prev_ok = abs > 0 && matches!(bytes[abs - 1], b' ' | b'\t' | b'}' | b'*');
+        let after = &t[abs + 4..];
+        let next_ok =
+            after.starts_with(|c: char| c.is_ascii_whitespace() || c == '\'' || c == '"');
+        if prev_ok && next_ok {
+            if let Some(spec) = extract_quoted_specifier(after) {
+                return Some(spec);
+            }
+        }
+        idx = abs + 4;
+    }
+    None
+}
+
+fn extract_import_targets(line: &str) -> Vec<String> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+        return Vec::new();
+    }
+    if t.starts_with("import ") || t.starts_with("export ") {
+        if let Some(spec) = find_es_from_specifier(t) {
+            return vec![spec];
+        }
+        if let Some(rest) = t.strip_prefix("import ") {
+            if let Some(spec) = extract_quoted_specifier(rest) {
+                return vec![spec];
+            }
+        }
+    }
+    if let Some(rest) = t.strip_prefix("from ") {
+        let tok = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches([',', ';']);
+        if !tok.is_empty() {
+            return vec![tok.replace('.', "/")];
+        }
+        return Vec::new();
+    }
+    if let Some(rest) = t.strip_prefix("import ") {
+        let before_cmt = rest.split('#').next().unwrap_or(rest);
+        let mut out = Vec::new();
+        for part in before_cmt.split(',') {
+            let tok = part
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches([',', ';']);
+            if !tok.is_empty() && !tok.starts_with('{') && !tok.starts_with('*') {
+                out.push(tok.replace('.', "/"));
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+fn check_policy_file_budget(
+    root: &Path,
+    trim: &str,
+    staged: bool,
+    out: &mut Vec<Finding>,
+) {
+    const MAX_BUDGET_READ_BYTES: u64 = 64 * 1024 * 1024;
+    let Some(p) = parse_xml_attr(trim, "path") else {
+        return;
+    };
+    let Some(txt) = read_target_source(root, &p, staged, MAX_BUDGET_READ_BYTES) else {
+        return;
+    };
+    if let Some(mb) = parse_xml_attr(trim, "max-bytes").and_then(|v| v.parse::<u64>().ok()) {
+        let len = txt.len() as u64;
+        if len > mb {
+            out.push(Finding {
+                severity: "P1",
+                rule: "budget-max-bytes",
+                file: p.clone(),
+                line: 1,
+                message: format!("{} is {} B > budget {} B.", p, len, mb),
+                fix: "Trim file or split into references.",
+            });
+        }
+    }
+    if let Some(ml) = parse_xml_attr(trim, "max-lines").and_then(|v| v.parse::<usize>().ok()) {
+        let lc = txt.lines().count();
+        if lc > ml {
+            out.push(Finding {
+                severity: "P1",
+                rule: "budget-max-lines",
+                file: p.clone(),
+                line: 1,
+                message: format!("{} is {} L > budget {} L.", p, lc, ml),
+                fix: "Trim file to stay within policy.xml budget.",
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1280,50 +1399,16 @@ pub(crate) fn check_policy_xml_with_staged(
     } else {
         fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()
     };
-    let Some(xml) = xml_opt else {
+    let Some(raw_xml) = xml_opt else {
         return;
     };
+    let xml = strip_xml_comments(&raw_xml);
     let mut forbids: Vec<(String, String, String)> = Vec::new();
     let rust_only_no_python = xml_enables_no_python(&xml);
     for line in xml.lines() {
         let trim = line.trim();
         if trim.starts_with("<file ") {
-            if let Some(p) = parse_xml_attr(trim, "path") {
-                let target = root.join(&p);
-                if let Ok(meta) = fs::metadata(&target) {
-                    if let Some(mb) = parse_xml_attr(trim, "max-bytes")
-                        .and_then(|v| v.parse::<u64>().ok())
-                    {
-                        if meta.len() > mb {
-                            out.push(Finding {
-                                severity: "P1",
-                                rule: "budget-max-bytes",
-                                file: p.clone(),
-                                line: 1,
-                                message: format!("{} is {} B > budget {} B.", p, meta.len(), mb),
-                                fix: "Trim file or split into references.",
-                            });
-                        }
-                    }
-                    if let Some(ml) = parse_xml_attr(trim, "max-lines")
-                        .and_then(|v| v.parse::<usize>().ok())
-                    {
-                        if let Ok(txt) = fs::read_to_string(&target) {
-                            let lc = txt.lines().count();
-                            if lc > ml {
-                                out.push(Finding {
-                                    severity: "P1",
-                                    rule: "budget-max-lines",
-                                    file: p.clone(),
-                                    line: 1,
-                                    message: format!("{} is {} L > budget {} L.", p, lc, ml),
-                                    fix: "Trim file to stay within policy.xml budget.",
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            check_policy_file_budget(root, trim, staged, out);
         } else if trim.starts_with("<forbid ") {
             if let (Some(f), Some(t)) = (parse_xml_attr(trim, "from"), parse_xml_attr(trim, "to")) {
                 let reason = parse_xml_attr(trim, "reason")
@@ -1360,19 +1445,11 @@ pub(crate) fn check_policy_xml_with_staged(
         if active.is_empty() {
             return local;
         }
-        let Ok(txt) = fs::read_to_string(root.join(rel)) else {
+        let Some(txt) = read_target_source(root, rel, staged, 4 * 1024 * 1024) else {
             return local;
         };
         for (idx, line) in txt.lines().enumerate() {
-            let t = line.trim();
-            let imp = if let Some(rest) = t.strip_prefix("import ") {
-                Some(rest.split_whitespace().next().unwrap_or("").replace('.', "/"))
-            } else if let Some(rest) = t.strip_prefix("from ") {
-                Some(rest.split_whitespace().next().unwrap_or("").replace('.', "/"))
-            } else {
-                None
-            };
-            if let Some(target_mod) = imp {
+            for target_mod in extract_import_targets(line) {
                 for (_, to_pat, reason) in &active {
                     if glob_match(to_pat, &target_mod) {
                         local.push(Finding {
@@ -1837,7 +1914,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    let root = fs::canonicalize(&root).unwrap_or(root);
+    let root = dmb_core::paths::real_path(&root);
     let (changed, baseline) = match change_scope(&root, staged, &explicit_files, base) {
         Ok(scope) => scope,
         Err(error) => {
@@ -2519,5 +2596,66 @@ pub fn prod_bad() -> i32 {
                 "expected `{must_allow}` to be allowed; flagged={flagged:?}"
             );
         }
+    }
+
+    #[test]
+    fn policy_xml_strips_comments_checks_es_and_py_imports_and_honors_staged() {
+        let repo = crate::tests::TestRepo::new("slop-policy-xml-fixes");
+        let root = &repo.0;
+        assert!(git(root, &["init", "-q", "-b", "main"]).is_some_and(|(ok, _)| ok));
+        fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+        fs::create_dir_all(root.join("ui")).unwrap();
+        fs::write(
+            root.join(".deepmodebot/policy.xml"),
+            concat!(
+                "<policy>\n",
+                "  <!-- <runtime no-python=\"true\"/> -->\n",
+                "  <file path=\"AGENTS.md\" max-lines=\"2\"/>\n",
+                "  <forbid from=\"ui/**\" to=\"core/**\" reason=\"UI must not reach core directly\"/>\n",
+                "</policy>\n",
+            ),
+        )
+        .unwrap();
+        fs::write(root.join("AGENTS.md"), "line1\nline2\nline3\n").unwrap();
+        fs::write(
+            root.join("ui/view.ts"),
+            "import { db } from 'core/db';\nexport { x } from \"core/store\";\n",
+        )
+        .unwrap();
+        fs::write(root.join("ui/helper.py"), "import core.db, util.log;\n").unwrap();
+        assert!(git(root, &["add", ".deepmodebot/policy.xml", "AGENTS.md", "ui/view.ts", "ui/helper.py"])
+            .is_some_and(|(ok, _)| ok));
+        // Overwrite worktree with clean content while staged index still violates budgets & forbids
+        fs::write(root.join("AGENTS.md"), "short\n").unwrap();
+        fs::write(root.join("ui/view.ts"), "export const ok = 1;\n").unwrap();
+        fs::write(root.join("ui/helper.py"), "x = 1\n").unwrap();
+
+        let mut findings = Vec::new();
+        check_policy_xml_with_staged(
+            root,
+            &["ui/view.ts".into(), "ui/helper.py".into()],
+            true,
+            &mut findings,
+        );
+        assert!(
+            !findings.iter().any(|f| f.rule == "rust-only-no-python"),
+            "commented-out <runtime no-python> must not trigger: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| f.rule == "budget-max-lines" && f.file == "AGENTS.md"),
+            "staged AGENTS.md budget violation must be detected: {findings:?}"
+        );
+        let ts_hits: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.rule == "arch-boundary" && f.file == "ui/view.ts")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(ts_hits, vec![1, 2], "ES imports must trigger arch-boundary: {findings:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "arch-boundary" && f.file == "ui/helper.py" && f.message.contains("core/db")),
+            "Python comma/semicolon import must trigger arch-boundary: {findings:?}"
+        );
     }
 }

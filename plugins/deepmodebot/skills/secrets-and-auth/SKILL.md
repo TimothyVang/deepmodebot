@@ -27,12 +27,12 @@ Read before any task that touches API keys, tokens, `.env` files, passwords, use
 7. **CI uses OIDC, not stored cloud keys,** with the trust policy pinned to repo and environment (`sub`). npm publishes through trusted publishing.
 8. **Scan before every commit and push** (gitleaks with `--redact`; checklist in `leak-prevention.md`). Never bypass a hook, push protection, or scanner finding; stop and tell the user.
 9. **Agent config is code.** Review diffs to `.claude/`, `.codex/`, `.gemini/`, `.agents/`, `.antigravity-plugin/`, `.cursor/`, `.vscode/tasks.json`, `.mcp.json`, `AGENTS.md`, and `CLAUDE.md` like executable changes; pin MCP servers and re-approve them when their tools change.
-10. **Changing the user's machine is the user's call.** Creating vault accounts, writing `~/.codex/config.toml`, `~/.claude/settings.json`, or `~/.gemini/antigravity-cli/settings.json`, storing keys in the OS keychain, and installing tools globally are hard stops (deepmodebot's SKILL.md Autonomy): propose the exact change and let the user apply or approve it.
+10. **Changing the user's machine is the user's call.** Creating vault accounts, writing `~/.codex/config.toml`, `~/.claude/settings.json`, or `~/.gemini/antigravity-cli/settings.json`, storing keys in the OS keychain, and installing tools globally are hard stops (deepmodebot's SKILL.md `## Hard invariants, Containment & Autonomy`): propose the exact change and let the user apply or approve it.
 11. **On a leak:** revoke or rotate first, check provider logs, hunt persistence in agent config folders and shell rc files, then rewrite history only if still needed. Forks and clones keep the old commits.
 
 ## What deepmodebot enforces
 
-Nothing on reads. deepmodebot's pure-Rust write guards (`dmb hook claude`, `dmb hook omp` via `skill://deepmodebot/assets/contain/omp-contain.ts`, and `dmb hook agy`) only keep file-tool writes inside the project root; agents can read `.env`, keys, credential files, and saved sessions. The rules above keep values out of output and commits. To block reads, apply the optional settings below.
+deepmodebot's pure-Rust hooks (`dmb hook claude`, `dmb hook omp` via `skill://deepmodebot/assets/contain/omp-contain.ts`, and `dmb hook agy`) enforce write containment plus targeted read/shell checks (hidden holdouts, rule mutations, reward hacks, git hard stops, and Spec-to-100), not general secret-file read blocking. Without an OS sandbox or explicit deny rules, agents can still read `.env`, `~/.ssh`, keys, credential files, and saved sessions; the rules above keep values out of output and commits. To block general secret reads, apply the optional settings below.
 
 ## Optional harness settings (user-level, the user applies them)
 

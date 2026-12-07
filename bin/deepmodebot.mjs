@@ -1,13 +1,22 @@
 #!/usr/bin/env node
 // Thin npm-bin launcher for `npx deepmodebot`: delegates 100% of CLI execution to the native Rust `dmb` binary.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ext = process.platform === "win32" ? ".exe" : "";
+
+function isExistingFile(p) {
+  if (!p) return false;
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
 
 function readExpectedVersions() {
   const versions = new Set();
@@ -30,7 +39,7 @@ function isGlobalBinaryFresh(cand, expectedVersions) {
     const candMtime = statSync(cand).mtimeMs;
     for (const rel of ["package.json", join("native", "Cargo.toml")]) {
       const p = join(pkgRoot, rel);
-      if (existsSync(p) && statSync(p).mtimeMs > candMtime + 1000) {
+      if (isExistingFile(p) && statSync(p).mtimeMs > candMtime + 1000) {
         return false;
       }
     }
@@ -54,7 +63,7 @@ function isGlobalBinaryFresh(cand, expectedVersions) {
 
 function findRustBinary() {
   const envBin = process.env.DMB_BIN;
-  if (envBin && existsSync(envBin)) return envBin;
+  if (isExistingFile(envBin)) return envBin;
 
   const localCandidates = [];
   if (process.env.CARGO_TARGET_DIR) {
@@ -68,7 +77,7 @@ function findRustBinary() {
     join(pkgRoot, "native", "target", "debug", `dmb${ext}`),
   );
   for (const cand of localCandidates) {
-    if (existsSync(cand)) return cand;
+    if (isExistingFile(cand)) return cand;
   }
 
   const globalCand = join(
@@ -77,46 +86,66 @@ function findRustBinary() {
     `dmb${ext}`,
   );
   const expectedVersions = readExpectedVersions();
-  if (existsSync(globalCand) && isGlobalBinaryFresh(globalCand, expectedVersions)) {
+  if (isExistingFile(globalCand) && isGlobalBinaryFresh(globalCand, expectedVersions)) {
     return globalCand;
   }
 
   const manifest = join(pkgRoot, "native", "Cargo.toml");
-  if (existsSync(manifest)) {
+  if (isExistingFile(manifest)) {
     const build = spawnSync(
       "cargo",
       ["build", "--release", "--locked", "--manifest-path", manifest],
-      { stdio: "inherit", windowsHide: true },
+      { stdio: ["ignore", 2, 2], windowsHide: true },
     );
     const builtTarget = process.env.CARGO_TARGET_DIR
       ? join(process.env.CARGO_TARGET_DIR, "release", `dmb${ext}`)
       : join(pkgRoot, "native", "target", "release", `dmb${ext}`);
-    if (build.status === 0 && existsSync(builtTarget)) return builtTarget;
+    if (build.status === 0 && isExistingFile(builtTarget)) return builtTarget;
   }
-  if (existsSync(globalCand)) return globalCand;
+  if (isExistingFile(globalCand)) return globalCand;
   return `dmb${ext}`;
 }
 
-function resolveForwardArgs() {
+function resolveForwardArgs(prefix = null) {
+  const userArgs = process.argv.slice(2);
+  if (prefix) return [prefix, ...userArgs];
   const argv1 = process.argv[1] || "";
   const stem = basename(argv1).replace(/\.(m?js|cmd|ps1|exe)$/i, "").toLowerCase();
-  const userArgs = process.argv.slice(2);
   if (stem === "dmb-gate") return ["gate", ...userArgs];
   if (stem === "dmb-net") return ["net", ...userArgs];
   if (stem === "dmb-studio") return ["studio", ...userArgs];
   return userArgs;
 }
 
-const bin = findRustBinary();
-const res = spawnSync(bin, resolveForwardArgs(), {
-  stdio: "inherit",
-  env: { ...process.env, DMB_DEEPMODE_ROOT: pkgRoot },
-  windowsHide: false,
-});
-if (res.error) {
-  console.error(
-    `deepmodebot: native Rust binary \`${bin}\` failed to start (${res.error.message}). Run \`cargo build --release --locked --manifest-path native/Cargo.toml\`.`,
-  );
-  process.exit(1);
+export function runCli(prefix = null) {
+  const bin = findRustBinary();
+  const res = spawnSync(bin, resolveForwardArgs(prefix), {
+    stdio: "inherit",
+    env: { ...process.env, DMB_DEEPMODE_ROOT: process.env.DMB_DEEPMODE_ROOT || pkgRoot },
+    windowsHide: false,
+  });
+  if (res.error) {
+    console.error(
+      `deepmodebot: native Rust binary \`${bin}\` failed to start (${res.error.message}). Run \`cargo build --release --locked --manifest-path native/Cargo.toml\`.`,
+    );
+    process.exit(1);
+  }
+  process.exit(res.status ?? 1);
 }
-process.exit(res.status ?? 1);
+
+function isDirectEntry(metaUrl) {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const norm = (p) => {
+    let r = resolve(p);
+    try {
+      r = realpathSync(r);
+    } catch {}
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  return norm(entry) === norm(fileURLToPath(metaUrl));
+}
+
+if (isDirectEntry(import.meta.url)) {
+  runCli();
+}

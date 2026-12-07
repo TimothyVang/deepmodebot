@@ -10,8 +10,82 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_STUDIO_FILE_BYTES: usize = 1 << 20;
+const WEBHOOK_REPLAY_TTL: Duration = Duration::from_secs(600);
+const WEBHOOK_REPLAY_MAX_ENTRIES: usize = 4096;
+
+pub struct WebhookReplayCache {
+    seen: Mutex<HashMap<String, Instant>>,
+    ttl: Duration,
+    max_entries: usize,
+}
+
+impl Default for WebhookReplayCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WebhookReplayCache {
+    pub fn new() -> Self {
+        Self::with_limits(WEBHOOK_REPLAY_TTL, WEBHOOK_REPLAY_MAX_ENTRIES)
+    }
+
+    pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            seen: Mutex::new(HashMap::new()),
+            ttl,
+            max_entries: max_entries.max(2),
+        }
+    }
+
+    pub fn check_and_record(&self, source: &str, delivery_id: &str, body_sha256: &str) -> bool {
+        self.check_and_record_at(source, delivery_id, body_sha256, Instant::now())
+    }
+
+    fn check_and_record_at(
+        &self,
+        source: &str,
+        delivery_id: &str,
+        body_sha256: &str,
+        now: Instant,
+    ) -> bool {
+        let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < self.ttl);
+
+        let body_key = format!("body:{source}:{body_sha256}");
+        let id_key = if delivery_id.is_empty() {
+            None
+        } else {
+            Some(format!("id:{source}:{delivery_id}"))
+        };
+        if map.contains_key(&body_key)
+            || id_key.as_ref().is_some_and(|k| map.contains_key(k))
+        {
+            return false;
+        }
+        let needed = if id_key.is_some() { 2 } else { 1 };
+        while map.len().saturating_add(needed) > self.max_entries {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                map.remove(&k);
+            } else {
+                break;
+            }
+        }
+        map.insert(body_key, now);
+        if let Some(k) = id_key {
+            map.insert(k, now);
+        }
+        true
+    }
+}
 
 pub async fn handle_studio_memory(
     State(srv): State<Arc<Server>>,
@@ -107,7 +181,14 @@ pub async fn handle_studio_sim(
         Ok(r) => r,
         Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
     };
-    let sim_dir = Path::new(&repo).join(".deepmodebot").join("sim");
+    let repo_p = Path::new(&repo);
+    let sim_dir = match crate::config::resolve_contained_fs_path(
+        repo_p,
+        Path::new(".deepmodebot/sim"),
+    ) {
+        Ok(d) => d,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
     let sim_dir_str = sim_dir.to_string_lossy().to_string();
     let Ok(entries) = std::fs::read_dir(&sim_dir) else {
         return json_resp(
@@ -118,10 +199,18 @@ pub async fn handle_studio_sim(
     let mut files = Vec::new();
     for ent in entries.flatten() {
         let p = ent.path();
-        if p.is_dir() {
+        let Ok(resolved) = crate::config::resolve_contained_fs_path(repo_p, &p) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&resolved) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_STUDIO_FILE_BYTES as u64 {
             continue;
         }
-        let raw = std::fs::read(&p).unwrap_or_default();
+        let Ok(raw) = crate::config::read_file_capped(&resolved, MAX_STUDIO_FILE_BYTES) else {
+            continue;
+        };
         let parsed: Value = serde_json::from_slice(&raw)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).to_string()));
         files.push(json!({
@@ -143,12 +232,16 @@ pub async fn handle_studio_rules(
         Ok(r) => r,
         Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
     };
-    let ledger_path = Path::new(&repo)
-        .join(".deepmodebot")
-        .join("rules")
-        .join("ledger.json");
+    let repo_p = Path::new(&repo);
+    let ledger_path = match crate::config::resolve_contained_fs_path(
+        repo_p,
+        Path::new(".deepmodebot/rules/ledger.json"),
+    ) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
     let ledger_str = ledger_path.to_string_lossy().to_string();
-    let Ok(raw) = std::fs::read(&ledger_path) else {
+    let Ok(raw) = crate::config::read_file_capped(&ledger_path, MAX_STUDIO_FILE_BYTES) else {
         return json_resp(
             StatusCode::OK,
             json!({"exists": false, "path": ledger_str, "ledger": null}),
@@ -227,10 +320,9 @@ pub fn verify_webhook_signature(secret: &str, body: &[u8], sig_header: &str) -> 
     if secret.is_empty() {
         return false;
     }
-    let sig = sig_header
-        .trim()
-        .strip_prefix("sha256=")
-        .unwrap_or(sig_header.trim());
+    let Some(sig) = sig_header.trim().strip_prefix("sha256=") else {
+        return false;
+    };
     let Ok(got_bytes) = hex::decode(sig) else {
         return false;
     };
@@ -244,7 +336,6 @@ pub fn verify_webhook_signature(secret: &str, body: &[u8], sig_header: &str) -> 
 pub async fn handle_channel_webhook(
     State(srv): State<Arc<Server>>,
     AxumPath(source): AxumPath<String>,
-    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
@@ -277,6 +368,23 @@ pub async fn handle_channel_webhook(
             json!({"error": "invalid webhook signature"}),
         );
     }
+    let delivery_id = headers
+        .get("x-github-delivery")
+        .or_else(|| headers.get("x-delivery-id"))
+        .or_else(|| headers.get("x-webhook-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    let body_hash = dmb_core::crypto::sha256_hex(&raw);
+    if !srv
+        .webhook_replay
+        .check_and_record(&source, delivery_id, &body_hash)
+    {
+        return json_resp(
+            StatusCode::CONFLICT,
+            json!({"error": "duplicate or replayed webhook"}),
+        );
+    }
     let obj: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     if let Some(ch) = obj.get("challenge").and_then(|v| v.as_str()) {
         if !ch.is_empty() {
@@ -300,10 +408,9 @@ pub async fn handle_channel_webhook(
     let _ = srv.store.upsert_run(&mut rec);
 
     let mut triggered_thread = String::new();
-    let dispatch_flag = q.get("dispatch").map(String::as_str) == Some("1");
     if !prompt.is_empty()
         && !webhook_secret.is_empty()
-        && (dispatch_flag || prompt.to_lowercase().contains("@deepmodebot"))
+        && prompt.to_lowercase().contains("@deepmodebot")
     {
         let (def_harness, repo_root) = {
             let cfg = srv.cfg.read().unwrap_or_else(|e| e.into_inner());
@@ -375,5 +482,33 @@ mod tests {
         assert!(!verify_webhook_signature(secret, payload, "sha256=deadbeef"));
         assert!(!verify_webhook_signature("", payload, ""));
         assert!(!verify_webhook_signature("", payload, &sig));
+    }
+
+    #[test]
+    fn webhook_signature_requires_strict_sha256_prefix() {
+        let secret = "whsec_test_123";
+        let payload = br#"{"comment":{"body":"hello"}}"#;
+        let raw_hex = dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), payload);
+        assert!(!verify_webhook_signature(secret, payload, &raw_hex));
+        assert!(!verify_webhook_signature(secret, payload, &format!("sha1={raw_hex}")));
+        assert!(verify_webhook_signature(secret, payload, &format!("sha256={raw_hex}")));
+    }
+
+    #[test]
+    fn webhook_replay_cache_dedups_expires_and_bounds_size() {
+        let cache = WebhookReplayCache::with_limits(Duration::from_secs(60), 4);
+        let t0 = Instant::now();
+        assert!(cache.check_and_record_at("github", "del-1", "hash-a", t0));
+        // Same body with different delivery id is still rejected as replay
+        assert!(!cache.check_and_record_at("github", "del-2", "hash-a", t0));
+        // Same delivery id with different body is also rejected
+        assert!(!cache.check_and_record_at("github", "del-1", "hash-b", t0));
+        // After TTL expires, allowed again
+        let t1 = t0 + Duration::from_secs(61);
+        assert!(cache.check_and_record_at("github", "del-1", "hash-a", t1));
+        // Bounded eviction prevents unbounded growth
+        assert!(cache.check_and_record_at("github", "del-3", "hash-c", t1 + Duration::from_secs(1)));
+        assert!(cache.check_and_record_at("github", "del-4", "hash-d", t1 + Duration::from_secs(2)));
+        assert!(cache.seen.lock().unwrap().len() <= 4);
     }
 }

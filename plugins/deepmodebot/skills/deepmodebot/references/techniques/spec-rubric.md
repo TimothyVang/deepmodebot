@@ -28,8 +28,8 @@ Tools: native Rust `dmb start` / `dmb prove` / `dmb checkpoint` / `dmb resume` (
 
 - **Auto-arm:** `PreInvocation` (`agy`), `UserPromptSubmit` (`claude`), and `before_agent_start` (`omp`) arm the session and inject the Spec-to-100 contract. Opt out only via `DEEPMODEBOT_SPEC_RUBRIC=0` or `.deepmodebot.json` `"specRubric": false`.
 - **Spec-First write gate:** `PreToolUse` / `tool_call` blocks non-`.scratch` repo edits until `dmb start` or `dmb spec init` locks the board.
-- **Anti-tamper:** direct edits or shell mutations targeting `.scratch/spec-rubric/*.db` are denied; SQLite score edits without valid receipts fail `dmb spec verdict --strict`.
-- **No ship under 100:** `git commit`, `git push`, `gh pr create`, and `gh pr merge` are blocked until `dmb spec verdict --strict` passes (except `wip:` / `test(repro):` commits on non-default branches with an active `dmb checkpoint --pause`).
+- **Anti-tamper:** direct edits or shell mutations targeting `.scratch/spec-rubric/*.db` are denied; SQLite score edits without valid receipts fail `dmb spec verdict`.
+- **No ship under 100:** `git commit`, `git push`, `gh pr create`, and `gh pr merge` are blocked until `dmb spec verdict` passes (except `wip:` / `test(repro):` commits on non-default branches with an active `dmb checkpoint --pause`).
 - **Stop gate:** `Stop` (`agy`/`claude`) and `session_stop` (`omp`) block finishing while any non-blocked, non-paused spec is `< 100` or stale (capped at 3 continuations per turn; genuinely blocked items require `dmb spec block --evidence ... --unblock ...`).
 
 **Done when** every spec is `100/100` with fresh proof (`dmb gate spec` exits 0) and reported in the reply scoreboard.

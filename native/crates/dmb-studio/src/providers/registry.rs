@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub const EMBEDDED_CATALOG_JSON: &str = include_str!("../../data/catalog.json");
@@ -320,7 +320,6 @@ pub struct Registry {
     pub custom: RwLock<HashMap<String, CustomProviderEntry>>,
     pub omp_dir: String,
     key_cache: Mutex<HashMap<String, CachedApiKey>>,
-    key_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     key_ttl: Duration,
 }
 
@@ -338,7 +337,6 @@ impl Registry {
             custom: RwLock::new(HashMap::new()),
             omp_dir: omp_agent_dir.to_string(),
             key_cache: Mutex::new(HashMap::new()),
-            key_locks: Mutex::new(HashMap::new()),
             key_ttl: Duration::from_secs(60),
         };
         if !omp_agent_dir.is_empty() {
@@ -492,49 +490,13 @@ impl Registry {
                     }
                 }
             }
-            let spec_lock = {
-                let mut locks = self.key_locks.lock().unwrap_or_else(|e| e.into_inner());
-                locks
-                    .entry(spec.to_string())
-                    .or_insert_with(|| Arc::new(Mutex::new(())))
-                    .clone()
-            };
-            let _guard = spec_lock.lock().unwrap_or_else(|e| e.into_inner());
-            {
-                let cache = self.key_cache.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(hit) = cache.get(spec) {
-                    if Instant::now() < hit.expires {
-                        return Ok(hit.val.clone());
-                    }
-                }
-            }
             let cmdline = rest.trim();
-            #[cfg(windows)]
-            let mut cmd = {
-                use std::os::windows::process::CommandExt;
-                let mut c = Command::new("cmd");
-                c.arg("/C").raw_arg(format!("\"{cmdline}\""));
-                c
+            let cwd = if !self.omp_dir.is_empty() && Path::new(&self.omp_dir).is_dir() {
+                Some(Path::new(&self.omp_dir))
+            } else {
+                None
             };
-            #[cfg(not(windows))]
-            let mut cmd = {
-                let mut c = Command::new("sh");
-                c.args(["-c", cmdline]);
-                c
-            };
-            if !self.omp_dir.is_empty() && Path::new(&self.omp_dir).is_dir() {
-                cmd.current_dir(&self.omp_dir);
-            }
-            let output = cmd
-                .output()
-                .map_err(|e| format!("resolve custom apiKey command: {e}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "resolve custom apiKey command exited with {}",
-                    output.status
-                ));
-            }
-            let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let val = run_custom_key_command(cmdline, cwd, Duration::from_secs(10))?;
             if !val.is_empty() {
                 let mut cache = self.key_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.insert(
@@ -603,4 +565,103 @@ pub fn is_env_var_name(s: &str) -> bool {
         return false;
     }
     true
+}
+
+fn run_custom_key_command(
+    cmdline: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{cmdline}\""));
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmdline]);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("resolve custom apiKey command: {e}"))?;
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let pid = child.id();
+                    let _ = child.kill();
+                    dmb_core::process::kill_process_tree(pid);
+                    let _ = child.wait();
+                    return Err(format!(
+                        "resolve custom apiKey command timed out after {}s",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait custom apiKey command: {e}"));
+            }
+        }
+    };
+    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let _stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    if !status.success() {
+        return Err(format!("resolve custom apiKey command exited with {status}"));
+    }
+    Ok(String::from_utf8_lossy(&stdout_bytes).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_key_command_respects_timeout_and_returns_stdout() {
+        let ok = run_custom_key_command("echo secret-key-42", None, Duration::from_secs(5))
+            .expect("fast command succeeds");
+        assert_eq!(ok, "secret-key-42");
+
+        let slow_cmd = if cfg!(windows) {
+            "ping -n 6 127.0.0.1 >nul"
+        } else {
+            "sleep 5"
+        };
+        let start = Instant::now();
+        let err = run_custom_key_command(slow_cmd, None, Duration::from_millis(300))
+            .expect_err("slow command must time out");
+        assert!(err.contains("timed out"), "got: {err}");
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
 }

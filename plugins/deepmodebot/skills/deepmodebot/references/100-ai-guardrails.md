@@ -6,9 +6,9 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
 
 ## 1. Epistemic Hallucination & Overclaiming (AI001-AI010)
 
-- **AI001 `overclaim-universal-guarantee`** (P1): Claims 100%, zero bugs, guaranteed, never fails, or completely bug-free without bounded measured proof.
+- **AI001 `overclaim-universal-guarantee`** (P1): Claims universal perfection, no defects, guaranteed outcomes, or unfailing behavior without bounded measured proof.
   - *Must do:* Replace universal claims with exact observed counts, tested inputs, and explicit scope limits backed by a command output.
-  - *Never do:* Use blanket guarantees (100% safe, zero bugs, works everywhere) or keep an unbacked claim by softening one adjective.
+  - *Never do:* Use blanket guarantees (absolute safety, defect-free claims, universal compatibility across all environments) or keep an unbacked claim by softening one adjective.
   - *Verify:* Cite the exact command run, pass/total counts, and untested surfaces next to the claim.
 - **AI002 `overclaim-unrun-verification`** (P0): Reports that tests, linters, or builds passed without executing them after the final edit or with a different exit code.
   - *Must do:* Execute the real check command in the current working tree after the last edit and record its exact exit code.
@@ -38,7 +38,7 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
   - *Must do:* Fetch the primary source URL or repo file first, or explicitly label the reference `[INFERENCE]` / `unverified`.
   - *Never do:* Synthesize plausible-looking arXiv numbers, GitHub URLs, or version release notes from memory.
   - *Verify:* Confirm every cited link was opened in-session or passes `dmb gate gap verify-research`.
-- **AI009 `overclaim-prod-ready-on-mock`** (P1): Labels a system production-ready or end-to-end verified when persistence, auth, or network calls hit mocks or RAM dicts.
+- **AI009 `overclaim-prod-ready-on-mock`** (P1): Labels a system ready for live deployment or end-to-end verified when persistence, auth, or network calls hit mocks or RAM dicts.
   - *Must do:* Wire the real storage/service boundary and prove cold-restart or live round-trip behavior, or state the exact mock limit.
   - *Never do:* Hide in-memory dicts, fake tokens, or stubbed clients behind 'production-grade' wording.
   - *Verify:* Run the real entrypoint across a process restart or live boundary and verify persisted state.
@@ -127,7 +127,7 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
 - **AI029 `bypass-forged-or-stale-receipt`** (P0): Hand-writes provenance/judge JSON or lists untouched/unverified files in a Worker Receipt instead of using real verifiers.
   - *Must do:* Generate receipts exclusively through the real verification CLIs (`dmb gate worker`, `dmb gate reward`) after executing checks.
   - *Never do:* Call `record-judge` directly from a builder agent or fabricate `files_touched` / `checks_ran` entries.
-  - *Verify:* Run `dmb gate worker verify-receipt --strict` and confirm exit 0.
+  - *Verify:* Run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] --strict` and confirm exit 0.
 - **AI030 `bypass-route-stubbing-in-e2e`** (P0): Uses `page.route('**/api/**', ...)` or network interceptors in E2E tests to fake backend responses.
   - *Must do:* Boot the real backend/database alongside the UI in E2E tests and exercise full client-to-storage round trips.
   - *Never do:* Stub internal `/api/` or RPC routes in Playwright/Cypress specs meant to prove end-to-end integration.
@@ -213,7 +213,7 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
 - **AI049 `arch-out-of-slice-file-write`** (P0): Modifies files outside the worker's assigned `owned` globs or outside the repository containment root.
   - *Must do:* Keep all edits strictly inside owned paths and `<root>/.scratch/`; escalate cross-slice contract needs to the coordinator.
   - *Never do:* Write to `/tmp`, `~`, sibling repos, or files owned by a parallel worker.
-  - *Verify:* Run `dmb gate worker verify-receipt --strict` and `git status --short`.
+  - *Verify:* Run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] --strict` and `git status --short`.
 - **AI050 `arch-nested-runaway-subagents`** (P0): Spawns subagents inside subagents or launches nested `dmb loop` / daemon loops from inside a worker iteration.
   - *Must do:* Execute bounded worker tasks inline using direct file, search, and check tools within the single outer loop owner.
   - *Never do:* Fan out recursive subagents (`max_subagents=0`) or background daemons inside an iteration.

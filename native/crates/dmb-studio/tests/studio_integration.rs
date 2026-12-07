@@ -700,10 +700,29 @@ async fn test_guard_smart_qa_bypass_fence_receipt_and_circuit_breaker() {
     assert!(!res_fail.ok);
     assert!(res_fail.problems[0].contains("receipt-check-not-run"));
 
+    let echo_ev = vec![StreamEvent {
+        kind: "tool_call".to_string(),
+        tool_name: "execute".to_string(),
+        command: "echo cargo test --all".to_string(),
+        exit_code: Some(0),
+        ..Default::default()
+    }];
+    assert!(!guard::check_trace_receipt(&echo_ev, fake_receipt).ok);
+
+    let nonzero_ev = vec![StreamEvent {
+        kind: "tool_call".to_string(),
+        tool_name: "execute".to_string(),
+        command: "cargo test --all".to_string(),
+        exit_code: Some(1),
+        ..Default::default()
+    }];
+    assert!(!guard::check_trace_receipt(&nonzero_ev, fake_receipt).ok);
+
     let real_ev = vec![StreamEvent {
         kind: "tool_call".to_string(),
         tool_name: "execute".to_string(),
         command: "cargo test --all --nocapture".to_string(),
+        exit_code: Some(0),
         ..Default::default()
     }];
     let res_ok = guard::check_trace_receipt(&real_ev, fake_receipt);
@@ -884,17 +903,28 @@ async fn test_cron_matcher_and_webhook_challenge() {
         .unwrap();
     assert_eq!(bad_sig.status(), 401);
 
-    // 3. Properly HMAC-signed Slack challenge succeeds
+    // 3. Signature without strict sha256= prefix fails closed (401)
     let payload = br#"{"challenge":"slack-verify-xyz"}"#;
-    let sig = format!(
-        "sha256={}",
-        dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), payload)
-    );
+    let raw_hex = dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), payload);
+    let no_prefix = th
+        .client
+        .post(format!("{}/webhooks/slack", th.base_url))
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", &raw_hex)
+        .body(payload.as_slice())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_prefix.status(), 401);
+
+    // 4. Properly HMAC-signed Slack challenge succeeds, then replay fails with 409 Conflict
+    let sig = format!("sha256={raw_hex}");
     let resp = th
         .client
         .post(format!("{}/webhooks/slack", th.base_url))
         .header("content-type", "application/json")
-        .header("x-hub-signature-256", sig)
+        .header("x-hub-signature-256", &sig)
+        .header("x-github-delivery", "del-slack-1")
         .body(payload.as_slice())
         .send()
         .await
@@ -902,6 +932,41 @@ async fn test_cron_matcher_and_webhook_challenge() {
     assert_eq!(resp.status(), 200);
     let out: Value = resp.json().await.unwrap();
     assert_eq!(out["challenge"], json!("slack-verify-xyz"));
+
+    let replay = th
+        .client
+        .post(format!("{}/webhooks/slack", th.base_url))
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", &sig)
+        .header("x-github-delivery", "del-slack-2")
+        .body(payload.as_slice())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), 409, "replayed webhook must return 409 Conflict");
+
+    // 5. Unsigned ?dispatch=1 query param must NOT dispatch a thread without @deepmodebot
+    let plain_payload = br#"{"comment":{"body":"just a regular comment"}}"#;
+    let plain_sig = format!(
+        "sha256={}",
+        dmb_core::crypto::hmac_sha256_hex(secret.as_bytes(), plain_payload)
+    );
+    let disp_resp = th
+        .client
+        .post(format!("{}/webhooks/github?dispatch=1", th.base_url))
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", &plain_sig)
+        .body(plain_payload.as_slice())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disp_resp.status(), 202);
+    let disp_json: Value = disp_resp.json().await.unwrap();
+    assert_eq!(
+        disp_json["thread_id"],
+        json!(""),
+        "unsigned ?dispatch=1 must not spawn a thread: {disp_json}"
+    );
 }
 
 #[tokio::test]
@@ -1725,4 +1790,198 @@ async fn test_perf_custom_key_caching_fts5_punctuation_and_async_run() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(done_status, "success");
+}
+
+#[tokio::test]
+async fn test_wave4_security_and_lifecycle_hardening() {
+    let th = new_test_server("wave4", "UNUSED_W4").await;
+    let repo_root = th.srv.cfg.read().unwrap().repo_root.clone();
+    let repo_p = Path::new(&repo_root);
+
+    // 1. Host header validation stays active on unauthenticated public routes even on 0.0.0.0
+    {
+        let mut cfg = th.srv.cfg.write().unwrap();
+        cfg.bind_addr = "0.0.0.0:8765".to_string();
+        cfg.auth_token = "wave4-remote-token".to_string();
+    }
+    let bad_pub_host = th
+        .client
+        .get(format!("{}/ok", th.base_url))
+        .header("Host", "evil.attacker.com:8765")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pub_host.status(), 403);
+    let wildcard_pub_host = th
+        .client
+        .get(format!("{}/ok", th.base_url))
+        .header("Host", "0.0.0.0:8765")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wildcard_pub_host.status(), 403);
+    let authed_pub_host = th
+        .client
+        .get(format!("{}/ok", th.base_url))
+        .header("Host", "studio.lan:8765")
+        .header("Authorization", "Bearer wave4-remote-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authed_pub_host.status(), 200);
+
+    // Restore loopback bind + no auth for remaining endpoint tests
+    {
+        let mut cfg = th.srv.cfg.write().unwrap();
+        cfg.bind_addr = "127.0.0.1:8765".to_string();
+        cfg.auth_token.clear();
+    }
+
+    // 2. Symlink/junction escape blocked on /api/studio/sim, /api/studio/prompts, and /api/studio/rules/decide
+    let outside = TempDirGuard::new("wave4-out");
+    std::fs::write(outside.path().join("leak.json"), r#"{"secret":"do-not-read"}"#).unwrap();
+    std::fs::write(outside.path().join("SKILL.md"), "EXTERNAL_PROMPT_SECRET").unwrap();
+    let sim_parent = repo_p.join(".deepmodebot");
+    std::fs::create_dir_all(&sim_parent).unwrap();
+    let sim_link = sim_parent.join("sim");
+    let rules_link = sim_parent.join("rules");
+    let skills_parent = repo_p.join(".agents").join("skills");
+    std::fs::create_dir_all(&skills_parent).unwrap();
+    let skill_link = skills_parent.join("escaped-skill");
+
+    let make_dir_link = |link: &Path, target: &Path| -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+    };
+    assert!(make_dir_link(&sim_link, outside.path()));
+    assert!(make_dir_link(&rules_link, outside.path()));
+    assert!(make_dir_link(&skill_link, outside.path()));
+
+    let sim_resp = th
+        .client
+        .get(format!("{}/api/studio/sim", th.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sim_resp.status(), 403, "escaped .deepmodebot/sim must return 403");
+
+    let prompts_resp: Value = th
+        .client
+        .get(format!("{}/api/studio/prompts", th.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !prompts_resp.to_string().contains("EXTERNAL_PROMPT_SECRET"),
+        "GET /api/studio/prompts leaked symlinked external file: {prompts_resp}"
+    );
+
+    let decide_resp = th
+        .client
+        .post(format!("{}/api/studio/rules/decide", th.base_url))
+        .json(&json!({"rule_id": "r-escape", "decision": "approved"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decide_resp.status(), 403, "escaped .deepmodebot/rules must return 403");
+    assert!(
+        !outside.path().join("ledger.json").exists(),
+        "symlinked rules dir must not allow external overwrite"
+    );
+
+    // 3. POST /api/studio/config rejects invalid default_sandbox and allowed_harnesses
+    let bad_sb_cfg = th
+        .client
+        .post(format!("{}/api/studio/config", th.base_url))
+        .json(&json!({"default_sandbox": "malicious-tier"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_sb_cfg.status(), 400);
+
+    let bad_h_cfg = th
+        .client
+        .post(format!("{}/api/studio/config", th.base_url))
+        .json(&json!({"allowed_harnesses": ["bogus-harness"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_h_cfg.status(), 400);
+
+    // 4. Nonexistent thread does not leak into thread_mu; DELETE /threads/:id cleans up sandbox
+    let missing_err = th
+        .srv
+        .orchestrator
+        .execute_run(
+            "nonexistent-thread-xyz",
+            dmb_studio::orchestrator::RunInput {
+                prompt: "hi".to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(missing_err.is_err());
+    assert_eq!(
+        th.srv.orchestrator.thread_lock_count(),
+        0,
+        "missing thread must not insert into thread_mu"
+    );
+
+    let t_with_sb = th
+        .srv
+        .orchestrator
+        .create_thread("deepmode-worker", "direct", "", &repo_root, "local", Value::Null)
+        .await
+        .unwrap();
+    assert!(
+        th.srv
+            .sandbox
+            .list()
+            .iter()
+            .any(|s| s.thread_id == t_with_sb.thread_id),
+        "expected sandbox associated with thread"
+    );
+    let del_resp = th
+        .client
+        .delete(format!("{}/threads/{}", th.base_url, t_with_sb.thread_id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    assert!(
+        !th.srv
+            .sandbox
+            .list()
+            .iter()
+            .any(|s| s.thread_id == t_with_sb.thread_id),
+        "DELETE /threads/:id must remove thread sandbox"
+    );
+
+    // 5. Arena rejects >8 candidates with 400
+    let too_many_cands: Vec<Value> = (0..9)
+        .map(|i| json!({"label": format!("c{i}"), "harness": "direct"}))
+        .collect();
+    let arena_bad = th
+        .client
+        .post(format!("{}/api/studio/arena", th.base_url))
+        .json(&json!({"prompt": "race", "candidates": too_many_cands}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(arena_bad.status(), 400);
 }

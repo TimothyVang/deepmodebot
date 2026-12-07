@@ -19,8 +19,15 @@ jobs:
   skill-integrity:
     timeout-minutes: 3
     inputs:
+      - "README.md"
+      - "brand/brand.json"
+      - "docs/llms-full.txt"
+      - ".claude-plugin/marketplace.json"
+      - ".omp-plugin/marketplace.json"
+      - ".agents/plugins/marketplace.json"
+      - "plugins/deepmodebot/.*-plugin/plugin.json"
+      - "native/crates/dmb-hooks/src/agy.rs"
       - "plugins/deepmodebot/skills/**/*.md"
-      - "plugins/deepmodebot/.antigravity-plugin/skills/**/*.md"
       - "plugins/deepmodebot/agents/**"
       - "plugins/deepmodebot/commands/*.md"
       - "plugins/deepmodebot/skills/deepmodebot/worker.md"
@@ -34,13 +41,18 @@ jobs:
         run: dmb gate agents check .
 
   cli-smoke:
+    needs: [rust-workspace]
     timeout-minutes: 3
     inputs:
-      - "bin/deepmodebot.mjs"
+      - "bin/**"
       - "test/*.test.mjs"
       - "package.json"
+      - "native/Cargo.toml"
+      - "native/dmb-gate/**"
+      - "native/crates/**"
       - ".claude-plugin/*.json"
       - ".omp-plugin/*.json"
+      - ".agents/plugins/marketplace.json"
       - "plugins/deepmodebot/.claude-plugin/*.json"
       - "plugins/deepmodebot/.antigravity-plugin/*.json"
       - "plugins/deepmodebot/.codex-plugin/*.json"
@@ -53,13 +65,19 @@ jobs:
     inputs:
       - ".deepmodebot/sim.json"
       - ".deepmodebot/policy.xml"
+      - ".deepmodebot/ci.yml"
+      - "bin/**"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - ".omp/**"
+      - ".claude/**"
+      - ".agents/**"
       - "native/dmb-gate/src/**"
       - "native/crates/**"
       - "plugins/**"
     steps:
       - name: Verify Self-Improvement Memory (arXiv:2611.18856)
         run: dmb gate sim check --root .
-
   anti-slop:
     timeout-minutes: 2
     steps:

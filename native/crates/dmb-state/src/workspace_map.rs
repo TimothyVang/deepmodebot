@@ -3,7 +3,7 @@ use dmb_core::paths::{
 };
 use dmb_core::process::{new_command, run_cmd_full, which, CmdResult};
 use regex::Regex;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1157,7 +1157,7 @@ fn extract_rust_symbols(text: &str) -> Vec<(String, &'static str, i64, String)> 
                     .split('{')
                     .next()
                     .unwrap_or(stripped)
-                    .trim_end_matches(|c: char| c == ';' || c == ' ');
+                    .trim_end_matches([';', ' ']);
                 out.push((name, *kind, (idx + 1) as i64, cap_sig(sig_raw, MAX_SIGNATURE_CHARS)));
                 break;
             }
@@ -2307,27 +2307,10 @@ pub fn summarize_checks(rollup: Option<&Value>) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_uppercase();
-        let status = obj
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_uppercase();
         match conclusion.as_str() {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => passed += 1,
             "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
             | "STARTUP_FAILURE" => failed += 1,
-            "PENDING" | "EXPECTED" | "" => {
-                if matches!(
-                    status.as_str(),
-                    "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING" | "REQUESTED"
-                ) || conclusion.is_empty()
-                    || matches!(conclusion.as_str(), "PENDING" | "EXPECTED")
-                {
-                    pending += 1;
-                } else {
-                    pending += 1;
-                }
-            }
             _ => pending += 1,
         }
     }
@@ -4347,10 +4330,13 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             }
             let before_bytes = db_disk_bytes(&db_path);
             let cutoff = now_f64() - (opts.days.max(0.0) * 86400.0);
-            let conn = connect_db(&db_path, false)?;
+            let mut conn = connect_db(&db_path, false)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
             let mut wt_max_by_repo: HashMap<String, f64> = HashMap::new();
             {
-                let mut stmt = conn
+                let mut stmt = tx
                     .prepare("SELECT repo_key, MAX(updated_at) FROM workspaces GROUP BY repo_key")
                     .map_err(|e| e.to_string())?;
                 let rows = stmt
@@ -4362,8 +4348,8 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             }
             let mut drop_repos = Vec::new();
             {
-                let mut stmt = conn
-                    .prepare("SELECT repo_key, main_checkout, last_sync_ts FROM repos")
+                let mut stmt = tx
+                    .prepare("SELECT repo_key, main_checkout, last_sync_ts, last_pr_sync_ts FROM repos")
                     .map_err(|e| e.to_string())?;
                 let rows = stmt
                     .query_map([], |r| {
@@ -4371,11 +4357,12 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, f64>(2)?,
+                            r.get::<_, f64>(3)?,
                         ))
                     })
                     .map_err(|e| e.to_string())?;
-                for (rk, mc, lts) in rows.flatten() {
-                    let mut last_ts = lts;
+                for (rk, mc, lts, lpr_ts) in rows.flatten() {
+                    let mut last_ts = lts.max(lpr_ts);
                     if last_ts <= 0.0 {
                         last_ts = wt_max_by_repo.get(&rk).copied().unwrap_or(0.0);
                     }
@@ -4386,13 +4373,13 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 }
             }
             for rk in &drop_repos {
-                conn.execute("DELETE FROM repos WHERE repo_key = ?1", params![rk])
+                tx.execute("DELETE FROM repos WHERE repo_key = ?1", params![rk])
                     .map_err(|e| e.to_string())?;
             }
 
             let mut drop_wts = Vec::new();
             {
-                let mut stmt = conn
+                let mut stmt = tx
                     .prepare("SELECT repo_key, worktree_key, path, updated_at FROM workspaces")
                     .map_err(|e| e.to_string())?;
                 let rows = stmt
@@ -4413,30 +4400,31 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 }
             }
             for (rk, wk) in &drop_wts {
-                conn.execute("DELETE FROM workspaces WHERE worktree_key = ?1", params![wk])
+                tx.execute("DELETE FROM workspaces WHERE worktree_key = ?1", params![wk])
                     .map_err(|e| e.to_string())?;
                 if wk != rk {
-                    conn.execute(
+                    tx.execute(
                         "DELETE FROM files WHERE repo_key = ?1 AND worktree_key = ?2",
                         params![rk, wk],
                     )
                     .map_err(|e| e.to_string())?;
-                    conn.execute(
+                    tx.execute(
                         "DELETE FROM worktree_deleted WHERE repo_key = ?1 AND worktree_key = ?2",
                         params![rk, wk],
                     )
                     .map_err(|e| e.to_string())?;
                 }
             }
-            let dropped_prs = conn
+            let dropped_prs = tx
                 .execute("DELETE FROM prs WHERE synced_at > 0 AND synced_at < ?1", params![cutoff])
                 .map_err(|e| e.to_string())?;
-            let dropped_states = conn
+            let dropped_states = tx
                 .execute(
                     "DELETE FROM project_state WHERE updated_at > 0 AND updated_at < ?1",
                     params![cutoff],
                 )
                 .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
             let _ = conn.execute("INSERT INTO symbols_fts(symbols_fts) VALUES('optimize')", []);
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
             drop(conn);
@@ -4654,5 +4642,72 @@ mod tests {
         );
         drop(verify_conn);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn summarize_checks_and_prune_preserves_freshly_pr_synced_repo() {
+        let rollup = json!([
+            {"conclusion": "SUCCESS"},
+            {"conclusion": "FAILURE"},
+            {"conclusion": "", "status": "IN_PROGRESS"},
+            {"conclusion": "PENDING"}
+        ]);
+        assert_eq!(summarize_checks(Some(&rollup)), "fail:1,pending:2,pass:1");
+
+        let fresh_repo = mk_temp_repo("prune-fresh-pr");
+        let stale_repo = mk_temp_repo("prune-stale");
+        let db_path = fresh_repo.join(".scratch").join("workspace-map.db");
+        let fresh_info = resolve_repo(&fresh_repo).unwrap();
+        let stale_info = resolve_repo(&stale_repo).unwrap();
+
+        let conn = connect_db(&db_path, false).unwrap();
+        upsert_repo_row(&conn, &fresh_info, false).unwrap();
+        conn.execute(
+            "UPDATE repos SET last_pr_sync_ts = ?1 WHERE repo_key = ?2",
+            params![now_f64(), fresh_info.repo_key],
+        )
+        .unwrap();
+        upsert_repo_row(&conn, &stale_info, false).unwrap();
+        conn.execute(
+            "UPDATE repos SET last_sync_ts = 1.0, last_pr_sync_ts = 1.0 WHERE repo_key = ?1",
+            params![stale_info.repo_key],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            run_cli_inner(&[
+                "prune".into(),
+                "--db".into(),
+                db_path.to_string_lossy().into_owned(),
+                "--days".into(),
+                "30".into(),
+                "--json".into(),
+            ])
+            .unwrap(),
+            0
+        );
+
+        let check_conn = connect_db(&db_path, true).unwrap();
+        let fresh_exists: i64 = check_conn
+            .query_row(
+                "SELECT COUNT(*) FROM repos WHERE repo_key = ?1",
+                params![fresh_info.repo_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let stale_exists: i64 = check_conn
+            .query_row(
+                "SELECT COUNT(*) FROM repos WHERE repo_key = ?1",
+                params![stale_info.repo_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fresh_exists, 1, "freshly PR-synced repo must survive prune");
+        assert_eq!(stale_exists, 0, "stale repo should be pruned");
+        drop(check_conn);
+
+        let _ = fs::remove_dir_all(&fresh_repo);
+        let _ = fs::remove_dir_all(&stale_repo);
     }
 }

@@ -759,6 +759,48 @@ fn has_raw_hex_soup(low_full: &str) -> bool {
     hexes.len() >= 6
 }
 
+fn has_ease_in_transition(low: &str) -> bool {
+    let bytes = low.as_bytes();
+    let has_timing_ctx = low.contains("transition")
+        || low.contains("animation")
+        || low.contains("timing-function")
+        || low.contains("easing")
+        || low.contains("ease:");
+    let has_class_ctx = low.contains("class=")
+        || low.contains("classname=")
+        || low.contains("clsx(")
+        || low.contains("cn(")
+        || low.contains("cva(");
+    let mut from = 0;
+    while let Some(rel) = low[from..].find("ease-in") {
+        let pos = from + rel;
+        let end = pos + "ease-in".len();
+        from = end;
+        let prev_ok = pos == 0
+            || matches!(
+                bytes[pos - 1],
+                b' ' | b'\t' | b':' | b'"' | b'\'' | b'`' | b',' | b'(' | b'{' | b';'
+            );
+        let next_ok = end == bytes.len()
+            || matches!(
+                bytes[end],
+                b' ' | b'\t' | b'"' | b'\'' | b'`' | b',' | b')' | b'}' | b';'
+            );
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let is_tailwind_variant = pos > 0 && bytes[pos - 1] == b':';
+        let is_quoted_token = pos > 0
+            && end < bytes.len()
+            && bytes[pos - 1] == bytes[end]
+            && matches!(bytes[pos - 1], b'"' | b'\'' | b'`');
+        if has_timing_ctx || has_class_ctx || is_tailwind_variant || is_quoted_token {
+            return true;
+        }
+    }
+    false
+}
+
 fn count_uniform_fade_up_spam(low_full: &str) -> usize {
     let mut count = 0;
     let mut from = 0;
@@ -818,7 +860,7 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
                 message: "Avoid animating layout box properties (width/height/margin/padding/top/left); use transform/opacity.",
             });
         }
-        if low.contains("ease-in") && !low.contains("ease-in-out") {
+        if has_ease_in_transition(&low) {
             out.push(UiFinding {
                 severity: "P1",
                 rule: "ui-ease-in",
@@ -1194,7 +1236,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    let root = fs::canonicalize(&target).unwrap_or(target);
+    let root = dmb_core::paths::real_path(&target);
     let files = if root.is_file() {
         vec![root.clone()]
     } else {
@@ -1377,5 +1419,29 @@ export function Header() {
             .map(|f| f.line)
             .collect();
         assert_eq!(cursor_lines, vec![6], "string-embedded `/*` must not blind line 6: {findings:?}");
+    }
+
+    #[test]
+    fn ui_ease_in_ignores_substrings_and_ease_in_out_while_flagging_css_and_tailwind() {
+        let safe = concat!(
+            "<button className=\"increase-indent release-info ease-in-out\">Ok</button>\n",
+            ".box { transition: opacity 200ms ease-in-out; }\n",
+        );
+        assert!(
+            !scan_ui("Safe.tsx", safe).iter().any(|f| f.rule == "ui-ease-in"),
+            "increase-indent / release-info / ease-in-out must not trigger ui-ease-in"
+        );
+
+        let bad = concat!(
+            ".a { transition: opacity 200ms ease-in; }\n",
+            "<div className=\"transition ease-in duration-150\">hi</div>\n",
+            "<div class=\"hover:ease-in\">hover</div>\n",
+        );
+        let lines: Vec<usize> = scan_ui("Bad.tsx", bad)
+            .into_iter()
+            .filter(|f| f.rule == "ui-ease-in")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(lines, vec![1, 2, 3]);
     }
 }

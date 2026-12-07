@@ -688,31 +688,42 @@ pub fn sync_copy(
     dry: bool,
 ) -> Result<(String, Value), UpdateError> {
     let journal = pending_path(cache, path);
-    let (_current, previous, desired, base) = if journal.is_file() {
+    let (previous, desired, base, target_sha, existing_pend) = if journal.is_file() {
         let pend = read_pending(&journal, path, prefix, source)?;
-        let cur = inventory(path)?;
+        let _cur = inventory(path)?;
         let prev = source.tree(&pend.base, prefix)?;
         let des = source.tree(&pend.sha, prefix)?;
-        (cur, prev, des, pend.base)
+        let b = pend.base.clone();
+        let s = pend.sha.clone();
+        (prev, des, b, s, Some(pend))
     } else {
-        copy_plan(path, prefix, source, manifest)?
+        let (_cur, prev, des, b) = copy_plan(path, prefix, source, manifest)?;
+        (prev, des, b, source.sha.clone(), None)
     };
 
     if previous == desired {
+        if existing_pend.is_some() {
+            let _ = fs::remove_file(&journal);
+        }
         return Ok((
             "current".to_string(),
-            json!({"kind": "copy", "origin": CANONICAL, "sha": source.sha, "prefix": prefix}),
+            json!({"kind": "copy", "origin": CANONICAL, "sha": target_sha, "prefix": prefix}),
         ));
     }
     if dry {
         return Ok((
             "would update".to_string(),
-            json!({"kind": "copy", "origin": CANONICAL, "sha": source.sha, "prefix": prefix}),
+            json!({"kind": "copy", "origin": CANONICAL, "sha": target_sha, "prefix": prefix}),
         ));
     }
 
-    let bkp = backup_files(path, &previous, cache)?;
-    let token = Uuid::new_v4().simple().to_string();
+    let (bkp, token) = if let Some(prev_pend) = existing_pend {
+        (prev_pend.backup, prev_pend.token)
+    } else {
+        let bkp = backup_files(path, &previous, cache)?;
+        let token = Uuid::new_v4().simple().to_string();
+        (bkp, token)
+    };
     let pend = PendingJournal {
         path: dmb_core::paths::real_path(path)
             .to_string_lossy()
@@ -720,13 +731,13 @@ pub fn sync_copy(
         origin: CANONICAL.to_string(),
         prefix: prefix.to_string(),
         base,
-        sha: source.sha.clone(),
+        sha: target_sha.clone(),
         token: token.clone(),
         backup: bkp,
     };
     save_pending(&journal, &pend)?;
 
-    for (name, (oid, _mode)) in &desired {
+    for (name, (oid, mode)) in &desired {
         let blob = source.blob(oid)?;
         let tmp = temporary_path(path, name, &token);
         if let Some(p) = tmp.parent() {
@@ -735,6 +746,15 @@ pub fn sync_copy(
         }
         fs::write(&tmp, &blob)
             .map_err(|e| UpdateError::Git(format!("write failed for {name}: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perm_bits = if mode == "100755" { 0o755 } else { 0o644 };
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(perm_bits))
+                .map_err(|e| UpdateError::Git(format!("chmod failed for {name}: {e}")))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
         let dest = path.join(name);
         if let Err(e) = fs::rename(&tmp, &dest) {
             if cfg!(windows) {
@@ -755,7 +775,7 @@ pub fn sync_copy(
     let _ = fs::remove_file(&journal);
     Ok((
         "updated".to_string(),
-        json!({"kind": "copy", "origin": CANONICAL, "sha": source.sha, "prefix": prefix}),
+        json!({"kind": "copy", "origin": CANONICAL, "sha": target_sha, "prefix": prefix}),
     ))
 }
 
