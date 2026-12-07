@@ -1990,6 +1990,33 @@
           "split": "evolve",
           "total": 5,
           "what": "Add standalone library skill plugins/deepmodebot/skills/motion-graphics/ (SKILL.md, STORYBOARD.md template, 4 references covering all 11 verified repos with license boundaries, librosa least-squares beat sync, deterministic 3D/Rapier/postprocessing/pixelfx/p5.brush/Blender craft, and 3-zoom visual QA + P/F/V/S/B/D/A/Q critic); register all 11 repos in repo-references.json + NOTICE.md + youtube-learning dossier + LIBRARY_SKILLS + SKILL.md + catalog.md + README.md + docs/llms-full.txt; build Rust dmb gate motion (init|scan) in dmb-gate/src/motion.rs wired into slop.rs + CLI; enforce pre-write STORYBOARD.md guard across agy/claude/omp hooks; enforce skill://motion-graphics in dmb-orchestrate autoroute.rs + 3 critical motion-graphics checks in self_grill.rs; fix search_catalog multi-token coverage ranking in repo_ops.rs"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "rust-workspace-slop-and-plugin-gates",
+          "cause_key": "P22",
+          "domain": "motion-graphics-skill-and-enforcement",
+          "files": [
+            "native/dmb-gate/src/motion.rs"
+          ],
+          "fixed": [
+            "motion-json-strict-parse",
+            "dmb-gate-tests-green"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "motion-json-strict-parse",
+            "dmb-gate-tests-green"
+          ],
+          "proposal_sha256": "6317ed02d066e3a9782fefcf228186f088e7a396d9efdf72ea3d5ced9dbbe962",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Fix double-quoted json_escape fields in native/dmb-gate/src/motion.rs (init_storyboard and format_motion_report_json) and add strict serde_json parse unit test"
         }
       ],
       "id": "P22",
