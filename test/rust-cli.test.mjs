@@ -305,3 +305,93 @@ test("Rust dmb check --json emits strictly valid JSON without agents banner poll
   assert.equal(parsed.ok, true);
   assert.equal(res.stdout.includes("dmb-gate agents [OK]"), false);
 });
+
+test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo guard, status, threads, and cancel", () => {
+  const deepmodeBin = join(repoRoot, "bin", "deepmode.mjs");
+  const isoHome = join(tmp, "deepmode-cli-home");
+  mkdirSync(isoHome, { recursive: true });
+  const isoEnv = { ...process.env, DEEPMODEBOT_HOME: isoHome };
+
+  const help = spawnSync(process.execPath, [deepmodeBin, "--help"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(help.status, 0, help.stdout + help.stderr);
+  assert.match(help.stdout, /Quick Start:/);
+  assert.match(help.stdout, /Lifecycle Commands:/);
+
+  const routed = spawnSync(
+    process.execPath,
+    [
+      deepmodeBin,
+      "--dry-run",
+      "--route",
+      "--json",
+      "--repo",
+      repoRoot,
+      "Build a Remotion motion graphics video and audit OAuth secrets",
+    ],
+    { encoding: "utf8", env: isoEnv, timeout: 30_000 },
+  );
+  assert.equal(routed.status, 0, routed.stdout + routed.stderr);
+  const plan = JSON.parse(routed.stdout);
+  assert.equal(plan.dry_run, true);
+  assert.equal(plan.thread_mode, "create");
+  assert.equal(plan.route.skills.includes("skill://motion-graphics"), true);
+  assert.equal(plan.route.skills.includes("skill://secrets-and-auth"), true);
+
+  const promptFirst = spawnSync(
+    process.execPath,
+    [deepmodeBin, "fix the flaky auth test", "--dry-run", "--json", "--repo", repoRoot],
+    { encoding: "utf8", env: isoEnv, timeout: 30_000 },
+  );
+  assert.equal(promptFirst.status, 0, promptFirst.stdout + promptFirst.stderr);
+  assert.equal(JSON.parse(promptFirst.stdout).dry_run, true);
+
+  const typo = spawnSync(process.execPath, [deepmodeBin, "stauts"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(typo.status, 2, typo.stdout + typo.stderr);
+  assert.match(typo.stderr, /deepmode run "stauts"/);
+
+  const statusRes = spawnSync(process.execPath, [deepmodeBin, "status", "--json"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(statusRes.status, 0, statusRes.stdout + statusRes.stderr);
+  const statusJson = JSON.parse(statusRes.stdout);
+  assert.equal(Array.isArray(statusJson.harnesses), true);
+  assert.equal(Array.isArray(statusJson.threads), true);
+
+  const threadsRes = spawnSync(process.execPath, [deepmodeBin, "threads", "--json"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(threadsRes.status, 0, threadsRes.stdout + threadsRes.stderr);
+  assert.deepEqual(JSON.parse(threadsRes.stdout), []);
+
+  const badFlag = spawnSync(process.execPath, [deepmodeBin, "run", "--bogus", "hi"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(badFlag.status, 2);
+
+  const cancelHelp = spawnSync(process.execPath, [deepmodeBin, "cancel", "--help"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(cancelHelp.status, 0, cancelHelp.stdout + cancelHelp.stderr);
+  const cancelMissing = spawnSync(process.execPath, [deepmodeBin, "cancel"], {
+    encoding: "utf8",
+    env: isoEnv,
+    timeout: 30_000,
+  });
+  assert.equal(cancelMissing.status, 2);
+});

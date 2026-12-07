@@ -117,11 +117,20 @@ function resolveForwardArgs(prefix = null) {
   return userArgs;
 }
 
-export function runCli(prefix = null) {
+function buildChildEnv(invokedAs) {
+  const argv1 = process.argv[1] || "";
+  const stem = basename(argv1).replace(/\.(m?js|cmd|ps1|exe)$/i, "").toLowerCase();
+  const effective = invokedAs || (stem === "deepmode" ? "deepmode" : null);
+  const env = { ...process.env, DMB_DEEPMODE_ROOT: process.env.DMB_DEEPMODE_ROOT || pkgRoot };
+  if (effective) env.DMB_INVOKED_AS = effective;
+  return env;
+}
+
+export function runCli(prefix = null, invokedAs = null) {
   const bin = findRustBinary();
   const res = spawnSync(bin, resolveForwardArgs(prefix), {
     stdio: "inherit",
-    env: { ...process.env, DMB_DEEPMODE_ROOT: process.env.DMB_DEEPMODE_ROOT || pkgRoot },
+    env: buildChildEnv(invokedAs),
     windowsHide: false,
   });
   if (res.error) {

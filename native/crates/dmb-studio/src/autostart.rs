@@ -80,7 +80,7 @@ pub fn is_healthy(addr: &str) -> bool {
     head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
 }
 
-fn validate_bind_addr(addr: &str) -> Result<(), String> {
+pub(crate) fn validate_bind_addr(addr: &str) -> Result<(), String> {
     if addr.parse::<std::net::SocketAddr>().is_ok() {
         return Ok(());
     }

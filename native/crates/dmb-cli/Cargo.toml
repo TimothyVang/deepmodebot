@@ -3,7 +3,7 @@ name = "dmb-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Unified multi-call Rust CLI binary (dmb / deepmodebot / dmb-gate / dmb-net / dmb-studio)."
+description = "Unified multi-call Rust CLI binary (dmb / deepmode / deepmodebot / dmb-gate / dmb-net / dmb-studio)."
 
 [[bin]]
 name = "dmb"
