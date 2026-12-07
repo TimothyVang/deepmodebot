@@ -9,6 +9,7 @@ pub mod f2p;
 pub mod gap;
 pub mod guard;
 pub mod guardrails;
+pub mod motion;
 pub mod map;
 pub mod mutate;
 pub mod perf;
@@ -41,6 +42,7 @@ pub fn print_help() {
            dmb-gate ui [PATH] [--fail-on-p1] [--browser-snippet] [--json]\n\
            dmb-gate taste-init [init|check] [--root DIR] [--web-preset P] [--mobile-pattern M] [--list-presets] [--json]\n\
            dmb-gate visual-gate <URL_OR_PATH> --metrics-json FILE [--mode operate|persuade] [--out-dir DIR] [--verify-receipt FILE] [--json]\n\
+           dmb-gate motion [init|scan] [PATH] [--root DIR] [--files ...] [--fail-on-p1] [--overwrite] [--json]\n\
            dmb-gate motion-diff <REF> <CAND> [--fps 25] [--mode motion|pixel] [--json]\n\
            dmb-gate seo [PATH] [--root DIR] [--strict] [--json]\n\
            dmb-gate docs <PATH> [--root DIR] [--strict] [--json]\n\
@@ -83,6 +85,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "ui" => ui::run(&args[1..]),
         "taste-init" => ui_extras::run_taste_init(&args[1..]),
         "visual-gate" => ui_extras::run_visual_gate(&args[1..]),
+        "motion" => motion::run(&args[1..]),
         "motion-diff" => ui_extras::run_motion_diff(&args[1..]),
         "seo" => seo::run(&args[1..]),
         "docs" => docs::run(&args[1..]),
@@ -576,6 +579,7 @@ jobs:
         assert_eq!(run_cli(&["guardrails".into(), "list".into(), "--json".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["taste-init".into(), "--list-presets".into(), "--json".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["ui".into(), "--browser-snippet".into()]), ExitCode::SUCCESS);
+        assert_eq!(run_cli(&["motion".into(), "scan".into(), "--root".into(), ".".into(), "--json".into()]), ExitCode::SUCCESS);
         assert_eq!(run_cli(&["ui".into(), "--warn-only".into()]), ExitCode::from(2));
         assert_eq!(run_cli(&["reward".into(), "record-judge".into(), "--slug".into(), "x".into()]), ExitCode::from(2));
         assert_eq!(run_cli(&["quality".into(), "--help".into()]), ExitCode::SUCCESS);

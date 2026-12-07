@@ -56,6 +56,7 @@ const LIBRARY_SKILLS: &[&str] = &[
     "deep-learning",
     "domain-rules",
     "frontend-ui",
+    "motion-graphics",
     "office-documents",
     "secrets-and-auth",
     "seo-and-geo",

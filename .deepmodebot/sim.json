@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 22,
+  "next_id": 23,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -1932,6 +1932,68 @@
       ],
       "id": "P21",
       "name": "deepmodebot lacked outer-loop signal intake and triage contracts (frozen source threads, Chief-of-Staff signal clustering, trusted-identity triage markers, Verify-Existing-Fix mode, external-channel credential isolation), workspace-scoped transcript mining (automate-me with deterministic-CLI vs judgment split and skill compaction), two-way vs one-way door trust-ladder review sampling, Bend 2 proof-carrying code references, and polyglot tautological-assertion detection in dmb-state reward guard",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "rust-workspace-slop-and-plugin-gates",
+          "cause_key": "deepmodebot buried motion-graphics rules inside a single frontend-ui sub-section with no standalone motion-graphics library skill, no primary-source ingestion of the 11 studio motion-graphics repos (Remotion shotcraft, 99-style code cinema, Three.js, Rapier physics, React Postprocessing, pixelfx, p5.brush hand-painted animation, Blender MCP, librosa beat sync, code-video prompt packs), no dedicated autoroute trigger, no pre-write STORYBOARD.md hook enforcement, no deterministic Rust gate blocking Math.random/Date.now/timers/Remotion CSS transitions/unbaked physics delta, and no self-grill motion-graphics audit checks",
+          "domain": "motion-graphics-skill-and-enforcement",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs",
+            "native/crates/dmb-hooks/src/agy.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-orchestrate/src/autoroute.rs",
+            "native/crates/dmb-orchestrate/src/self_grill.rs",
+            "native/crates/dmb-tools/src/dev_tools.rs",
+            "native/crates/dmb-tools/src/repo_ops.rs",
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/slop.rs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json",
+            "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/assets/templates/STORYBOARD.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/beat-sync-and-sound.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/repo-stack-matrix.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/review-checklist-and-storyboard.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/visual-craft-and-physics.md"
+          ],
+          "fixed": [
+            "motion-graphics-skill-validated",
+            "dmb-gate-motion-and-slop-enforcement",
+            "hooks-storyboard-guard-enforced",
+            "autoroute-and-self-grill-enforced",
+            "full-workspace-and-npm-tests-green"
+          ],
+          "missed": [],
+          "passed": 5,
+          "policy": "antigravity/gemini-4-neon",
+          "predicted": [
+            "motion-graphics-skill-validated",
+            "dmb-gate-motion-and-slop-enforcement",
+            "hooks-storyboard-guard-enforced",
+            "autoroute-and-self-grill-enforced",
+            "full-workspace-and-npm-tests-green"
+          ],
+          "proposal_sha256": "2d7add859731f4332057620f77f5d30a68827b63155f65f983620c1d973bf8ad",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Add standalone library skill plugins/deepmodebot/skills/motion-graphics/ (SKILL.md, STORYBOARD.md template, 4 references covering all 11 verified repos with license boundaries, librosa least-squares beat sync, deterministic 3D/Rapier/postprocessing/pixelfx/p5.brush/Blender craft, and 3-zoom visual QA + P/F/V/S/B/D/A/Q critic); register all 11 repos in repo-references.json + NOTICE.md + youtube-learning dossier + LIBRARY_SKILLS + SKILL.md + catalog.md + README.md + docs/llms-full.txt; build Rust dmb gate motion (init|scan) in dmb-gate/src/motion.rs wired into slop.rs + CLI; enforce pre-write STORYBOARD.md guard across agy/claude/omp hooks; enforce skill://motion-graphics in dmb-orchestrate autoroute.rs + 3 critical motion-graphics checks in self_grill.rs; fix search_catalog multi-token coverage ranking in repo_ops.rs"
+        }
+      ],
+      "id": "P22",
+      "name": "deepmodebot buried motion-graphics rules inside a single frontend-ui sub-section with no standalone motion-graphics library skill, no primary-source ingestion of the 11 studio motion-graphics repos (Remotion shotcraft, 99-style code cinema, Three.js, Rapier physics, React Postprocessing, pixelfx, p5.brush hand-painted animation, Blender MCP, librosa beat sync, code-video prompt packs), no dedicated autoroute trigger, no pre-write STORYBOARD.md hook enforcement, no deterministic Rust gate blocking Math.random/Date.now/timers/Remotion CSS transitions/unbaked physics delta, and no self-grill motion-graphics audit checks",
       "opened_round": 1
     }
   ],

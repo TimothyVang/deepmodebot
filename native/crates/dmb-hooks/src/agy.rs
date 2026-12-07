@@ -1,7 +1,8 @@
 use crate::common::{
     allow_nested_subagents, build_workspace_overview, check_pre_ship_verdict_for_cmd,
     check_stop_verdict, code_quality_directive, code_quality_enabled, containment_deny_reason,
-    design_contract_deny_reason, eval_rule_deny_reason, expand_user_path, extra_write_roots_for,
+    eval_rule_deny_reason, expand_user_path, extra_write_roots_for,
+    ui_or_motion_contract_deny_reason,
     extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit, holdout_reason_quoted,
     holdout_tool_hit, is_any_url, is_code_quality_path, is_nested_env, is_non_scratch_repo_write,
     is_overhead_agent, is_session_url, is_ship_command, is_spec_rubric_path, path_inside_any,
@@ -343,6 +344,29 @@ fn written_line_count(args: &Value, is_omp_edit: bool) -> usize {
         }
     }
     lines
+}
+
+fn written_text_sample(args: &Value, is_omp_edit: bool) -> String {
+    let Some(obj) = args.as_object() else {
+        return String::new();
+    };
+    if is_omp_edit {
+        return obj.get("input").and_then(Value::as_str).unwrap_or("").to_string();
+    }
+    let mut parts: Vec<&str> = ["Content", "CodeContent", "Replacement", "ReplacementContent", "content", "rewrite"]
+        .into_iter()
+        .filter_map(|k| obj.get(k).and_then(Value::as_str))
+        .collect();
+    for (arr_key, item_key) in [("Edits", "Replacement"), ("ReplacementChunks", "ReplacementContent")] {
+        let iter = obj
+            .get(arr_key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get(item_key).and_then(Value::as_str));
+        parts.extend(iter);
+    }
+    parts.join("\n")
 }
 
 fn spawn_verdict(args: &Value) -> Value {
@@ -730,6 +754,7 @@ fn check_single_agy_write_target(
     root: &Path,
     allowed: &[PathBuf],
     written_lines: usize,
+    written_text: &str,
     conv_id: &str,
     active: bool,
     has_worker: bool,
@@ -752,9 +777,13 @@ fn check_single_agy_write_target(
         return Some(containment_deny_reason(root, target));
     }
     if target_inside_allowed {
-        if let Some(reason) =
-            design_contract_deny_reason(root, &resolved_target, target, written_lines)
-        {
+        if let Some(reason) = ui_or_motion_contract_deny_reason(
+            root,
+            &resolved_target,
+            target,
+            written_lines,
+            written_text,
+        ) {
             return Some(reason);
         }
         if let Some(reason) = rust_only_no_python_deny_reason(root, &resolved_target, target) {
@@ -868,6 +897,7 @@ fn check_agy_write_targets(
     let roots = merge_workspace_roots(session_roots, event);
     let allowed = allowed_roots_agy(&roots, event);
     let written_lines = written_line_count(args, is_omp_edit);
+    let written_text = written_text_sample(args, is_omp_edit);
     for target in write_targets {
         if let Some(reason) = check_single_agy_write_target(
             target,
@@ -875,6 +905,7 @@ fn check_agy_write_targets(
             &roots[0],
             &allowed,
             written_lines,
+            &written_text,
             conv_id,
             active,
             has_worker,

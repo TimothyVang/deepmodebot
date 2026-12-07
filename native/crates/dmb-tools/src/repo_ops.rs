@@ -490,6 +490,48 @@ pub fn render_catalog_readme(cat: &Catalog, today: NaiveDate) -> String {
     out.join("\n") + "\n"
 }
 
+fn score_catalog_entry(entry: &CatalogEntry, phrase: &str, tokens: &[String]) -> (usize, i64) {
+    let name_low = entry.name.to_ascii_lowercase();
+    let desc_low = entry.description.to_ascii_lowercase();
+    let topics_low = entry.topics.join(" ").to_ascii_lowercase();
+    let ref_low = entry
+        .reference
+        .as_ref()
+        .map(|r| format!("{} {}", r.topics.join(" "), r.caution).to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut score = 0i64;
+    if !phrase.is_empty() {
+        if name_low.contains(phrase) {
+            score += 60;
+        }
+        if topics_low.contains(phrase) || ref_low.contains(phrase) {
+            score += 50;
+        }
+        if desc_low.contains(phrase) {
+            score += 30;
+        }
+    }
+    let mut matched = 0usize;
+    for tok in tokens {
+        let mut tok_score = 0i64;
+        if name_low.contains(tok) {
+            tok_score += 20;
+        }
+        if topics_low.contains(tok) || ref_low.contains(tok) {
+            tok_score += 15;
+        }
+        if desc_low.contains(tok) {
+            tok_score += 8;
+        }
+        if tok_score > 0 {
+            matched += 1;
+            score += tok_score;
+        }
+    }
+    (matched, score)
+}
+
 pub fn search_catalog<'a>(cat: &'a Catalog, terms: &[String], limit: usize) -> Vec<&'a CatalogEntry> {
     let phrase = terms.join(" ").to_ascii_lowercase();
     let tokens: Vec<String> = terms
@@ -499,50 +541,21 @@ pub fn search_catalog<'a>(cat: &'a Catalog, terms: &[String], limit: usize) -> V
         .filter(|s| !s.is_empty())
         .collect();
 
-    let mut scored: Vec<(i64, &CatalogEntry)> = Vec::new();
-    for entry in cat.repos.values() {
-        let name_low = entry.name.to_ascii_lowercase();
-        let desc_low = entry.description.to_ascii_lowercase();
-        let topics_low = entry.topics.join(" ").to_ascii_lowercase();
-        let ref_low = entry
-            .reference
-            .as_ref()
-            .map(|r| format!("{} {}", r.topics.join(" "), r.caution).to_ascii_lowercase())
-            .unwrap_or_default();
-
-        let mut score = 0i64;
-        if !phrase.is_empty() {
-            if name_low.contains(&phrase) {
-                score += 60;
-            }
-            if topics_low.contains(&phrase) || ref_low.contains(&phrase) {
-                score += 50;
-            }
-            if desc_low.contains(&phrase) {
-                score += 30;
-            }
-        }
-        for tok in &tokens {
-            if name_low.contains(tok) {
-                score += 20;
-            }
-            if topics_low.contains(tok) || ref_low.contains(tok) {
-                score += 15;
-            }
-            if desc_low.contains(tok) {
-                score += 8;
-            }
-        }
-        if score > 0 {
-            scored.push((score, entry));
-        }
-    }
+    let mut scored: Vec<(usize, i64, &CatalogEntry)> = cat
+        .repos
+        .values()
+        .filter_map(|entry| {
+            let (matched, score) = score_catalog_entry(entry, &phrase, &tokens);
+            (score > 0).then_some((matched, score, entry))
+        })
+        .collect();
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| b.1.stars.cmp(&a.1.stars))
-            .then_with(|| a.1.name.cmp(&b.1.name))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.stars.cmp(&a.2.stars))
+            .then_with(|| a.2.name.cmp(&b.2.name))
     });
-    scored.into_iter().take(limit).map(|(_, e)| e).collect()
+    scored.into_iter().take(limit).map(|(_, _, e)| e).collect()
 }
 
 pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<usize, String> {

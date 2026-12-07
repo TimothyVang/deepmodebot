@@ -1757,6 +1757,25 @@ fn check_code_quality_findings(
     out
 }
 
+fn append_motion_findings(rel: &str, ext: &str, test_file: bool, text: &str, out: &mut Vec<Finding>) {
+    if test_file || !crate::motion::MOTION_EXTS.contains(&ext) {
+        return;
+    }
+    out.extend(
+        crate::motion::scan_motion(rel, text)
+            .into_iter()
+            .filter(|mf| mf.severity == "P0" || mf.severity == "P1")
+            .map(|mf| Finding {
+                severity: mf.severity,
+                rule: mf.rule,
+                file: mf.file,
+                line: mf.line,
+                message: mf.message.to_string(),
+                fix: mf.fix,
+            }),
+    );
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut staged = false;
@@ -1921,6 +1940,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         }
+        append_motion_findings(rel, ext, test_file, &text, &mut local);
         let count_file = count_prod && !DIFF_EXEMPT_DIRS.contains(&rel.split('/').next().unwrap_or(""));
         let (mut production, mut test_touched) = (0, false);
         if (ext == "rs" || ext == "go" || JS_EXTS.contains(&ext))
