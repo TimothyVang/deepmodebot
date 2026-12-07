@@ -1,6 +1,7 @@
 pub mod api;
 pub mod arena;
 pub mod autostart;
+pub mod cli_runner;
 pub mod config;
 pub mod evals;
 pub mod guard;
@@ -12,7 +13,6 @@ pub mod providers;
 pub mod sandbox;
 pub mod store;
 
-use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -69,6 +69,17 @@ pub fn boot_with_config(cfg: config::RuntimeConfig) -> Result<Arc<api::Server>, 
     ))
 }
 
+fn dispatch_runner_subcommand(sub: &str, rest: &[String]) -> Option<ExitCode> {
+    match sub {
+        "run" => Some(cli_runner::cmd_run(rest)),
+        "status" => Some(cli_runner::cmd_status(rest)),
+        "attach" => Some(cli_runner::cmd_attach(rest, None)),
+        "threads" => Some(cli_runner::cmd_threads(rest)),
+        "cancel" => Some(cli_runner::cmd_cancel(rest)),
+        _ => None,
+    }
+}
+
 pub fn run_cli(args: &[String]) -> ExitCode {
     if args.is_empty() {
         print_help();
@@ -76,6 +87,9 @@ pub fn run_cli(args: &[String]) -> ExitCode {
     }
     let sub = args[0].as_str();
     let rest = &args[1..];
+    if let Some(rc) = dispatch_runner_subcommand(sub, rest) {
+        return rc;
+    }
     let res = match sub {
         "-h" | "--help" | "help" => {
             print_help();
@@ -89,8 +103,6 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "studio" => cmd_serve(rest, true),
         "providers" => cmd_providers(rest),
         "harnesses" => cmd_harnesses(rest),
-        "run" => cmd_run(rest),
-        "threads" => cmd_threads(rest),
         "autostart" => cmd_autostart(rest),
         "env" => {
             cmd_env(rest);
@@ -117,8 +129,11 @@ Usage:
   dmb-studio serve     [--addr 127.0.0.1:8765] [--stdio]     Headless daemon (LangSmith + LangGraph + Sandbox + /v1 + /mcp)
   dmb-studio providers [list|login <id>|apikey <id> <key>]   Inspect/connect all 109 omp OAuth + models.yml providers
   dmb-studio harnesses [--json]                              Detect installed subscription CLIs (agy, claude, codex, omp, direct)
-  dmb-studio run       [--harness auto] [--model ...] <prompt>  Run one guarded durable turn locally
-  dmb-studio threads   [list]                                List local durable threads
+  dmb-studio run       [options] <prompt>                    Run a guarded durable turn locally (streaming + fail-closed)
+  dmb-studio status    [thread-id] [--repo DIR] [--json]     Show harnesses, daemon status, threads, and gate verdicts
+  dmb-studio attach    [thread-id] [-f|--prompt TEXT]        Inspect, follow live, or continue a durable thread
+  dmb-studio threads   [list|show <id>|delete <id>] [--json] List, inspect, or delete local durable threads
+  dmb-studio cancel    <thread-id> [--force-local] [--json]  Cancel an active run or recover a stale busy thread
   dmb-studio autostart [on|off|status] [--addr 127.0.0.1:8765] Auto-run Studio on logon and start detached now
   dmb-studio env       [--addr 127.0.0.1:8765]               Print keyless LANGSMITH_ENDPOINT / OPENAI_BASE_URL exports"#
     );
@@ -281,7 +296,7 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
     })
 }
 
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -407,109 +422,6 @@ fn cmd_harnesses(args: &[String]) -> Result<(), String> {
             state.push_str(" (disabled)");
         }
         println!("{:<8} {:<18} {:<18} {}", h.id, state, h.mode, h.label);
-    }
-    Ok(())
-}
-
-fn cmd_run(args: &[String]) -> Result<(), String> {
-    let mut harness_id = "auto".to_string();
-    let mut model = String::new();
-    let mut sandbox_tier = "none".to_string();
-    let mut repo = String::new();
-    let mut positional: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "--harness"
-            || a == "-harness"
-            || a.starts_with("--harness=")
-            || a.starts_with("-harness=")
-        {
-            harness_id = take_flag_value(args, &mut i, "--harness")?;
-        } else if a == "--model"
-            || a == "-model"
-            || a.starts_with("--model=")
-            || a.starts_with("-model=")
-        {
-            model = take_flag_value(args, &mut i, "--model")?;
-        } else if a == "--sandbox"
-            || a == "-sandbox"
-            || a.starts_with("--sandbox=")
-            || a.starts_with("-sandbox=")
-        {
-            sandbox_tier = take_flag_value(args, &mut i, "--sandbox")?;
-        } else if a == "--repo"
-            || a == "-repo"
-            || a.starts_with("--repo=")
-            || a.starts_with("-repo=")
-        {
-            repo = take_flag_value(args, &mut i, "--repo")?;
-        } else {
-            positional.push(args[i].clone());
-        }
-        i += 1;
-    }
-
-    let prompt = positional.join(" ").trim().to_string();
-    if prompt.is_empty() {
-        return Err("prompt is required".to_string());
-    }
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {e}"))?;
-
-    rt.block_on(async move {
-        let srv = boot(&repo)?;
-        let t = srv
-            .orchestrator
-            .create_thread(
-                "deepmode-worker",
-                &harness_id,
-                &model,
-                &repo,
-                &sandbox_tier,
-                serde_json::Value::Null,
-            )
-            .await?;
-        let run = srv
-            .orchestrator
-            .execute_run(
-                &t.thread_id,
-                orchestrator::RunInput {
-                    prompt,
-                    harness: harness_id,
-                    model,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        let answer = run
-            .outputs
-            .get("answer")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        println!("{answer}");
-        Ok(())
-    })
-}
-
-fn cmd_threads(_args: &[String]) -> Result<(), String> {
-    let srv = boot("")?;
-    let list = srv.store.list_threads(50)?;
-    for t in list {
-        let tid_short: String = t.thread_id.chars().take(8).collect();
-        let upd_short: String = t.updated_at.chars().take(19).collect();
-        let base = Path::new(&t.repo_root)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| t.repo_root.clone());
-        println!(
-            "{tid_short}  {:<8}  {:<8}  {upd_short}  {base}",
-            t.status, t.harness
-        );
     }
     Ok(())
 }

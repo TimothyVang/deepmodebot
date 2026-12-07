@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 24,
+  "next_id": 25,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2193,6 +2193,51 @@
       ],
       "id": "P23",
       "name": "Full 10-crate and 27-skill security, cross-platform, parser, containment, and eval audit uncovered 105 verified defects across hooks, MCP, net, studio, gate, orchestrate, state, tools, CLI, wrapper, CI, and evals.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "dmb-cli-studio-tests-clippy-npm-quality-sec-slop",
+          "cause_key": "No unified front-door deepmode CLI alias or streaming guarded runner existed; old dmb-studio run silently exited 0 on gate rejections, lacked streaming/Ctrl-C/thread-prefix/dry-run/route/attach/cancel support, and did not install the deepmode binary alias.",
+          "domain": "deepmode-frontdoor-cli-and-guarded-runner",
+          "files": [
+            "bin/deepmode.mjs",
+            "bin/deepmodebot.mjs",
+            "native/crates/dmb-cli/src/frontdoor.rs",
+            "native/crates/dmb-cli/src/main.rs",
+            "native/crates/dmb-studio/src/autostart.rs",
+            "native/crates/dmb-studio/src/cli_runner.rs",
+            "native/crates/dmb-studio/src/lib.rs",
+            "native/crates/dmb-studio/src/orchestrator.rs"
+          ],
+          "fixed": [
+            "zero-quality-acks",
+            "deepmode-frontdoor-pass",
+            "studio-lifecycle-pass",
+            "slop-zero-findings"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "antigravity/gemini",
+          "predicted": [
+            "zero-quality-acks",
+            "deepmode-frontdoor-pass",
+            "studio-lifecycle-pass",
+            "slop-zero-findings"
+          ],
+          "proposal_sha256": "9b6cdcfc84ffe9ea7af3a6ad9a6afff0fd908159e29e4f99e55af6320434e521",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Added deepmode multi-call binary alias (package.json, bin/deepmode.mjs, BIN_ALIASES, active-PATH mirror), frontdoor.rs with prompt shorthand, typo protection, and deterministic autoroute context, and cli_runner.rs implementing streaming fail-closed run, status, attach, threads, and cancel."
+        }
+      ],
+      "id": "P24",
+      "name": "No unified front-door deepmode CLI alias or streaming guarded runner existed; old dmb-studio run silently exited 0 on gate rejections, lacked streaming/Ctrl-C/thread-prefix/dry-run/route/attach/cancel support, and did not install the deepmode binary alias.",
       "opened_round": 1
     }
   ],

@@ -41,6 +41,22 @@ pub struct RunInput {
     pub force_code_gates: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub max_attempts: i32,
+}
+
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
+}
+
+fn resolve_max_attempts(requested: i32, configured: i32) -> i32 {
+    if requested > 0 {
+        requested.clamp(1, 20)
+    } else if configured <= 0 {
+        6
+    } else {
+        configured
+    }
 }
 
 pub struct Subscription {
@@ -439,10 +455,10 @@ impl Engine {
         let mut prior_rejections = 0i32;
         let mut final_answer = String::new();
         let mut all_events: Vec<StreamEvent> = Vec::new();
-        let max_attempts = {
-            let m = self.cfg.read().unwrap_or_else(|e| e.into_inner()).max_iterations;
-            if m <= 0 { 6 } else { m }
-        };
+        let max_attempts = resolve_max_attempts(
+            input.max_attempts,
+            self.cfg.read().unwrap_or_else(|e| e.into_inner()).max_iterations,
+        );
         let mut verified = false;
         let mut tried_harnesses = HashSet::new();
         tried_harnesses.insert(resolved_harness.clone());

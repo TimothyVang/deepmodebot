@@ -1,6 +1,7 @@
 mod autoupdate;
 mod clients;
 mod deepwork;
+mod frontdoor;
 mod state;
 mod tree;
 mod version;
@@ -16,8 +17,13 @@ const PKG: &str = "deepmodebot";
 
 fn print_help() {
     println!(
-        "deepmodebot {} (pure Rust multi-call binary `dmb`) — install, enforce, and run deepmodebot with minimal RAM.\n\n\
-         Usage: dmb <command> [args...]\n\n\
+        "deepmodebot {} (pure Rust multi-call binary `dmb` / `deepmode`) — install, enforce, and run deepmodebot with minimal RAM.\n\n\
+         Usage: dmb <command> [args...]   (or: deepmode \"<prompt>\" | deepmode <command>)\n\n\
+           run            Run a guarded durable turn via agy/claude/codex/omp/direct (streaming, --route, --sandbox, --dry-run)\n\
+           status         Cockpit status: harnesses, Studio daemon, active/recent threads, and gate verdicts\n\
+           attach         Inspect, follow live (-f), or send a follow-up prompt to a durable thread\n\
+           threads        List, inspect (show), or delete local durable threads and worktrees\n\
+           cancel         Cancel an active Studio run or recover a stale busy thread (--force-local)\n\
            start          Start or resume a Deepwork session (spec init/resume + workspace map + memory recall)\n\
            note           Log a typed hypothesis/probe/refuted/pivot entry into the active board journal\n\
            prove          Verify Spec-to-100 proof command(s) and refresh the code-quality diff receipt\n\
@@ -267,7 +273,7 @@ fn install_bin_aliases(bin_dir: &Path) -> Result<PathBuf, String> {
     let cur = env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
     fs::create_dir_all(bin_dir)
         .map_err(|e| format!("failed creating {}: {e}", bin_dir.display()))?;
-    for alias in ["dmb", "deepmodebot", "dmb-gate", "dmb-net", "dmb-studio"] {
+    for alias in frontdoor::BIN_ALIASES {
         let dst = bin_dir.join(format!("{alias}{ext}"));
         copy_binary_file(&cur, &dst)?;
     }
@@ -310,6 +316,7 @@ fn mirror_dmb_binary(src: &Path, target_dir: &Path) -> Result<PathBuf, String> {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let dst = target_dir.join(format!("dmb{ext}"));
     copy_binary_file(src, &dst)?;
+    let _ = copy_binary_file(src, &target_dir.join(format!("deepmode{ext}")));
     Ok(dst)
 }
 
@@ -775,7 +782,7 @@ fn cmd_build_native() -> ExitCode {
         eprintln!("deepmodebot: failed creating {}: {e}", bin_dir.display());
         return ExitCode::from(1);
     }
-    for alias in ["dmb", "deepmodebot", "dmb-gate", "dmb-net", "dmb-studio"] {
+    for alias in frontdoor::BIN_ALIASES {
         let dst = bin_dir.join(format!("{alias}{ext}"));
         if let Err(e) = copy_binary_file(&built, &dst) {
             eprintln!("deepmodebot: {e}");
@@ -1091,25 +1098,64 @@ fn dispatch_deepwork(first: &str, rest: &[String]) -> Option<ExitCode> {
     }
 }
 
-fn main() -> ExitCode {
-    // BusyBox-style multi-call dispatch based on argv[0] basename so ONE shared binary
-    // serves dmb, deepmodebot, dmb-gate, dmb-net, and dmb-studio with shared OS text pages.
+fn invoked_stem() -> String {
+    if let Ok(over) = env::var("DMB_INVOKED_AS") {
+        let trimmed = over.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
     let argv0 = env::args().next().unwrap_or_default();
-    let stem = Path::new(&argv0)
+    Path::new(&argv0)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("dmb")
-        .to_ascii_lowercase();
-    let args: Vec<String> = env::args().skip(1).collect();
+        .to_ascii_lowercase()
+}
 
-    if stem == "dmb-gate" {
-        return dmb_gate::run_cli(&args);
+fn dispatch_deepmode_frontdoor(args: &[String]) -> Option<ExitCode> {
+    match frontdoor::resolve_deepmode_frontdoor(args) {
+        frontdoor::FrontdoorAction::Help => {
+            frontdoor::print_deepmode_help();
+            Some(ExitCode::SUCCESS)
+        }
+        frontdoor::FrontdoorAction::RunShorthand(run_args) => Some(
+            dmb_studio::cli_runner::run_with_route(&run_args, Some(&frontdoor::build_autoroute_context)),
+        ),
+        frontdoor::FrontdoorAction::UnknownSingleToken(tok) => {
+            eprintln!(
+                "Unknown command: {tok}\nHint: to run a single-word prompt use `deepmode run \"{tok}\"` or `deepmode -- \"{tok}\"`.\n"
+            );
+            frontdoor::print_deepmode_help();
+            Some(ExitCode::from(2))
+        }
+        frontdoor::FrontdoorAction::Subcommand => {
+            if matches!(args.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+                frontdoor::print_deepmode_help();
+                return Some(ExitCode::SUCCESS);
+            }
+            None
+        }
     }
-    if stem == "dmb-net" {
-        return dmb_net::run_cli(&args);
+}
+
+fn dispatch_multicall_stem(stem: &str, args: &[String]) -> Option<ExitCode> {
+    match stem {
+        "dmb-gate" => Some(dmb_gate::run_cli(args)),
+        "dmb-net" => Some(dmb_net::run_cli(args)),
+        "dmb-studio" => Some(dmb_studio::run_cli(args)),
+        "deepmode" => dispatch_deepmode_frontdoor(args),
+        _ => None,
     }
-    if stem == "dmb-studio" {
-        return dmb_studio::run_cli(&args);
+}
+
+fn main() -> ExitCode {
+    // BusyBox-style multi-call dispatch based on argv[0] basename so ONE shared binary
+    // serves dmb, deepmode, deepmodebot, dmb-gate, dmb-net, and dmb-studio.
+    let stem = invoked_stem();
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(rc) = dispatch_multicall_stem(&stem, &args) {
+        return rc;
     }
 
     if args.is_empty() {
@@ -1157,8 +1203,10 @@ fn main() -> ExitCode {
         "hook" => dmb_hooks::run_cli(rest),
         "mcp" => cmd_mcp(rest),
         "net" => dmb_net::run_cli(rest),
-        "studio" | "serve" | "providers" | "harnesses" | "run" | "threads" | "autostart"
-        | "env" => dmb_studio::run_cli(&args),
+        "run" => dmb_studio::cli_runner::run_with_route(rest, Some(&frontdoor::build_autoroute_context)),
+        "attach" => dmb_studio::cli_runner::cmd_attach(rest, Some(&frontdoor::build_autoroute_context)),
+        "studio" | "serve" | "providers" | "harnesses" | "status" | "threads" | "cancel"
+        | "autostart" | "env" => dmb_studio::run_cli(&args),
         "autoroute" | "self-grill" | "grill" | "prompt" | "quota" | "trace-audit"
         | "tournament" | "loop" | "improve-loop" | "plan" | "e2e" | "verify-proof" | "proof"
         | "gen-ui" => dmb_orchestrate::run_cli(&args),

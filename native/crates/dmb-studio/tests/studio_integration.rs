@@ -1985,3 +1985,70 @@ async fn test_wave4_security_and_lifecycle_hardening() {
         .unwrap();
     assert_eq!(arena_bad.status(), 400);
 }
+
+#[tokio::test]
+async fn test_cli_runner_prefix_resolution_max_attempts_and_studio_lifecycle() {
+    let th = new_test_server("cli-runner", "TEST_CLI_RUNNER_KEY").await;
+    let repo_root = th._tmp.str_path();
+
+    let mut t1 = th
+        .srv
+        .orchestrator
+        .create_thread(
+            "deepmode-worker",
+            "direct",
+            "",
+            &repo_root,
+            "none",
+            json!({"source": "deepmode-cli"}),
+        )
+        .await
+        .unwrap();
+    let prefix: String = t1.thread_id.chars().take(8).collect();
+
+    let resolved =
+        dmb_studio::cli_runner::resolve_thread_by_prefix(&th.srv.store, &prefix).unwrap();
+    assert_eq!(resolved.thread_id, t1.thread_id);
+
+    let latest =
+        dmb_studio::cli_runner::latest_thread_for_repo(&th.srv.store, Path::new(&repo_root))
+            .unwrap()
+            .expect("expected latest thread for repo");
+    assert_eq!(latest.thread_id, t1.thread_id);
+
+    // Simulate a busy thread + running run and verify RunInput deserializes max_attempts
+    let input: dmb_studio::orchestrator::RunInput = serde_json::from_value(json!({
+        "prompt": "verify gates",
+        "max_attempts": 3,
+        "force_code_gates": true
+    }))
+    .unwrap();
+    assert_eq!(input.max_attempts, 3);
+    assert!(input.force_code_gates);
+
+    t1.status = "busy".to_string();
+    th.srv.store.update_thread(&mut t1).unwrap();
+    let mut active_run = RunRecord {
+        id: Uuid::new_v4().to_string(),
+        thread_id: t1.thread_id.clone(),
+        name: "cli-test".to_string(),
+        run_type: "chain".to_string(),
+        status: "running".to_string(),
+        harness: "direct".to_string(),
+        start_time: now_iso(),
+        ..Default::default()
+    };
+    th.srv.store.upsert_run(&mut active_run).unwrap();
+
+    // Live Studio HTTP cancel endpoint handles the thread/run cleanly
+    let cancel_resp = th
+        .client
+        .post(format!(
+            "{}/threads/{}/runs/{}/cancel",
+            th.base_url, t1.thread_id, active_run.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_resp.status(), 200);
+}
