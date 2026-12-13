@@ -4,6 +4,8 @@ pub mod bench;
 pub mod ci;
 pub mod cleanup;
 pub mod code_quality;
+mod craft_scan;
+mod encode;
 pub mod docs;
 pub mod f2p;
 pub mod gap;

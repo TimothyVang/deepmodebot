@@ -1,4 +1,5 @@
 use crate::ui::UiFinding;
+use crate::craft_scan::{call_bodies, Lines};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ pub struct CraftRule {
     pub severity: &'static str,
     pub message: &'static str,
     pub sources: &'static [&'static str],
+    detect: Detector,
 }
 
 const fn rule(
@@ -25,76 +27,77 @@ const fn rule(
     severity: &'static str,
     message: &'static str,
     sources: &'static [&'static str],
+    detect: Detector,
 ) -> CraftRule {
-    CraftRule { id, severity, message, sources }
+    CraftRule { id, severity, message, sources, detect }
 }
 
 pub const UI_CRAFT_RULES: &[CraftRule] = &[
-    rule("ui-positive-tabindex", "P1", "Positive `tabIndex` breaks natural focus order; use 0 or -1 and fix DOM order.", &["jsx-eslint/eslint-plugin-jsx-a11y", "biomejs/biome"]),
-    rule("ui-autofocus", "P1", "`autoFocus` steals focus and disorients screen-reader users; focus programmatically only after explicit user intent.", &["biomejs/biome"]),
-    rule("ui-aria-hidden-focusable", "P1", "`aria-hidden=\"true\"` on a focusable element leaves a focus stop with no accessible name; remove it or add `tabIndex={-1}`/`inert`.", &["dequelabs/axe-core"]),
-    rule("ui-invalid-anchor-href", "P1", "`href=\"#\"`/`javascript:` anchors are fake buttons; use `<button>` for actions or a real URL for navigation.", &["jsx-eslint/eslint-plugin-jsx-a11y"]),
-    rule("ui-input-missing-autocomplete", "P1", "Personal-data input (email/tel/password/name) lacks `autocomplete`; set the WCAG 1.3.5 token (`email`, `tel`, `current-password`, ...).", &["alphagov/govuk-frontend"]),
-    rule("ui-number-input-for-codes", "P1", "`type=\"number\"` on a code/card/phone field mangles leading zeros and scroll-wheels values; use `type=\"text\" inputmode=\"numeric\"`.", &["alphagov/govuk-frontend"]),
-    rule("ui-autoplay-media-unmuted", "P1", "Media requests unmuted autoplay without native controls. Mute it or provide playback controls; confirm the actual audio track and duration at runtime.", &["w3c/wcag"]),
-    rule("ui-autoplay-loop-animation-unguarded", "P1", "Looping animation with no local reduced-motion check. Verify the runtime pause control or gate playback on the user's preference.", &["airbnb/lottie-web", "LottieFiles/dotlottie-web", "rive-app/rive-wasm", "juliangarnier/anime", "animate-css/animate.css"]),
-    rule("ui-redundant-img-alt", "P1", "`alt` repeats \"image/picture/photo\"; screen readers already announce images, describe the content instead.", &["jsx-eslint/eslint-plugin-jsx-a11y", "oxc-project/oxc"]),
-    rule("ui-inline-svg-unlabeled", "P1", "Inline `<svg>` has neither `aria-hidden=\"true\"` (decorative) nor `role=\"img\"` + label/`<title>` (meaningful).", &["lucide-icons/lucide"]),
-    rule("ui-mixed-icon-sets", "P1", "One file mixes icon families; stroke weights, grids and optical sizes clash. Standardize on one set.", &["phosphor-icons/core"]),
-    rule("ui-dnd-no-keyboard-sensor", "P1", "Custom drag sensor setup appears pointer-only; keep keyboard support in the active sensor list or supply an equivalent keyboard action.", &["clauderic/dnd-kit"]),
-    rule("ui-floating-no-collision", "P1", "Floating element positioned without `flip()`/`shift()`/`autoPlacement()` middleware clips at viewport edges.", &["floating-ui/floating-ui", "radix-ui/primitives"]),
-    rule("ui-hand-rolled-modal", "P1", "Check whether this full-screen overlay is a modal. If so, provide dialog semantics, focus containment and Escape dismissal.", &["adobe/react-spectrum", "tailwindlabs/headlessui", "ariakit/ariakit", "chakra-ui/zag"]),
-    rule("ui-static-low-contrast", "P1", "Declared text/background color pair is below WCAG contrast (4.5:1 body, 3:1 large text).", &["color-js/color.js", "adobe/leonardo", "material-foundation/material-color-utilities"]),
-    rule("ui-oklch-out-of-srgb-gamut", "P1", "`oklch()` color outside the sRGB gamut with no `@media (color-gamut: p3)` split clips unpredictably on sRGB screens; keep the base value in sRGB and put wide-gamut values behind the media query.", &["evilmartians/oklch-picker"]),
-    rule("ui-testid-over-role", "P1", "Test queries lean on `getByTestId` with no `getByRole`; query like a user so tests also guard accessibility.", &["testing-library/testing-library-docs"]),
-    rule("ui-color-scheme-missing", "P1", "Dark theme defined without `color-scheme`; native scrollbars, form controls and autofill stay light.", &["primer/react"]),
-    rule("ui-theme-flash", "P1", "Theme read from `localStorage` inside an effect paints the wrong theme first; apply it in a blocking inline script (next-themes pattern).", &["shadcn-ui/ui"]),
-    rule("ui-tailwind-conflicting-classes", "P1", "Conflicting Tailwind utilities in one class list (e.g. `p-2 p-4`); the winner depends on CSS order, not on your intent. Merge with `tailwind-merge`/`cn()`.", &["dcastil/tailwind-merge"]),
-    rule("ui-classname-template-concat", "P1", "Conditional classes built with template strings; use `cva` variants plus `tailwind-merge` so conflicts resolve deterministically.", &["joe-bell/cva"]),
-    rule("ui-arbitrary-value-soup", "P1", "8+ Tailwind arbitrary values (`w-[347px]`) in one file; promote repeated values to theme tokens.", &["style-dictionary/style-dictionary"]),
-    rule("ui-z-index-arms-race", "P1", "`z-index` >= 999; define a layered z-index token scale instead of escalating literals.", &["microsoft/fluentui"]),
-    rule("ui-important-overuse", "P1", "5+ `!important` declarations in one stylesheet; fix specificity/cascade layers instead.", &["stylelint/stylelint"]),
-    rule("ui-slow-ui-transition", "P1", "UI transition longer than 700 ms (slower than the slowest design-system token); product UI motion stays roughly 100-400 ms.", &["carbon-design-system/carbon"]),
-    rule("ui-motion-token-drift", "P1", "Many ad-hoc easing/duration literals and no motion tokens; define `--ease-*`/`--duration-*` tokens and reuse them.", &["argyleink/open-props", "design-tokens/community-group"]),
-    rule("ui-overbouncy-spring", "P1", "Over-bouncy spring (bounce >= 0.5, dampingRatio < 0.5, or wobbly preset) reads as a toy in product UI; keep bounce <= 0.4.", &["pmndrs/react-spring", "software-mansion/react-native-reanimated"]),
-    rule("ui-setstate-on-pointermove", "P1", "React state set on every pointer/mouse move re-renders at input rate; write to motion values/refs/`style.setProperty` instead.", &["motiondivision/motion", "pmndrs/use-gesture", "emilkowalski/vaul"]),
-    rule("ui-motion-preference-override", "P1", "Code explicitly ignores the user's reduced-motion preference; remove the override.", &["motiondivision/motion", "formkit/auto-animate"]),
-    rule("ui-gsap-missing-cleanup", "P1", "GSAP animations created in a component effect without `useGSAP`/`gsap.context().revert()` leak tweens and ScrollTriggers on unmount.", &["greensock/GSAP"]),
-    rule("ui-lenis-dual-clock", "P1", "Lenis + GSAP ticker without a single clock (`autoRaf: false`, no separate rAF loop, `gsap.ticker.lagSmoothing(0)`) desyncs smooth scroll and ScrollTrigger.", &["darkroomengineering/lenis", "darkroomengineering/tempus"]),
-    rule("ui-scroll-handler-layout-read", "P1", "Scroll handler reads layout (`getBoundingClientRect`/`offset*`) on every event; use IntersectionObserver or CSS scroll-driven animations.", &["locomotivemtl/locomotive-scroll"]),
-    rule("ui-unguarded-newer-css", "P1", "Scroll-driven animation or anchor-positioning CSS (Baseline newly available, not widely available) used without an `@supports` fallback; older browsers run the animation on the document timeline or mis-place the element.", &["flackr/scroll-timeline", "web-platform-dx/web-features", "mdn/browser-compat-data"]),
-    rule("ui-view-transition-unguarded", "P1", "`document.startViewTransition()` called without feature detection throws in unsupported browsers; guard it and fall back to an instant update.", &["shuding/next-view-transitions", "hotwired/turbo", "swup/swup"]),
-    rule("ui-hover-motion-on-touch", "P1", "`:hover` transform motion outside `@media (hover: hover)` sticks after taps on touch devices.", &["tailwindlabs/tailwindcss"]),
-    rule("ui-100vh-mobile-jump", "P1", "`100vh` jumps under mobile browser chrome; use `100svh`/`100dvh` (with a `100vh` fallback).", &["tailwindlabs/tailwindcss"]),
-    rule("ui-animated-number-no-tabular", "P1", "Animated/ticking number without `tabular-nums`; digits change width and the layout jitters.", &["magicuidesign/magicui", "ibelick/motion-primitives"]),
-    rule("ui-tailwind-motion-no-safe-variant", "P1", "Tailwind enter/attention animations with no `motion-safe:`/`motion-reduce:` variant or reduced-motion handling.", &["tailwindlabs/tailwindcss", "romboHQ/tailwindcss-motion"]),
-    rule("ui-font-display-missing", "P1", "`@font-face` without `font-display` hides text while the font loads (FOIT); set `font-display: swap` (or `optional`).", &["fontsource/fontsource", "rsms/inter"]),
-    rule("ui-font-no-fallback-metrics", "P1", "Custom web font without a metric-matched fallback (`size-adjust`/`ascent-override`); the swap shifts layout (CLS).", &["made-in-common/fontaine", "seek-oss/capsize"]),
-    rule("ui-render-blocking-font-import", "P1", "CSS `@import` of Google Fonts chains a render-blocking request; self-host or `<link rel=preconnect>` + `<link rel=stylesheet>`.", &["GoogleChrome/lighthouse"]),
-    rule("ui-font-weight-bloat", "P1", "Google Fonts request pulls more than 4 static weights; load only the weights you use or one variable axis range.", &["fontsource/fontsource"]),
-    rule("ui-img-missing-dimensions", "P1", "`<img>` without `width` and `height` (or aspect-ratio) reserves no space and causes layout shift.", &["GoogleChrome/lighthouse"]),
-    rule("ui-img-no-modern-format", "P1", "PNG/JPEG `<img>` without `srcset`/`<picture>` AVIF/WebP sources ships oversized bytes.", &["lovell/sharp", "GoogleChromeLabs/squoosh"]),
-    rule("ui-next-raw-img", "P1", "Raw `<img>` in a Next.js file; use `next/image` for sizing, lazy loading and modern formats.", &["vercel/next.js"]),
-    rule("ui-chart-default-palette", "P1", "Chart ships a library demo/default palette (`#8884d8`, `#82ca9d`, `#5470c6`, `#5070dd`); map series to brand data tokens.", &["recharts/recharts", "apache/echarts"]),
-    rule("ui-chart-no-accessible-name", "P1", "Chart has no accessible description (ECharts `aria`, Plot `ariaLabel`, Recharts `accessibilityLayer`).", &["apache/echarts", "observablehq/plot"]),
-    rule("ui-r3f-setstate-in-useframe", "P1", "React state set inside `useFrame` re-renders 60+ times per second; mutate refs instead.", &["pmndrs/react-three-fiber"]),
-    rule("ui-r3f-alloc-in-useframe", "P1", "`new Vector3()`/`Color()`/... allocated inside `useFrame` churns the GC every frame; hoist and reuse objects.", &["pmndrs/react-three-fiber"]),
-    rule("ui-webgl-uncapped-dpr", "P1", "Renderer pixel ratio follows raw `devicePixelRatio`; cap it (`Math.min(devicePixelRatio, 2)` or `dpr={[1, 2]}`).", &["pmndrs/drei"]),
-    rule("ui-framerate-dependent-lerp", "P1", "Constant-factor `lerp(a, b, 0.1)` per frame runs faster on 120 Hz screens; use delta-based damping (`damp(current, target, lambda, delta)`).", &["pmndrs/math"]),
-    rule("ui-webgl-no-context-loss", "P1", "Raw WebGL renderer without a `webglcontextlost` handler goes blank permanently after GPU resets.", &["pixijs/pixijs"]),
-    rule("ui-gpu-resource-leak", "P1", "GPU geometries/materials/textures/renderers created in a component effect are never `dispose()`d/`destroy()`ed.", &["pixijs/pixijs"]),
-    rule("ui-svelte-transition-no-reduced-motion", "P1", "Svelte transitions run without checking `prefersReducedMotion`.", &["sveltejs/svelte"]),
-    rule("ui-astro-client-load-overuse", "P1", "3+ `client:load` islands in one Astro file; hydrate below-the-fold islands with `client:visible`/`client:idle`.", &["withastro/docs"]),
-    rule("ui-toast-without-live-region", "P1", "Hand-rolled toast without `aria-live`/`role=\"status\"`; screen readers never announce it.", &["emilkowalski/sonner"]),
-    rule("ui-animated-command-palette", "P1", "Command palette animates on open; keyboard-invoked, many-times-a-day surfaces should appear instantly.", &["dip/cmdk"]),
-    rule("ui-large-list-no-virtualization", "P1", "Unbounded rows/logs/messages list rendered in a scroll container without virtualization.", &["TanStack/virtual", "petyosi/react-virtuoso"]),
+    rule("ui-positive-tabindex", "P1", "Positive `tabIndex` breaks natural focus order; use 0 or -1 and fix DOM order.", &["jsx-eslint/eslint-plugin-jsx-a11y", "biomejs/biome"], Detector::File(positive_tabindex)),
+    rule("ui-autofocus", "P1", "`autoFocus` steals focus and disorients screen-reader users; focus programmatically only after explicit user intent.", &["biomejs/biome"], Detector::File(autofocus)),
+    rule("ui-aria-hidden-focusable", "P1", "`aria-hidden=\"true\"` on a focusable element leaves a focus stop with no accessible name; remove it or add `tabIndex={-1}`/`inert`.", &["dequelabs/axe-core"], Detector::File(aria_hidden_focusable)),
+    rule("ui-invalid-anchor-href", "P1", "`href=\"#\"`/`javascript:` anchors are fake buttons; use `<button>` for actions or a real URL for navigation.", &["jsx-eslint/eslint-plugin-jsx-a11y"], Detector::File(invalid_anchor_href)),
+    rule("ui-input-missing-autocomplete", "P1", "Personal-data input (email/tel/password/name) lacks `autocomplete`; set the WCAG 1.3.5 token (`email`, `tel`, `current-password`, ...).", &["alphagov/govuk-frontend"], Detector::File(input_missing_autocomplete)),
+    rule("ui-number-input-for-codes", "P1", "`type=\"number\"` on a code/card/phone field mangles leading zeros and scroll-wheels values; use `type=\"text\" inputmode=\"numeric\"`.", &["alphagov/govuk-frontend"], Detector::File(number_input_for_codes)),
+    rule("ui-autoplay-media-unmuted", "P1", "Media requests unmuted autoplay without native controls. Mute it or provide playback controls; confirm the actual audio track and duration at runtime.", &["w3c/wcag"], Detector::File(autoplay_media_unmuted)),
+    rule("ui-autoplay-loop-animation-unguarded", "P1", "Looping animation with no local reduced-motion check. Verify the runtime pause control or gate playback on the user's preference.", &["airbnb/lottie-web", "LottieFiles/dotlottie-web", "rive-app/rive-wasm", "juliangarnier/anime", "animate-css/animate.css"], Detector::File(autoplay_loop_animation_unguarded)),
+    rule("ui-redundant-img-alt", "P1", "`alt` repeats \"image/picture/photo\"; screen readers already announce images, describe the content instead.", &["jsx-eslint/eslint-plugin-jsx-a11y", "oxc-project/oxc"], Detector::File(redundant_img_alt)),
+    rule("ui-inline-svg-unlabeled", "P1", "Inline `<svg>` needs a nonempty accessible name or `aria-hidden=\"true\"` when decorative.", &["lucide-icons/lucide"], Detector::File(inline_svg_unlabeled)),
+    rule("ui-mixed-icon-sets", "P1", "One file mixes icon families; stroke weights, grids and optical sizes clash. Standardize on one set.", &["phosphor-icons/core"], Detector::File(mixed_icon_sets)),
+    rule("ui-dnd-no-keyboard-sensor", "P1", "Custom drag sensor setup appears pointer-only; keep keyboard support in the active sensor list or supply an equivalent keyboard action.", &["clauderic/dnd-kit"], Detector::File(dnd_no_keyboard_sensor)),
+    rule("ui-floating-no-collision", "P1", "Floating element positioned without `flip()`/`shift()`/`autoPlacement()` middleware clips at viewport edges.", &["floating-ui/floating-ui", "radix-ui/primitives"], Detector::File(floating_no_collision)),
+    rule("ui-hand-rolled-modal", "P1", "Check whether this full-screen overlay is a modal. If so, provide dialog semantics, focus containment and Escape dismissal.", &["adobe/react-spectrum", "tailwindlabs/headlessui", "ariakit/ariakit", "chakra-ui/zag"], Detector::File(hand_rolled_modal)),
+    rule("ui-static-low-contrast", "P1", "Declared text/background color pair is below WCAG contrast (4.5:1 body, 3:1 large text).", &["color-js/color.js", "adobe/leonardo", "material-foundation/material-color-utilities"], Detector::File(static_low_contrast)),
+    rule("ui-oklch-out-of-srgb-gamut", "P1", "`oklch()` color outside the sRGB gamut with no `@media (color-gamut: p3)` split clips unpredictably on sRGB screens; keep the base value in sRGB and put wide-gamut values behind the media query.", &["evilmartians/oklch-picker"], Detector::File(oklch_out_of_srgb_gamut)),
+    rule("ui-testid-over-role", "P1", "Test queries lean on `getByTestId` with no `getByRole`; query like a user so tests also guard accessibility.", &["testing-library/testing-library-docs"], Detector::File(testid_over_role)),
+    rule("ui-color-scheme-missing", "P1", "Dark theme defined without `color-scheme`; native scrollbars, form controls and autofill stay light.", &["primer/react"], Detector::File(color_scheme_missing)),
+    rule("ui-theme-flash", "P1", "Theme read from `localStorage` inside an effect paints the wrong theme first; apply it in a blocking inline script (next-themes pattern).", &["shadcn-ui/ui"], Detector::File(theme_flash)),
+    rule("ui-tailwind-conflicting-classes", "P1", "Conflicting Tailwind utilities in one class list (e.g. `p-2 p-4`); the winner depends on CSS order, not on your intent. Merge with `tailwind-merge`/`cn()`.", &["dcastil/tailwind-merge"], Detector::File(tailwind_conflicting_classes)),
+    rule("ui-classname-template-concat", "P1", "Conditional classes built with template strings; use `cva` variants plus `tailwind-merge` so conflicts resolve deterministically.", &["joe-bell/cva"], Detector::File(classname_template_concat)),
+    rule("ui-arbitrary-value-soup", "P1", "8+ Tailwind arbitrary values (`w-[347px]`) in one file; promote repeated values to theme tokens.", &["style-dictionary/style-dictionary"], Detector::File(arbitrary_value_soup)),
+    rule("ui-z-index-arms-race", "P1", "`z-index` >= 999; define a layered z-index token scale instead of escalating literals.", &["microsoft/fluentui"], Detector::File(z_index_arms_race)),
+    rule("ui-important-overuse", "P1", "5+ `!important` declarations in one stylesheet; fix specificity/cascade layers instead.", &["stylelint/stylelint"], Detector::File(important_overuse)),
+    rule("ui-slow-ui-transition", "P1", "UI transition longer than 700 ms (slower than the slowest design-system token); product UI motion stays roughly 100-400 ms.", &["carbon-design-system/carbon"], Detector::File(slow_ui_transition)),
+    rule("ui-motion-token-drift", "P1", "Many ad-hoc easing/duration literals and no motion tokens; define `--ease-*`/`--duration-*` tokens and reuse them.", &["argyleink/open-props", "design-tokens/community-group"], Detector::File(motion_token_drift)),
+    rule("ui-overbouncy-spring", "P1", "Over-bouncy spring (bounce >= 0.5, dampingRatio < 0.5, or wobbly preset) reads as a toy in product UI; keep bounce <= 0.4.", &["pmndrs/react-spring", "software-mansion/react-native-reanimated"], Detector::File(overbouncy_spring)),
+    rule("ui-setstate-on-pointermove", "P1", "React state set on every pointer/mouse move re-renders at input rate; write to motion values/refs/`style.setProperty` instead.", &["motiondivision/motion", "pmndrs/use-gesture", "emilkowalski/vaul"], Detector::File(setstate_on_pointermove)),
+    rule("ui-motion-preference-override", "P1", "Code explicitly ignores the user's reduced-motion preference; remove the override.", &["motiondivision/motion", "formkit/auto-animate"], Detector::File(motion_preference_override)),
+    rule("ui-gsap-missing-cleanup", "P1", "GSAP animations created in a component effect without `useGSAP`/`gsap.context().revert()` leak tweens and ScrollTriggers on unmount.", &["greensock/GSAP"], Detector::File(gsap_missing_cleanup)),
+    rule("ui-lenis-dual-clock", "P1", "Lenis + GSAP ticker without a single clock (`autoRaf: false`, no separate rAF loop, `gsap.ticker.lagSmoothing(0)`) desyncs smooth scroll and ScrollTrigger.", &["darkroomengineering/lenis", "darkroomengineering/tempus"], Detector::File(lenis_dual_clock)),
+    rule("ui-scroll-handler-layout-read", "P1", "Scroll handler reads layout (`getBoundingClientRect`/`offset*`) on every event; use IntersectionObserver or CSS scroll-driven animations.", &["locomotivemtl/locomotive-scroll"], Detector::File(scroll_handler_layout_read)),
+    rule("ui-unguarded-newer-css", "P1", "Scroll-driven animation or anchor-positioning CSS (Baseline newly available, not widely available) used without an `@supports` fallback; older browsers run the animation on the document timeline or mis-place the element.", &["flackr/scroll-timeline", "web-platform-dx/web-features", "mdn/browser-compat-data"], Detector::File(unguarded_newer_css)),
+    rule("ui-view-transition-unguarded", "P1", "`document.startViewTransition()` called without feature detection throws in unsupported browsers; guard it and fall back to an instant update.", &["shuding/next-view-transitions", "hotwired/turbo", "swup/swup"], Detector::File(view_transition_unguarded)),
+    rule("ui-hover-motion-on-touch", "P1", "`:hover` transform motion outside `@media (hover: hover)` sticks after taps on touch devices.", &["tailwindlabs/tailwindcss"], Detector::File(hover_motion_on_touch)),
+    rule("ui-100vh-mobile-jump", "P1", "`100vh` jumps under mobile browser chrome; use `100svh`/`100dvh` (with a `100vh` fallback).", &["tailwindlabs/tailwindcss"], Detector::File(vh_mobile_jump)),
+    rule("ui-animated-number-no-tabular", "P1", "Animated/ticking number without `tabular-nums`; digits change width and the layout jitters.", &["magicuidesign/magicui", "ibelick/motion-primitives"], Detector::File(animated_number_no_tabular)),
+    rule("ui-tailwind-motion-no-safe-variant", "P1", "Tailwind enter/attention animations with no `motion-safe:`/`motion-reduce:` variant or reduced-motion handling.", &["tailwindlabs/tailwindcss", "romboHQ/tailwindcss-motion"], Detector::File(tailwind_motion_no_safe_variant)),
+    rule("ui-font-display-missing", "P1", "`@font-face` without `font-display` hides text while the font loads (FOIT); set `font-display: swap` (or `optional`).", &["fontsource/fontsource", "rsms/inter"], Detector::File(font_display_missing)),
+    rule("ui-font-no-fallback-metrics", "P1", "Custom web font without a metric-matched fallback (`size-adjust`/`ascent-override`); the swap shifts layout (CLS).", &["made-in-common/fontaine", "seek-oss/capsize"], Detector::File(font_no_fallback_metrics)),
+    rule("ui-render-blocking-font-import", "P1", "CSS `@import` of Google Fonts chains a render-blocking request; self-host or `<link rel=preconnect>` + `<link rel=stylesheet>`.", &["GoogleChrome/lighthouse"], Detector::File(render_blocking_font_import)),
+    rule("ui-font-weight-bloat", "P1", "Google Fonts request pulls more than 4 static weights; load only the weights you use or one variable axis range.", &["fontsource/fontsource"], Detector::File(font_weight_bloat)),
+    rule("ui-img-missing-dimensions", "P1", "`<img>` without `width` and `height` (or aspect-ratio) reserves no space and causes layout shift.", &["GoogleChrome/lighthouse"], Detector::File(img_missing_dimensions)),
+    rule("ui-img-no-modern-format", "P1", "PNG/JPEG `<img>` without `srcset`/`<picture>` AVIF/WebP sources ships oversized bytes.", &["lovell/sharp", "GoogleChromeLabs/squoosh"], Detector::File(img_no_modern_format)),
+    rule("ui-next-raw-img", "P1", "Raw `<img>` in a Next.js file; use `next/image` for sizing, lazy loading and modern formats.", &["vercel/next.js"], Detector::File(next_raw_img)),
+    rule("ui-chart-default-palette", "P1", "Chart ships a library demo/default palette (`#8884d8`, `#82ca9d`, `#5470c6`, `#5070dd`); map series to brand data tokens.", &["recharts/recharts", "apache/echarts"], Detector::File(chart_default_palette)),
+    rule("ui-chart-no-accessible-name", "P1", "Chart has no accessible description (ECharts `aria`, Plot `ariaLabel`, Recharts `accessibilityLayer`).", &["apache/echarts", "observablehq/plot"], Detector::File(chart_no_accessible_name)),
+    rule("ui-r3f-setstate-in-useframe", "P1", "React state set inside `useFrame` re-renders 60+ times per second; mutate refs instead.", &["pmndrs/react-three-fiber"], Detector::File(r3f_setstate_in_useframe)),
+    rule("ui-r3f-alloc-in-useframe", "P1", "`new Vector3()`/`Color()`/... allocated inside `useFrame` churns the GC every frame; hoist and reuse objects.", &["pmndrs/react-three-fiber"], Detector::File(r3f_alloc_in_useframe)),
+    rule("ui-webgl-uncapped-dpr", "P1", "Renderer pixel ratio follows raw `devicePixelRatio`; cap it (`Math.min(devicePixelRatio, 2)` or `dpr={[1, 2]}`).", &["pmndrs/drei"], Detector::File(webgl_uncapped_dpr)),
+    rule("ui-framerate-dependent-lerp", "P1", "Constant-factor `lerp(a, b, 0.1)` per frame runs faster on 120 Hz screens; use delta-based damping (`damp(current, target, lambda, delta)`).", &["pmndrs/math"], Detector::File(framerate_dependent_lerp)),
+    rule("ui-webgl-no-context-loss", "P1", "Raw WebGL renderer without a `webglcontextlost` handler goes blank permanently after GPU resets.", &["pixijs/pixijs"], Detector::File(webgl_no_context_loss)),
+    rule("ui-gpu-resource-leak", "P1", "GPU geometries/materials/textures/renderers created in a component effect are never `dispose()`d/`destroy()`ed.", &["pixijs/pixijs"], Detector::File(gpu_resource_leak)),
+    rule("ui-svelte-transition-no-reduced-motion", "P1", "Svelte transitions run without checking `prefersReducedMotion`.", &["sveltejs/svelte"], Detector::File(svelte_transition_no_reduced_motion)),
+    rule("ui-astro-client-load-overuse", "P1", "3+ `client:load` islands in one Astro file; hydrate below-the-fold islands with `client:visible`/`client:idle`.", &["withastro/docs"], Detector::File(astro_client_load_overuse)),
+    rule("ui-toast-without-live-region", "P1", "Hand-rolled toast without `aria-live`/`role=\"status\"`; screen readers never announce it.", &["emilkowalski/sonner"], Detector::File(toast_without_live_region)),
+    rule("ui-animated-command-palette", "P1", "Command palette animates on open; keyboard-invoked, many-times-a-day surfaces should appear instantly.", &["dip/cmdk"], Detector::File(animated_command_palette)),
+    rule("ui-large-list-no-virtualization", "P1", "Unbounded rows/logs/messages list rendered in a scroll container without virtualization.", &["TanStack/virtual", "petyosi/react-virtuoso"], Detector::File(large_list_no_virtualization)),
 ];
 
 pub const UI_PROJECT_RULES: &[CraftRule] = &[
-    rule("ui-no-perf-budget", "P1", "UI project has no bundle/performance budget (size-limit, Lighthouse CI assertions, bundlewatch).", &["ai/size-limit", "GoogleChrome/lighthouse-ci"]),
-    rule("ui-no-automated-a11y-check", "P1", "UI project has no automated accessibility check (axe-core, pa11y, Storybook a11y addon, jsx-a11y).", &["pa11y/pa11y", "storybookjs/storybook"]),
-    rule("ui-no-visual-regression", "P1", "UI project has no visual regression tooling (Playwright screenshots, BackstopJS, Argos, Chromatic).", &["microsoft/playwright", "argos-ci/argos", "garris/BackstopJS"]),
-    rule("ui-web-vitals-unmeasured", "P1", "UI project does not measure field Core Web Vitals (web-vitals, Speed Insights, RUM).", &["GoogleChrome/web-vitals"]),
+    rule("ui-no-perf-budget", "P1", "No recognized bundle/performance budget marker found in package.json or known configuration files; verify the project budget.", &["ai/size-limit", "GoogleChrome/lighthouse-ci"], Detector::Project(project_budget)),
+    rule("ui-no-automated-a11y-check", "P1", "No recognized automated accessibility tooling dependency found in package.json; verify the project's accessibility checks.", &["pa11y/pa11y", "storybookjs/storybook"], Detector::Project(project_a11y)),
+    rule("ui-no-visual-regression", "P1", "No recognized visual regression tooling dependency found in package.json; verify the project's visual checks.", &["microsoft/playwright", "argos-ci/argos", "garris/BackstopJS"], Detector::Project(project_visual)),
+    rule("ui-web-vitals-unmeasured", "P1", "No recognized Core Web Vitals or RUM dependency found in package.json; verify field measurement.", &["GoogleChrome/web-vitals"], Detector::Project(project_vitals)),
 ];
 
 pub fn craft_rule(id: &str) -> Option<&'static CraftRule> {
@@ -107,7 +110,7 @@ struct Ctx<'a> {
     text: &'a str,
     low: &'a str,
     css: std::borrow::Cow<'a, str>,
-    starts: Vec<usize>,
+    lines: Lines,
     markup: bool,
 }
 
@@ -138,16 +141,7 @@ fn style_view<'a>(ext: &str, low: &'a str) -> std::borrow::Cow<'a, str> {
 impl<'a> Ctx<'a> {
     fn new(rel: &str, ext: &'a str, text: &'a str, low: &'a str, markup: bool) -> Self {
         let css = style_view(ext, low);
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        Ctx { rel_low: rel.replace('\\', "/").to_ascii_lowercase(), ext, text, low, css, starts, markup }
-    }
-
-    fn line(&self, off: usize) -> usize {
-        match self.starts.binary_search(&off) {
-            Ok(i) => i + 1,
-            Err(i) => i,
-        }
+        Ctx { rel_low: rel.replace('\\', "/").to_ascii_lowercase(), ext, text, low, css, lines: Lines::new(text), markup }
     }
 
     fn has_any(&self, needles: &[&str]) -> bool {
@@ -155,25 +149,15 @@ impl<'a> Ctx<'a> {
     }
 
     fn first(&self, needle: &str) -> Vec<usize> {
-        self.low.find(needle).map(|o| vec![self.line(o)]).unwrap_or_default()
+        self.low.find(needle).map(|o| vec![self.lines.line(o)]).unwrap_or_default()
     }
 
     fn component(&self) -> bool {
         COMPONENT_EXTS.contains(&self.ext)
     }
 
-    fn reduced_motion_aware(&self) -> bool {
-        self.has_any(REDUCED_MOTION_GUARDS)
-    }
-
-    fn lines_matching(&self, hay: &str, re: &Regex) -> Vec<usize> {
-        let mut v: Vec<usize> = re.find_iter(hay).map(|m| self.line(m.start())).collect();
-        v.dedup();
-        v
-    }
-
     fn capture_line(&self, c: &Captures) -> usize {
-        self.line(c.get(0).map_or(0, |m| m.start()))
+        self.lines.line(c.get(0).map_or(0, |m| m.start()))
     }
 }
 
@@ -220,7 +204,7 @@ fn tags<'a>(ctx: &Ctx<'a>, name: &str) -> Vec<Tag<'a>> {
             continue;
         }
         let end = tag_end(bytes, after);
-        out.push(Tag { line: ctx.line(start), attrs: &ctx.low[after..end], end });
+        out.push(Tag { line: ctx.lines.line(start), attrs: &ctx.low[after..end], end });
     }
     out
 }
@@ -228,7 +212,9 @@ fn tags<'a>(ctx: &Ctx<'a>, name: &str) -> Vec<Tag<'a>> {
 struct CssBlock<'a> {
     selector: &'a str,
     body: &'a str,
+    body_offset: usize,
     line: usize,
+    guards: Vec<&'a str>,
 }
 
 fn css_blocks<'a>(ctx: &'a Ctx<'_>) -> Vec<CssBlock<'a>> {
@@ -249,7 +235,11 @@ fn css_blocks<'a>(ctx: &'a Ctx<'_>) -> Vec<CssBlock<'a>> {
             continue;
         }
         let sel_start = css[..open].rfind(['}', '{', ';']).map_or(0, |p| p + 1);
-        out.push(CssBlock { selector: css[sel_start..open].trim(), body, line: ctx.line(open) });
+        let guards = stack.iter().map(|&parent| {
+            let start = css[..parent].rfind(['}', '{', ';']).map_or(0, |p| p + 1);
+            css[start..parent].trim()
+        }).collect();
+        out.push(CssBlock { selector: css[sel_start..open].trim(), body, body_offset: open + 1, line: ctx.lines.line(open), guards });
     }
     out
 }
@@ -262,7 +252,7 @@ fn decls(body: &str) -> Vec<(&str, &str)> {
 }
 
 fn markup_re(ctx: &Ctx, re: &Regex) -> Vec<usize> {
-    if ctx.markup { ctx.lines_matching(&ctx.low, re) } else { Vec::new() }
+    if ctx.markup { ctx.lines.lines_matching(&ctx.low, re) } else { Vec::new() }
 }
 
 fn positive_tabindex(ctx: &Ctx) -> Vec<usize> {
@@ -270,7 +260,13 @@ fn positive_tabindex(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn autofocus(ctx: &Ctx) -> Vec<usize> {
-    markup_re(ctx, re!(r#"(?:^|\s)autofocus(?:\s*=|[\s/>]|$)"#))
+    if !ctx.markup { return Vec::new(); }
+    let attr = re!(r#"(?:^|\s)autofocus\b(?:\s*=\s*(?:\{[^}]*\}|["'][^"']*["']|[^\s/>]+))?"#);
+    let false_jsx = re!(r"=\s*\{\s*false\s*\}$");
+    attr.find_iter(ctx.low)
+        .filter(|m| !matches!(ctx.ext, "jsx" | "tsx") || !false_jsx.is_match(m.as_str()))
+        .map(|m| ctx.lines.line(m.start() + m.as_str().find("autofocus").unwrap_or(0)))
+        .collect()
 }
 
 fn aria_hidden_focusable(ctx: &Ctx) -> Vec<usize> {
@@ -317,15 +313,21 @@ fn autoplay_media_unmuted(ctx: &Ctx) -> Vec<usize> {
 fn autoplay_loop_animation_unguarded(ctx: &Ctx) -> Vec<usize> {
     let default_on = ctx.has_any(&["lottie-web", "lottie-react", "animejs"]);
     let opt_in = ctx.has_any(&["dotlottie", "@rive-app"]);
-    if !ctx.markup || !(default_on || opt_in) || ctx.reduced_motion_aware() {
+    if !ctx.markup || !(default_on || opt_in) {
         return Vec::new();
     }
-    let looped = re!(r#"\bloop\b(?:\s*[:=]\s*\{?\s*(?:true|-1|infinity|["']?[1-9])|\s*/?>|\s+[a-z])"#);
-    let autoplay = re!(r#"\bautoplay\b(?:\s*[:=]\s*\{?\s*true|\s*/?>|\s+[a-z])"#);
-    let loop_hits = ctx.lines_matching(&ctx.low, looped);
-    let stopped = re!(r#"\bautoplay\s*[:=]\s*\{?\s*false\b"#).is_match(&ctx.low);
-    let running = !stopped && (default_on || autoplay.is_match(&ctx.low));
-    if running { loop_hits.into_iter().take(1).collect() } else { Vec::new() }
+    let looped = re!(r#"\bloop\b(?:\s*[:=]\s*\{?\s*(?:true|-1|infinity|["']?[1-9])|\s*/?$|\s+[a-z])"#);
+    let autoplay = re!(r#"\bautoplay\b(?:\s*[:=]\s*\{?\s*true|\s*/?$|\s+[a-z])"#);
+    let stopped = re!(r#"\bautoplay\s*[:=]\s*\{?\s*false\b"#);
+    let opening = re!(r"<[a-z][a-z0-9.:-]*\b");
+    opening.find_iter(ctx.low).filter_map(|m| {
+        let end = tag_end(ctx.low.as_bytes(), m.end());
+        let attrs = &ctx.low[m.end()..end];
+        (looped.is_match(attrs) && !stopped.is_match(attrs)
+            && (default_on || autoplay.is_match(attrs))
+            && !REDUCED_MOTION_GUARDS.iter().any(|g| attrs.contains(g)))
+            .then(|| ctx.lines.line(m.start()))
+    }).collect()
 }
 
 fn redundant_img_alt(ctx: &Ctx) -> Vec<usize> {
@@ -339,15 +341,16 @@ fn redundant_img_alt(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn inline_svg_unlabeled(ctx: &Ctx) -> Vec<usize> {
-    tags(ctx, "svg")
-        .into_iter()
-        .filter(|t| {
-            let labeled = ["aria-hidden", "role=", "aria-label", "{..."].iter().any(|k| t.attrs.contains(k));
-            let body_end = ctx.low[t.end..].find("</svg").map_or(ctx.low.len(), |e| t.end + e);
-            !labeled && !ctx.low[t.end..body_end].contains("<title")
-        })
-        .map(|t| t.line)
-        .collect()
+    let hidden = re!(r#"(?:^|\s)aria-hidden\s*=\s*(?:["']true["']|\{\s*true\s*\})(?:\s|/|$)"#);
+    let label = re!(r#"(?:^|\s)aria-(?:label|labelledby)\s*=\s*(?:["']\s*[^"'\s][^"']*["']|\{\s*["']\s*[^"'\s][^"']*["']\s*\})"#);
+    let title = re!(r"<title(?:\s[^>]*)?>\s*[^<\s][^<]*</title\s*>");
+    tags(ctx, "svg").into_iter().filter(|t| {
+        if hidden.is_match(t.attrs) || label.is_match(t.attrs) { return false; }
+        if t.attrs.trim_end().ends_with('/') { return true; }
+        let start = (t.end + 1).min(ctx.low.len());
+        let end = ctx.low[start..].find("</svg").map_or(ctx.low.len(), |e| start + e);
+        !title.is_match(&ctx.low[start..end])
+    }).map(|t| t.line).collect()
 }
 
 const ICON_FAMILIES: &[&[&str]] = &[
@@ -372,7 +375,7 @@ fn mixed_icon_sets(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     hits.sort_unstable();
-    vec![ctx.line(hits[1])]
+    vec![ctx.lines.line(hits[1])]
 }
 
 fn dnd_no_keyboard_sensor(ctx: &Ctx) -> Vec<usize> {
@@ -396,7 +399,7 @@ fn hand_rolled_modal(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     let overlay = re!(r#"\bfixed\b[^"'`\n]*\binset-0\b|\binset-0\b[^"'`\n]*\bfixed\b"#);
-    ctx.lines_matching(&ctx.low, overlay).into_iter().take(1).collect()
+    ctx.lines.lines_matching(&ctx.low, overlay).into_iter().take(1).collect()
 }
 
 fn testid_over_role(ctx: &Ctx) -> Vec<usize> {
@@ -486,7 +489,7 @@ fn oklch_out_of_srgb_gamut(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     let outside = |m: &regex::Match| oklch_linear_srgb(m.as_str()).is_some_and(|rgb| rgb.iter().any(|x| !(-0.001..=1.001).contains(x)));
-    let mut v: Vec<usize> = re!(r"oklch\([^)]*\)").find_iter(&ctx.css).filter(outside).map(|m| ctx.line(m.start())).collect();
+    let mut v: Vec<usize> = re!(r"oklch\([^)]*\)").find_iter(&ctx.css).filter(outside).map(|m| ctx.lines.line(m.start())).collect();
     v.dedup();
     v
 }
@@ -534,7 +537,7 @@ fn color_scheme_missing(ctx: &Ctx) -> Vec<usize> {
     let dark = re!(r#"prefers-color-scheme:\s*dark|\.dark\s*[{,]|\[data-theme=["']?dark"#);
     let declared = re!(r"(?:^|[^-\w])color-scheme\s*:").is_match(&ctx.css);
     match dark.find(&ctx.css) {
-        Some(m) if !declared => vec![ctx.line(m.start())],
+        Some(m) if !declared => vec![ctx.lines.line(m.start())],
         _ => Vec::new(),
     }
 }
@@ -543,7 +546,7 @@ fn theme_flash(ctx: &Ctx) -> Vec<usize> {
     if !ctx.component() || !ctx.has_any(EFFECT_HOOKS) {
         return Vec::new();
     }
-    ctx.lines_matching(&ctx.low, re!(r"localstorage\.getitem\([^)]*(?:theme|color-?mode|dark)"))
+    ctx.lines.lines_matching(&ctx.low, re!(r"localstorage\.getitem\([^)]*(?:theme|color-?mode|dark)"))
 }
 
 fn tw_group(token: &str) -> Option<String> {
@@ -597,7 +600,7 @@ fn arbitrary_value_soup(ctx: &Ctx) -> Vec<usize> {
     }
     let arb = re!(r#"(?:^|[\s"'`:])-?[a-z][a-z0-9-]*-\[[^\]\s"'`]+\]"#);
     let all: Vec<usize> = arb.find_iter(&ctx.low).map(|m| m.start()).collect();
-    if all.len() >= 8 { vec![ctx.line(all[0])] } else { Vec::new() }
+    if all.len() >= 8 { vec![ctx.lines.line(all[0])] } else { Vec::new() }
 }
 
 fn big_z(ctx: &Ctx, hay: &str, re: &Regex) -> Vec<usize> {
@@ -621,7 +624,7 @@ fn important_overuse(ctx: &Ctx) -> Vec<usize> {
     if ctx.css.matches("!important").count() < 5 {
         return Vec::new();
     }
-    ctx.css.find("!important").map(|o| vec![ctx.line(o)]).unwrap_or_default()
+    ctx.css.find("!important").map(|o| vec![ctx.lines.line(o)]).unwrap_or_default()
 }
 
 fn duration_ms(tok: &str) -> Option<f64> {
@@ -676,7 +679,7 @@ fn motion_token_drift(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     let anchor = ctx.css.find("cubic-bezier(").or_else(|| ctx.css.find("transition")).unwrap_or(0);
-    vec![ctx.line(anchor)]
+    vec![ctx.lines.line(anchor)]
 }
 
 fn spring_line_hot(line: &str) -> bool {
@@ -714,7 +717,7 @@ fn setstate_on_pointermove(ctx: &Ctx) -> Vec<usize> {
 
 fn motion_preference_override(ctx: &Ctx) -> Vec<usize> {
     let re = re!(r#"reducedmotion\s*[=:]\s*\{?\s*["']never["']|disrespectusermotionpreference\s*:\s*true|reducemotion\.never"#);
-    ctx.lines_matching(&ctx.low, re)
+    ctx.lines.lines_matching(&ctx.low, re)
 }
 
 fn gsap_missing_cleanup(ctx: &Ctx) -> Vec<usize> {
@@ -741,18 +744,31 @@ fn scroll_handler_layout_read(ctx: &Ctx) -> Vec<usize> {
     if !ctx.markup || !ctx.has_any(&listener) || ctx.low.contains("intersectionobserver") {
         return Vec::new();
     }
-    ctx.lines_matching(&ctx.low, re!(r"getboundingclientrect\(|\.offset(?:top|left|height|width)\b"))
+    ctx.lines.lines_matching(&ctx.low, re!(r"getboundingclientrect\(|\.offset(?:top|left|height|width)\b"))
         .into_iter()
         .take(1)
         .collect()
 }
 
+fn supports_property(guard: &str, property: &str) -> bool {
+    let Some(condition) = guard.strip_prefix("@supports") else { return false };
+    let condition = condition.trim_start();
+    !condition.starts_with("not") && condition.split('(').any(|part| {
+        part.split_once(':').is_some_and(|(key, _)| key.trim() == property)
+    })
+}
+
 fn unguarded_newer_css(ctx: &Ctx) -> Vec<usize> {
-    if ctx.css.contains("@supports") {
-        return Vec::new();
+    let feat = re!(r"(?:^|[\s;{])((?:animation-timeline|animation-range|view-timeline(?:-name)?|scroll-timeline(?:-name)?|timeline-scope|anchor-name|position-anchor|position-try(?:-fallbacks)?))\s*:");
+    let mut out = Vec::new();
+    for block in css_blocks(ctx) {
+        out.extend(feat.captures_iter(block.body)
+            .filter_map(|c| c.get(1))
+            .filter(|prop| !block.guards.iter().any(|g| supports_property(g, prop.as_str())))
+            .map(|prop| ctx.lines.line(block.body_offset + prop.start())));
     }
-    let feat = re!(r"(?:^|[\s;{])(?:animation-timeline|animation-range|view-timeline(?:-name)?|scroll-timeline(?:-name)?|timeline-scope|anchor-name|position-anchor|position-try(?:-fallbacks)?)\s*:");
-    ctx.lines_matching(&ctx.css, feat)
+    out.dedup();
+    out
 }
 
 fn view_transition_unguarded(ctx: &Ctx) -> Vec<usize> {
@@ -772,21 +788,22 @@ fn view_transition_unguarded(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn hover_motion_on_touch(ctx: &Ctx) -> Vec<usize> {
-    if ["(hover: hover)", "(hover:hover)", "any-hover"].iter().any(|g| ctx.css.contains(g)) {
-        return Vec::new();
-    }
-    css_blocks(ctx)
-        .into_iter()
-        .filter(|b| b.selector.contains(":hover") && ["transform", "translate", "scale"].iter().any(|k| b.body.contains(k)))
-        .map(|b| b.line)
-        .collect()
+    let hover = re!(r"\(\s*hover\s*:\s*hover\s*\)");
+    css_blocks(ctx).into_iter()
+        .filter(|b| b.selector.contains(":hover")
+            && ["transform", "translate", "scale"].iter().any(|k| b.body.contains(k))
+            && !b.guards.iter().any(|g| g.starts_with("@media") && hover.is_match(g)))
+        .map(|b| b.line).collect()
 }
 
 fn vh_mobile_jump(ctx: &Ctx) -> Vec<usize> {
-    if ["dvh", "svh", "lvh", "fill-available"].iter().any(|k| ctx.css.contains(k)) {
-        return Vec::new();
-    }
-    ctx.lines_matching(&ctx.css, re!(r"(?:^|[\s;{])(?:min-|max-)?height\s*:\s*100vh"))
+    let height = re!(r"^(?:min-|max-)?height$");
+    css_blocks(ctx).into_iter().flat_map(|b| {
+        let ds = decls(b.body);
+        ds.iter().filter(|(p, v)| height.is_match(p) && v.starts_with("100vh")
+            && !ds.iter().any(|(other, val)| other == p && ["dvh", "svh", "lvh", "fill-available"].iter().any(|unit| val.contains(unit))))
+            .map(|_| b.line).collect::<Vec<_>>()
+    }).collect()
 }
 
 fn animated_number_no_tabular(ctx: &Ctx) -> Vec<usize> {
@@ -798,11 +815,18 @@ fn animated_number_no_tabular(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn tailwind_motion_no_safe_variant(ctx: &Ctx) -> Vec<usize> {
-    if !ctx.markup || ctx.has_any(&["motion-safe:", "motion-reduce:"]) || ctx.reduced_motion_aware() {
-        return Vec::new();
-    }
-    let anim = re!(r#"(?:^|[\s"'`:])(?:animate-in|animate-out|motion-preset-[a-z-]+|animate-\[|animate-bounce|animate-ping)"#);
-    ctx.lines_matching(&ctx.low, anim).into_iter().take(1).collect()
+    if !ctx.markup { return Vec::new(); }
+    let attrs = re!(r#"\bclass(?:name)?\s*=\s*(?:\{\s*)?["'`]([^"'`]*)["'`]"#);
+    let anim = re!(r"^(?:animate-in|animate-out|motion-preset-[a-z-]+|animate-\[|animate-bounce|animate-ping)");
+    attrs.captures_iter(ctx.low).filter(|c| {
+        let tokens: Vec<&str> = c[1].split_whitespace().collect();
+        let reduced = tokens.iter().any(|t| t.split(':').any(|v| v == "motion-reduce"));
+        tokens.iter().any(|t| {
+            let mut parts = t.rsplit(':');
+            let utility = parts.next().unwrap_or("");
+            anim.is_match(utility) && !parts.any(|v| v == "motion-safe" || v == "motion-reduce") && !reduced
+        })
+    }).map(|c| ctx.capture_line(&c)).collect()
 }
 
 fn font_face_blocks<'a>(ctx: &'a Ctx<'_>) -> Vec<CssBlock<'a>> {
@@ -821,7 +845,7 @@ fn font_no_fallback_metrics(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn render_blocking_font_import(ctx: &Ctx) -> Vec<usize> {
-    ctx.lines_matching(&ctx.css, re!(r#"@import\s+(?:url\()?\s*["']?https?://fonts\.googleapis\.com"#))
+    ctx.lines.lines_matching(&ctx.css, re!(r#"@import\s+(?:url\()?\s*["']?https?://fonts\.googleapis\.com"#))
 }
 
 fn weights_in_family(family: &str) -> usize {
@@ -844,7 +868,7 @@ fn url_has_weight_bloat(url: &str) -> bool {
 
 fn font_weight_bloat(ctx: &Ctx) -> Vec<usize> {
     let url = re!(r#"fonts\.googleapis\.com/css2?\?[^"'\s)<>]*"#);
-    let mut v: Vec<usize> = url.find_iter(&ctx.low).filter(|m| url_has_weight_bloat(m.as_str())).map(|m| ctx.line(m.start())).collect();
+    let mut v: Vec<usize> = url.find_iter(&ctx.low).filter(|m| url_has_weight_bloat(m.as_str())).map(|m| ctx.lines.line(m.start())).collect();
     v.dedup();
     v
 }
@@ -895,38 +919,16 @@ fn chart_no_accessible_name(ctx: &Ctx) -> Vec<usize> {
     ctx.first("accessibilitylayer={false}")
 }
 
-fn call_bodies<'t>(text: &'t str, open_token: &str) -> Vec<(usize, &'t str)> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(rel) = text[from..].find(open_token) {
-        let start = from + rel + open_token.len();
-        let mut depth = 1i32;
-        let mut i = start;
-        while i < bytes.len() && depth > 0 {
-            match bytes[i] {
-                b'(' => depth += 1,
-                b')' => depth -= 1,
-                _ => {}
-            }
-            i += 1;
-        }
-        out.push((start, &text[start..i.max(start)]));
-        from = i.max(start);
-    }
-    out
-}
-
 fn useframe_lines(ctx: &Ctx, pred: impl Fn(&str) -> bool) -> Vec<usize> {
     if !ctx.component() {
         return Vec::new();
     }
     let mut v = Vec::new();
-    for (start, body) in call_bodies(ctx.text, "useFrame(") {
-        let mut off = start;
+    for (start, body) in call_bodies(ctx.text, re!(r"\buseFrame\(")) {
+        let mut off = start + "useFrame(".len();
         for l in body.split_inclusive('\n') {
             if pred(l) {
-                v.push(ctx.line(off));
+                v.push(ctx.lines.line(off));
             }
             off += l.len();
         }
@@ -945,7 +947,7 @@ fn r3f_alloc_in_useframe(ctx: &Ctx) -> Vec<usize> {
 
 fn webgl_uncapped_dpr(ctx: &Ctx) -> Vec<usize> {
     let re = re!(r"setpixelratio\(\s*window\.devicepixelratio\s*\)|dpr\s*=\s*\{\s*window\.devicepixelratio\s*\}|resolution\s*:\s*window\.devicepixelratio\b");
-    ctx.lines_matching(&ctx.low, re)
+    ctx.lines.lines_matching(&ctx.low, re)
 }
 
 fn framerate_dependent_lerp(ctx: &Ctx) -> Vec<usize> {
@@ -974,14 +976,15 @@ fn gpu_resource_leak(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     let gpu = re!(r"new\s+(?:three\.)?\w*(?:geometry|material|texture|webglrenderer|webglrendertarget)\(|new\s+(?:pixi\.)?application\(");
-    gpu.find(&ctx.low).map(|m| vec![ctx.line(m.start())]).unwrap_or_default()
+    gpu.find(&ctx.low).map(|m| vec![ctx.lines.line(m.start())]).unwrap_or_default()
 }
 
 fn svelte_transition_no_reduced_motion(ctx: &Ctx) -> Vec<usize> {
-    if ctx.ext != "svelte" || ctx.reduced_motion_aware() {
-        return Vec::new();
-    }
-    ctx.lines_matching(&ctx.low, re!(r"\s(?:transition|in|out|animate):[a-z]")).into_iter().take(1).collect()
+    if ctx.ext != "svelte" { return Vec::new(); }
+    let transition = re!(r"\s(?:transition|in|out|animate):[a-z][a-z0-9_-]*(?:\s*=\s*\{[^>]*\})?");
+    transition.find_iter(ctx.low)
+        .filter(|m| !REDUCED_MOTION_GUARDS.iter().any(|g| m.as_str().contains(g)))
+        .map(|m| ctx.lines.line(m.start())).collect()
 }
 
 fn astro_client_load_overuse(ctx: &Ctx) -> Vec<usize> {
@@ -989,7 +992,7 @@ fn astro_client_load_overuse(ctx: &Ctx) -> Vec<usize> {
         return Vec::new();
     }
     let offs: Vec<usize> = ctx.low.match_indices("client:load").map(|(i, _)| i).collect();
-    if offs.len() >= 3 { vec![ctx.line(offs[2])] } else { Vec::new() }
+    if offs.len() >= 3 { vec![ctx.lines.line(offs[2])] } else { Vec::new() }
 }
 
 fn toast_without_live_region(ctx: &Ctx) -> Vec<usize> {
@@ -997,7 +1000,7 @@ fn toast_without_live_region(ctx: &Ctx) -> Vec<usize> {
     if !ctx.markup || ctx.has_any(&announced) {
         return Vec::new();
     }
-    ctx.lines_matching(&ctx.low, re!(r#"\bclass(?:name)?\s*=\s*\{?\s*["'`][^"'`]*\btoast\b"#)).into_iter().take(1).collect()
+    ctx.lines.lines_matching(&ctx.low, re!(r#"\bclass(?:name)?\s*=\s*\{?\s*["'`][^"'`]*\btoast\b"#)).into_iter().take(1).collect()
 }
 
 fn animated_command_palette(ctx: &Ctx) -> Vec<usize> {
@@ -1014,77 +1017,20 @@ fn large_list_no_virtualization(ctx: &Ctx) -> Vec<usize> {
     if !ctx.markup || !ctx.has_any(&scroller) || ctx.has_any(&virt) || ctx.low.contains(".slice(") {
         return Vec::new();
     }
-    ctx.lines_matching(&ctx.low, re!(r"\b(?:rows|logs|messages|events|items|entries|records|lines|results)\??\.map\("))
+    ctx.lines.lines_matching(&ctx.low, re!(r"\b(?:rows|logs|messages|events|items|entries|records|lines|results)\??\.map\("))
         .into_iter()
         .take(1)
         .collect()
 }
 
-type Detect = fn(&Ctx) -> Vec<usize>;
-
-const DETECTORS: &[(&str, Detect)] = &[
-    ("ui-positive-tabindex", positive_tabindex),
-    ("ui-autofocus", autofocus),
-    ("ui-aria-hidden-focusable", aria_hidden_focusable),
-    ("ui-invalid-anchor-href", invalid_anchor_href),
-    ("ui-input-missing-autocomplete", input_missing_autocomplete),
-    ("ui-number-input-for-codes", number_input_for_codes),
-    ("ui-autoplay-media-unmuted", autoplay_media_unmuted),
-    ("ui-autoplay-loop-animation-unguarded", autoplay_loop_animation_unguarded),
-    ("ui-redundant-img-alt", redundant_img_alt),
-    ("ui-inline-svg-unlabeled", inline_svg_unlabeled),
-    ("ui-mixed-icon-sets", mixed_icon_sets),
-    ("ui-dnd-no-keyboard-sensor", dnd_no_keyboard_sensor),
-    ("ui-floating-no-collision", floating_no_collision),
-    ("ui-hand-rolled-modal", hand_rolled_modal),
-    ("ui-testid-over-role", testid_over_role),
-    ("ui-static-low-contrast", static_low_contrast),
-    ("ui-oklch-out-of-srgb-gamut", oklch_out_of_srgb_gamut),
-    ("ui-color-scheme-missing", color_scheme_missing),
-    ("ui-theme-flash", theme_flash),
-    ("ui-tailwind-conflicting-classes", tailwind_conflicting_classes),
-    ("ui-classname-template-concat", classname_template_concat),
-    ("ui-arbitrary-value-soup", arbitrary_value_soup),
-    ("ui-z-index-arms-race", z_index_arms_race),
-    ("ui-important-overuse", important_overuse),
-    ("ui-slow-ui-transition", slow_ui_transition),
-    ("ui-motion-token-drift", motion_token_drift),
-    ("ui-overbouncy-spring", overbouncy_spring),
-    ("ui-setstate-on-pointermove", setstate_on_pointermove),
-    ("ui-motion-preference-override", motion_preference_override),
-    ("ui-gsap-missing-cleanup", gsap_missing_cleanup),
-    ("ui-lenis-dual-clock", lenis_dual_clock),
-    ("ui-scroll-handler-layout-read", scroll_handler_layout_read),
-    ("ui-unguarded-newer-css", unguarded_newer_css),
-    ("ui-view-transition-unguarded", view_transition_unguarded),
-    ("ui-hover-motion-on-touch", hover_motion_on_touch),
-    ("ui-100vh-mobile-jump", vh_mobile_jump),
-    ("ui-animated-number-no-tabular", animated_number_no_tabular),
-    ("ui-tailwind-motion-no-safe-variant", tailwind_motion_no_safe_variant),
-    ("ui-font-display-missing", font_display_missing),
-    ("ui-font-no-fallback-metrics", font_no_fallback_metrics),
-    ("ui-render-blocking-font-import", render_blocking_font_import),
-    ("ui-font-weight-bloat", font_weight_bloat),
-    ("ui-img-missing-dimensions", img_missing_dimensions),
-    ("ui-img-no-modern-format", img_no_modern_format),
-    ("ui-next-raw-img", next_raw_img),
-    ("ui-chart-default-palette", chart_default_palette),
-    ("ui-chart-no-accessible-name", chart_no_accessible_name),
-    ("ui-r3f-setstate-in-useframe", r3f_setstate_in_useframe),
-    ("ui-r3f-alloc-in-useframe", r3f_alloc_in_useframe),
-    ("ui-webgl-uncapped-dpr", webgl_uncapped_dpr),
-    ("ui-framerate-dependent-lerp", framerate_dependent_lerp),
-    ("ui-webgl-no-context-loss", webgl_no_context_loss),
-    ("ui-gpu-resource-leak", gpu_resource_leak),
-    ("ui-svelte-transition-no-reduced-motion", svelte_transition_no_reduced_motion),
-    ("ui-astro-client-load-overuse", astro_client_load_overuse),
-    ("ui-toast-without-live-region", toast_without_live_region),
-    ("ui-animated-command-palette", animated_command_palette),
-    ("ui-large-list-no-virtualization", large_list_no_virtualization),
-];
+#[derive(Clone, Copy)]
+enum Detector {
+    File(fn(&Ctx) -> Vec<usize>),
+    Project(fn(&ProjectCtx) -> bool),
+}
 
 pub fn detector_ids() -> impl Iterator<Item = &'static str> {
-    DETECTORS.iter().map(|(id, _)| *id)
+    UI_CRAFT_RULES.iter().map(|rule| rule.id)
 }
 
 fn finding(rule: &'static CraftRule, file: &str, line: usize) -> UiFinding {
@@ -1094,9 +1040,10 @@ fn finding(rule: &'static CraftRule, file: &str, line: usize) -> UiFinding {
 pub(crate) fn scan(rel: &str, ext: &str, cleaned: &str, low: &str, markup: bool) -> Vec<UiFinding> {
     let ctx = Ctx::new(rel, ext, cleaned, low, markup);
     let mut out = Vec::new();
-    for (id, detect) in DETECTORS {
-        let Some(rule) = craft_rule(id) else { continue };
-        out.extend(detect(&ctx).into_iter().map(|ln| finding(rule, rel, ln)));
+    for rule in UI_CRAFT_RULES {
+        if let Detector::File(detect) = rule.detect {
+            out.extend(detect(&ctx).into_iter().map(|ln| finding(rule, rel, ln)));
+        }
     }
     out
 }
@@ -1120,6 +1067,15 @@ fn any_dep(deps: &BTreeSet<String>, wanted: &[&str]) -> bool {
     deps.iter().any(|d| wanted.iter().any(|w| if w.ends_with('/') { d.starts_with(w) } else { d == w }))
 }
 
+struct ProjectCtx<'a> { root: &'a Path, pkg: &'a Value, deps: &'a BTreeSet<String> }
+
+fn project_budget(c: &ProjectCtx) -> bool {
+    any_dep(c.deps, BUDGET_DEPS) || c.pkg.get("size-limit").is_some() || BUDGET_FILES.iter().any(|f| c.root.join(f).is_file())
+}
+fn project_a11y(c: &ProjectCtx) -> bool { any_dep(c.deps, A11Y_DEPS) }
+fn project_visual(c: &ProjectCtx) -> bool { any_dep(c.deps, VISUAL_DEPS) }
+fn project_vitals(c: &ProjectCtx) -> bool { any_dep(c.deps, VITALS_DEPS) }
+
 pub fn scan_project(root: &Path) -> Vec<UiFinding> {
     let Ok(raw) = fs::read_to_string(root.join("package.json")) else { return Vec::new() };
     let Ok(pkg) = serde_json::from_str::<Value>(&raw) else { return Vec::new() };
@@ -1127,19 +1083,11 @@ pub fn scan_project(root: &Path) -> Vec<UiFinding> {
     if !any_dep(&deps, UI_FRAMEWORKS) {
         return Vec::new();
     }
-    let has_budget = any_dep(&deps, BUDGET_DEPS) || pkg.get("size-limit").is_some() || BUDGET_FILES.iter().any(|f| root.join(f).is_file());
-    let checks = [
-        ("ui-no-perf-budget", has_budget),
-        ("ui-no-automated-a11y-check", any_dep(&deps, A11Y_DEPS)),
-        ("ui-no-visual-regression", any_dep(&deps, VISUAL_DEPS)),
-        ("ui-web-vitals-unmeasured", any_dep(&deps, VITALS_DEPS)),
-    ];
-    checks
-        .into_iter()
-        .filter(|(_, present)| !present)
-        .filter_map(|(id, _)| craft_rule(id))
-        .map(|r| finding(r, "package.json", 1))
-        .collect()
+    let ctx = ProjectCtx { root, pkg: &pkg, deps: &deps };
+    UI_PROJECT_RULES.iter().filter_map(|rule| match rule.detect {
+        Detector::Project(detect) if !detect(&ctx) => Some(finding(rule, "package.json", 1)),
+        _ => None,
+    }).collect()
 }
 
 #[cfg(test)]
@@ -1178,6 +1126,46 @@ mod tests {
         for r in UI_CRAFT_RULES.iter().chain(UI_PROJECT_RULES) {
             assert!(!r.sources.is_empty() && r.severity == "P1", "{} needs sources and blocking priority", r.id);
         }
+    }
+
+    #[test]
+    fn frontend_motion_100_svg_names_and_boolean_focus_are_local() {
+        let svg = "<svg aria-hidden={true}/>\n<svg aria-hidden={false}/>\n<svg role=\"img\"/>\n<svg aria-label=\"  \"/>\n<svg/><svg><title>Chart</title></svg>\n<svg aria-label=\"Chart\"/>\n<svg><title>  </title></svg>";
+        let lines: Vec<_> = scan_ui("a.tsx", svg).into_iter().filter(|f| f.rule == "ui-inline-svg-unlabeled").map(|f| f.line).collect();
+        assert_eq!(lines, vec![2, 3, 4, 5, 7]);
+        let jsx = "<input autoFocus={false}/>\n<input autoFocus={true}/>\n<input autoFocus/>";
+        let lines: Vec<_> = scan_ui("a.tsx", jsx).into_iter().filter(|f| f.rule == "ui-autofocus").map(|f| f.line).collect();
+        assert_eq!(lines, vec![2, 3]);
+        assert!(rules_for("a.html", "<input autofocus=\"false\">").contains(&"ui-autofocus"));
+    }
+
+    #[test]
+    fn frontend_motion_100_css_guards_are_scoped() {
+        let css = "@supports (animation-timeline: view()) { .safe { animation-timeline: view(); } }\n@supports (display: grid) { .bad { animation-timeline: view(); } }\n@media (hover: hover) { .safe:hover { transform: scale(2); } }\n.bad:hover { transform: scale(2); }\n.safe { height:100vh; height:100dvh; }\n.bad { height:100vh; }\n.other { height:100svh; }";
+        for (id, line) in [("ui-unguarded-newer-css", 2), ("ui-hover-motion-on-touch", 4), ("ui-100vh-mobile-jump", 6)] {
+            let hits: Vec<_> = scan_ui("a.css", css).into_iter().filter(|f| f.rule == id).map(|f| f.line).collect();
+            assert_eq!(hits, vec![line], "{id}");
+        }
+    }
+
+    #[test]
+    fn frontend_motion_100_motion_guards_do_not_cover_siblings() {
+        let text = "<div className=\"motion-safe:animate-in\" />\n<div className=\"animate-bounce\" />\n<div className=\"animate-in motion-reduce:animate-none\" />";
+        let hits: Vec<_> = scan_ui("a.tsx", text).into_iter().filter(|f| f.rule == "ui-tailwind-motion-no-safe-variant").map(|f| f.line).collect();
+        assert_eq!(hits, vec![2]);
+        let svelte = "<div transition:fade={{ duration: prefersReducedMotion.current ? 0 : 200 }} />\n<div transition:fade />";
+        let hits: Vec<_> = scan_ui("a.svelte", svelte).into_iter().filter(|f| f.rule == "ui-svelte-transition-no-reduced-motion").map(|f| f.line).collect();
+        assert_eq!(hits, vec![2]);
+        let lottie = "import Lottie from 'lottie-react';\n<Lottie loop={prefersReducedMotion ? false : true} />\n<Lottie loop autoplay />";
+        let hits: Vec<_> = scan_ui("a.tsx", lottie).into_iter().filter(|f| f.rule == "ui-autoplay-loop-animation-unguarded").map(|f| f.line).collect();
+        assert_eq!(hits, vec![3]);
+    }
+
+    #[test]
+    fn frontend_motion_100_useframe_ignores_quoted_parens_and_reports_body_line() {
+        let text = "useFrame(\n  () => { const s = ')';\n    setCount(1);\n  }\n);";
+        let hits: Vec<_> = scan_ui("a.tsx", text).into_iter().filter(|f| f.rule == "ui-r3f-setstate-in-useframe").map(|f| f.line).collect();
+        assert_eq!(hits, vec![3]);
     }
 
     #[test]

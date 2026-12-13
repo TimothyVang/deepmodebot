@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 28,
+  "next_id": 29,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2375,6 +2375,53 @@
       ],
       "id": "P27",
       "name": "Default CLI exit status allowed findings from the frontend-motion rule catalog to pass CI",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100",
+          "cause_key": "Whole-file signals incorrectly block unrelated code or hide missing guards; parallel detector lists drift and corrected fixtures did not require exit zero.",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/craft_scan.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/encode.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "native/dmb-gate/tests/support/fm100_fixtures.rs",
+            ".omp/skills/verify-deepmodebot/features/repositories.md"
+          ],
+          "fixed": [
+            "scoped-motion",
+            "scoped-ui",
+            "clean-exits",
+            "catalog-parity"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "scoped-motion",
+            "scoped-ui",
+            "clean-exits",
+            "catalog-parity"
+          ],
+          "proposal_sha256": "70d57b73e0c2cc50e80c749eb8d04dcfcea46794d50cef5057133cd1270b23a7",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Bind detectors and metadata, share source offsets and quoted-call scanning, scope motion and accessibility checks, and require clean corrected CLI runs."
+        }
+      ],
+      "id": "P28",
+      "name": "Whole-file signals incorrectly block unrelated code or hide missing guards; parallel detector lists drift and corrected fixtures did not require exit zero.",
       "opened_round": 1
     }
   ],

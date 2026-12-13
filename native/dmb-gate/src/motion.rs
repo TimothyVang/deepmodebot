@@ -201,17 +201,22 @@ fn scan_motion_line(
 }
 
 pub fn scan_motion(rel: &str, text: &str) -> Vec<MotionFinding> {
-    if !is_motion_graphics_file(rel, text) {
-        return Vec::new();
-    }
-    let remotion = is_remotion_file(text);
-    let stripped = strip_comments_keep_lines(text);
     let mut findings = Vec::new();
-    for (idx, line) in stripped.lines().enumerate() {
-        scan_motion_line(rel, idx + 1, line, remotion, &mut findings);
+    if is_motion_graphics_file(rel, text) {
+        let cleaned = strip_comments_keep_lines(text);
+        if is_motion_graphics_file(rel, &cleaned) {
+            scan_composition(rel, &cleaned, &mut findings);
+        }
     }
-    findings.extend(motion_craft::scan_composition(rel, &stripped, remotion));
     findings
+}
+
+fn scan_composition(rel: &str, cleaned: &str, findings: &mut Vec<MotionFinding>) {
+    let remotion = is_remotion_file(cleaned);
+    for (idx, line) in cleaned.lines().enumerate() {
+        scan_motion_line(rel, idx + 1, line, remotion, findings);
+    }
+    findings.extend(motion_craft::scan_composition(rel, cleaned, remotion));
 }
 
 pub fn scan_motion_file(rel: &str, text: &str) -> (bool, Vec<MotionFinding>) {
@@ -219,19 +224,33 @@ pub fn scan_motion_file(rel: &str, text: &str) -> (bool, Vec<MotionFinding>) {
     if is_excluded_motion_path(&low) {
         return (false, Vec::new());
     }
-    let mut found = motion_craft::scan_encode(rel, text);
     if low.ends_with(".py") {
-        let manim = motion_craft::is_manim_scene(text);
-        if manim {
-            found.extend(motion_craft::scan_python(rel, text));
-        }
-        return (manim, found);
+        return scan_python_file(rel, text);
     }
-    let is_motion = is_motion_graphics_file(rel, text);
+    let candidate = is_motion_graphics_file(rel, text);
+    if !candidate && !crate::encode::mentions_ffmpeg(text) {
+        return (false, Vec::new());
+    }
+    let cleaned = strip_comments_keep_lines(text);
+    let mut found = motion_craft::scan_encode(rel, &cleaned);
+    let is_motion = candidate && is_motion_graphics_file(rel, &cleaned);
     if is_motion {
-        found.extend(scan_motion(rel, text));
+        scan_composition(rel, &cleaned, &mut found);
     }
     (is_motion, found)
+}
+
+fn scan_python_file(rel: &str, text: &str) -> (bool, Vec<MotionFinding>) {
+    if !motion_craft::is_manim_scene(text) && !crate::encode::mentions_ffmpeg(text) {
+        return (false, Vec::new());
+    }
+    let source = crate::craft_scan::python_source(text);
+    let mut found = motion_craft::scan_encode(rel, &source);
+    let manim = motion_craft::is_manim_scene(&source);
+    if manim {
+        found.extend(motion_craft::scan_python(rel, &source));
+    }
+    (manim, found)
 }
 
 fn init_storyboard(root: &Path, overwrite: bool, json_mode: bool) -> ExitCode {

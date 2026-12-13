@@ -68,10 +68,97 @@ fn every_file_rule_is_exercised_through_the_binary() {
             assert_eq!(code, 1, "{gate} must block {rule} without flags: {bad_report}");
             assert!(has_finding(&bad_report, rule, file), "{gate} {rule} bad fixture: {bad_report}");
             project.write(file, good);
-            let (_, good_report) = scan(&project, gate);
+            let (code, good_report) = scan(&project, gate);
+            assert_eq!(code, 0, "{gate} {rule} corrected fixture must pass: {good_report}");
+            assert!(!good_report["findings"].as_array().unwrap().iter().any(|finding| {
+                matches!(finding["severity"].as_str(), Some("P0" | "P1"))
+            }), "{gate} {rule} corrected fixture has blockers: {good_report}");
             assert!(!has_finding(&good_report, rule, file), "{gate} {rule} good fixture: {good_report}");
         }
     }
+}
+
+fn finding_lines(report: &Value, rule: &str, file: &str) -> Vec<u64> {
+    report["findings"].as_array().unwrap().iter().filter_map(|finding| {
+        (finding["rule"].as_str() == Some(rule) && finding["file"].as_str() == Some(file))
+            .then(|| finding["line"].as_u64().unwrap())
+    }).collect()
+}
+
+#[test]
+fn frontend_motion_100_mixed_gsap_timeline_options() {
+    let project = Project::new();
+    project.write("STORYBOARD.md", "Frame-driven animation.\n");
+    let file = "compositions/Timeline.tsx";
+    project.write(file, "import { useCurrentFrame } from \"remotion\";\nconst paused = gsap.timeline({ paused: true });\nconst playing = gsap.timeline({ paused: false });\n");
+    let (code, report) = scan(&project, "motion");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(finding_lines(&report, "motion-autoplay-timeline", file), vec![3], "{report}");
+}
+
+#[test]
+fn frontend_motion_100_unrelated_supports_does_not_guard_new_css() {
+    let project = Project::new();
+    let file = "a.css";
+    project.write(file, "@supports (display: grid) {\n  .card { animation-timeline: view(); }\n}\n");
+    let (code, report) = scan(&project, "ui");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(finding_lines(&report, "ui-unguarded-newer-css", file), vec![2], "{report}");
+}
+
+#[test]
+fn frontend_motion_100_comment_only_ffmpeg_and_manim_are_clean() {
+    let project = Project::new();
+    project.write("STORYBOARD.md", "Frame-driven animation.\n");
+    project.write("scripts/render.mjs", "// spawn(\"ffmpeg\", [\"-c:v\", \"libx264\", \"out.mp4\"]);\nconst name = \"render\";\n");
+    project.write("scripts/render.py", "# subprocess.run(['ffmpeg', '-c:v', 'libx264', 'out.mp4'])\nname = 'render'\n");
+    project.write("scenes/intro.py", "from manim import *\nimport random\nclass Intro(Scene):\n    def construct(self):\n        # random.random()\n        pass\n");
+    let (code, report) = scan(&project, "motion");
+    assert_eq!(code, 0, "{report}");
+    assert!(report["findings"].as_array().unwrap().is_empty(), "{report}");
+}
+
+#[test]
+fn frontend_motion_100_each_ffmpeg_encode_is_checked_independently() {
+    let project = Project::new();
+    project.write("STORYBOARD.md", "Frame-driven animation.\n");
+    let file = "scripts/render.mjs";
+    project.write(file, "spawn(\"ffmpeg\", [\"-i\", \"one.png\", \"-c:v\", \"libx264\", \"-pix_fmt\", \"yuv420p\", \"one.mp4\"]);\nspawn(\"ffmpeg\", [\"-i\", \"two.png\", \"-c:v\", \"libx264\", \"two.mp4\"]);\n");
+    let (code, report) = scan(&project, "motion");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(finding_lines(&report, "motion-encode-missing-yuv420p", file), vec![2], "{report}");
+}
+
+#[test]
+fn frontend_motion_100_ffmpeg_frame_extraction_is_not_encoding() {
+    let project = Project::new();
+    project.write("STORYBOARD.md", "Frame-driven animation.\n");
+    project.write("scripts/frames.mjs", "spawn(\"ffmpeg\", [\"-i\", \"input.mp4\", \"frames/%04d.png\"]);\n");
+    let (code, report) = scan(&project, "motion");
+    assert_eq!(code, 0, "{report}");
+    assert!(report["findings"].as_array().unwrap().is_empty(), "{report}");
+}
+
+#[test]
+fn frontend_motion_100_each_render_handle_must_be_paired() {
+    let project = Project::new();
+    project.write("STORYBOARD.md", "Frame-driven animation.\n");
+    let file = "compositions/Render.tsx";
+    project.write(file, "import { useCurrentFrame } from \"remotion\";\nconst first = delayRender();\nconst second = delayRender();\ncontinueRender(first);\n");
+    let (code, report) = scan(&project, "motion");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(finding_lines(&report, "motion-delayrender-unbalanced", file), vec![3], "{report}");
+}
+
+#[test]
+fn frontend_motion_100_svg_and_jsx_boolean_values() {
+    let project = Project::new();
+    let file = "A.tsx";
+    project.write(file, "<svg aria-hidden={true}><path d=\"M0\" /></svg>\n<svg aria-hidden={false}><path d=\"M0\" /></svg>\n<input aria-label=\"safe\" autoFocus={false} />\n<input aria-label=\"focus\" autoFocus={true} />\n");
+    let (code, report) = scan(&project, "ui");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(finding_lines(&report, "ui-inline-svg-unlabeled", file), vec![2], "{report}");
+    assert_eq!(finding_lines(&report, "ui-autofocus", file), vec![4], "{report}");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use crate::motion::MotionFinding;
+use crate::craft_scan::{arguments, call_bodies, Lines};
 use regex::Regex;
 
 macro_rules! re {
@@ -15,36 +16,45 @@ pub struct MotionCraftRule {
     pub message: &'static str,
     pub fix: &'static str,
     pub sources: &'static [&'static str],
+    detector: Detector,
+}
+
+#[derive(Clone, Copy)]
+enum Detector {
+    Composition(fn(&Ctx) -> Vec<usize>),
+    Encode(fn(&crate::encode::Output) -> bool),
+    Python(fn(&Ctx) -> Vec<usize>),
 }
 
 const fn rule(
     id: &'static str,
+    detector: Detector,
     severity: &'static str,
     message: &'static str,
     fix: &'static str,
     sources: &'static [&'static str],
 ) -> MotionCraftRule {
-    MotionCraftRule { id, severity, message, fix, sources }
+    MotionCraftRule { id, severity, message, fix, sources, detector }
 }
 
 pub const MOTION_CRAFT_RULES: &[MotionCraftRule] = &[
-    rule("motion-remotion-native-media", "P1", "Native <img>/<video>/<audio> in a Remotion composition is not awaited before the frame is captured (blank or flickering frames).", "Use Remotion <Img>, <Video> (@remotion/media) or <OffthreadVideo>, and <Audio> so every asset blocks the render until loaded.", &["remotion-dev/remotion"]),
-    rule("motion-remotion-font-unloaded", "P1", "Web font loaded in a Remotion composition without loadFont()/delayRender(); early frames render in the fallback face.", "Load fonts with @remotion/google-fonts or @remotion/fonts loadFont(), or wrap FontFace loading in delayRender()/continueRender().", &["remotion-dev/remotion"]),
-    rule("motion-delayrender-unbalanced", "P1", "delayRender() without a matching continueRender()/cancelRender() makes the render hang until timeout.", "Pair every delayRender handle with continueRender(handle) on success and cancelRender(err) on failure.", &["remotion-dev/remotion"]),
-    rule("motion-interpolate-unclamped", "P1", "interpolate() without extrapolateLeft/extrapolateRight keeps extrapolating past its input range (opacity > 1, overshooting positions).", "Pass { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' } unless extrapolation is intended.", &["remotion-dev/remotion"]),
-    rule("motion-hardcoded-frame-numbers", "P1", "Literal frame ranges with no fps reference break timing when the composition fps changes.", "Derive frames from seconds: const { fps } = useVideoConfig(); interpolate(frame, [0, 1.5 * fps], ...).", &["motion-canvas/motion-canvas", "midrender/revideo"]),
-    rule("motion-odd-dimensions", "P1", "Odd composition width/height cannot be encoded as H.264 yuv420p.", "Use even width and height (e.g. 1920x1080, 1080x1920).", &["remotion-dev/remotion"]),
-    rule("motion-text-below-floor", "P1", "Composition text under 40 px is unreadable at 1080p playback and after platform re-encoding.", "Keep headlines >= 84 px and captions >= 56 px at 1080p (scale for other sizes).", &["remotion-dev/remotion"]),
-    rule("motion-engine-wall-clock", "P0", "Engine wall clock (THREE.Clock, clock.getElapsedTime/getDelta, state.clock, p5 millis()) makes frames depend on render speed.", "Derive time from the frame index: t = frame / fps (useCurrentFrame() / seek(t)).", &["pmndrs/react-three-fiber", "processing/p5.js"]),
-    rule("motion-engine-ticker", "P1", "Engine ticker callbacks (PIXI app.ticker, gsap.ticker) advance on wall-clock deltas, not on the rendered frame.", "Stop the ticker and render explicitly per frame (app.ticker.stop(); app.render() with frame-derived state).", &["pixijs/pixijs"]),
-    rule("motion-autoplay-timeline", "P1", "Autoplaying timeline (.play(), autoplay: true, unpaused gsap.timeline) runs on real time instead of being seeked per frame.", "Create timelines paused and drive them from the frame: tl.seek(frame / fps), sequence.position = t, anim.goToAndStop(frame, true).", &["heygen-com/hyperframes", "theatre-js/theatre", "mojs/mojs"]),
-    rule("motion-tween-wallclock-update", "P1", "TWEEN.update()/group.update() with no time argument reads performance.now().", "Pass the frame-derived time: group.update(frame / fps * 1000).", &["tweenjs/tween.js"]),
-    rule("motion-unseeded-noise", "P1", "p5 random()/noise(), simplex-noise createNoise*(), canvas-sketch-util random or @thi.ng/random SYSTEM without a seed changes every render.", "Seed it: randomSeed(n)/noiseSeed(n), createNoise2D(alea(seed)), random.setSeed(seed), new SFC32(seed).", &["processing/p5.js", "mattdesl/canvas-sketch-util", "thi-ng/umbrella"]),
-    rule("motion-rough-unseeded", "P1", "rough.js shapes without a seed re-randomize their sketchy strokes on every frame (unwanted boil).", "Pass a stable per-shape seed option (rc.rectangle(x, y, w, h, { seed })).", &["rough-stuff/rough", "excalidraw/excalidraw"]),
-    rule("motion-realtime-capture", "P1", "MediaRecorder/canvas.captureStream() records in real time and drops frames under load.", "Render frame-by-frame with explicit timestamps (CCapture, Remotion renderer, Mediabunny CanvasSource.add(timestamp, duration)).", &["spite/ccapture.js", "Vanilagy/mediabunny"]),
-    rule("motion-encode-missing-yuv420p", "P1", "H.264/H.265 ffmpeg encode without -pix_fmt yuv420p produces yuv444 output many players and platforms reject.", "Add -pix_fmt yuv420p to the encode arguments.", &["ffmpegwasm/ffmpeg.wasm"]),
-    rule("motion-audio-unnormalized", "P1", "ffmpeg audio export without loudness normalization ships uneven loudness.", "Add -af loudnorm=I=-14:TP=-1:LRA=11 (two-pass for finals).", &["Vincentwei1021/video-shotcraft"]),
-    rule("motion-python-unseeded-random", "P1", "Manim scene uses random/numpy.random without a seed; re-renders change.", "Seed once (random.seed(n), np.random.seed(n)/default_rng(n)) or set config.seed.", &["ManimCommunity/manim"]),
+    rule("motion-remotion-native-media", Detector::Composition(remotion_native_media), "P1", "Native <img>/<video>/<audio> in a Remotion composition is not awaited before the frame is captured (blank or flickering frames).", "Use Remotion <Img>, <Video> (@remotion/media) or <OffthreadVideo>, and <Audio> so every asset blocks the render until loaded.", &["remotion-dev/remotion"]),
+    rule("motion-remotion-font-unloaded", Detector::Composition(remotion_font_unloaded), "P1", "Web font loaded in a Remotion composition without loadFont()/delayRender(); early frames render in the fallback face.", "Load fonts with @remotion/google-fonts or @remotion/fonts loadFont(), or wrap FontFace loading in delayRender()/continueRender().", &["remotion-dev/remotion"]),
+    rule("motion-delayrender-unbalanced", Detector::Composition(delayrender_unbalanced), "P1", "delayRender() without a matching continueRender()/cancelRender() makes the render hang until timeout.", "Pair every delayRender handle with continueRender(handle) on success and cancelRender(err) on failure.", &["remotion-dev/remotion"]),
+    rule("motion-interpolate-unclamped", Detector::Composition(interpolate_unclamped), "P1", "interpolate() without extrapolateLeft/extrapolateRight keeps extrapolating past its input range (opacity > 1, overshooting positions).", "Pass { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' } unless extrapolation is intended.", &["remotion-dev/remotion"]),
+    rule("motion-hardcoded-frame-numbers", Detector::Composition(hardcoded_frame_numbers), "P1", "Literal frame ranges with no fps reference break timing when the composition fps changes.", "Derive frames from seconds: const { fps } = useVideoConfig(); interpolate(frame, [0, 1.5 * fps], ...).", &["motion-canvas/motion-canvas", "midrender/revideo"]),
+    rule("motion-odd-dimensions", Detector::Composition(odd_dimensions), "P1", "Odd composition width/height cannot be encoded as H.264 yuv420p.", "Use even width and height (e.g. 1920x1080, 1080x1920).", &["remotion-dev/remotion"]),
+    rule("motion-text-below-floor", Detector::Composition(text_below_floor), "P1", "Composition text under 40 px is unreadable at 1080p playback and after platform re-encoding.", "Keep headlines >= 84 px and captions >= 56 px at 1080p (scale for other sizes).", &["remotion-dev/remotion"]),
+    rule("motion-engine-wall-clock", Detector::Composition(engine_wall_clock), "P0", "Engine wall clock (THREE.Clock, clock.getElapsedTime/getDelta, state.clock, p5 millis()) makes frames depend on render speed.", "Derive time from the frame index: t = frame / fps (useCurrentFrame() / seek(t)).", &["pmndrs/react-three-fiber", "processing/p5.js"]),
+    rule("motion-engine-ticker", Detector::Composition(engine_ticker), "P1", "Engine ticker callbacks (PIXI app.ticker, gsap.ticker) advance on wall-clock deltas, not on the rendered frame.", "Stop the ticker and render explicitly per frame (app.ticker.stop(); app.render() with frame-derived state).", &["pixijs/pixijs"]),
+    rule("motion-autoplay-timeline", Detector::Composition(autoplay_timeline), "P1", "Autoplaying timeline (.play(), autoplay: true, unpaused gsap.timeline) runs on real time instead of being seeked per frame.", "Create timelines paused and drive them from the frame: tl.seek(frame / fps), sequence.position = t, anim.goToAndStop(frame, true).", &["heygen-com/hyperframes", "theatre-js/theatre", "mojs/mojs"]),
+    rule("motion-tween-wallclock-update", Detector::Composition(tween_wallclock_update), "P1", "TWEEN.update()/group.update() with no time argument reads performance.now().", "Pass the frame-derived time: group.update(frame / fps * 1000).", &["tweenjs/tween.js"]),
+    rule("motion-unseeded-noise", Detector::Composition(unseeded_noise), "P1", "p5 random()/noise(), simplex-noise createNoise*(), canvas-sketch-util random or @thi.ng/random SYSTEM without a seed changes every render.", "Seed it: randomSeed(n)/noiseSeed(n), createNoise2D(alea(seed)), random.setSeed(seed), new SFC32(seed).", &["processing/p5.js", "mattdesl/canvas-sketch-util", "thi-ng/umbrella"]),
+    rule("motion-rough-unseeded", Detector::Composition(rough_unseeded), "P1", "rough.js shapes without a seed re-randomize their sketchy strokes on every frame (unwanted boil).", "Pass a stable per-shape seed option (rc.rectangle(x, y, w, h, { seed })).", &["rough-stuff/rough", "excalidraw/excalidraw"]),
+    rule("motion-realtime-capture", Detector::Composition(realtime_capture), "P1", "MediaRecorder/canvas.captureStream() records in real time and drops frames under load.", "Render frame-by-frame with explicit timestamps (CCapture, Remotion renderer, Mediabunny CanvasSource.add(timestamp, duration)).", &["spite/ccapture.js", "Vanilagy/mediabunny"]),
+    rule("motion-encode-missing-yuv420p", Detector::Encode(|output| output.missing_yuv420p), "P1", "H.264/H.265 ffmpeg encode without -pix_fmt yuv420p produces yuv444 output many players and platforms reject.", "Add -pix_fmt yuv420p to the encode arguments.", &["ffmpegwasm/ffmpeg.wasm"]),
+    rule("motion-audio-unnormalized", Detector::Encode(|output| output.unnormalized_audio), "P1", "ffmpeg audio export without loudness normalization ships uneven loudness.", "Add -af loudnorm=I=-14:TP=-1:LRA=11 (two-pass for finals).", &["Vincentwei1021/video-shotcraft"]),
+    rule("motion-python-unseeded-random", Detector::Python(python_unseeded_random), "P1", "Manim scene uses random/numpy.random without a seed; re-renders change.", "Seed once (random.seed(n), np.random.seed(n)/default_rng(n)) or set config.seed.", &["ManimCommunity/manim"]),
 ];
 
 pub fn craft_rule(id: &str) -> Option<&'static MotionCraftRule> {
@@ -55,22 +65,13 @@ struct Ctx<'a> {
     rel: &'a str,
     text: &'a str,
     low: String,
-    starts: Vec<usize>,
+    lines: Lines,
     remotion: bool,
 }
 
 impl<'a> Ctx<'a> {
     fn new(rel: &'a str, text: &'a str, remotion: bool) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        Ctx { rel, text, low: text.to_ascii_lowercase(), starts, remotion }
-    }
-
-    fn line(&self, off: usize) -> usize {
-        match self.starts.binary_search(&off) {
-            Ok(i) => i + 1,
-            Err(i) => i,
-        }
+        Ctx { rel, text, low: text.to_ascii_lowercase(), lines: Lines::new(text), remotion }
     }
 
     fn has_any(&self, needles: &[&str]) -> bool {
@@ -78,13 +79,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn first_of(&self, needles: &[&str]) -> Vec<usize> {
-        needles.iter().filter_map(|n| self.low.find(n)).min().map(|o| vec![self.line(o)]).unwrap_or_default()
-    }
-
-    fn lines_matching(&self, hay: &str, re: &Regex) -> Vec<usize> {
-        let mut v: Vec<usize> = re.find_iter(hay).map(|m| self.line(m.start())).collect();
-        v.dedup();
-        v
+        needles.iter().filter_map(|n| self.low.find(n)).min().map(|o| vec![self.lines.line(o)]).unwrap_or_default()
     }
 }
 
@@ -93,7 +88,7 @@ fn remotion_only(ctx: &Ctx, f: impl FnOnce() -> Vec<usize>) -> Vec<usize> {
 }
 
 fn remotion_native_media(ctx: &Ctx) -> Vec<usize> {
-    remotion_only(ctx, || ctx.lines_matching(ctx.text, re!(r"<(?:img|video|audio)\b")))
+    remotion_only(ctx, || ctx.lines.lines_matching(ctx.text, re!(r"<(?:img|video|audio)\b")))
 }
 
 fn remotion_font_unloaded(ctx: &Ctx) -> Vec<usize> {
@@ -105,38 +100,45 @@ fn remotion_font_unloaded(ctx: &Ctx) -> Vec<usize> {
     })
 }
 
-fn delayrender_unbalanced(ctx: &Ctx) -> Vec<usize> {
-    if ctx.low.contains("delayrender(") && !ctx.has_any(&["continuerender(", "cancelrender("]) {
-        return ctx.first_of(&["delayrender("]);
-    }
-    Vec::new()
+fn delay_binding<'a>(text: &'a str, assignments: &[regex::Captures<'a>], off: usize) -> Option<(usize, &'a str, bool)> {
+    let preceding = assignments.partition_point(|cap| cap.get(0).expect("assignment capture").end() <= off);
+    let cap = assignments.get(preceding.checked_sub(1)?)?;
+    let name = cap.get(1).or_else(|| cap.get(2))?.as_str();
+    let start = cap.get(0)?.end();
+    let initializer = &text[start..off];
+    let direct = re!(r"^\s*(?:(?:React\s*\.\s*)?use(?:State|Memo|Ref)\s*\(\s*)?(?:\(\s*\)\s*=>\s*\{?\s*(?:return\s+)?)?\s*$");
+    direct.is_match(initializer).then(|| (start, name, re!(r"\buseRef\s*\(").is_match(initializer)))
 }
 
-fn call_bodies<'t>(text: &'t str, re: &Regex) -> Vec<(usize, &'t str)> {
-    let bytes = text.as_bytes();
-    re.find_iter(text)
-        .map(|m| {
-            let mut depth = 1i32;
-            let mut i = m.end();
-            while i < bytes.len() && depth > 0 {
-                match bytes[i] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
-                i += 1;
-            }
-            (m.start(), &text[m.end()..i.max(m.end())])
+fn delayrender_unbalanced(ctx: &Ctx) -> Vec<usize> {
+    if !ctx.text.contains("delayRender") {
+        return Vec::new();
+    }
+    let continued: Vec<_> = call_bodies(ctx.text, re!(r"\bcontinueRender\s*\("))
+        .filter_map(|(off, body)| arguments(body).next().map(|arg| (off, arg)))
+        .collect();
+    let assignment = re!(r"\b(?:const|let|var)\s+(?:\[\s*([A-Za-z_$][\w$]*)\s*(?:,[^\]]*)?\]|([A-Za-z_$][\w$]*))\s*=\s*");
+    let assignments: Vec<_> = assignment.captures_iter(ctx.text).collect();
+    let lazy_handles = call_bodies(ctx.text, re!(r"\b(?:React\s*\.\s*)?use(?:State|Memo)\s*\("))
+        .filter(|(_, body)| arguments(body).next() == Some("delayRender"));
+    call_bodies(ctx.text, re!(r"\bdelayRender\s*\("))
+        .chain(lazy_handles)
+        .filter(|(off, _)| {
+            let Some((start, name, reference)) = delay_binding(ctx.text, &assignments, *off) else { return true };
+            !continued.iter().any(|&(end, argument)| {
+                let handle = if reference { argument.strip_suffix(".current").map(str::trim) } else { Some(argument) };
+                end > *off && handle == Some(name) && !crate::craft_scan::leaves_scope(&ctx.text[start..end])
+            })
         })
+        .map(|(off, _)| ctx.lines.line(off))
         .collect()
 }
 
 fn interpolate_unclamped(ctx: &Ctx) -> Vec<usize> {
     remotion_only(ctx, || {
         call_bodies(&ctx.low, re!(r"\binterpolate\("))
-            .into_iter()
             .filter(|(_, body)| !body.contains("extrapolate"))
-            .map(|(off, _)| ctx.line(off))
+            .map(|(off, _)| ctx.lines.line(off))
             .collect()
     })
 }
@@ -149,7 +151,7 @@ fn hardcoded_frame_numbers(ctx: &Ctx) -> Vec<usize> {
     ranged
         .captures_iter(&ctx.low)
         .filter(|c| c[2].parse::<u32>().is_ok_and(|n| n >= 10))
-        .map(|c| ctx.line(c.get(0).map_or(0, |m| m.start())))
+        .map(|c| ctx.lines.line(c.get(0).map_or(0, |m| m.start())))
         .take(1)
         .collect()
 }
@@ -160,7 +162,7 @@ fn odd_dimensions(ctx: &Ctx) -> Vec<usize> {
     for tag in re!(r"<Composition(?:\s[^<>]*?)?/?>").find_iter(ctx.text) {
         for cap in dims.captures_iter(tag.as_str()) {
             if cap[1].parse::<u32>().is_ok_and(|n| n % 2 == 1) {
-                lines.push(ctx.line(tag.start() + cap.get(1).expect("dimension capture").start()));
+                lines.push(ctx.lines.line(tag.start() + cap.get(1).expect("dimension capture").start()));
             }
         }
     }
@@ -172,7 +174,7 @@ fn text_below_floor(ctx: &Ctx) -> Vec<usize> {
         let mut v: Vec<usize> = re!(r"fontsize\s*:\s*['\x22]?(\d+)(?:px)?['\x22]?\s*[,}]")
             .captures_iter(&ctx.low)
             .filter(|c| c[1].parse::<u32>().is_ok_and(|n| n < 40))
-            .map(|c| ctx.line(c.get(0).map_or(0, |m| m.start())))
+            .map(|c| ctx.lines.line(c.get(0).map_or(0, |m| m.start())))
             .collect();
         v.dedup();
         v
@@ -181,25 +183,34 @@ fn text_below_floor(ctx: &Ctx) -> Vec<usize> {
 
 fn engine_wall_clock(ctx: &Ctx) -> Vec<usize> {
     let re = re!(r"new\s+(?:three\.)?clock\(|\.getelapsedtime\(|\.getdelta\(|\bclock\.elapsedtime\b|(?:^|[^\w.])millis\(\)");
-    ctx.lines_matching(&ctx.low, re)
+    ctx.lines.lines_matching(&ctx.low, re)
 }
 
 fn engine_ticker(ctx: &Ctx) -> Vec<usize> {
-    ctx.lines_matching(&ctx.low, re!(r"\bticker\.add\("))
+    ctx.lines.lines_matching(&ctx.low, re!(r"\bticker\.add\("))
 }
 
 fn unpaused_gsap_timelines(ctx: &Ctx) -> Vec<usize> {
-    let lines: Vec<&str> = ctx.low.lines().collect();
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(i, l)| l.contains("gsap.timeline(") && !lines[*i..lines.len().min(i + 3)].iter().any(|w| w.contains("paused")))
-        .map(|(i, _)| i + 1)
+    call_bodies(ctx.text, re!(r"\bgsap\s*\.\s*timeline\s*\("))
+        .filter(|(_, body)| {
+            let Some(options) = arguments(body).next() else { return true };
+            let Some(properties) = options.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return true };
+            let mut paused = false;
+            for property in arguments(properties) {
+                if let Some((_, value)) = property.split_once(':').filter(|(key, _)| matches!(key.trim(), "paused" | "'paused'" | "\"paused\"")) {
+                    paused = value.trim() == "true";
+                } else if property.starts_with("...") {
+                    paused = false;
+                }
+            }
+            !paused
+        })
+        .map(|(off, _)| ctx.lines.line(off))
         .collect()
 }
 
 fn autoplay_timeline(ctx: &Ctx) -> Vec<usize> {
-    let mut v = ctx.lines_matching(&ctx.low, re!(r"\.play\(\s*\)|autoplay\s*[:=]\s*\{?\s*true"));
+    let mut v = ctx.lines.lines_matching(&ctx.low, re!(r"\.play\(\s*\)|autoplay\s*[:=]\s*\{?\s*true"));
     v.extend(unpaused_gsap_timelines(ctx));
     v.sort_unstable();
     v.dedup();
@@ -207,7 +218,7 @@ fn autoplay_timeline(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn tween_wallclock_update(ctx: &Ctx) -> Vec<usize> {
-    ctx.lines_matching(&ctx.low, re!(r"\b(?:tween|group|tweens|tweengroup)\.update\(\s*\)"))
+    ctx.lines.lines_matching(&ctx.low, re!(r"\b(?:tween|group|tweens|tweengroup)\.update\(\s*\)"))
 }
 
 fn p5_unseeded(ctx: &Ctx) -> Vec<usize> {
@@ -216,17 +227,17 @@ fn p5_unseeded(ctx: &Ctx) -> Vec<usize> {
     let calls = [("randomseed(", re!(r"(?:^|[^\w.]|\bp\.)random\(")),
                  ("noiseseed(", re!(r"(?:^|[^\w.]|\bp\.)noise\("))];
     calls.into_iter().filter(|(seed, _)| !ctx.low.contains(seed))
-        .flat_map(|(_, pattern)| ctx.lines_matching(&ctx.low, pattern)).collect()
+        .flat_map(|(_, pattern)| ctx.lines.lines_matching(&ctx.low, pattern)).collect()
 }
 
 fn unseeded_noise(ctx: &Ctx) -> Vec<usize> {
     let mut v = p5_unseeded(ctx);
-    v.extend(ctx.lines_matching(&ctx.low, re!(r"createnoise[234]d\(\s*\)")));
+    v.extend(ctx.lines.lines_matching(&ctx.low, re!(r"createnoise[234]d\(\s*\)")));
     if ctx.low.contains("canvas-sketch-util/random") && !ctx.low.contains("setseed(") {
         v.extend(ctx.first_of(&["canvas-sketch-util/random"]));
     }
     if ctx.low.contains("@thi.ng/random") {
-        v.extend(ctx.lines_matching(&ctx.low, re!(r"\bsystem\.\w+\(")));
+        v.extend(ctx.lines.lines_matching(&ctx.low, re!(r"\bsystem\.\w+\(")));
     }
     v.sort_unstable();
     v.dedup();
@@ -243,50 +254,9 @@ fn rough_unseeded(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn realtime_capture(ctx: &Ctx) -> Vec<usize> {
-    ctx.lines_matching(&ctx.low, re!(r"new\s+mediarecorder\(|\.capturestream\("))
+    ctx.lines.lines_matching(&ctx.low, re!(r"new\s+mediarecorder\(|\.capturestream\("))
 }
 
-type Detect = fn(&Ctx) -> Vec<usize>;
-
-const COMPOSITION_DETECTORS: &[(&str, Detect)] = &[
-    ("motion-remotion-native-media", remotion_native_media),
-    ("motion-remotion-font-unloaded", remotion_font_unloaded),
-    ("motion-delayrender-unbalanced", delayrender_unbalanced),
-    ("motion-interpolate-unclamped", interpolate_unclamped),
-    ("motion-hardcoded-frame-numbers", hardcoded_frame_numbers),
-    ("motion-odd-dimensions", odd_dimensions),
-    ("motion-text-below-floor", text_below_floor),
-    ("motion-engine-wall-clock", engine_wall_clock),
-    ("motion-engine-ticker", engine_ticker),
-    ("motion-autoplay-timeline", autoplay_timeline),
-    ("motion-tween-wallclock-update", tween_wallclock_update),
-    ("motion-unseeded-noise", unseeded_noise),
-    ("motion-rough-unseeded", rough_unseeded),
-    ("motion-realtime-capture", realtime_capture),
-];
-
-fn encode_missing_yuv420p(ctx: &Ctx) -> Vec<usize> {
-    let codecs = ["libx264", "libx265", "h264_nvenc", "hevc_nvenc", "libopenh264"];
-    let containers = [".mp4\"", ".mp4'", ".mov\"", ".mov'", ".mp4`", ".mov`"];
-    let reencode = ctx.has_any(&codecs) || (ctx.has_any(&containers) && !ctx.low.contains("copy"));
-    if reencode && !ctx.low.contains("yuv420p") {
-        return ctx.first_of(&codecs).into_iter().chain(ctx.first_of(&containers)).take(1).collect();
-    }
-    Vec::new()
-}
-
-fn audio_unnormalized(ctx: &Ctx) -> Vec<usize> {
-    let audio = ["-c:a", "-acodec", "libopus", "libmp3lame", "-b:a"];
-    if ctx.has_any(&audio) && !ctx.has_any(&["loudnorm", "ebur128"]) {
-        return ctx.first_of(&audio);
-    }
-    Vec::new()
-}
-
-const ENCODE_DETECTORS: &[(&str, Detect)] = &[
-    ("motion-encode-missing-yuv420p", encode_missing_yuv420p),
-    ("motion-audio-unnormalized", audio_unnormalized),
-];
 
 fn python_unseeded_random(ctx: &Ctx) -> Vec<usize> {
     let random = ["random.", "np.random.", "numpy.random"];
@@ -296,37 +266,51 @@ fn python_unseeded_random(ctx: &Ctx) -> Vec<usize> {
     Vec::new()
 }
 
-const PYTHON_DETECTORS: &[(&str, Detect)] = &[("motion-python-unseeded-random", python_unseeded_random)];
-
 pub fn detector_ids() -> impl Iterator<Item = &'static str> {
-    COMPOSITION_DETECTORS.iter().chain(ENCODE_DETECTORS).chain(PYTHON_DETECTORS).map(|(id, _)| *id)
+    MOTION_CRAFT_RULES.iter().map(|rule| rule.id)
 }
 
-fn run(ctx: &Ctx, detectors: &[(&str, Detect)]) -> Vec<MotionFinding> {
+fn finding(rel: &str, rule: &MotionCraftRule, line: usize) -> MotionFinding {
+    MotionFinding {
+        severity: rule.severity,
+        rule: rule.id,
+        file: rel.to_string(),
+        line,
+        message: rule.message,
+        fix: rule.fix,
+    }
+}
+
+fn run(ctx: &Ctx, python: bool) -> Vec<MotionFinding> {
     let mut out = Vec::new();
-    for (id, detect) in detectors {
-        let Some(r) = craft_rule(id) else { continue };
-        out.extend(detect(ctx).into_iter().map(|line| MotionFinding {
-            severity: r.severity,
-            rule: r.id,
-            file: ctx.rel.to_string(),
-            line,
-            message: r.message,
-            fix: r.fix,
-        }));
+    for rule in MOTION_CRAFT_RULES {
+        let detect = match (python, rule.detector) {
+            (false, Detector::Composition(detect)) | (true, Detector::Python(detect)) => detect,
+            _ => continue,
+        };
+        out.extend(detect(ctx).into_iter().map(|line| finding(ctx.rel, rule, line)));
     }
     out
 }
 
 pub fn scan_composition(rel: &str, cleaned: &str, remotion: bool) -> Vec<MotionFinding> {
-    run(&Ctx::new(rel, cleaned, remotion), COMPOSITION_DETECTORS)
+    run(&Ctx::new(rel, cleaned, remotion), false)
 }
 
-pub fn scan_encode(rel: &str, text: &str) -> Vec<MotionFinding> {
-    if !text.contains("ffmpeg") {
+pub fn scan_encode(rel: &str, cleaned: &str) -> Vec<MotionFinding> {
+    let outputs = crate::encode::encodes(cleaned);
+    if outputs.is_empty() {
         return Vec::new();
     }
-    run(&Ctx::new(rel, text, false), ENCODE_DETECTORS)
+    let lines = Lines::new(cleaned);
+    let mut out = Vec::new();
+    for rule in MOTION_CRAFT_RULES {
+        if let Detector::Encode(detect) = rule.detector {
+            out.extend(outputs.iter().filter(|output| detect(output))
+                .map(|output| finding(rel, rule, lines.line(output.offset))));
+        }
+    }
+    out
 }
 
 pub fn is_manim_scene(text: &str) -> bool {
@@ -334,7 +318,7 @@ pub fn is_manim_scene(text: &str) -> bool {
 }
 
 pub fn scan_python(rel: &str, text: &str) -> Vec<MotionFinding> {
-    run(&Ctx::new(rel, text, false), PYTHON_DETECTORS)
+    run(&Ctx::new(rel, text, false), true)
 }
 
 #[cfg(test)]
@@ -347,6 +331,64 @@ mod tests {
 
     fn rules_for(rel: &str, text: &str) -> Vec<&'static str> {
         scan_motion_file(rel, text).1.into_iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn frontend_motion_100_delay_handles_pair_individually_and_case_sensitively() {
+        let text = "const Ready = delayRender();\ncontinueRender(Ready);\nconst ready = delayRender();\ncancelRender(error);";
+        assert_eq!(delayrender_unbalanced(&Ctx::new("", text, true)), vec![3]);
+        for tail in ["continueRender(other)", "continueRender(ready)", "continueRender('Ready')", "'continueRender(Ready)'", "cancelRender(error)"] {
+            let text = format!("const Ready = delayRender();\n{tail};");
+            assert_eq!(delayrender_unbalanced(&Ctx::new("", &text, true)), vec![1], "{tail}");
+        }
+        let shadowed = "function a(){ const h = delayRender(); }\nfunction b(){ const h = delayRender(); continueRender(h); }";
+        assert_eq!(delayrender_unbalanced(&Ctx::new("", shadowed, true)), vec![1]);
+        let text = "const first = delayRender()\nconst second = delayRender()\ncontinueRender(first)";
+        assert_eq!(delayrender_unbalanced(&Ctx::new("", text, true)), vec![2]);
+    }
+
+    #[test]
+    fn frontend_motion_100_delay_handles_support_lazy_callbacks_and_refs() {
+        for text in [
+            "const [h] = useState(() => delayRender('font)')); load().then(() => continueRender(h));",
+            "const [h] = React.useState(() => { return delayRender(); }); load().then(() => continueRender(h));",
+            "const h = useMemo(() => delayRender(), []); continueRender(h);",
+            "const h = useRef(delayRender()); continueRender(h.current);",
+            "const [h] = useState(delayRender); continueRender(h);",
+        ] {
+            assert!(delayrender_unbalanced(&Ctx::new("", text, true)).is_empty(), "{text}");
+        }
+        let text = "const [h] = useState(delayRender); continueRender(H);";
+        assert_eq!(delayrender_unbalanced(&Ctx::new("", text, true)), vec![1]);
+    }
+
+    #[test]
+    fn frontend_motion_100_gsap_pause_is_explicit_and_local() {
+        let text = "gsap.timeline({paused: true});\ngsap.timeline({paused: false});\ngsap.timeline({nested: {paused: true}});\ngsap.timeline({label: 'paused: true'});\ngsap.timeline();";
+        assert_eq!(unpaused_gsap_timelines(&Ctx::new("", text, false)), vec![2, 3, 4, 5]);
+        for options in ["{paused: True}", "{paused: 'true'}", "{paused: trueValue}", "{paused: true, paused: false}", "{paused: true, ...defaults}"] {
+            let text = format!("gsap.timeline({options});");
+            assert_eq!(unpaused_gsap_timelines(&Ctx::new("", &text, false)), vec![1], "{options}");
+        }
+        assert!(unpaused_gsap_timelines(&Ctx::new("", "gsap.timeline({nested: fn(')'), paused: true});", false)).is_empty());
+        assert!(unpaused_gsap_timelines(&Ctx::new("", "gsap.timeline({'paused': true});", false)).is_empty());
+        let text = "import {gsap} from 'gsap';\ngsap.timeline({/* paused: true */});\ngsap.timeline({paused: true});";
+        let lines: Vec<_> = scan_motion_file("compositions/Timeline.ts", text).1.into_iter()
+            .filter(|f| f.rule == "motion-autoplay-timeline").map(|f| f.line).collect();
+        assert_eq!(lines, vec![2]);
+    }
+
+    #[test]
+    fn frontend_motion_100_encode_guards_and_outputs_are_independent() {
+        assert!(scan_encode("tools/render.mjs", "const text = 'libx264 -c:a aac';").is_empty());
+        let text = "spawn('ffmpeg', ['-i', 'in.mov', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', 'a.mp4']);\nspawn('ffmpeg', ['-i', 'in.mov', '-c:v', 'libx264', 'b.mp4']);";
+        let lines: Vec<_> = scan_encode("tools/render.mjs", text).into_iter()
+            .filter(|f| f.rule == "motion-encode-missing-yuv420p").map(|f| f.line).collect();
+        assert_eq!(lines, vec![2]);
+        let mixed = "spawn('FFMPEG', ['-i', 'in.mov', '-c:v', 'libx264', 'out.mp4']);";
+        assert!(scan_encode("tools/render.mjs", mixed).iter().any(|f| f.rule == "motion-encode-missing-yuv420p"));
+        let frames = "spawn('ffmpeg', ['-i', 'input.mp4', 'frames/%04d.png']);";
+        assert!(scan_encode("tools/render.mjs", frames).is_empty());
     }
 
     #[test]
