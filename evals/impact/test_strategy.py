@@ -67,6 +67,12 @@ class Strategy(unittest.TestCase):
             row['tokens'] = 100
         self.assertFalse(strategy.decision(tasks, rows, True, .05)['eligible'])
 
+    def test_retirement_cannot_claim_savings_from_failed_work(self):
+        _, tasks, rows, _ = trial(retire=True)
+        for arm in pilot.ARMS:
+            fail(rows, arm, list(tasks)[:-1])
+        self.assertFalse(strategy.decision(tasks, rows, True, .05)['eligible'])
+
     def test_repetitions_are_not_independent_observations(self):
         _, tasks, rows, _ = trial()
         fail(rows, 'baseline', list(tasks)[:4])

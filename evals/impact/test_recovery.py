@@ -5,10 +5,11 @@ import tempfile
 import time
 import unittest
 
-import recovery
-
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from evals.impact import recovery
 
 
 class RecoveryTest(unittest.TestCase):

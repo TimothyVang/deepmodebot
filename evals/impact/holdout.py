@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import random
 import re
 import sqlite3
@@ -62,6 +63,30 @@ def _collides(candidate, seen):
     return False
 
 
+def bind_history(db, sources):
+    db.execute('CREATE TABLE IF NOT EXISTS history_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), '
+               'identity TEXT NOT NULL)')
+    db.execute('INSERT OR IGNORE INTO history_identity VALUES (1, ?)', (uuid.uuid4().hex,))
+    identity = db.execute('SELECT identity FROM history_identity WHERE singleton=1').fetchone()[0]
+    db.commit()
+    for source in sources:
+        source = _private(source)
+        marker = source / '.lease-history' if source.is_dir() else source.with_name(f'.{source.name}.lease-history')
+        temporary = marker.with_name(f'{marker.name}.{uuid.uuid4().hex}')
+        try:
+            with temporary.open('x', encoding='ascii') as handle:
+                handle.write(identity)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temporary, marker)
+            except FileExistsError:
+                if marker.is_symlink() or marker.read_text(encoding='ascii') != identity:
+                    raise ValueError('private pool is bound to a different lease history')
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def reserve(pool: Path, history: Path, exclude: list[Path], seed: int) -> Path:
     """Permanently lease 30 cases; an interrupted lease is deliberately never reclaimed.
 
@@ -74,7 +99,7 @@ def reserve(pool: Path, history: Path, exclude: list[Path], seed: int) -> Path:
     sources = sorted(pool.glob('*.json')) if pool.is_dir() else [pool]
     if not sources:
         raise ValueError('incoming pool is empty')
-    incoming = [case for source in sources for case in _load(source)]
+    incoming = [case for source in sources for case in _load(_private(source))]
     excluded = [case for path in [HERE / 'corpus.json', *map(Path, exclude)] for case in _load(path)]
     blocked = [_fingerprint(case) for case in excluded]
     candidates = [(case, _fingerprint(case)) for case in incoming]
@@ -85,6 +110,7 @@ def reserve(pool: Path, history: Path, exclude: list[Path], seed: int) -> Path:
     output = output_dir / (uuid.uuid4().hex + '.json')
     with closing(sqlite3.connect(str(history), timeout=60, isolation_level=None)) as db:
         db.execute('PRAGMA synchronous=FULL')
+        bind_history(db, [pool, *sources] if pool.is_dir() else sources)
         db.execute('BEGIN IMMEDIATE')
         try:
             db.execute('CREATE TABLE IF NOT EXISTS leases (id TEXT NOT NULL, prompt TEXT NOT NULL, '

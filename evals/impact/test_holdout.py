@@ -90,6 +90,24 @@ class HoldoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'insufficient fresh'):
             holdout.reserve(self.pool, self.history, [exclude], 9)
 
+    def test_pool_cannot_be_reopened_with_a_fresh_or_replaced_history(self):
+        save(self.pool, cases(6))
+        holdout.reserve(self.pool, self.history, [], 11)
+        with self.assertRaisesRegex(ValueError, 'different lease history'):
+            holdout.reserve(self.pool, self.root / 'replacement.db', [], 12)
+        self.history.unlink()
+        with self.assertRaisesRegex(ValueError, 'different lease history'):
+            holdout.reserve(self.pool, self.history, [], 12)
+
+    def test_directory_lease_also_binds_its_individual_files(self):
+        inbox = self.root / 'inbox'
+        inbox.mkdir()
+        incoming = inbox / 'batch.json'
+        save(incoming, cases(6))
+        holdout.reserve(inbox, self.history, [], 5)
+        with self.assertRaisesRegex(ValueError, 'different lease history'):
+            holdout.reserve(incoming, self.root / 'new.db', [], 6)
+
     def test_concurrent_leases_are_disjoint(self):
         save(self.pool, cases(12))
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:

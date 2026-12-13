@@ -44,7 +44,7 @@ def decision(tasks, records, retirement, alpha):
              for lane in pilot.LANES}
     p = paired_sign(effect)
     safe = min(quality.values()) >= 0 if retirement else min(lanes.values()) >= 0
-    reliable = any(r['status'] == 'passed' and r['arm'] == 'candidate' for r in records)
+    reliable = not retirement or all(r['status'] == 'passed' for r in records)
     return {'eligible': safe and reliable and p <= alpha and mean(effect) >= .05,
             'metric': 'relative_token_saving' if retirement else 'pass_rate_gain',
             'effect': mean(effect), 'one_sided_sign_p': p, 'alpha': alpha,
