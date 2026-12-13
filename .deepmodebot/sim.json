@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 33,
+  "next_id": 34,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2599,6 +2599,41 @@
       ],
       "id": "P32",
       "name": "Identical patch contents at distinct worktree paths could share a quality fingerprint; typed proofs require updated instructions.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "replay",
+          "cause_key": "Direct impact execution mounts candidate metadata that sealed replay excludes.",
+          "domain": "agent-impact",
+          "files": [
+            "evals/outcome/replay.py",
+            "evals/outcome/test_replay.py"
+          ],
+          "fixed": [
+            "metadata-hidden",
+            "replay-preserved"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "metadata-hidden",
+            "replay-preserved"
+          ],
+          "proposal_sha256": "b6fcab0255aa2128710df8a8da62fb1cbcc9c89a94a45ee13dcbd265641c0b79",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Stage a filtered candidate for every verifier invocation and check the entire mount boundary using Docker."
+        }
+      ],
+      "id": "P33",
+      "name": "Direct impact execution mounts candidate metadata that sealed replay excludes.",
       "opened_round": 1
     }
   ],

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Seal and independently replay a collected outcome attempt using a local Docker image."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import shutil
+import tempfile
 import subprocess
 import sys
 import threading
@@ -58,7 +61,7 @@ def files_in(folder, excluded=frozenset()):
             if path.is_symlink() or path.is_junction() or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise ValueError(f"nonregular input is forbidden: {path}")
         dirs[:] = sorted(name for name in dirs if name not in excluded)
-        for name in sorted(names):
+        for name in sorted(name for name in names if name not in excluded):
             path = root / name
             rel = path.relative_to(folder).as_posix()
             files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -87,11 +90,24 @@ def isolation_command(project, oracle, image, name, tests):
             "--entrypoint=/bin/sh", image, "-c", BOOTSTRAP, "replay", *tests]
 
 
+@contextmanager
+def staged_project(project):
+    project = safe_directory(project)
+    files_in(project, EXCLUDED)
+    scratch = Path(__file__).resolve().parents[2] / ".scratch" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="replay-", dir=scratch) as temporary:
+        staged = Path(temporary) / "candidate"
+        shutil.copytree(project, staged, symlinks=True, ignore=shutil.ignore_patterns(*EXCLUDED))
+        yield staged
+
+
 def run_isolated(project: Path, oracle: Path, image: str, timeout: int) -> tuple[int, str]:
     """Run Node acceptance tests in a fresh, unprivileged, offline container; never run them on the host."""
     if not IMAGE_ID.fullmatch(image):
         raise ValueError("a full local image ID is required")
-    return run_node_isolated(project, oracle, image, timeout, oracle_tests(oracle))
+    with staged_project(project) as staged:
+        return _run_staged(staged, oracle, image, timeout, oracle_tests(oracle))
 
 
 def read_pipe(pipe, chunks, process, overflow):
@@ -127,7 +143,7 @@ def bounded_execution(command, timeout):
                                            b"".join(errors).decode("utf-8", errors="replace"))
 
 
-def run_node_isolated(project, oracle, image, timeout, tests):
+def _run_staged(project, oracle, image, timeout, tests):
     if not IMAGE_ID.fullmatch(image) or not 1 <= timeout <= 600:
         raise ValueError("a full local image ID and timeout between 1 and 600 are required")
     if not tests:
@@ -222,19 +238,12 @@ def restore_specs(staged, specs):
 
 
 def execute_attempt(task, candidate, image, timeout, oracle):
-    # Excluded harness metadata must not enter the verifier, even through the read-only base mount.
-    import shutil
-    import tempfile
-    scratch = Path(__file__).resolve().parents[2] / ".scratch" / "tmp"
-    scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="replay-", dir=scratch) as temporary:
-        staged = Path(temporary) / "candidate"
-        shutil.copytree(candidate, staged, ignore=shutil.ignore_patterns(*EXCLUDED))
-        code, stdout = run_isolated(staged, task / "hidden", image, timeout)
+    with staged_project(candidate) as staged:
+        code, stdout = _run_staged(staged, task / "hidden", image, timeout, oracle_tests(task / "hidden"))
         if oracle is None:
             return outcome(stdout, code), stdout
         restore_specs(staged, oracle["specs"])
-        base_code, base_stdout = run_node_isolated(staged, task / "hidden", image, timeout, sorted(oracle["specs"]))
+        base_code, base_stdout = _run_staged(staged, task / "hidden", image, timeout, sorted(oracle["specs"]))
         module = runner()
         verdict = module.hidden_verdict(module.parse_tap(stdout, code),
                                         module.parse_tap(base_stdout, base_code), oracle)

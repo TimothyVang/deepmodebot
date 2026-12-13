@@ -149,6 +149,26 @@ class DockerReplay(unittest.TestCase):
                 os.environ["REPLAY_SECRET"] = old
         self.assertEqual((self.candidate / "solution.mjs").read_text(), "export const answer = 42;")
 
+    def test_direct_and_sealed_runs_never_mount_candidate_metadata(self):
+        for name in (".omp", ".scratch", ".worktrees", "node_modules", "nested/.git"):
+            directory = self.candidate / name
+            directory.mkdir(parents=True)
+            (directory / "marker").write_text("private", encoding="utf-8")
+        (self.candidate / ".git").write_text("gitdir: private", encoding="utf-8")
+        (self.oracle / "answer.mjs").write_text(
+            "import test from 'node:test'; import assert from 'node:assert/strict';"
+            "import fs from 'node:fs'; import {answer} from '../solution.mjs';"
+            "test('answer', () => { assert.equal(answer,42);"
+            "for (const root of ['/base','/work'])"
+            "for (const name of ['.git','.omp','.scratch','.worktrees','node_modules','nested/.git'])"
+            "assert.equal(fs.existsSync(`${root}/${name}`),false,`${root}/${name}`); });",
+            encoding="utf-8")
+        code, stdout = replay.run_isolated(self.candidate, self.oracle, self.image, 30)
+        self.assertEqual(code, 0, stdout)
+        self.assertEqual(replay.outcome(stdout, code)["passing"], ["answer"])
+        self.seal()
+        self.assertTrue((self.candidate / ".omp/marker").is_file())
+
     def test_frozen_approval_preserves_original_baseline(self):
         specs = {"test/original.mjs":
                  "import test from 'node:test'; import assert from 'node:assert/strict'; "
