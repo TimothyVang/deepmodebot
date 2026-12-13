@@ -19,7 +19,13 @@ pub(super) fn file_identity(path: &Path) -> Option<String> {
     };
     #[cfg(not(unix))]
     let mode = u32::from(metadata.permissions().readonly());
-    Some(format!("{mode}:{}", dmb_core::crypto::sha256_file(path).ok()?))
+    let digest = dmb_core::crypto::sha256_file(path);
+    #[cfg(windows)]
+    if digest.is_err() {
+        let (target, alias) = dmb_core::paths::app_execution_alias(path)?;
+        return Some(format!("{mode}:{alias}:{}", dmb_core::crypto::sha256_file(&target).ok()?));
+    }
+    Some(format!("{mode}:{}", digest.ok()?))
 }
 
 fn installed_dependency(rel: &str) -> bool {
@@ -27,7 +33,7 @@ fn installed_dependency(rel: &str) -> bool {
 }
 
 fn generated(rel: &str, name: &str) -> bool {
-    crate::util::SKIP_DIRS.contains(&name) && (!installed_dependency(rel) || name == "__pycache__")
+    crate::util::SKIP_DIRS.contains(&name) && !installed_dependency(rel)
 }
 
 fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
@@ -40,9 +46,10 @@ fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
         let kind = entry.file_type().ok()?;
         let name = entry.file_name();
         let name = name.to_str()?;
-        if name.ends_with(['~']) || name.ends_with(".swp")
+        let editor_file = name.ends_with('~') || name.ends_with(".swp")
             || name.ends_with(".swo") || name.ends_with(".tmp") || name.ends_with(".temp")
-            || name == ".DS_Store" || name.starts_with(".#") { continue; }
+            || name == ".DS_Store" || name.starts_with(".#");
+        if editor_file && !installed_dependency(&rel) { continue; }
         if kind.is_dir() && generated(&rel, name) {
             continue;
         }
@@ -68,7 +75,7 @@ fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<S
         let name = entry.file_name();
         let name = name.to_str()?;
         let kind = entry.file_type().ok()?;
-        if matches!(name, ".git" | ".scratch" | ".worktrees") { continue; }
+        if matches!(name, ".git" | ".scratch" | ".worktrees") && !installed_dependency(&rel) { continue; }
         if kind.is_dir() && generated(&rel, name)
             && !wf.jobs.values().flat_map(|job| &job.inputs)
                 .any(|pattern| pattern.strip_prefix(rel.as_str()).is_some_and(|rest| rest.starts_with('/'))) {

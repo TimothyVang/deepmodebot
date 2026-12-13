@@ -10,6 +10,39 @@ use std::time::Duration;
 pub const CASELESS: bool = cfg!(any(target_os = "windows", target_os = "macos"));
 const MAX_SYMLINK_HOPS: usize = 40;
 
+#[cfg(windows)]
+pub fn app_execution_alias(path: &Path) -> Option<(PathBuf, String)> {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const GET_REPARSE_POINT: u32 = 0x0009_00a8;
+    const APP_EXEC_LINK: u32 = 0x8000_001b;
+
+    let file = OpenOptions::new().access_mode(0).custom_flags(OPEN_REPARSE_POINT).open(path).ok()?;
+    let mut data = [0u8; 16 * 1024];
+    let mut returned = 0;
+    // The synchronous call borrows the open file and writes at most data.len() bytes.
+    let ok = unsafe {
+        DeviceIoControl(file.as_raw_handle(), GET_REPARSE_POINT, std::ptr::null(), 0,
+            data.as_mut_ptr().cast(), data.len() as u32, &mut returned, std::ptr::null_mut())
+    };
+    let bytes = data.get(..returned as usize)?;
+    if ok == 0 || bytes.get(..4)? != APP_EXEC_LINK.to_le_bytes() {
+        return None;
+    }
+    let len = u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?) as usize;
+    let fields = bytes.get(12..8 + len)?;
+    if fields.len() % 2 != 0 {
+        return None;
+    }
+    let units = fields.chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]])).collect::<Vec<_>>();
+    let target = PathBuf::from(OsString::from_wide(units.split(|u| *u == 0).nth(2)?));
+    if !target.is_absolute() || !target.is_file() {
+        return None;
+    }
+    Some((target, crate::crypto::sha256_hex(bytes)))
+}
+
 pub fn home_dir() -> PathBuf {
     for key in ["HOME", "USERPROFILE"] {
         if let Ok(v) = env::var(key) {

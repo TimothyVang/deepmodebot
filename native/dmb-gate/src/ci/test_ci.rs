@@ -196,6 +196,48 @@ fn autonomy_ci_installed_dependency_drift_revokes_cache_and_merge_receipt() {
 }
 
 #[test]
+fn autonomy_ci_bytecode_only_drift_invalidates_a_real_python_workflow() {
+    let repo = fixture("python-bytecode");
+    let root = &repo.0;
+    let site = root.join(".venv/Lib/site-packages");
+    fs::create_dir_all(&site).unwrap();
+    fs::write(root.join("check.py"), "import sys\nsys.path.insert(0, '.venv/Lib/site-packages')\nimport checkdep\nsys.exit(checkdep.status)\n").unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"), "jobs:\n  probe:\n    inputs:\n      - check.py\n    steps:\n      - run: python -B check.py\n").unwrap();
+    let compile = |status| {
+        fs::write(site.join("checkdep.py"), format!("status={status}\n")).unwrap();
+        let child = Command::new("python").current_dir(&site)
+            .args(["-B", "-c", "import py_compile as p; p.compile('checkdep.py', doraise=True, invalidation_mode=p.PycInvalidationMode.UNCHECKED_HASH)"])
+            .status().unwrap();
+        assert!(child.success());
+        fs::write(site.join("checkdep.py"), "status=0\n").unwrap();
+    };
+    compile(0);
+    let cached = ["run".into(), "--root".into(), root.to_string_lossy().into_owned(), "--cached".into()];
+    let mut full = cached.clone();
+    full[3] = "--full".into();
+    assert_eq!(run(&cached), ExitCode::SUCCESS);
+    assert!(load_cache(&root.join(".scratch/dmb-ci-cache.kv")).contains_key("probe"));
+    assert_eq!(run(&full), ExitCode::SUCCESS);
+    assert!(require_full_for_merge(root).is_ok());
+    compile(1);
+    assert!(require_full_for_merge(root).is_err());
+    assert_eq!(run(&cached), ExitCode::FAILURE);
+}
+
+#[test]
+fn autonomy_ci_dependency_data_is_not_an_editor_artifact() {
+    let repo = fixture("dependency-data");
+    let folder = repo.0.join("node_modules/check");
+    fs::create_dir_all(&folder).unwrap();
+    for suffix in [".tmp", ".temp", ".swp", ".swo", "~"] {
+        let path = folder.join(format!("runtime{suffix}"));
+        fs::write(&path, "before").unwrap();
+        let before = cache::source_digest(&repo.0).unwrap();
+        fs::write(path, "after").unwrap();
+        assert_ne!(cache::source_digest(&repo.0).unwrap(), before, "{suffix}");
+    }
+}
+#[test]
 fn autonomy_ci_cache_requires_cached_prerequisites_not_just_matching_child_hash() {
     let repo = fixture("autonomy-ci-cache-dispatch");
     let wf = workflow();

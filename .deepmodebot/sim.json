@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 43,
+  "next_id": 44,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3086,6 +3086,45 @@
       ],
       "id": "P42",
       "name": "A restored lease ledger can retain the correct UUID while losing new exposures, and installed package files may drift independently of lockfiles.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A runtime dependency may contain valid Python bytecode or data with temporary-looking names; AppExecLink files point to actual executables rather than readable PE bytes.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/cache.rs",
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "native/crates/dmb-core/Cargo.toml",
+            "native/crates/dmb-core/src/paths.rs"
+          ],
+          "fixed": [
+            "executable-alias",
+            "bytecode",
+            "temporary-contents"
+          ],
+          "missed": [],
+          "passed": 14,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "executable-alias",
+            "bytecode",
+            "temporary-contents"
+          ],
+          "proposal_sha256": "3bb0cd1f90ccc93f4f2fbdb49b4a63a67f3b02384f616b3cdabbd3b2fdf8cf68",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 14,
+          "what": "Treat all package contents as verification inputs, inspect Windows AppExecLink target data without invoking it, and prove cache and receipt rejection for changed dependency bytes."
+        }
+      ],
+      "id": "P43",
+      "name": "A runtime dependency may contain valid Python bytecode or data with temporary-looking names; AppExecLink files point to actual executables rather than readable PE bytes.",
       "opened_round": 1
     }
   ],
