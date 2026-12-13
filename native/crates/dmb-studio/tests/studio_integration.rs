@@ -1576,6 +1576,13 @@ async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge()
             .args(["-C", &mpath, "checkout", "--", "big.txt"])
             .status();
 
+        let base_commit = dmb_studio::sandbox::git_head(&mpath);
+        let candidate = th._tmp.path().join("accepted-worktree");
+        let worktree = candidate.to_string_lossy().into_owned();
+        let add = Command::new("git").args(["-C", &mpath, "worktree", "add", "--detach", &worktree, &base_commit])
+            .output().unwrap();
+        assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+        std::fs::write(candidate.join("big.txt"), &big_content).unwrap();
         let rec = dmb_studio::arena::MatchRecord {
             id: "match-big-merge".to_string(),
             prompt: "big diff merge test".to_string(),
@@ -1588,6 +1595,9 @@ async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge()
                 label: "cand-0".to_string(),
                 harness: "direct".to_string(),
                 status: "success".to_string(),
+                worktree,
+                base_commit,
+                acceptance_passed: true,
                 diff: big_diff.clone(),
                 diff_lines: big_diff.lines().count(),
                 ..Default::default()

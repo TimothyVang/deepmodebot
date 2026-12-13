@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 40,
+  "next_id": 42,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2965,6 +2965,88 @@
       ],
       "id": "P39",
       "name": "Full UI acceptance rejects ten starter color tokens outside the sRGB gamut.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A missing or reclassified local workflow may silently remove merge checks; nested fixture repositories and out-of-project client artifacts require authoritative root resolution.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "native/dmb-gate/src/ci/receipt.rs",
+            "native/crates/dmb-core/src/paths.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/agy.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-tools/tests/tools_integration.rs",
+            "native/crates/dmb-studio/tests/studio_integration.rs",
+            "native/crates/dmb-state/src/memory.rs"
+          ],
+          "fixed": [
+            "merge-admission",
+            "worktree-boundaries",
+            "verified-winner",
+            "pr-command"
+          ],
+          "missed": [],
+          "passed": 18,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "merge-admission",
+            "worktree-boundaries",
+            "verified-winner",
+            "pr-command"
+          ],
+          "proposal_sha256": "dff82e2a461542e41278321cdeee27cb248825f0a5fd66d40eec6e3518e4e6f5",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 18,
+          "what": "Require fresh full validation for every managed merge, keep operator and artifact boundaries distinct, and exercise changed CLI and winner contracts through callers."
+        }
+      ],
+      "id": "P40",
+      "name": "A missing or reclassified local workflow may silently remove merge checks; nested fixture repositories and out-of-project client artifacts require authoritative root resolution.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "An isolated disposable checkout nested under a host checkout must not silently acquire the host worktree or its release authority.",
+          "domain": "verified-autonomy",
+          "files": [
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            "native/crates/dmb-studio/src/cli_runner.rs"
+          ],
+          "fixed": [
+            "isolated-sandbox",
+            "mandatory-merge"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "isolated-sandbox",
+            "mandatory-merge"
+          ],
+          "proposal_sha256": "634b736a385849b0b0384a0647c1c72d1275655640f5aa0262b6b70e76144b11",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Verify the implicit sandbox respects Git discovery boundaries, explicit worktree remains explicit, and missing workflows fail merge admission."
+        }
+      ],
+      "id": "P41",
+      "name": "An isolated disposable checkout nested under a host checkout must not silently acquire the host worktree or its release authority.",
       "opened_round": 1
     }
   ],

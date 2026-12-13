@@ -960,7 +960,7 @@ pub fn resolve_main_root(start: &Path) -> PathBuf {
             let in_scratch = resolved
                 .components()
                 .any(|c| c.as_os_str().to_string_lossy() == ".scratch");
-            if in_scratch {
+            if in_scratch && !resolved.join(".git").is_file() {
                 return resolved;
             }
             if let Some(parent) = cpath.parent() {

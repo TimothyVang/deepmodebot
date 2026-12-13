@@ -13,18 +13,6 @@ struct Receipt {
     success: bool,
 }
 
-pub(super) fn pre_merge(text: &str) -> Result<bool, String> {
-    let yaml: serde_yaml::Value = serde_yaml::from_str(text).map_err(|error| format!("invalid CI YAML: {error}"))?;
-    let Some(mapping) = yaml.as_mapping() else { return Err("CI workflow must be a mapping".into()); };
-    let Some(on) = mapping.get(&serde_yaml::Value::String("on".into())) else { return Ok(false); };
-    match on {
-        serde_yaml::Value::String(event) => Ok(event == "pre-merge"),
-        serde_yaml::Value::Sequence(events) => Ok(events.iter().any(|event| event.as_str() == Some("pre-merge"))),
-        serde_yaml::Value::Mapping(events) => Ok(events.contains_key(&serde_yaml::Value::String("pre-merge".into()))),
-        _ => Err("CI `on` must be an event, sequence or mapping".into()),
-    }
-}
-
 pub(super) fn invalidate(root: &Path) -> Result<(), String> {
     match fs::remove_file(root.join(FILE)) {
         Ok(()) => Ok(()),
@@ -104,12 +92,9 @@ pub(super) fn record(root: &Path, wf: &Workflow, before: &str) -> Result<(), Str
 pub fn require_full_for_merge(root: &Path) -> Result<(), String> {
     let root = dmb_core::paths::real_path(root);
     let file = root.join(".deepmodebot/ci.yml");
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("cannot read pre-merge CI workflow: {error}")),
-    };
-    if !pre_merge(&text)? { return Ok(()); }
+    let text = fs::read_to_string(file).map_err(|error| format!(
+        "merge requires .deepmodebot/ci.yml and a successful dmb gate ci run --full: {error}"
+    ))?;
     let wf = parse_ci_yaml(&text);
     validate_workflow(&wf)?;
     topo_waves(&wf.jobs)?;

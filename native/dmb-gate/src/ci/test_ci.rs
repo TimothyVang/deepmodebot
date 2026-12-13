@@ -50,9 +50,9 @@ fn autonomy_ci_full_receipt_rejects_stale_invalid_and_failed_attempts() {
     fs::write(&file, yaml).unwrap();
     assert_eq!(run(&args), ExitCode::SUCCESS);
     fs::write(&file, "on: [local-edit]\njobs:\n  unit:\n    steps:\n      - run: exit 7\n").unwrap();
-    assert!(require_full_for_merge(&repo.0).is_ok());
+    assert!(require_full_for_merge(&repo.0).is_err());
     fs::remove_file(file).unwrap();
-    assert!(require_full_for_merge(&repo.0).is_ok());
+    assert!(require_full_for_merge(&repo.0).is_err());
 }
 
 #[test]

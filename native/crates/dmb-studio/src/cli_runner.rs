@@ -113,8 +113,17 @@ fn effective_sandbox_tier(requested: &str, configured: &str, repo_dir: &Path) ->
     } else {
         cfg
     };
-    if tier == "worktree" && dmb_core::paths::find_git_root(repo_dir).is_none() {
-        return ("none".to_string(), true);
+    if tier == "worktree" {
+        let root = dmb_core::paths::find_git_root(repo_dir);
+        let outside = root.as_ref().is_none_or(|root| {
+            std::env::var_os("GIT_CEILING_DIRECTORIES").is_some_and(|paths| {
+                std::env::split_paths(&paths).filter(|p| p.is_absolute()).any(|p| {
+                    let ceiling = dmb_core::paths::real_path(&p);
+                    repo_dir != ceiling && repo_dir.starts_with(&ceiling) && ceiling.starts_with(root)
+                })
+            })
+        });
+        if outside { return ("none".to_string(), true); }
     }
     (tier, false)
 }

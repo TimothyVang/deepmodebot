@@ -818,7 +818,7 @@ fn merge_workspace_roots(mut roots: Vec<PathBuf>, event: &Value) -> Vec<PathBuf>
 fn check_single_agy_write_target(
     target: &str,
     session_cwd: &Path,
-    root: &Path,
+    roots: &[PathBuf],
     allowed: &[PathBuf],
     written_lines: usize,
     written_text: &str,
@@ -829,6 +829,7 @@ fn check_single_agy_write_target(
     mark_path: Option<&Path>,
     state_mut: &mut Option<AgyMarkState>,
 ) -> Option<String> {
+    let root = &roots[0];
     if is_any_url(target) {
         return active.then(|| containment_deny_reason(root, target));
     }
@@ -860,7 +861,11 @@ fn check_single_agy_write_target(
         return Some(reason);
     }
     let st = state_mut.get_or_insert_with(AgyMarkState::default);
-    let Some(target_root) = st.gates.capture(&resolved_target, &[root.to_path_buf()]) else {
+    let Some(target_root) = st.gates.capture(&resolved_target, roots) else {
+        if target_inside_allowed && !path_inside_any(&resolved_target, roots)
+            && !path_inside_any(&resolved_target, &extra_write_roots_for(roots)) {
+            return None;
+        }
         return Some(containment_deny_reason(root, target));
     };
     if let Some(mp) = mark_path {
@@ -966,7 +971,7 @@ fn check_agy_write_targets(
         if let Some(reason) = check_single_agy_write_target(
             target,
             session_cwd,
-            &roots[0],
+            &roots,
             &allowed,
             written_lines,
             &written_text,
