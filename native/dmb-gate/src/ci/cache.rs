@@ -19,7 +19,15 @@ pub(super) fn file_identity(path: &Path) -> Option<String> {
     };
     #[cfg(not(unix))]
     let mode = u32::from(metadata.permissions().readonly());
-    Some(format!("{mode}:{}", sha256_hex(&fs::read(path).ok()?)))
+    Some(format!("{mode}:{}", dmb_core::crypto::sha256_file(path).ok()?))
+}
+
+fn installed_dependency(rel: &str) -> bool {
+    rel.split('/').any(|part| matches!(part, "node_modules" | ".venv" | "venv" | "site-packages"))
+}
+
+fn generated(rel: &str, name: &str) -> bool {
+    crate::util::SKIP_DIRS.contains(&name) && (!installed_dependency(rel) || name == "__pycache__")
 }
 
 fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
@@ -35,7 +43,7 @@ fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
         if name.ends_with(['~']) || name.ends_with(".swp")
             || name.ends_with(".swo") || name.ends_with(".tmp") || name.ends_with(".temp")
             || name == ".DS_Store" || name.starts_with(".#") { continue; }
-        if kind.is_dir() && crate::util::SKIP_DIRS.contains(&name) {
+        if kind.is_dir() && generated(&rel, name) {
             continue;
         }
         if kind.is_symlink() { return None; }
@@ -61,7 +69,7 @@ fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<S
         let name = name.to_str()?;
         let kind = entry.file_type().ok()?;
         if matches!(name, ".git" | ".scratch" | ".worktrees") { continue; }
-        if kind.is_dir() && crate::util::SKIP_DIRS.contains(&name)
+        if kind.is_dir() && generated(&rel, name)
             && !wf.jobs.values().flat_map(|job| &job.inputs)
                 .any(|pattern| pattern.strip_prefix(rel.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
             continue;
@@ -76,7 +84,7 @@ fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<S
 
 fn shared_config(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    rel.starts_with(".deepmodebot/") || name.starts_with('.')
+    installed_dependency(rel) || rel.starts_with(".deepmodebot/") || name.starts_with('.')
         || matches!(name, "Cargo.toml" | "Cargo.lock" | "package.json" | "package-lock.json"
             | "pnpm-lock.yaml" | "yarn.lock" | "pyproject.toml" | "poetry.lock" | "uv.lock"
             | "requirements.txt" | "go.mod" | "go.sum" | "pom.xml" | "build.gradle"

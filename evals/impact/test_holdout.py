@@ -2,6 +2,8 @@ import concurrent.futures
 import hashlib
 import json
 import sys
+import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,6 +109,17 @@ class HoldoutTests(unittest.TestCase):
         holdout.reserve(inbox, self.history, [], 5)
         with self.assertRaisesRegex(ValueError, 'different lease history'):
             holdout.reserve(incoming, self.root / 'new.db', [], 6)
+
+    def test_restoring_a_same_identity_backup_cannot_reissue_a_batch(self):
+        save(self.pool, cases(12))
+        holdout.reserve(self.pool, self.history, [], 1)
+        backup = self.root / 'backup.db'
+        with closing(sqlite3.connect(self.history)) as live, closing(sqlite3.connect(backup)) as saved:
+            live.backup(saved)
+        holdout.reserve(self.pool, self.history, [], 2)
+        backup.replace(self.history)
+        with self.assertRaisesRegex(ValueError, 'rolled back'):
+            holdout.reserve(self.pool, self.history, [], 2)
 
     def test_concurrent_leases_are_disjoint(self):
         save(self.pool, cases(12))

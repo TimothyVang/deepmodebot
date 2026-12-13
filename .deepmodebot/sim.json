@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 42,
+  "next_id": 43,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3047,6 +3047,45 @@
       ],
       "id": "P41",
       "name": "An isolated disposable checkout nested under a host checkout must not silently acquire the host worktree or its release authority.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A restored lease ledger can retain the correct UUID while losing new exposures, and installed package files may drift independently of lockfiles.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/cache.rs",
+            "native/dmb-gate/src/ci/options.rs",
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "evals/impact/holdout.py",
+            "evals/impact/test_holdout.py",
+            "evals/impact/README.md"
+          ],
+          "fixed": [
+            "restore-protection",
+            "package-content"
+          ],
+          "missed": [],
+          "passed": 36,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "restore-protection",
+            "package-content"
+          ],
+          "proposal_sha256": "0e78af0c70befe76487db072343d670d7704be79bdcf82e2139760c09a8ff711",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 36,
+          "what": "Bind lease history to an independent durable prefix commitment and include local installed dependency contents in cache and full-merge fingerprints."
+        }
+      ],
+      "id": "P42",
+      "name": "A restored lease ledger can retain the correct UUID while losing new exposures, and installed package files may drift independently of lockfiles.",
       "opened_round": 1
     }
   ],

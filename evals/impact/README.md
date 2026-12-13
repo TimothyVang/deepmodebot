@@ -41,7 +41,7 @@ strategy dispatch --campaign trial --allow-model <provider/model> --lane review 
 dashboard --id trial-c1-m0 --port 8768
 ```
 
-Repeat `--model` to compare models on the same tasks. Each cycle permanently reserves 30 new cases from JSON arrays in the inbox. Keep one history DB outside the inbox; it contains private material. Keep the hidden `.lease-history` markers in the pool and beside its files. These pin the history identity, so a new or replaced database cannot silently reuse exposures. Reservations survive crashes and **plan-only consumes them too**.
+Repeat `--model` to compare models on the same tasks. Each cycle permanently reserves 30 new cases from JSON arrays in the inbox. Keep one history DB outside the inbox; it contains private material. Keep the hidden `.lease-history` markers in the pool and beside its files. They pin the database path, identity and committed lease prefix. Restoring an older database alone fails closed. Preserve these files together: restoring or deleting both database and markers destroys local exposure evidence. Reservations survive crashes and **plan-only consumes them too**.
 
 For a real comparison use a fresh ID and replace `--plan-only` with `--allow-model-runs` (180 attempts per model per cycle). A plan is not dispatch authority. Dispatch also requires an explicit model allowlist and either a dry run or live authorization. It selects the most reliable eligible model on the requested lane of the latest matched cycle. It checks each cycle's records again and uses isolated pinned skills for a guarded Studio worktree turn.
 

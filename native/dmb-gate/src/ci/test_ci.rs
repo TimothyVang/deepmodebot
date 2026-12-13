@@ -143,7 +143,7 @@ fn autonomy_ci_selective_reuse_preserves_unrelated_declared_jobs_and_skips_gener
     let previous = load_cache(&repo.0.join(".scratch/dmb-ci-cache.kv"));
     assert_eq!(previous.len(), 3);
     fs::write(repo.0.join("a.txt"), "a2").unwrap();
-    for generated in ["target/debug/generated", ".worktrees/peer/source.rs", "node_modules/pkg/index.js", "build/output"] {
+    for generated in ["target/debug/generated", ".worktrees/peer/source.rs", "build/output"] {
         let file = repo.0.join(generated);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "generated data must not enter source-only keys").unwrap();
@@ -158,13 +158,41 @@ fn autonomy_ci_selective_reuse_preserves_unrelated_declared_jobs_and_skips_gener
     assert_eq!(statuses["a"], "passed");
     assert_eq!(statuses["child"], "passed");
     assert_eq!(statuses["independent"], "cached");
-    fs::write(repo.0.join("node_modules/pkg/index.js"), "new generated data").unwrap();
+    fs::write(repo.0.join("build/output"), "new generated data").unwrap();
     assert_eq!(current, cache::reusable_hashes(&repo.0, &wf, &waves));
     fs::write(repo.0.join("undeclared.txt"), "unknown input").unwrap();
     let undeclared = cache::reusable_hashes(&repo.0, &wf, &waves);
     for id in ["a", "child", "independent"] {
         assert_ne!(current[id], undeclared[id]);
     }
+}
+
+#[test]
+fn autonomy_ci_installed_dependency_drift_revokes_cache_and_merge_receipt() {
+    let repo = fixture("installed-dependency");
+    let root = &repo.0;
+    fs::create_dir_all(root.join("node_modules/check/dist")).unwrap();
+    fs::create_dir_all(root.join(".venv/Lib/site-packages")).unwrap();
+    let package = root.join("node_modules/check/dist/index.js");
+    let python = root.join(".venv/Lib/site-packages/check.py");
+    fs::write(&package, "module.exports = 0").unwrap();
+    fs::write(&python, "enabled = True").unwrap();
+    fs::write(root.join("check.cjs"), "process.exit(require('check/dist'))").unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"), "jobs:\n  probe:\n    inputs:\n      - check.cjs\n    steps:\n      - run: node check.cjs\n").unwrap();
+    let cached = ["run".into(), "--root".into(), root.to_string_lossy().into_owned(), "--cached".into()];
+    let mut full = cached.clone();
+    full[3] = "--full".into();
+    assert_eq!(run(&cached), ExitCode::SUCCESS);
+    assert_eq!(run(&full), ExitCode::SUCCESS);
+    assert!(require_full_for_merge(root).is_ok());
+    fs::write(&python, "enabled = False").unwrap();
+    assert!(require_full_for_merge(root).is_err());
+    assert_eq!(run(&full), ExitCode::SUCCESS);
+    assert_eq!(run(&cached), ExitCode::SUCCESS);
+    assert!(load_cache(&root.join(".scratch/dmb-ci-cache.kv")).contains_key("probe"));
+    fs::write(package, "module.exports = 1").unwrap();
+    assert!(require_full_for_merge(root).is_err());
+    assert_eq!(run(&cached), ExitCode::FAILURE);
 }
 
 #[test]
