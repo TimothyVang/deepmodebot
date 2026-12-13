@@ -20,8 +20,7 @@ This eval follows the Eval playbook (`plugins/deepmodebot/skills/deepmodebot/ref
 - The model is explicit. The runner checks subscription OAuth metadata, scrubs credential-shaped environment variables and disables provider fallback and automatic model switching. Common helper roles use the same model; actual model IDs are retained in results.
 - Each process gets its own contained temporary directory. This is process/config isolation, not an OS sandbox. Review the contamination report.
 - The reported dollar-valued usage is a harness accounting estimate, not an API invoice. omp checks its cap between turns, so one turn can overshoot it.
-- **Primary score.** The task's hidden checks, run at collect time against a copy of each candidate's final tree.
-  Candidates never see them. The score is the number that pass.
+- **Primary score.** Setup freezes the hidden checks, original project tests and required identities. Collection scores fixes and preserved behavior separately. Missing, skipped, duplicate, timed-out or malformed evidence cannot approve a candidate. Runs created before the oracle was frozen need fresh setup. Judges cannot override the execution verdict; failed or contaminated judges are not included in agreement.
 - **Secondary score.** Two explicitly selected blinded judges score the rubric. Use a different family when authorized and available; disclose when both are the same family.
   Each runs as its own `omp -p` process in its own copy of the judge pack under `.scratch/`.
   So one judge's trial runs never reach the other, and no run data sits beside a judge's folder.
@@ -60,6 +59,15 @@ Two tasks exist.
   Probes tried while building the task score as follows.
   The reference, a variant that keeps `balances` for `--among` exactly as before but settles in cents, and a variant that gives the leftover percentage cents to the last person all pass 19.
   A float-based quick patch passes 15.
+
+## Independent replay
+
+Use a local Linux Docker image with Node. The verifier pins the image ID, runs without network or host credentials, mounts original inputs and checks read-only, and uses a fresh work directory. `seal` independently executes the candidate and compares its verdict with the saved measurement before writing the receipt. `replay` executes it again, not just a regrade of old text. Preserve the source, candidate, checks and run evidence. Changing an input or output invalidates the comparison. Local collection is not equivalent to isolated verification.
+
+```sh
+python -B evals/outcome/replay.py seal --task kitty --run-id delivery --candidate 1 --receipt .scratch/kitty-replay.json
+python -B evals/outcome/replay.py replay --receipt .scratch/kitty-replay.json
+```
 
 ## Gates
 

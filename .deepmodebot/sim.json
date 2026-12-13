@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 29,
+  "next_id": 33,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2422,6 +2422,183 @@
       ],
       "id": "P28",
       "name": "Whole-file signals incorrectly block unrelated code or hide missing guards; parallel detector lists drift and corrected fixtures did not require exit zero.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Unexecuted tests, loose Studio scores, repeat gate failures and unbound evidence obscure actual completion and effort.",
+          "domain": "agent-impact",
+          "files": [
+            "evals/outcome/run.py",
+            "evals/outcome/test_run.py",
+            "evals/outcome/replay.py",
+            "evals/outcome/test_replay.py",
+            "evals/outcome/README.md",
+            "evals/impact/pilot.py",
+            "evals/impact/test_pilot.py",
+            "evals/impact/corpus.json",
+            "evals/impact/README.md",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/agy.rs",
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-studio/src/evals.rs",
+            "native/crates/dmb-studio/src/store.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "trustworthy-oracles",
+            "scoped-proofs",
+            "isolated-replay",
+            "repeatable-pilot"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "trustworthy-oracles",
+            "scoped-proofs",
+            "isolated-replay",
+            "repeatable-pilot"
+          ],
+          "proposal_sha256": "333b9ce7b4b267b1bb32b58c6fae39251c3455e12c28c1ba43ee64b5ba540b40",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Strengthen test and task oracles, bind proof to project and subcheck, isolate replay, compare pinned repeated tasks and measure effort and agreement independently."
+        }
+      ],
+      "id": "P29",
+      "name": "Unexecuted tests, loose Studio scores, repeat gate failures and unbound evidence obscure actual completion and effort.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "The current delivery surface does not expose a controlled repeated holdout with operator costs and matched arms.",
+          "domain": "agent-impact",
+          "files": [
+            "native/crates/dmb-tools/src/dev_tools.rs",
+            "evals/impact/run.py",
+            "evals/impact/pilot.py",
+            "evals/impact/test_pilot.py",
+            "evals/impact/corpus.json",
+            "evals/impact/README.md",
+            "evals/README.md",
+            "evals/outcome/README.md",
+            ".agents/skills/verify-deepmodebot/SKILL.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            ".omp/skills/verify-deepmodebot/SKILL.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "plan-locked",
+            "heldout-coverage",
+            "failure-denominator",
+            "effort-accounting"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "plan-locked",
+            "heldout-coverage",
+            "failure-denominator",
+            "effort-accounting"
+          ],
+          "proposal_sha256": "86a118b0cf2b03bee3876aec5cd0aa2d8d16128f87ee8dbe42fe87a8c62136c0",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Expose an impact runner via verify-control, seal assignments and results, include failed and missing work, document first-run and all-repeats measures and independent judge status."
+        }
+      ],
+      "id": "P30",
+      "name": "The current delivery surface does not expose a controlled repeated holdout with operator costs and matched arms.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Blind forwarding of a repeated block causes automatic stop continuations even when verification inputs did not change.",
+          "domain": "agent-impact",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "test/impact-stop.test.mjs"
+          ],
+          "fixed": [
+            "stop-pause",
+            "changed-evidence-rechecked"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "stop-pause",
+            "changed-evidence-rechecked"
+          ],
+          "proposal_sha256": "233464f5f513e88d17b1508080896721e3012bcef3b68f9183dd457c96ab9197",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Translate native duplicate verdict into an explicit incomplete pause status instead of queuing another automatic retry; retain pre-ship block."
+        }
+      ],
+      "id": "P31",
+      "name": "Blind forwarding of a repeated block causes automatic stop continuations even when verification inputs did not change.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Identical patch contents at distinct worktree paths could share a quality fingerprint; typed proofs require updated instructions.",
+          "domain": "agent-impact",
+          "files": [
+            "native/dmb-gate/src/code_quality.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "test/impact-stop.test.ts",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md"
+          ],
+          "fixed": [
+            "checkout-identity",
+            "typed-proof-receipt"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "checkout-identity",
+            "typed-proof-receipt"
+          ],
+          "proposal_sha256": "fef7e6384a5ae12ca9d349d514e8ed5b28a2d22ae2da84961352f6bf3feca570",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Bind quality to canonical checkout and base revision, document test proof forms, exercise pause transports and retain target checks."
+        }
+      ],
+      "id": "P32",
+      "name": "Identical patch contents at distinct worktree paths could share a quality fingerprint; typed proofs require updated instructions.",
       "opened_round": 1
     }
   ],

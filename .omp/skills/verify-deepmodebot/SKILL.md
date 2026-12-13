@@ -15,7 +15,7 @@ Run `dmb verify-control doctor` first. It checks local executable availability w
 
 ## Drive
 
-Read [the feature map](features/README.md), then its matching file. `dmb verify-control run --id <fresh-slug> <outcome|review|workflows> <arguments>` captures the actual CLI stdout, stderr, command, and exit. It forwards no guessed action and refuses an existing evidence directory. Each target's `--help` defines its options.
+Read [the feature map](features/README.md), then its matching file. `dmb verify-control run --id <fresh-slug> <outcome|review|workflows|impact> <arguments>` captures the actual CLI stdout, stderr, command, and exit. It forwards no guessed action and refuses an existing evidence directory. Each target's `--help` defines its options.
 
 Model calls consume the user's subscription. Keep model, cap, and input constant across comparison arms. Never launch a production watcher, post a review, or merge a PR as an evaluation shortcut. The host's existing watcher may already own those operations.
 

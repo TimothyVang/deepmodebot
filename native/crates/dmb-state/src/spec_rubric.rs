@@ -7,18 +7,18 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, LazyLock, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const ANCHOR_SCORES: &[i64] = &[0, 25, 50, 75, 80];
 pub const VALID_SIZES: &[&str] = &["S", "M", "L"];
-pub const VALID_PROOF_KINDS: &[&str] = &["cmd", "artifact", "critic"];
+pub const VALID_PROOF_KINDS: &[&str] = &["cmd", "test", "artifact", "critic"];
 pub const MIN_TEXT_CHARS: usize = 6;
 pub const MIN_CRITIC_NOTES_CHARS: usize = 20;
 pub const DEFAULT_MAX_ROUNDS: i64 = 3;
@@ -100,6 +100,10 @@ struct Subcheck {
     id: String,
     label: String,
     passed: bool,
+    #[serde(default)]
+    proof_kind: String,
+    #[serde(default)]
+    proof_cmd: String,
 }
 
 #[derive(Debug, Clone)]
@@ -238,19 +242,18 @@ fn file_digest(path: &Path) -> String {
     if !meta.is_file() {
         return "nonfile".to_string();
     }
-    if meta.len() > MAX_HASH_FILE_BYTES {
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        return format!("size:{}:mtime:{mtime_ns}", meta.len());
-    }
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return "missing".to_string();
     };
-    sha256_hex(&bytes)
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return hex::encode(hash.finalize()),
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(_) => return "missing".to_string(),
+        }
+    }
 }
 
 fn run_git_nolock(root: &Path, args: &[&str]) -> Option<(i32, String)> {
@@ -269,6 +272,7 @@ fn run_git_nolock(root: &Path, args: &[&str]) -> Option<(i32, String)> {
 
 pub fn compute_tree_fingerprint(root: &Path) -> String {
     let mut hasher = Sha256::new();
+    hasher.update(format!("ROOT:{:?}\n", real_path(root)).as_bytes());
     if root.join(".git").exists() {
         if let Some((_, head_out)) = run_git_nolock(root, &["rev-parse", "HEAD"]) {
             hasher.update(format!("HEAD:{}\n", head_out.trim()).as_bytes());
@@ -372,6 +376,16 @@ pub fn compute_tree_fingerprint(root: &Path) -> String {
         }
     }
     hex::encode(hasher.finalize())
+}
+
+fn locked_proof(command: &str, checks: &[Subcheck]) -> String {
+    if checks.is_empty() {
+        return command.to_string();
+    }
+    let definitions: Vec<_> = checks.iter()
+        .map(|c| (&c.id, &c.label, &c.proof_kind, &c.proof_cmd))
+        .collect();
+    format!("{command}\nSUBCHECKS:{}", serde_json::to_string(&definitions).expect("serializable"))
 }
 
 fn lock_digest(spec_rows: &[(String, String, String)]) -> String {
@@ -1011,7 +1025,7 @@ fn parse_spec_arg(raw: &str) -> Result<SpecInput, String> {
             "spec {sid} proof kind {kind:?} must be one of {VALID_PROOF_KINDS:?}"
         ));
     }
-    if kind == "cmd" {
+    if kind == "cmd" || kind == "test" {
         target = validate_proof_cmd(&target)?;
     } else if target.is_empty() {
         return Err(format!(
@@ -1027,6 +1041,42 @@ fn parse_spec_arg(raw: &str) -> Result<SpecInput, String> {
         gap_to_100: format!("Not implemented yet; satisfy '{title}' and pass {kind}:{target}"),
         next_action: format!("Implement {sid} ({title}) and verify with {kind}:{target}"),
     })
+}
+
+fn parse_json_subchecks(sid: &str, value: Option<&Value>) -> Result<Vec<Subcheck>, String> {
+    let Some(value) = value else { return Ok(Vec::new()) };
+    let arr = value.as_array().ok_or_else(|| format!("spec {sid} subchecks must be an array"))?;
+    let mut checks = Vec::new();
+    let mut ids = HashSet::new();
+    for raw in arr {
+        let default_id = format!("c{}", checks.len() + 1);
+        let (id, label) = match raw {
+            Value::String(s) => (default_id, s.trim().to_string()),
+            Value::Object(o) => (
+                o.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&default_id).to_string(),
+                o.get("label").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            ),
+            _ => return Err(format!("spec {sid} has invalid subcheck entry")),
+        };
+        if !rx().safe_id.is_match(&id) || !ids.insert(id.clone()) || label.len() < 2 {
+            return Err(format!("spec {sid} has invalid or duplicate subcheck {id:?}"));
+        }
+        let kind = raw.get("proof_kind").and_then(Value::as_str).unwrap_or("").trim();
+        let command = raw.get("proof_cmd").and_then(Value::as_str).unwrap_or("").trim();
+        let (proof_kind, proof_cmd) = validate_subcheck_proof(kind, command)?;
+        checks.push(Subcheck { id, label, passed: false, proof_kind, proof_cmd });
+    }
+    Ok(checks)
+}
+
+fn validate_subcheck_proof(kind: &str, command: &str) -> Result<(String, String), String> {
+    if kind.is_empty() && command.is_empty() {
+        return Ok((String::new(), String::new()));
+    }
+    if !matches!(kind, "cmd" | "test") {
+        return Err("subcheck proof requires cmd: or test:".into());
+    }
+    Ok((kind.to_string(), validate_proof_cmd(command)?))
 }
 
 fn normalize_spec_obj(val: &Value) -> Result<SpecInput, String> {
@@ -1070,50 +1120,14 @@ fn normalize_spec_obj(val: &Value) -> Result<SpecInput, String> {
             "spec {sid} proof_kind {kind:?} must be one of {VALID_PROOF_KINDS:?}"
         ));
     }
-    if kind == "cmd" {
+    if kind == "cmd" || kind == "test" {
         cmd = validate_proof_cmd(&cmd)?;
     } else if cmd.is_empty() {
         return Err(format!(
             "spec {sid} {kind} proof requires a non-empty proof_cmd/target"
         ));
     }
-    let mut subchecks = Vec::new();
-    let mut seen_ck = HashSet::new();
-    if let Some(arr) = obj.get("subchecks").and_then(Value::as_array) {
-        for raw_ck in arr {
-            let (cid, label) = if let Some(s) = raw_ck.as_str() {
-                if s.trim().is_empty() {
-                    return Err(format!("spec {sid} has invalid subcheck entry"));
-                }
-                (format!("c{}", subchecks.len() + 1), s.trim().to_string())
-            } else if let Some(co) = raw_ck.as_object() {
-                let id = co
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("c{}", subchecks.len() + 1));
-                let lb = co
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                (id, lb)
-            } else {
-                return Err(format!("spec {sid} has invalid subcheck entry"));
-            };
-            if !rx().safe_id.is_match(&cid) || seen_ck.contains(&cid) || label.len() < 2 {
-                return Err(format!("spec {sid} has invalid or duplicate subcheck {cid:?}"));
-            }
-            seen_ck.insert(cid.clone());
-            subchecks.push(Subcheck {
-                id: cid,
-                label,
-                passed: false,
-            });
-        }
-    }
+    let subchecks = parse_json_subchecks(&sid, obj.get("subchecks"))?;
     let gap = obj
         .get("gap_to_100")
         .and_then(Value::as_str)
@@ -1141,13 +1155,18 @@ fn normalize_spec_obj(val: &Value) -> Result<SpecInput, String> {
 
 fn recompute_lock(conn: &Connection) -> Result<String, String> {
     let mut stmt = conn
-        .prepare("SELECT id, proof_kind, proof_cmd FROM specs ORDER BY id")
+        .prepare("SELECT id, proof_kind, proof_cmd, subchecks_json FROM specs ORDER BY id")
         .map_err(|e| e.to_string())?;
     let rows: Vec<(String, String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([], |r| {
+            let cmd: String = r.get(2)?;
+            let raw: String = r.get(3)?;
+            let checks: Vec<Subcheck> = serde_json::from_str(&raw).map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
+            Ok((r.get(0)?, r.get(1)?, locked_proof(&cmd, &checks)))
+        })
         .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let digest = lock_digest(&rows);
     conn.execute(
         "UPDATE boards SET spec_lock_sha256 = ?1, updated_at = ?2",
@@ -1354,8 +1373,12 @@ pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Va
 
     let lock_pairs: Vec<(String, String, String)> = rows
         .iter()
-        .map(|r| (r.id.clone(), r.proof_kind.clone(), r.proof_cmd.clone()))
-        .collect();
+        .map(|r| {
+            let checks: Vec<Subcheck> = serde_json::from_str(&r.subchecks_json)
+                .map_err(|e| format!("invalid subchecks for {}: {e}", r.id))?;
+            Ok((r.id.clone(), r.proof_kind.clone(), locked_proof(&r.proof_cmd, &checks)))
+        })
+        .collect::<Result<_, String>>()?;
     let expected_lock = lock_digest(&lock_pairs);
     let lock_ok = expected_lock == spec_lock;
 
@@ -1373,19 +1396,7 @@ pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Va
         let mut tampered = false;
 
         if r.status == "verified" || r.score == 100 {
-            let expected_rcpt = receipt_digest(
-                slug,
-                &r.id,
-                &r.proof_kind,
-                &r.proof_cmd,
-                &r.proof_receipt,
-                &r.verified_tree_sha,
-            );
-            if r.score != 100
-                || r.status != "verified"
-                || r.proof_receipt.is_empty()
-                || r.receipt_sha256 != expected_rcpt
-            {
+            if !receipt_matches_row(slug, &r) {
                 tampered = true;
                 tampered_ids.push(r.id.clone());
             } else if r.proof_kind == "artifact" {
@@ -1818,6 +1829,72 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
         }
     }
 }
+fn receipt_matches_row(slug: &str, row: &SpecRow) -> bool {
+    row.score == 100 && row.status == "verified" && !row.proof_receipt.is_empty()
+        && row.receipt_sha256 == receipt_digest(slug, &row.id, &row.proof_kind, &row.proof_cmd,
+            &row.proof_receipt, &row.verified_tree_sha)
+        && receipt_has_subcheck_evidence(&row.subchecks_json, &row.proof_receipt)
+}
+
+fn receipt_has_subcheck_evidence(raw: &str, receipt: &str) -> bool {
+    let Ok(checks) = serde_json::from_str::<Vec<Subcheck>>(raw) else { return false };
+    if checks.is_empty() {
+        return true;
+    }
+    let Ok(receipt) = serde_json::from_str::<Value>(receipt) else { return false };
+    let Some(evidence) = receipt.get("subchecks").and_then(Value::as_array) else { return false };
+    checks.len() == evidence.len() && checks.iter().zip(evidence).all(|(check, item)| {
+        check.passed && item.get("id").and_then(Value::as_str) == Some(check.id.as_str())
+            && item.get("kind").and_then(Value::as_str) == Some(check.proof_kind.as_str())
+            && item.get("cmd").and_then(Value::as_str) == Some(check.proof_cmd.as_str())
+            && item.get("output_sha256").and_then(Value::as_str).is_some_and(|s| s.len() == 64)
+    })
+}
+
+fn test_output_passed(output: &str) -> bool {
+    static RUST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;").unwrap());
+    static NODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^# (tests|pass|fail|skipped|cancelled|todo) (\d+)\s*$").unwrap());
+    static PYTHON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Ran (\d+) tests? in [^\r\n]+\r?$").unwrap());
+    let mut found = false;
+    let mut passed = 0u64;
+    for c in RUST.captures_iter(output) {
+        found = true;
+        if &c[1] != "ok" || &c[3] != "0" || &c[4] != "0" {
+            return false;
+        }
+        passed += c[2].parse::<u64>().unwrap_or(0);
+    }
+    if found {
+        return passed > 0;
+    }
+    let mut counts = HashMap::new();
+    for c in NODE.captures_iter(output) {
+        if counts.insert(c[1].to_string(), c[2].parse::<u64>().unwrap_or(0)).is_some() {
+            return false;
+        }
+    }
+    if !counts.is_empty() {
+        return counts.get("tests").copied().unwrap_or(0) > 0
+            && counts.get("tests") == counts.get("pass")
+            && ["fail", "skipped", "cancelled", "todo"].iter().all(|k| counts.get(*k) == Some(&0));
+    }
+    let runs: Vec<_> = PYTHON.captures_iter(output).collect();
+    runs.len() == 1 && runs[0][1].parse::<u64>().unwrap_or(0) > 0
+        && output.lines().any(|line| line.trim() == "OK")
+        && !output.lines().any(|line| line.contains("skipped=") || line.contains("FAILED"))
+}
+
+fn run_evidence(root: &Path, kind: &str, command: &str, timeout: u64) -> (i32, String) {
+    if !matches!(kind, "cmd" | "test") || validate_proof_cmd(command).is_err() {
+        return (1, "missing or invalid independent subcheck proof".into());
+    }
+    let (rc, output) = run_shell_with_timeout(command, root, timeout);
+    if rc == 0 && kind == "test" && !test_output_passed(&output) {
+        return (1, format!("test proof has missing, skipped, failed, or zero executed tests\n{output}"));
+    }
+    (rc, output)
+}
+
 fn verify_one(
     root: &Path,
     slug: &str,
@@ -1828,14 +1905,54 @@ fn verify_one(
     critic_verdict: Option<&str>,
     critic_notes: Option<&str>,
 ) -> Result<(bool, Value), String> {
+    let tree_sha = compute_tree_fingerprint(root);
+    let mut subchecks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json)
+        .map_err(|e| format!("invalid subchecks for {}: {e}", row.id))?;
+    let result = execute_subchecks(root, row, &mut subchecks, timeout);
+    if let Err(error) = result.as_ref() {
+        return demote_proof(conn, slug, row, &subchecks, error);
+    }
+    let evidence = result?;
+    if row.proof_kind == "cmd" || row.proof_kind == "test" {
+        return verify_command(root, slug, conn, row, timeout, tree_sha, subchecks, evidence);
+    }
+    verify_artifact(root, slug, conn, row, tree_sha, subchecks, evidence, artifact, critic_verdict, critic_notes)
+}
+
+fn execute_subchecks(root: &Path, row: &SpecRow, checks: &mut [Subcheck], timeout: u64) -> Result<Vec<Value>, String> {
+    for check in checks.iter_mut() {
+        check.passed = false;
+    }
+    let mut commands = HashSet::new();
+    commands.insert(row.proof_cmd.clone());
+    let mut evidence = Vec::new();
+    for check in checks {
+        if !commands.insert(check.proof_cmd.clone()) {
+            return Err(format!("duplicate proof for subcheck {}", check.id));
+        }
+        let (rc, output) = run_evidence(root, &check.proof_kind, &check.proof_cmd, timeout);
+        if rc != 0 {
+            return Err(format!("subcheck {} failed: {output}", check.id));
+        }
+        check.passed = true;
+        evidence.push(json!({"id": check.id, "kind": check.proof_kind, "cmd": check.proof_cmd,
+            "output_sha256": sha256_hex(output.as_bytes())}));
+    }
+    Ok(evidence)
+}
+
+fn verify_command(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow, timeout: u64,
+    tree_sha: String, subchecks: Vec<Subcheck>, evidence: Vec<Value>) -> Result<(bool, Value), String> {
     let sid = &row.id;
     let kind = &row.proof_kind;
     let proof_cmd = &row.proof_cmd;
     let now = now_f64();
-    let tree_sha = compute_tree_fingerprint(root);
-    if kind == "cmd" {
         validate_proof_cmd(proof_cmd)?;
-        let (rc, combined) = run_shell_with_timeout(proof_cmd, root, timeout);
+        let (mut rc, mut combined) = run_evidence(root, kind, proof_cmd, timeout);
+        if rc == 0 && compute_tree_fingerprint(root) != tree_sha {
+            rc = 1;
+            combined = "tree changed during proof execution".into();
+        }
         let out_sha = sha256_hex(combined.as_bytes());
         let tail = if combined.is_empty() {
             "(no output)".to_string()
@@ -1849,8 +1966,9 @@ fn verify_one(
         };
         if rc == 0 {
             let receipt = serde_json::to_string(&json!({
-                "kind": "cmd",
+                "kind": kind,
                 "cmd": proof_cmd,
+                "subchecks": evidence,
                 "exit_code": 0,
                 "output_sha256": out_sha,
                 "output_tail": tail,
@@ -1858,11 +1976,6 @@ fn verify_one(
             }))
             .expect("checked invariant");
             let rcpt_sha = receipt_digest(slug, sid, kind, proof_cmd, &receipt, &tree_sha);
-            let mut subchecks: Vec<Subcheck> =
-                serde_json::from_str(&row.subchecks_json).unwrap_or_default();
-            for ck in &mut subchecks {
-                ck.passed = true;
-            }
             let sc_json = serde_json::to_string(&subchecks).unwrap_or_else(|_| "[]".to_string());
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1891,52 +2004,20 @@ fn verify_one(
             ));
         }
 
-        let last_line: String = tail
-            .lines()
-            .last()
-            .unwrap_or("non-zero exit")
-            .chars()
-            .take(200)
-            .collect();
-        let fail_gap = format!("proof command failed (exit {rc}): {last_line}");
-        let new_score = if row.score < 100 {
-            row.score.min(75)
-        } else {
-            50
-        };
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE specs SET score = ?1, status = 'open', gap_to_100 = ?2, next_action = ?3,
-             proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', rounds = rounds + 1, updated_at = ?4 WHERE id = ?5",
-            params![
-                new_score,
-                fail_gap,
-                format!("Fix failing proof for {sid} and re-run verify"),
-                now,
-                sid
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        let detail_short: String = fail_gap.chars().take(200).collect();
-        tx.execute(
-            "INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'verify-fail', ?2, ?3, ?4)",
-            params![sid, new_score, detail_short, now],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
-            params![now, slug],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        return Ok((
-            false,
-            json!({"id": sid, "passed": false, "score": new_score, "exit_code": rc, "output_tail": tail}),
-        ));
-    }
+        let fail_gap = format!("proof command failed (exit {rc}): {tail}");
+        demote_proof(conn, slug, row, &subchecks, &fail_gap)
+}
 
+fn verify_artifact(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow,
+    tree_sha: String, subchecks: Vec<Subcheck>, evidence: Vec<Value>, artifact: Option<&str>,
+    critic_verdict: Option<&str>, critic_notes: Option<&str>) -> Result<(bool, Value), String> {
+    let sid = &row.id;
+    let kind = &row.proof_kind;
+    let proof_cmd = &row.proof_cmd;
+    let now = now_f64();
+    if compute_tree_fingerprint(root) != tree_sha {
+        return Err("tree changed during proof execution".into());
+    }
     if kind == "artifact" && artifact.is_some_and(|s| !s.trim().is_empty()) {
         return Err(format!(
             "refusing --artifact override for locked artifact spec {sid:?} (locked target: {proof_cmd:?})"
@@ -1982,6 +2063,7 @@ fn verify_one(
         "artifact_sha256": art_sha,
         "critic_verdict": "approve",
         "critic_notes": notes,
+        "subchecks": evidence,
         "verified_at": now,
     }))
     .expect("checked invariant");
@@ -1991,8 +2073,8 @@ fn verify_one(
         .map_err(|e| e.to_string())?;
     tx.execute(
         "UPDATE specs SET score = 100, status = 'verified', gap_to_100 = '', next_action = '',
-         proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = rounds + 1, updated_at = ?4 WHERE id = ?5",
-        params![receipt, rcpt_sha, tree_sha, now, sid],
+         proof_receipt = ?1, receipt_sha256 = ?2, verified_tree_sha = ?3, rounds = rounds + 1, subchecks_json = ?6, updated_at = ?4 WHERE id = ?5",
+        params![receipt, rcpt_sha, tree_sha, now, sid, serde_json::to_string(&subchecks).map_err(|e| e.to_string())?],
     )
     .map_err(|e| e.to_string())?;
     tx.execute(
@@ -2010,6 +2092,25 @@ fn verify_one(
         true,
         json!({"id": sid, "passed": true, "score": 100, "artifact_sha256": art_sha}),
     ))
+}
+
+fn demote_proof(conn: &mut Connection, slug: &str, row: &SpecRow, checks: &[Subcheck], reason: &str) -> Result<(bool, Value), String> {
+    let now = now_f64();
+    let score = if row.score < 100 { row.score.min(75) } else { 50 };
+    let checks_json = serde_json::to_string(checks).map_err(|e| e.to_string())?;
+    let detail: String = reason.chars().take(200).collect();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE specs SET score = ?1, status = 'open', gap_to_100 = ?2, next_action = ?3,
+         proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', rounds = rounds + 1,
+         subchecks_json = ?4, updated_at = ?5 WHERE id = ?6",
+        params![score, detail, format!("Fix failing proof for {} and re-run verify", row.id), checks_json, now, row.id],
+    ).map_err(|e| e.to_string())?;
+    tx.execute("INSERT INTO events (spec_id, action, score, detail, created_at) VALUES (?1, 'verify-fail', ?2, ?3, ?4)",
+        params![row.id, score, detail, now]).map_err(|e| e.to_string())?;
+    tx.execute("UPDATE boards SET updated_at = ?1 WHERE slug = ?2", params![now, slug]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((false, json!({"id": row.id, "passed": false, "score": score, "exit_code": 1, "output_tail": detail})))
 }
 
 fn is_exempt_write_path(root: &Path, target: &str) -> (bool, bool) {
@@ -2696,6 +2797,69 @@ fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+fn attach_cli_subchecks(specs: &mut [SpecInput], args: &[String]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for spec in specs.iter() {
+        if !seen.insert(spec.id.clone()) {
+            return Err(format!("duplicate spec id: {}", spec.id));
+        }
+    }
+    for raw in flag_multi(args, "--subcheck") {
+        let parts: Vec<&str> = raw.splitn(4, '|').map(str::trim).collect();
+        if parts.len() < 3 || !rx().safe_id.is_match(parts[1]) || parts[2].len() < 2 {
+            return Err(format!("invalid --subcheck {raw:?}"));
+        }
+        let spec = specs.iter_mut().find(|s| s.id == parts[0])
+            .ok_or_else(|| format!("subcheck references unknown spec {}", parts[0]))?;
+        if spec.subchecks.iter().any(|c| c.id == parts[1]) {
+            return Err(format!("duplicate subcheck {} for {}", parts[1], spec.id));
+        }
+        let (kind, command) = if parts.len() == 4 {
+            parts[3].split_once(':').ok_or("subcheck proof requires cmd: or test:")?
+        } else { ("", "") };
+        let (proof_kind, proof_cmd) = validate_subcheck_proof(kind, command)?;
+        spec.subchecks.push(Subcheck {
+            id: parts[1].into(), label: parts[2].into(), passed: false, proof_kind, proof_cmd,
+        });
+    }
+    Ok(())
+}
+
+fn reverify_row(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow, timeout: u64) -> Result<(bool, Value), String> {
+    if !receipt_matches_row(slug, row) {
+        return Ok((false, json!({"id": row.id, "passed": false, "reason": "receipt tampered"})));
+    }
+    if matches!(row.proof_kind.as_str(), "cmd" | "test") {
+        return verify_one(root, slug, conn, row, timeout, None, None, None);
+    }
+    reverify_artifact(root, slug, conn, row, timeout)
+}
+
+fn reverify_artifact(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow, timeout: u64) -> Result<(bool, Value), String> {
+    let prev: Value = serde_json::from_str(&row.proof_receipt).map_err(|e| e.to_string())?;
+    let art_rel = prev.get("artifact").and_then(Value::as_str).unwrap_or(&row.proof_cmd);
+    let resolved = ensure_contained(root, art_rel)?;
+    let unchanged = resolved.is_file() && prev.get("artifact_sha256").and_then(Value::as_str)
+        == Some(file_digest(&resolved).as_str());
+    let mut checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json)
+        .map_err(|e| format!("invalid subchecks: {e}"))?;
+    if !unchanged {
+        for check in &mut checks { check.passed = false; }
+        return demote_proof(conn, slug, row, &checks, "artifact changed; fresh critic approval required");
+    }
+    if !checks.is_empty() {
+        let artifact = if row.proof_kind == "critic" { Some(art_rel) } else { None };
+        return verify_one(root, slug, conn, row, timeout, artifact,
+            prev.get("critic_verdict").and_then(Value::as_str),
+            prev.get("critic_notes").and_then(Value::as_str));
+    }
+    let tree_sha = compute_tree_fingerprint(root);
+    let digest = receipt_digest(slug, &row.id, &row.proof_kind, &row.proof_cmd, &row.proof_receipt, &tree_sha);
+    conn.execute("UPDATE specs SET verified_tree_sha = ?1, receipt_sha256 = ?2, updated_at = ?3 WHERE id = ?4",
+        params![tree_sha, digest, now_f64(), row.id]).map_err(|e| e.to_string())?;
+    Ok((true, json!({"id": row.id, "passed": true, "score": 100, "artifact_unchanged": true})))
+}
+
 fn run_cli_inner(args: &[String]) -> Result<i32, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
         return Err("usage: dmb spec <init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check> ...".to_string());
@@ -2758,44 +2922,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 );
             }
 
-            let mut subcheck_map: BTreeMap<String, Vec<Subcheck>> = BTreeMap::new();
-            for raw_sc in flag_multi(rest, "--subcheck") {
-                let parts: Vec<&str> = raw_sc.splitn(3, '|').map(str::trim).collect();
-                if parts.len() != 3 {
-                    return Err(format!(
-                        "invalid --subcheck {raw_sc:?}; expected 'SpecID|CheckID|Label'"
-                    ));
-                }
-                let (sid, cid, label) = (parts[0], parts[1], parts[2]);
-                if !rx().safe_id.is_match(cid) || label.len() < 2 {
-                    return Err(format!("invalid subcheck {raw_sc:?}"));
-                }
-                subcheck_map
-                    .entry(sid.to_string())
-                    .or_default()
-                    .push(Subcheck {
-                        id: cid.to_string(),
-                        label: label.to_string(),
-                        passed: false,
-                    });
-            }
-
-            let mut seen = HashSet::new();
-            for sp in &mut raw_specs {
-                if !seen.insert(sp.id.clone()) {
-                    return Err(format!("duplicate spec id: {}", sp.id));
-                }
-                if let Some(extra) = subcheck_map.get(&sp.id) {
-                    let mut existing: HashSet<String> =
-                        sp.subchecks.iter().map(|c| c.id.clone()).collect();
-                    for sc in extra {
-                        if existing.insert(sc.id.clone()) {
-                            sp.subchecks.push(sc.clone());
-                        }
-                    }
-                }
-            }
-
+            attach_cli_subchecks(&mut raw_specs, rest)?;
             let db = db_path(&root, &slug)?;
             let confirm_reset = has_flag(rest, "--confirm-reset");
             if !session_id.is_empty() {
@@ -2828,7 +2955,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let baseline = compute_tree_fingerprint(&root);
             let lock_pairs: Vec<(String, String, String)> = raw_specs
                 .iter()
-                .map(|s| (s.id.clone(), s.proof_kind.clone(), s.proof_cmd.clone()))
+                .map(|s| (s.id.clone(), s.proof_kind.clone(), locked_proof(&s.proof_cmd, &s.subchecks)))
                 .collect();
             let lock_hash = lock_digest(&lock_pairs);
             let conn = connect(&db)?;
@@ -2961,7 +3088,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 ));
             }
             let mut subchecks: Vec<Subcheck> =
-                serde_json::from_str(&row.subchecks_json).unwrap_or_default();
+                serde_json::from_str(&row.subchecks_json).map_err(|e| format!("invalid subchecks: {e}"))?;
             if !checks.is_empty() {
                 let mut idx_by_id: HashMap<String, usize> = subchecks
                     .iter()
@@ -3162,61 +3289,10 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
                 .into_iter()
                 .filter(|r| r.status == "verified")
                 .collect();
-            let tree_sha = compute_tree_fingerprint(&root);
-            let now = now_f64();
             for row in rows {
-                if row.proof_kind == "cmd" {
-                    let (ok, detail) = verify_one(&root, &slug, &mut conn, &row, timeout, None, None, None)?;
-                    results.push(detail);
-                    if !ok {
-                        all_ok = false;
-                    }
-                } else {
-                    let prev: Value =
-                        serde_json::from_str(&row.proof_receipt).unwrap_or_else(|_| json!({}));
-                    let art_rel = prev
-                        .get("artifact")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&row.proof_cmd);
-                    let resolved = ensure_contained(&root, art_rel)?;
-                    let cur_sha = file_digest(&resolved);
-                    if resolved.is_file()
-                        && prev.get("artifact_sha256").and_then(Value::as_str) == Some(cur_sha.as_str())
-                    {
-                        let rcpt_sha = receipt_digest(
-                            &slug,
-                            &row.id,
-                            &row.proof_kind,
-                            &row.proof_cmd,
-                            &row.proof_receipt,
-                            &tree_sha,
-                        );
-                        conn.execute(
-                            "UPDATE specs SET verified_tree_sha = ?1, receipt_sha256 = ?2, updated_at = ?3 WHERE id = ?4",
-                            params![tree_sha, rcpt_sha, now, row.id],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        results.push(json!({"id": row.id, "passed": true, "score": 100, "artifact_unchanged": true}));
-                    } else {
-                        all_ok = false;
-                        conn.execute(
-                            "UPDATE specs SET score = 50, status = 'open', gap_to_100 = ?1, next_action = ?2,
-                             proof_receipt = '', receipt_sha256 = '', verified_tree_sha = '', updated_at = ?3 WHERE id = ?4",
-                            params![
-                                format!("REGRESSION: artifact {art_rel} changed or disappeared; re-verify with critic"),
-                                if row.proof_kind == "artifact" {
-                                    format!("Re-verify {} via dmb spec verify --root . --slug {slug} --id {} --critic-verdict approve", row.id, row.id)
-                                } else {
-                                    format!("Re-verify {} via dmb spec verify --root . --slug {slug} --id {} --artifact {art_rel} --critic-verdict approve", row.id, row.id)
-                                },
-                                now,
-                                row.id
-                            ],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        results.push(json!({"id": row.id, "passed": false, "score": 50, "reason": "artifact_changed"}));
-                    }
-                }
+                let (ok, detail) = reverify_row(&root, &slug, &mut conn, &row, timeout)?;
+                all_ok &= ok;
+                results.push(detail);
             }
             conn.execute(
                 "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
@@ -3436,6 +3512,126 @@ mod tests {
     }
 
     #[test]
+    fn typed_test_evidence_requires_executed_and_unskipped_tests() {
+        let empty = "test result: ok. 0 passed; 0 failed; 0 ignored; 7 filtered out";
+        let good = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 filtered out";
+        assert!(!test_output_passed(empty));
+        assert!(test_output_passed(&format!("{empty}\n{good}")));
+        assert!(!test_output_passed("test result: ok. 1 passed; 0 failed; 1 ignored; 0 filtered out"));
+        assert!(!test_output_passed("test result: FAILED. 1 passed; 1 failed; 0 ignored;"));
+        let tap = "# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n";
+        assert!(test_output_passed(tap));
+        assert!(!test_output_passed(&tap.replace("# skipped 0", "# skipped 1")));
+        assert!(!test_output_passed(&format!("{tap}# pass 2\n")));
+        assert!(test_output_passed("Ran 1 test in 0.001s\n\nOK\n"));
+        assert!(!test_output_passed("Ran 1 test in 0.001s\n\nOK (skipped=1)\n"));
+        assert!(!test_output_passed("Ran 0 tests in 0.001s\n\nOK\n"));
+    }
+
+    #[test]
+    fn real_empty_test_filter_does_not_prove_success() {
+        let executable = std::env::current_exe().unwrap();
+        let command = format!("\"{}\" --exact spec_rubric::tests::no_such_test", executable.display());
+        let (rc, _) = run_evidence(&std::env::current_dir().unwrap(), "test", &command, 30);
+        assert_ne!(rc, 0);
+    }
+
+    #[test]
+    fn subchecks_require_distinct_evidence_and_cannot_be_forged_by_updates() {
+        let root = mk_repo("subcheck-evidence");
+        let root_s = root.to_string_lossy().to_string();
+        let common = vec!["--root".to_string(), root_s, "--slug".into(), "evidence".into()];
+        let mut init = vec!["init".into()];
+        init.extend(common.clone());
+        init.extend(["--title", "Evidence board", "--spec", "S1|Check value|cmd:git grep -q VALUE app.txt",
+            "--subcheck", "S1|c1|independent check"].map(String::from));
+        assert_eq!(run_cli_inner(&init).unwrap(), 0);
+        let mut update = vec!["update".into()];
+        update.extend(common.clone());
+        update.extend(["--id", "S1", "--check", "c1=pass", "--gap", "needs proof", "--next", "run proof"].map(String::from));
+        assert_eq!(run_cli_inner(&update).unwrap(), 0);
+        let mut verify = vec!["verify".into()];
+        verify.extend(common.clone());
+        verify.extend(["--id", "S1"].map(String::from));
+        assert_eq!(run_cli_inner(&verify).unwrap(), 1);
+        assert!(!evaluate_board(&root, "evidence", false).unwrap()["passed"].as_bool().unwrap());
+        let conn = connect(&db_path(&root, "evidence").unwrap()).unwrap();
+        let row = fetch_spec_row(&conn, "S1").unwrap().unwrap();
+        let checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).unwrap();
+        assert!(!checks[0].passed);
+        drop(conn);
+        let mut duplicate = vec!["init".into()];
+        duplicate.extend(["--root", root.to_str().unwrap(), "--slug", "duplicate", "--title", "Duplicate proof",
+            "--spec", "S1|Check value|cmd:git grep -q VALUE app.txt", "--subcheck", "S1|c1|first",
+            "--subcheck", "S1|c1|second"].map(String::from));
+        assert!(run_cli_inner(&duplicate).is_err());
+    }
+
+    #[test]
+    fn generic_and_typed_proofs_are_verified_independently() {
+        let root = mk_repo("typed-proof");
+        let path = root.to_string_lossy().to_string();
+        let init = |slug: &str, proof: &str, subcheck: &str| {
+            run_cli_inner(&["init".into(), "--root".into(), path.clone(), "--slug".into(), slug.into(),
+                "--title".into(), "Independent proofs".into(), "--spec".into(),
+                format!("S1|Check value|{proof}"), "--subcheck".into(), subcheck.into()]).unwrap()
+        };
+        let verify = |slug: &str| run_cli_inner(&["verify".into(), "--root".into(), path.clone(),
+            "--slug".into(), slug.into(), "--id".into(), "S1".into()]).unwrap();
+        assert_eq!(init("generic", "cmd:git grep -q VALUE app.txt",
+            "S1|c1|tracked file|cmd:git ls-files --error-unmatch app.txt"), 0);
+        assert_eq!(verify("generic"), 0);
+        assert!(evaluate_board(&root, "generic", false).unwrap()["passed"].as_bool().unwrap());
+        assert_eq!(init("empty", "test:git grep -q VALUE app.txt",
+            "S1|c1|tracked file|cmd:git ls-files --error-unmatch app.txt"), 0);
+        assert_eq!(verify("empty"), 1);
+        assert_eq!(init("same", "cmd:git grep -q VALUE app.txt",
+            "S1|c1|same command|cmd:git grep -q VALUE app.txt"), 0);
+        assert_eq!(verify("same"), 1);
+        fs::write(root.join("app.txt"), "VALUE=changed\n").unwrap();
+        assert!(!evaluate_board(&root, "generic", false).unwrap()["passed"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn artifact_reverify_demotes_when_subcheck_fails() {
+        let root = mk_repo("artifact-subcheck");
+        fs::write(root.join("report.txt"), "approved report").unwrap();
+        let root_s = root.to_string_lossy().to_string();
+        let common = ["--root".to_string(), root_s, "--slug".into(), "artifact-check".into()];
+        let mut init = vec!["init".into()];
+        init.extend(common.clone());
+        init.extend(["--title", "Artifact evidence", "--spec", "S1|Check report|artifact:report.txt",
+            "--subcheck", "S1|c1|value exists|cmd:git grep -q VALUE app.txt"].map(String::from));
+        assert_eq!(run_cli_inner(&init).unwrap(), 0);
+        let mut verify = vec!["verify".into()];
+        verify.extend(common.clone());
+        verify.extend(["--id", "S1", "--critic-verdict", "approve", "--critic-notes",
+            "The report was reviewed and is complete."].map(String::from));
+        assert_eq!(run_cli_inner(&verify).unwrap(), 0);
+        fs::write(root.join("app.txt"), "changed\n").unwrap();
+        let mut reverify = vec!["reverify-all".into()];
+        reverify.extend(common);
+        assert_eq!(run_cli_inner(&reverify).unwrap(), 1);
+        let conn = connect(&db_path(&root, "artifact-check").unwrap()).unwrap();
+        let row = fetch_spec_row(&conn, "S1").unwrap().unwrap();
+        let checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).unwrap();
+        assert_eq!(row.status, "open");
+        assert!(row.proof_receipt.is_empty());
+        assert!(!checks[0].passed);
+    }
+
+    #[test]
+    fn fingerprints_bind_checkout_identity_and_dirty_content() {
+        let root = mk_repo("identity");
+        let other = root.with_extension("worktree");
+        assert_eq!(git(&root, &["worktree", "add", "--detach", other.to_str().unwrap(), "HEAD"]).code, 0);
+        let original = compute_tree_fingerprint(&root);
+        assert_ne!(original, compute_tree_fingerprint(&other));
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        assert_ne!(original, compute_tree_fingerprint(&root));
+    }
+
+    #[test]
     fn rejects_trivial_and_reward_hack_proofs() {
         for bad in [
             "echo ok",
@@ -3515,9 +3711,9 @@ mod tests {
             "--spec".into(),
             "S2|Write report|artifact:report.md".into(),
             "--subcheck".into(),
-            "S1|c1|edit app.txt".into(),
+            "S1|c1|edit app.txt|cmd:git grep -q VALUE app.txt".into(),
             "--subcheck".into(),
-            "S1|c2|run git grep".into(),
+            "S1|c2|run git grep|cmd:git ls-files --error-unmatch app.txt".into(),
         ])
         .unwrap();
         assert_eq!(rc, 0);

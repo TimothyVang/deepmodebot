@@ -33,6 +33,11 @@ fn parse_json_or(raw: &str, fallback: Value) -> Value {
 }
 
 impl Store {
+    #[cfg(test)]
+    pub(crate) fn execute_test_sql(&self, sql: &str) {
+        self.conn.lock().unwrap().execute_batch(sql).unwrap();
+    }
+
     pub fn open(path: &str) -> Result<Self, String> {
         let conn = if path == ":memory:" {
             Connection::open_in_memory().map_err(|e| format!("open sqlite memory: {e}"))?

@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+#[path = "target.rs"]
+pub mod target;
+
 pub const MARK_MAX_AGE_SECS: u64 = 30 * 24 * 3600;
-pub const MAX_STOP_CONTINUATIONS: usize = 3;
 
 pub const OVERHEAD_AGENTS: &[&str] = &[
     "scout",
