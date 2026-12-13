@@ -1851,7 +1851,7 @@ fn receipt_has_subcheck_evidence(raw: &str, receipt: &str) -> bool {
     })
 }
 
-fn test_output_passed(output: &str) -> bool {
+pub fn test_output_passed(output: &str) -> bool {
     static RUST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;").unwrap());
     static NODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^# (tests|pass|fail|skipped|cancelled|todo) (\d+)\s*$").unwrap());
     static PYTHON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Ran (\d+) tests? in [^\r\n]+\r?$").unwrap());

@@ -21,6 +21,10 @@ A separate local repair pilot can run the approved draft through `dmb loop run` 
 It must show the original failing consumer behavior becoming correct; a model-written pass receipt is not sufficient.
 Retain rejected attempts, missing votes and minority findings. Planning consensus and parser compatibility do not prove the user's application was fixed.
 
+## Feedback before automation
+
+Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass. In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
+
 ## Three-reviewer panel cache
 
 - Every PR receives three independent verifier contexts at one head; all three votes must be valid and at least two must PASS.

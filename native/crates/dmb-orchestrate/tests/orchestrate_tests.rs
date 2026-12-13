@@ -739,13 +739,13 @@ fn test_loop_manifest_plan_improve_holdout_and_job_guard() {
     loop_runner::init_manifest_file(
         &mpath,
         "DemoApp",
-        vec![json!({"id": "s1", "title": "Core echo", "check": "echo s1-ok", "sprint": 1, "sme_gate": "required"})],
+        vec![json!({"id": "s1", "title": "Core addition", "check": "git grep -q add src/lib.rs", "sprint": 1, "sme_gate": "required"})],
         true,
     )
     .expect("init_manifest_file");
     loop_runner::add_manifest_slice(
         &mpath,
-        json!({"id": "s2", "title": "Sprint 2 slice", "check": "echo s2-ok", "sprint": 2, "sme_gate": "none"}),
+        json!({"id": "s2", "title": "Sprint 2 slice", "check": "git grep -q demo Cargo.toml", "sprint": 2, "sme_gate": "none"}),
     )
     .expect("add_manifest_slice");
 
@@ -1568,7 +1568,7 @@ fn test_cli_loop_manifest_improve_and_plan() {
             "--product",
             "CliDemo",
             "--slice",
-            "s1:Echo test:echo ok",
+            "s1:Public function:git grep -q ok src/lib.rs",
             "--force",
             "--json",
         ])),
@@ -1585,7 +1585,7 @@ fn test_cli_loop_manifest_improve_and_plan() {
             "--title",
             "Second slice",
             "--check",
-            "echo ok2",
+            "git grep -q package Cargo.toml",
             "--sprint",
             "2",
             "--json",

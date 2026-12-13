@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -85,7 +86,7 @@ def materialize(folder, files):
     for name, text in files.items():
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding='utf8')
+        dest.write_bytes(text.encode('utf8'))
 
 
 def prepare_agent(project, snapshot, prompt):
@@ -150,6 +151,75 @@ def grade_tap(tap, status, case):
             'verifier_exit': status, 'tap_sha256': pilot.digest(tap)}
 
 
+def control_verdict(case, original, reference):
+    expected = re.findall(r'''(?m)^\s*test\(\s*['"]([^'"\n]+)['"]\s*,''', case['oracle'])
+    maintenance = {name for name in expected if name.endswith(' preserves existing behavior')}
+    repair = {name for name in expected if name.endswith(' meets requested behavior')}
+    if len(expected) != len(set(expected)) or not maintenance or not repair:
+        raise ValueError('oracle requires unique named maintenance and repair tests')
+    results = []
+    for status, tap in (original, reference):
+        parsed = outcome.parse_tap(tap, 0)
+        rows = parsed['results']
+        if (not parsed['valid'] or status not in (0, 1) or
+                sorted(r['name'] for r in rows) != sorted(expected) or
+                any(not r['executed'] for r in rows) or
+                (status == 0) != all(r['ok'] for r in rows)):
+            raise ValueError('incomplete, malformed or inconsistent control')
+        results.append({r['name']: r['ok'] for r in rows})
+    before, after = results
+    if not all(before[name] for name in maintenance) or not any(not before[name] for name in repair):
+        raise ValueError('original must pass maintenance and fail repair')
+    if not all(after.values()):
+        raise ValueError('reference must pass all checks')
+    return {'maintenance': sorted(maintenance), 'repair': sorted(repair),
+            'original': before, 'reference': after}
+
+
+def preflight(root, plan, tasks):
+    evidence = root / 'preflight'
+    evidence.mkdir(exist_ok=True)
+    session = Path(tempfile.mkdtemp(prefix='check-', dir=evidence))
+    started = time.monotonic()
+    results = {}
+    for task in sorted({row['task'] for row in plan['assignments']}):
+        case = tasks[task]
+        controls, errors = [], []
+        task_dir = session / task
+        task_dir.mkdir()
+        for label in ('original', 'reference'):
+            folder = task_dir / label
+            folder.mkdir()
+            begin = time.monotonic()
+            try:
+                materialize(folder / 'project', case['files'])
+                if label == 'reference':
+                    materialize(folder / 'project', case['reference'])
+                result = grade(folder, case, plan['settings']['image'])
+                controls.append((result['verifier_exit'], (folder / 'verification.tap').read_text(encoding='utf8')))
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(f'{label}: {error}')
+                result = {'status': 'blocked', 'error': str(error)}
+            create(folder / 'result.json', {**result, 'wall_seconds': time.monotonic() - begin})
+        try:
+            if errors:
+                raise ValueError('; '.join(errors))
+            results[task] = {'status': 'passed', **control_verdict(case, *controls)}
+        except ValueError as error:
+            results[task] = {'status': 'failed', 'error': str(error)}
+    summary = {'manifest': pilot.digest(plan), 'wall_seconds': time.monotonic() - started, 'tasks': results}
+    create(session / 'summary.json', summary)
+    if any(result['status'] != 'passed' for result in results.values()) or not results:
+        raise ValueError(f'preflight failed; see {session}')
+    return {'evidence': str(session), 'tasks': len(results), 'wall_seconds': summary['wall_seconds']}
+
+
+def preflight_plan(args):
+    root = trials_root(args.id)
+    plan, tasks = read_plan(root)
+    return preflight(root, plan, tasks)
+
+
 def execute(folder, case, arm, settings, snapshots):
     project = folder / 'project'
     materialize(project, case['files'])
@@ -187,6 +257,7 @@ def run_plan(args):
     if settings['mode'] == 'agent':
         if not args.allow_model_runs:
             raise ValueError('live runs require --allow-model-runs')
+        preflight(root, plan, tasks)
         if subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip() != settings['omp']:
             raise ValueError('omp version changed since planning')
         outcome.omp_oauth_credentials(settings['model'])
@@ -250,7 +321,8 @@ def report(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(required=True)
-    for name, func in [('plan', plan_run), ('run', run_plan), ('effort', note), ('report', report)]:
+    for name, func in [('plan', plan_run), ('preflight', preflight_plan), ('run', run_plan),
+                       ('effort', note), ('report', report)]:
         cmd = cmds.add_parser(name)
         cmd.set_defaults(func=func)
         cmd.add_argument('--id', required=True)

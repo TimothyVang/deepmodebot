@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 34,
+  "next_id": 36,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2634,6 +2634,90 @@
       ],
       "id": "P33",
       "name": "Direct impact execution mounts candidate metadata that sealed replay excludes.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "feedback-loop",
+          "cause_key": "Unusable or self-modifying acceptance checks can trigger an agent loop or mark it green. Impact runs can dispatch before the frozen oracle discriminates.",
+          "domain": "feedback",
+          "files": [
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/feedback.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "evals/impact/run.py",
+            "evals/impact/pilot.py",
+            "evals/impact/test_pilot.py",
+            "evals/impact/README.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md",
+            ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+            ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+          ],
+          "fixed": [
+            "invalid-loop-stops",
+            "ordinary-red-remains-actionable",
+            "paired-controls",
+            "ui-properties"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "invalid-loop-stops",
+            "ordinary-red-remains-actionable",
+            "paired-controls",
+            "ui-properties"
+          ],
+          "proposal_sha256": "6c7fec3b61a1eb245ab5c2f68b7ca187fcedc815e370e240c0fe576e07111f00",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Stop on invalid verification, expose verification latency, prove original/reference discrimination before live comparisons, and sample independent UI properties with reproducible inputs."
+        }
+      ],
+      "id": "P34",
+      "name": "Unusable or self-modifying acceptance checks can trigger an agent loop or mark it green. Impact runs can dispatch before the frozen oracle discriminates.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "feedback-loop",
+          "cause_key": "Generated UI cases showed that a negated or disjunctive CSS condition can falsely exempt an unsafe declaration.",
+          "domain": "feedback",
+          "files": [
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs"
+          ],
+          "fixed": [
+            "conditional-guards",
+            "named-checks"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "conditional-guards",
+            "named-checks"
+          ],
+          "proposal_sha256": "2cc74d7143dee48624dfd5821da443aba5aa0bc5f9ae93049737d5867adff90f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Evaluate the containing CSS guard conservatively per branch and exercise positive and counterexample matrices."
+        }
+      ],
+      "id": "P35",
+      "name": "Generated UI cases showed that a negated or disjunctive CSS condition can falsely exempt an unsafe declaration.",
       "opened_round": 1
     }
   ],

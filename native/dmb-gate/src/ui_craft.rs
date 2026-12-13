@@ -750,11 +750,46 @@ fn scroll_handler_layout_read(ctx: &Ctx) -> Vec<usize> {
         .collect()
 }
 
-fn supports_property(guard: &str, property: &str) -> bool {
-    let Some(condition) = guard.strip_prefix("@supports") else { return false };
-    let condition = condition.trim_start();
-    !condition.starts_with("not") && condition.split('(').any(|part| {
-        part.split_once(':').is_some_and(|(key, _)| key.trim() == property)
+fn condition_parts(condition: &str, alternatives: bool) -> Vec<&str> {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for token in re!(r"\(|\)|,|\b(?:or|and)\b").find_iter(condition) {
+        match token.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            word if depth == 0 && (word != "and") == alternatives => {
+                parts.push(condition[start..token.start()].trim());
+                start = token.end();
+            }
+            _ => {}
+        }
+    }
+    if start != 0 {
+        parts.push(condition[start..].trim());
+    }
+    parts
+}
+
+fn requires_feature(condition: &str, name: &str, value: Option<&str>, depth: u8) -> bool {
+    let condition = condition.trim();
+    if depth == 0 || condition.starts_with("not ") || condition.starts_with("not(") {
+        return false;
+    }
+    let alternatives = condition_parts(condition, true);
+    if !alternatives.is_empty() {
+        return alternatives.iter().all(|part| requires_feature(part, name, value, depth - 1));
+    }
+    let terms = condition_parts(condition, false);
+    if !terms.is_empty() {
+        return terms.iter().any(|part| requires_feature(part, name, value, depth - 1));
+    }
+    let Some(body) = condition.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else { return false };
+    if body.trim_start().starts_with('(') {
+        return requires_feature(body, name, value, depth - 1);
+    }
+    body.split_once(':').is_some_and(|(key, v)| {
+        key.trim() == name && !v.trim().is_empty() && value.is_none_or(|want| v.trim() == want)
     })
 }
 
@@ -764,7 +799,8 @@ fn unguarded_newer_css(ctx: &Ctx) -> Vec<usize> {
     for block in css_blocks(ctx) {
         out.extend(feat.captures_iter(block.body)
             .filter_map(|c| c.get(1))
-            .filter(|prop| !block.guards.iter().any(|g| supports_property(g, prop.as_str())))
+            .filter(|prop| !block.guards.iter().filter_map(|g| g.strip_prefix("@supports"))
+                .any(|condition| requires_feature(condition, prop.as_str(), None, 32)))
             .map(|prop| ctx.lines.line(block.body_offset + prop.start())));
     }
     out.dedup();
@@ -788,11 +824,11 @@ fn view_transition_unguarded(ctx: &Ctx) -> Vec<usize> {
 }
 
 fn hover_motion_on_touch(ctx: &Ctx) -> Vec<usize> {
-    let hover = re!(r"\(\s*hover\s*:\s*hover\s*\)");
     css_blocks(ctx).into_iter()
         .filter(|b| b.selector.contains(":hover")
             && ["transform", "translate", "scale"].iter().any(|k| b.body.contains(k))
-            && !b.guards.iter().any(|g| g.starts_with("@media") && hover.is_match(g)))
+            && !b.guards.iter().filter_map(|g| g.strip_prefix("@media"))
+                .any(|condition| requires_feature(condition, "hover", Some("hover"), 32)))
         .map(|b| b.line).collect()
 }
 

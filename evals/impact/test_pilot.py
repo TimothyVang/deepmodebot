@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -107,6 +109,65 @@ class ImpactPilot(unittest.TestCase):
         for value in ['other', 'keep', 'fix # SKIP', 'fix # TODO']:
             self.assertFalse(run.grade_tap(tap.replace('fix', value), 0, case)['oracle_passed'])
         self.assertFalse(run.grade_tap(tap, 1, case)['oracle_passed'])
+
+    def test_preflight_rejects_bad_controls_before_agent_dispatch(self):
+        case = self.cases[0]
+        keep = case['id'] + ' preserves existing behavior'
+        fix = case['id'] + ' meets requested behavior'
+        good = f'TAP version 13\nok 1 - {keep}\nok 2 - {fix}\n1..2\n'
+        broken = good.replace(f'ok 2 - {fix}', f'not ok 2 - {fix}')
+        run.control_verdict(case, (1, broken), (0, good))
+        for original, reference in [
+            ((0, good), (0, good)), ((1, broken), (1, broken)),
+            ((1, broken.replace('ok 1', 'not ok 1')), (0, good)),
+            ((1, broken.replace(keep, 'other')), (0, good)),
+            ((1, broken.replace(fix, fix + ' # SKIP')), (0, good)),
+            ((124, broken), (0, good)), ((1, broken.replace('1..2', '1..3')), (0, good)),
+        ]:
+            with self.subTest(original=original, reference=reference), self.assertRaises(ValueError):
+                run.control_verdict(case, original, reference)
+        with self.assertRaises(ValueError):
+            run.control_verdict({**case, 'oracle': case['oracle'].replace(keep, 'other')},
+                                (1, broken), (0, good))
+        root = run.ROOT / '.scratch/tmp'
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp, patch.object(run, 'RUNS', Path(tmp)):
+            folder = Path(tmp) / 'test'
+            folder.mkdir()
+            plan = pilot.manifest(self.tasks, 8, {'mode': 'agent', 'image': 'unverified-tag'})
+            run.create(folder / 'plan.json', plan)
+            run.create(folder / 'digest.json', pilot.digest(plan))
+            run.create(folder / 'tasks.json', self.cases)
+            with self.assertRaisesRegex(ValueError, 'preflight failed'):
+                run.run_plan(SimpleNamespace(id='test', allow_model_runs=True, limit=1))
+            self.assertFalse(any(folder.glob('a[0-9]*')))
+            summary = run.load(next(folder.glob('preflight/*/summary.json')))
+            self.assertEqual(set(summary['tasks']), set(self.tasks))
+            self.assertTrue(all(row['status'] == 'failed' for row in summary['tasks'].values()))
+
+    def test_control_inputs_are_byte_identical_across_hosts(self):
+        root = run.ROOT / '.scratch/tmp'
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            files = {'source.mjs': 'const label = "café";\n', 'nested/crlf.mjs': 'let n = 3;\r\n'}
+            run.materialize(Path(tmp), files)
+            for name, source in files.items():
+                self.assertEqual((Path(tmp) / name).read_bytes(), source.encode('utf8'))
+
+    def test_sandbox_preflight_and_rejection(self):
+        root = run.ROOT / '.scratch/tmp'
+        root.mkdir(parents=True, exist_ok=True)
+        case = self.cases[0]
+        image = run.replay.local_image('node:24-slim')
+        plan = {'assignments': [{'task': case['id']}], 'settings': {'image': image}}
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            evidence = run.preflight(Path(tmp), plan, {case['id']: case})
+            summary = run.load(Path(evidence['evidence']) / 'summary.json')
+            self.assertEqual(summary['tasks'][case['id']]['status'], 'passed')
+            self.assertGreaterEqual(summary['wall_seconds'], 0)
+            green = {**case, 'files': case['reference']}
+            with self.assertRaisesRegex(ValueError, 'preflight failed'):
+                run.preflight(Path(tmp), plan, {case['id']: green})
 
     def test_tool_denials_and_helper_retries_are_counted(self):
         root = run.ROOT / '.scratch/tmp'
