@@ -47,7 +47,7 @@ The S lane skips step 5's implementation-review subagents and step 12 (PR-Agent)
    Done when `git status` in the worktree shows only this work.
 3. Commit liberally, then rebase into small, ordered commits. Each commit is a future PR: landable, ordered to tell the story. Amend when the fix belongs to the just-made commit; new commit when separable. Bodies don't restate the subject.
    Done when `git log --oneline origin/<default>..HEAD` lists small commits in story order and no fixup commit is left.
-4. Before commit, review the diff for slop; before review, apply the **no-comments** technique (`references/techniques/no-comments.md`). Done when the diff has no comment outside the no-comments keep-list.
+4. `MUST DO:` Before commit, run a dedicated post-implementation simplification pass (extract shared logic, delete dead code and abandoned attempt leftovers, remove shortcuts), verify diff stats split explicitly between production and test files (`prod +X -Y | tests +A -B`) to catch hidden production bloat (`https://www.youtube.com/watch?v=-ZQHi-OiED0`, 01:35–04:05), and apply the **no-comments** technique (`references/techniques/no-comments.md`). Done when the diff has no dead code/leftovers, split prod/test stats match scope, and no comment sits outside the keep-list.
 5. Before pushing, run the **pr-review** technique (`references/techniques/pr-review.md`) in local mode on the committed branch and fix, dismiss with a reason, or escalate per its step 5.
    The S lane reviews its diff itself, with no subagents.
    Done when every finding is fixed, dismissed with a reason, or escalated, and you have the pr-review line for the committed head.
@@ -86,6 +86,7 @@ The S lane skips step 5's implementation-review subagents and step 12 (PR-Agent)
 - Do not babysit (watch checks, answer review) each PR of a stack. Finish the phase or stack first; then run a babysit pass (`gh pr checks --watch`, `gh pr view --json reviews,comments`, and the **pr-review** technique steps 5-7 in PR mode on the current head) once the whole stack exists. Push back when feedback drifts from intent.
 - A subagent that opens a PR posts the URL and its review line and returns without babysitting or landing, unless its brief assigns that loop.
 - pr-review is evidence, not a gate: a clean review never waives the Verification section's real runs. Never report a review for a stale head SHA; a new push needs a new round.
+- `MUST DO:` Before requesting human evaluation of UI or CLI changes, pre-stage the running app directly at the exact changed route or screen (deep-link URL or scripted TUI navigation) — `NEVER DO:` drop the evaluator on a start or login screen (`https://www.youtube.com/watch?v=-ZQHi-OiED0`, 16:07–19:15).
 
 ## Evidence
 

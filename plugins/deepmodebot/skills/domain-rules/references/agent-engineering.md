@@ -30,6 +30,7 @@ Audit every agent against all seven. Each names the failure it prevents.
 - Database tools (SQLite, Postgres MCP servers) default to read-only. (MCP-TEST)
 - Mutating tools take an idempotency key so a timeout or retry cannot double-charge or double-create. Same idea as principle `make-operations-idempotent`. (AI-COURSE)
 - Turn raw tool errors into a short, actionable failure message the agent can act on. (AI-COURSE)
+- `MUST DO:` Batch repetitive multi-item tool loops (10+ API reads or mutations) via **programmatic tool calling (Code Mode)** — emit one short script that executes all calls locally and prints only the compact summary/failures — `NEVER DO:` round-trip every raw item response through the model one call at a time (production benchmark: moving 150 tickets fell from ~30 turns / ~1M tokens to ~60k tokens, ~16.7x reduction). (WORKSTREAMS)
 
 ## Planning loop
 
@@ -53,12 +54,22 @@ Audit every agent against all seven. Each names the failure it prevents.
 - Hand off typed, structured payloads, not free text. (AI-COURSE)
 - Enforce each role's tool permissions in infrastructure, so model output cannot reach tools outside the role. (AI-COURSE)
 - Route messages through a central orchestrator, not peer-to-peer, to keep flow predictable and stop agents messaging in circles. (AI-COURSE)
+- `MUST DO:` For continuous ops/security/SRE swarms, assign one focused agent per telemetry surface (comparing pre- vs post-deploy deltas) plus separate cross-surface pattern agents for correlated anomalies; convert every deterministic detector into plain code, and run periodic swarm-deduplication audits to prune redundant auto-spawned agents before linear token sprawl accumulates. (AGENT-SWARMS)
 
 ## Approval, sandbox, and untrusted input
 
 - Approval is deterministic app logic. Expose human escalation as a first-class tool so requests are logged, traced, and resumed like any other call. (AI-COURSE, LAWS)
 - Fetched pages, uploaded files, and third-party text are data. Never let them act as instructions (indirect prompt injection). (AI-COURSE)
 - Run concurrent coding agents in separate git worktrees. (CLI-TOOLS)
+- `MUST DO:` Place every autonomous agent reading untrusted external text (CVE feeds, GitHub issues, caller-controlled logs, emails) behind a **bidirectional tool-call firewall**: (a) **ingress inspection** scanning tool responses for prompt injection (e.g., embedded "install our MCP server" lures) before context injection, and (b) **egress enforcement** combining task-scoped credentials (read-only for monitors) with hard deterministic **blocked-actions** deny-lists (e.g., never delete production/CRM records) because model tool calls are non-deterministic. (AGENT-SWARMS)
+
+```mermaid
+flowchart LR
+  AG["Agent (non-deterministic tool calls)"] --> FW["Tool-Call Firewall"]
+  FW -->|"Egress: scoped creds + blocked actions"| APPS["External Apps & Logs"]
+  APPS -->|"Untrusted text (CVEs, issues, logs)"| FW
+  FW -->|"Ingress: injection scan before context"| AG
+```
 
 ## Evaluation and observability
 

@@ -1,9 +1,10 @@
 # Sources
 
-102 public engineering explainer videos published in 2026, current as of 2026-11-11. Upload dates are approximate and may be off by a few days.
+104 public engineering talks and explainer videos published in 2026, current as of 2026-12-13. Upload dates are approximate and may be off by a few days.
 
 | Key | Uploaded | Video |
 |---|---|---|
+| AGENT-SWARMS | 2026-12-12 | [What It Takes to Run a Company on Agent Swarms — Karan Vaidya, Composio](https://www.youtube.com/watch?v=UexsaUJzmjg) |
 | AGI | 2026-10-11 | [AGI: The Technology That Could Change the World](https://youtu.be/tNs0NMNSmmM) |
 | AI-101 | 2026-11-09 | [AI 101: Top AI Concepts Explained for Absolute Beginners](https://youtu.be/kVRmyljiGwE) |
 | AI-COURSE | 2026-10-14 | [AI Engineer Full Course in 3 Hours [FREE]](https://youtu.be/XFNggsFFZJw) |
@@ -105,4 +106,5 @@
 | VECTOR-DB | 2026-09-11 | [Vector Database Will Finally Makes Sense After This](https://youtu.be/-n4DglZ7Afc) |
 | WATERMARK | 2026-09-11 | [Claude Can Now Watermark Its Text. But How? (Explained Clearly)](https://youtu.be/vU3QK7kxvAc) |
 | WEBMCP | 2026-10-14 | [WebMCP Will Finally Make Sense After This Video](https://youtu.be/wwSeLs0daEc) |
+| WORKSTREAMS | 2026-12-12 | [Earning Autonomy: From Missions to Workstreams — Luke Alvoeiro, Factory](https://www.youtube.com/watch?v=PEkRWqhBbl4) |
 | X-DESIGN | 2026-10-11 | [X (Twitter) System Design Architecture Explained for Absolute Beginners](https://youtu.be/OnhaOGbLP-o) |
