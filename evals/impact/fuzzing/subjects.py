@@ -147,8 +147,11 @@ class Desktop:
         import tkinter as tk
         self.tk = tk
         source = entry_bytes(subject)
-        namespace = {'__name__': 'fuzz_subject', '__file__': subject['entry']}
-        exec(compile(source, subject['entry'], 'exec'), namespace)
+        import runpy
+        entry = scratch / 'trusted_subject.py'
+        with entry.open('xb') as stream:
+            stream.write(source)
+        namespace = runpy.run_path(str(entry), run_name='fuzz_subject')
         factory = namespace.get('create_app')
         if not callable(factory):
             raise ValueError('trusted Tk entrypoint must export create_app() returning a Tk root')

@@ -364,8 +364,9 @@ def windows_job(*, processes=8, memory_mb=512):
 
 def live_supervisor(plan_path):
     plan = load(plan_path)
-    handle = windows_job() if os.name == 'nt' else None
-    if os.name != 'nt':
+    if os.name == 'nt':
+        windows_job()
+    else:
         import resource
         resource.setrlimit(resource.RLIMIT_CPU, (TIMEOUT, TIMEOUT))
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_BYTES, MAX_BYTES))

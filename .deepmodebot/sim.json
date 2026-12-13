@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 38,
+  "next_id": 40,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2892,6 +2892,79 @@
       ],
       "id": "P37",
       "name": "Session activation, process descendants, cache proofs, independently evaluated workflows and operator evidence cross multiple native and evaluation entry points.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "Repository-local test directories inherit the outer Git root unless the unrelated fixture owns a repository; pinned Tk producers must avoid dynamic source evaluation.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs",
+            "evals/impact/failures.py",
+            "evals/impact/fuzzing/subjects.py"
+          ],
+          "fixed": [
+            "installer-boundary",
+            "desktop-subject"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "installer-boundary",
+            "desktop-subject"
+          ],
+          "proposal_sha256": "59538a6759cd69c77af4eb89d07356b3f99a1b9d8c1dcd99565894d053f7be4d",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Verify package discovery against a separate Git root and use a validated scratch entrypoint for the trusted Tk worker."
+        }
+      ],
+      "id": "P38",
+      "name": "Repository-local test directories inherit the outer Git root unless the unrelated fixture owns a repository; pinned Tk producers must avoid dynamic source evaluation.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "theme-gate",
+          "cause_key": "Full UI acceptance rejects ten starter color tokens outside the sRGB gamut.",
+          "domain": "frontend",
+          "files": [
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/canvas.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/swiss.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/tactile.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/workbench.css"
+          ],
+          "fixed": [
+            "starter-gamut",
+            "browser-observation"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "starter-gamut",
+            "browser-observation"
+          ],
+          "proposal_sha256": "7542a9d04d94b9c08827a8fbe7586032ed2841e0a413ad76c4b187ea9d1c886f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Preserve hue and lightness while reducing chroma only on reported tokens, checked with the real browser and Rust UI gate."
+        }
+      ],
+      "id": "P39",
+      "name": "Full UI acceptance rejects ten starter color tokens outside the sRGB gamut.",
       "opened_round": 1
     }
   ],

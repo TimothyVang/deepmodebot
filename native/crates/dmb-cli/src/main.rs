@@ -1620,6 +1620,8 @@ mod tests {
         let bad_cwd = tmp.join("unrelated-repo");
         let good_root = tmp.join("deepmodebot-checkout");
         fs::create_dir_all(&bad_cwd).unwrap();
+        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&bad_cwd).status().unwrap();
+        assert!(init.success(), "fixture must have its own repository boundary");
         fs::create_dir_all(good_root.join("plugins").join("deepmodebot")).unwrap();
         fs::write(good_root.join("package.json"), r#"{"name":"deepmodebot","version":"1.0.0"}"#).unwrap();
 

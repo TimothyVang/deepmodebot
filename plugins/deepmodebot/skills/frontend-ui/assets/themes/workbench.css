@@ -16,7 +16,7 @@
   --accent: oklch(0.79 0.068 164);
   --accent-fg: oklch(0.15 0.015 168);
   --accent-soft: oklch(0.79 0.068 164 / 0.13);
-  --status-danger: oklch(0.84 0.12 24);
+  --status-danger: oklch(0.84 0.0878 24);
   --status-warn: oklch(0.86 0.11 76);
   --status-ok: oklch(0.84 0.10 156);
   --status-info: oklch(0.84 0.08 215);
@@ -40,11 +40,11 @@
   --border-strong: oklch(0.19 0.014 168 / 0.18);
   --rim-light: inset 0 1px 0 oklch(1 0 0 / 0.85);
   --shadow-surface: 0 1px 2px oklch(0 0 0 / 0.03), 0 4px 14px oklch(0 0 0 / 0.04);
-  --accent: oklch(0.41 0.088 166);
+  --accent: oklch(0.41 0.085 166);
   --accent-fg: oklch(0.985 0.004 92);
   --accent-soft: oklch(0.41 0.088 166 / 0.10);
   --status-danger: oklch(0.42 0.14 24);
-  --status-warn: oklch(0.43 0.12 76);
-  --status-ok: oklch(0.38 0.11 156);
-  --status-info: oklch(0.40 0.10 215);
+  --status-warn: oklch(0.43 0.0903 76);
+  --status-ok: oklch(0.38 0.0921 156);
+  --status-info: oklch(0.40 0.0706 215);
 }
