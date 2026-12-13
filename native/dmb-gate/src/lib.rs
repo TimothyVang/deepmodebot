@@ -4,12 +4,15 @@ pub mod bench;
 pub mod ci;
 pub mod cleanup;
 pub mod code_quality;
+mod craft_scan;
+mod encode;
 pub mod docs;
 pub mod f2p;
 pub mod gap;
 pub mod guard;
 pub mod guardrails;
 pub mod motion;
+pub mod motion_craft;
 pub mod map;
 pub mod mutate;
 pub mod perf;
@@ -21,6 +24,7 @@ pub mod sim;
 pub mod skill_check;
 pub mod slop;
 pub mod ui;
+pub mod ui_craft;
 pub mod ui_extras;
 pub mod util;
 pub mod worker_gate;
@@ -49,7 +53,7 @@ pub fn print_help() {
            dmb-gate sec [--root DIR] [--strict] [--advisory] [--json]\n\
            dmb-gate cleanup [--root DIR] [--dry-run | --apply] [--json]\n\
            dmb-gate agents [build|check|user] [--root DIR] [--overwrite] [--dry-run] [--write] [--json]\n\
-           dmb-gate skill-check [DIR ...] [--json]\n\
+           dmb-gate skill-check [--root REPO] [DIR ...] [--json]\n\
            dmb-gate map [--root DIR] [--out FILE] [--json]\n\
            dmb-gate guard [--root DIR] [--path TARGET]\n\
            dmb-gate gap <scan|init-research|record-claim|record-gap|verify-research> [--root DIR] [--advisory] [--json]\n\
@@ -109,6 +113,10 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/fm100_fixtures.rs"]
+mod craft_fixtures;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -289,13 +297,13 @@ jobs:
 
         let legit_tsx = ui::scan_ui(
             "web/Legit.tsx",
-            "/* never use transition: width 200ms; background: #000000; transform: scale(0); */\n// <meta name=\"viewport\" content=\"user-scalable=no\" />\n<meta name=\"viewport\" content=\"user-scalable=normal\" />\n<button type=\"button\"><svg viewBox=\"0 0 16 16\"></svg> English (US) <svg viewBox=\"0 0 12 12\"></svg></button>\n<label><input type=\"checkbox\" className=\"rounded-sm\" /><span className=\"rounded-full\">12</span></label>\n<input type=\"text\" onPaste={handleOtpPaste} placeholder=\"preventDefault\" />\n<div style={{ transition: \"transform 150ms ease-out\", width: 260, top: 10 }}>Menu</div>\n<div role=\"status\"><span className=\"w-2 h-2 animate-pulse\" /> LIVE</div>\n<div><span className=\"animate-pulse\" /> deliver</div>\n",
+            "/* never use transition: width 200ms; background: #000000; transform: scale(0); */\n// <meta name=\"viewport\" content=\"user-scalable=no\" />\n<meta name=\"viewport\" content=\"user-scalable=normal\" />\n<button type=\"button\"><svg aria-hidden=\"true\" viewBox=\"0 0 16 16\"></svg> English (US) <svg aria-hidden=\"true\" viewBox=\"0 0 12 12\"></svg></button>\n<label><input type=\"checkbox\" className=\"rounded-sm\" /><span className=\"rounded-full\">12</span></label>\n<input type=\"text\" onPaste={handleOtpPaste} placeholder=\"preventDefault\" />\n<div style={{ transition: \"transform 150ms ease-out\", width: 260, top: 10 }}>Menu</div>\n<div role=\"status\"><span className=\"w-2 h-2 animate-pulse\" /> LIVE</div>\n<div><span className=\"animate-pulse\" /> deliver</div>\n",
         );
         assert!(legit_tsx.is_empty(), "unexpected findings: {:?}", legit_tsx);
 
         let legit_css = ui::scan_ui(
             "web/legit.css",
-            ".badge-light { background: #ffffff; color: #000000; }\n.avatar:hover { filter: grayscale(0); transform: scale(0.98); }\n.btn { transition: transform 150ms ease-out } .card { padding: 16px; }\n.icon-mask { background: url(#⌘-gradient), url(#🚀-bg); }\n:focus-visible { outline: 2px solid var(--accent); }\n@media (prefers-reduced-motion: reduce) { .btn { transition: none; } }\n",
+            ".badge-light { background: #ffffff; color: #000000; }\n@media (hover: hover) { .avatar:hover { filter: grayscale(0); transform: scale(0.98); } }\n.btn { transition: transform 150ms ease-out } .card { padding: 16px; }\n.icon-mask { background: url(#⌘-gradient), url(#🚀-bg); }\n:focus-visible { outline: 2px solid var(--accent); }\n@media (prefers-reduced-motion: reduce) { .btn { transition: none; } }\n",
         );
         assert!(legit_css.is_empty(), "unexpected css findings: {:?}", legit_css);
     }

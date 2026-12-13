@@ -1,0 +1,110 @@
+use super::{check_pre_ship_verdict_for_cmd, check_stop_verdict, extra_write_roots_for, is_non_scratch_repo_write, path_inside_any, spec_rubric_mode, SpecMode};
+use dmb_core::crypto::sha256_hex;
+use dmb_core::paths::{norm_compare_key, real_path};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TargetGates {
+    #[serde(default)]
+    pub roots: Vec<PathBuf>,
+    #[serde(default)]
+    failure: String,
+}
+
+impl TargetGates {
+    pub fn capture(&mut self, target: &Path, project: &[PathBuf]) -> Option<PathBuf> {
+        let target = real_path(target);
+        let mut allowed = project.to_vec();
+        allowed.extend(extra_write_roots_for(project));
+        if !path_inside_any(&target, &allowed) {
+            return None;
+        }
+        let root = canonical_target_root(&target, &allowed)?;
+        if is_non_scratch_repo_write(&root, &target)
+            && !self.roots.iter().any(|p| norm_compare_key(p) == norm_compare_key(&root))
+        {
+            self.roots.push(root.clone());
+        }
+        Some(root)
+    }
+
+    pub fn ship(&self, fallback: &Path, sid: &str, enforced: bool, edited: bool, command: &str) -> Option<String> {
+        for root in self.targets(fallback) {
+            if let Some(reason) = unavailable_target(&root) {
+                return Some(reason);
+            }
+            let mode = spec_rubric_mode(&root);
+            if let Some(reason) = check_pre_ship_verdict_for_cmd(&root, sid, mode, enforced || mode == SpecMode::Always, edited, command) {
+                return Some(format!("Target {}: {reason}", root.display()));
+            }
+        }
+        None
+    }
+
+    pub fn stop(&mut self, fallback: &Path, sid: &str, enforced: bool, edited: bool, active: bool) -> Option<(String, bool)> {
+        let roots = self.targets(fallback);
+        let mut failures = Vec::new();
+        let mut inputs = String::new();
+        for root in roots {
+            if let Some(reason) = unavailable_target(&root) {
+                failures.push(reason);
+                inputs.push_str(&norm_compare_key(&root));
+                continue;
+            }
+            let mode = spec_rubric_mode(&root);
+            inputs.push_str(&norm_compare_key(&root));
+            inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(&root));
+            receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
+            receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
+            if let Some(reason) = check_stop_verdict(&root, sid, mode, enforced || mode == SpecMode::Always, edited, active) {
+                failures.push(format!("Target {}: {reason}", root.display()));
+            }
+        }
+        if failures.is_empty() {
+            self.failure.clear();
+            return None;
+        }
+        let reason = failures.join("\n");
+        inputs.push_str(&reason);
+        let fingerprint = sha256_hex(inputs.as_bytes());
+        let repeated = self.failure == fingerprint;
+        self.failure = fingerprint;
+        let recovery = if repeated { "Unchanged failure: pause automated continuation; this is NOT approval. " } else { "" };
+        Some((format!("{recovery}{reason}\nRecovery: run `dmb spec reverify-all --root <target>` and `dmb gate quality diff --root <target>` on the named target after fixing the reported failure, then retry. Shipping remains blocked until fresh target-bound receipts pass."), repeated))
+    }
+
+    fn targets(&self, fallback: &Path) -> Vec<PathBuf> {
+        if self.roots.is_empty() { vec![real_path(fallback)] } else { self.roots.clone() }
+    }
+}
+
+fn canonical_target_root(target: &Path, allowed: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(repo) = target.ancestors().find(|p| p.join(".git").exists()) {
+        let output = std::process::Command::new("git").arg("-C").arg(repo)
+            .args(["rev-parse", "--show-toplevel"]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+        let canonical = real_path(&path);
+        return (norm_compare_key(&canonical) == norm_compare_key(repo)).then_some(canonical);
+    }
+    allowed.iter().filter(|p| path_inside_any(target, &[(*p).clone()]))
+        .max_by_key(|p| p.components().count()).map(|p| real_path(p))
+}
+
+fn unavailable_target(root: &Path) -> Option<String> {
+    if !root.is_dir() || norm_compare_key(root) != norm_compare_key(&real_path(root)) {
+        Some(format!("Target {} is missing or its canonical identity changed; restore the authorized target before verification.", root.display()))
+    } else {
+        None
+    }
+}
+
+fn receipt_input(path: &Path, inputs: &mut String) {
+    if let Ok(bytes) = fs::read(path) {
+        inputs.push_str(&sha256_hex(&bytes));
+    }
+}

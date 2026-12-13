@@ -1,5 +1,5 @@
 use crate::common::{
-    allow_nested_subagents, check_pre_ship_verdict_for_cmd, check_stop_verdict,
+    allow_nested_subagents,
     containment_deny_reason, eval_rule_deny_reason, ui_or_motion_contract_deny_reason,
     extra_write_roots_for, extract_omp_edit_targets, find_shell_reward_hack, has_session_board,
     holdout_command_hit, holdout_reason_quoted, holdout_tool_hit, is_any_url,
@@ -10,7 +10,7 @@ use crate::common::{
     spec_hook_check, spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
     unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
     ThrashSignal, ThrashState, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
-    MAX_STOP_CONTINUATIONS, OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP, SPEC_ANTI_TAMPER_REASON,
+    OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP, SPEC_ANTI_TAMPER_REASON,
     WORKER_SLICE_ANTI_TAMPER_REASON,
 };
 use dmb_core::crypto::sha256_hex;
@@ -33,13 +33,13 @@ struct OmpSessionState {
     #[serde(default)]
     has_edited_repo: bool,
     #[serde(default)]
-    stop_continuations: usize,
-    #[serde(default)]
     spec_injected: bool,
     #[serde(default)]
     resume_injected: bool,
     #[serde(default)]
     thrash: ThrashState,
+    #[serde(default)]
+    gates: crate::common::target::TargetGates,
 }
 
 fn omp_guard_data_dir() -> PathBuf {
@@ -68,9 +68,6 @@ fn apply_inline_session_overrides(state: &mut OmpSessionState, obj: &Map<String,
     }
     if let Some(v) = obj.get("hasEditedRepo").and_then(Value::as_bool) {
         state.has_edited_repo = v;
-    }
-    if let Some(v) = obj.get("stopContinuations").and_then(Value::as_u64) {
-        state.stop_continuations = v as usize;
     }
     if let Some(v) = obj.get("specInjected").and_then(Value::as_bool) {
         state.spec_injected = v;
@@ -337,7 +334,6 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
     let sid = resolve_omp_session_id(ev, ctx, payload);
     prune_old_files(&omp_guard_data_dir().join("sessions"), MARK_MAX_AGE_SECS);
     let mut state = read_session_state(&sid, payload.get("state"));
-    state.stop_continuations = 0;
     state.thrash = ThrashState::default();
     if spec_rubric_mode(root) == SpecMode::Off {
         write_session_state(&sid, &state);
@@ -478,15 +474,9 @@ fn handle_shell_or_eval_tool(
         let ship_roots = resolve_project_roots(&run_dir);
         let ship_root = &ship_roots[0];
         let spec_mode = spec_rubric_mode(ship_root);
-        let enforced =
-            spec_mode != SpecMode::Off && (state.spec_turn_armed || spec_mode == SpecMode::Always);
-        if let Some(reason) = check_pre_ship_verdict_for_cmd(
-            ship_root,
-            sid,
-            spec_mode,
-            enforced,
-            state.has_edited_repo,
-            &normalized_cmd,
+        let enforced = state.spec_turn_armed || spec_mode == SpecMode::Always;
+        if let Some(reason) = state.gates.ship(
+            ship_root, sid, enforced, state.has_edited_repo, &normalized_cmd,
         ) {
             return json!({ "block": true, "reason": reason });
         }
@@ -679,25 +669,24 @@ fn finalize_omp_write_state(
     enforced: bool,
     state: &mut OmpSessionState,
 ) -> Value {
-    if enforced {
-        for target in files.iter().filter(|t| !is_any_url(t)) {
-            let abs = absolute(target, cwd);
-            if !is_non_scratch_repo_write(root, &abs) {
-                continue;
-            }
-            let pre = spec_hook_check(root, "pre-write", sid, &abs.to_string_lossy(), false, true, true);
+    let mut state_dirty = false;
+    for target in files.iter().filter(|t| !is_any_url(t)) {
+        let abs = real_path(&absolute(target, cwd));
+        let Some(target_root) = state.gates.capture(&abs, &[root.to_path_buf()]) else {
+            return json!({ "block": true, "reason": containment_deny_reason(root, target) });
+        };
+        state_dirty = true;
+        write_session_state(sid, state);
+        if !is_non_scratch_repo_write(&target_root, &abs) {
+            continue;
+        }
+        if enforced {
+            let pre = spec_hook_check(&target_root, "pre-write", sid, &abs.to_string_lossy(), false, true, true);
             if pre.block {
                 return json!({ "block": true, "reason": pre.reason });
             }
         }
-    }
-    let mut state_dirty = false;
-    for target in files.iter().filter(|t| !is_any_url(t)) {
-        let abs = absolute(target, cwd);
-        if is_non_scratch_repo_write(root, &abs) && !state.has_edited_repo {
-            state.has_edited_repo = true;
-            state_dirty = true;
-        }
+        state.has_edited_repo = true;
     }
     let thrash_note = files
         .iter()
@@ -723,31 +712,15 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     let cwd = resolve_cwd(ctx, payload);
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
-    let spec_mode = spec_rubric_mode(root);
     let sid = resolve_omp_session_id(ev, ctx, payload);
     let mut state = read_session_state(&sid, payload.get("state"));
-    if state.stop_continuations >= MAX_STOP_CONTINUATIONS {
-        return json!({});
-    }
-    let enforced =
-        spec_mode != SpecMode::Off && (state.spec_turn_armed || spec_mode == SpecMode::Always);
     let active = state.spec_turn_armed || state.has_edited_repo;
-    if let Some(reason) = check_stop_verdict(
-        root,
-        &sid,
-        spec_mode,
-        enforced,
-        state.has_edited_repo,
-        active,
-    ) {
-        state.stop_continuations += 1;
-        write_session_state(&sid, &state);
-        return json!({
-            "decision": "block",
-            "reason": reason,
-        });
+    let verdict = state.gates.stop(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
+    write_session_state(&sid, &state);
+    match verdict {
+        Some((reason, pause)) => json!({ "decision": "block", "reason": reason, "pause": pause }),
+        None => json!({}),
     }
-    json!({})
 }
 
 pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {

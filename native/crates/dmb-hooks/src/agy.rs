@@ -1,6 +1,6 @@
 use crate::common::{
     allow_nested_subagents, anti_tamper_write_deny_reason, build_workspace_overview,
-    check_pre_ship_verdict_for_cmd, check_stop_verdict, code_quality_directive,
+    code_quality_directive,
     code_quality_enabled, containment_deny_reason, eval_rule_deny_reason, expand_user_path,
     extra_write_roots_for, extract_omp_edit_targets, find_shell_reward_hack, holdout_command_hit,
     holdout_reason_quoted, holdout_tool_hit, is_any_url, is_nested_env, is_non_scratch_repo_write,
@@ -10,7 +10,7 @@ use crate::common::{
     spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
     ui_or_motion_contract_deny_reason, unfinished_board_resume_message, worker_brief_path,
     worker_slice_shell_deny_reason, HarnessKind, SpecMode, ThrashSignal, ThrashState,
-    AGY_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
+    AGY_NESTED_REASON, MARK_MAX_AGE_SECS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
 };
 use dmb_core::paths::{absolute, home_dir, norm_compare_key, real_path};
 use regex::Regex;
@@ -64,9 +64,9 @@ struct AgyMarkState {
     #[serde(default)]
     edited_repo: bool,
     #[serde(default)]
-    stop_continuations: usize,
-    #[serde(default)]
     thrash: ThrashState,
+    #[serde(default)]
+    gates: crate::common::target::TargetGates,
 }
 
 fn default_true() -> bool {
@@ -140,10 +140,7 @@ fn read_mark_state(mark_path: &Path) -> Option<AgyMarkState> {
                 .get("editedRepo")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            stop_continuations: map
-                .get("stopContinuations")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
+            gates: map.get("gates").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             thrash: map
                 .get("thrash")
                 .and_then(|v| serde_json::from_value::<ThrashState>(v.clone()).ok())
@@ -170,7 +167,6 @@ fn mark_session_active(
     prev_state: Option<&AgyMarkState>,
     active: bool,
     spec_enforced: bool,
-    stop_continuations: usize,
     reset_thrash: bool,
 ) -> AgyMarkState {
     if let Some(folder) = mark_path.parent() {
@@ -188,7 +184,7 @@ fn mark_session_active(
         resume_injected: existing.resume_injected,
         spec_enforced,
         edited_repo: existing.edited_repo,
-        stop_continuations,
+        gates: existing.gates,
         thrash: if reset_thrash {
             ThrashState::default()
         } else {
@@ -695,13 +691,11 @@ fn check_agy_shell_or_eval(
     if is_ship_command(&normalized) {
         let ship_roots = resolve_project_roots(rule_cwd);
         let ship_root = &ship_roots[0];
-        if let Some(reason) = check_pre_ship_verdict_for_cmd(
-            ship_root,
-            conv_id,
-            spec_mode,
-            spec_enforced,
-            edited_repo,
-            &normalized,
+        let state = session_mark_path_for_id(conv_id).as_deref()
+            .and_then(read_mark_state).unwrap_or_default();
+        if let Some(reason) = state.gates.ship(
+            ship_root, conv_id, state.spec_enforced || spec_enforced || spec_mode == SpecMode::Always,
+            edited_repo || state.edited_repo, &normalized,
         ) {
             return json!({ "decision": "deny", "reason": reason });
         }
@@ -865,9 +859,16 @@ fn check_single_agy_write_target(
     if let Some(reason) = anti_tamper_write_deny_reason(target, &abs_target, &resolved_target) {
         return Some(reason);
     }
-    if !has_worker && is_non_scratch_repo_write(root, &abs_target) {
+    let st = state_mut.get_or_insert_with(AgyMarkState::default);
+    let Some(target_root) = st.gates.capture(&resolved_target, &[root.to_path_buf()]) else {
+        return Some(containment_deny_reason(root, target));
+    };
+    if let Some(mp) = mark_path {
+        write_mark_state(mp, st);
+    }
+    if !has_worker && is_non_scratch_repo_write(&target_root, &abs_target) {
         return check_agy_repo_write_gate(
-            root,
+            &target_root,
             conv_id,
             &abs_str,
             active,
@@ -1000,38 +1001,19 @@ fn handle_agy_stop(event: &Value, mark_path: Option<&Path>, conv_id: &str) -> Va
     let stop_cwd = resolve_session_cwd(event);
     let stop_roots = resolve_project_roots(&stop_cwd);
     let stop_root = &stop_roots[0];
-    let spec_mode = spec_rubric_mode(stop_root);
-    let state = mark_path.and_then(read_mark_state);
-    let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
-    let continuation_active = event
-        .get("stop_hook_active")
-        .or_else(|| event.get("continuationActive"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if continuations >= MAX_STOP_CONTINUATIONS || (continuation_active && mark_path.is_none()) {
-        return json!({});
-    }
-    let enforced =
-        state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
-    let edited = state.as_ref().is_some_and(|s| s.edited_repo);
-    let active_st = state.as_ref().is_some_and(|s| s.active);
-    let Some(reason) =
-        check_stop_verdict(stop_root, conv_id, spec_mode, enforced, edited, active_st)
-    else {
-        return json!({});
-    };
+    let mut state = mark_path.and_then(read_mark_state).unwrap_or_default();
+    let verdict = state.gates.stop(stop_root, conv_id, state.spec_enforced, state.edited_repo, state.active)
+        .map(|(reason, pause)| (reason, pause || mark_path.is_none()));
     if let Some(mp) = mark_path {
-        let mut st = state.unwrap_or_default();
-        st.active = active_st;
-        st.spec_enforced = enforced;
-        st.edited_repo = edited;
-        st.stop_continuations = continuations + 1;
-        write_mark_state(mp, &st);
+        write_mark_state(mp, &state);
     }
-    json!({
-        "decision": "continue",
-        "reason": reason,
-    })
+    match verdict {
+        Some((reason, true)) => json!({
+            "systemMessage": reason, "pause": true, "incomplete": true,
+        }),
+        Some((reason, false)) => json!({ "decision": "continue", "reason": reason, "pause": false }),
+        None => json!({}),
+    }
 }
 
 fn agy_system_step(kind: &str, message: impl Into<String>) -> Value {
@@ -1122,25 +1104,18 @@ fn handle_agy_pre_invocation(
         let next_active = activated || prev_active;
         let next_spec_enforced =
             spec_enforced || prev_state.as_ref().is_some_and(|s| s.spec_enforced);
-        let next_stop_cont = if is_fresh_turn {
-            0
-        } else {
-            prev_state.as_ref().map_or(0, |s| s.stop_continuations)
-        };
         let mut cur_state = if let Some(mp) = mark_path {
             mark_session_active(
                 mp,
                 prev_state.as_ref(),
                 next_active,
                 next_spec_enforced,
-                next_stop_cont,
                 is_fresh_turn,
             )
         } else {
             let mut s = prev_state.unwrap_or_default();
             s.active = next_active;
             s.spec_enforced = next_spec_enforced;
-            s.stop_continuations = next_stop_cont;
             if is_fresh_turn {
                 s.thrash = ThrashState::default();
             }

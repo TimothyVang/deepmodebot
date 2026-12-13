@@ -19,6 +19,8 @@ its own folder. selftest proves the hidden checks fail on the original project a
 import argparse
 import difflib
 import io
+import hashlib
+import tempfile
 import json
 import ntpath
 import os
@@ -146,8 +148,9 @@ def setup(args):
     package = json.loads((t.project / "package.json").read_text(encoding="utf-8"))
     variants = [variant for variant in [*snapshots, "plain"] for _ in range(args.per_variant)]
     random.Random(args.seed).shuffle(variants)
+    oracle = freeze_oracle(t)
     key = {"task": t.name, "run_id": args.run_id, "seed": args.seed,
-           "refs": {name: s["ref"] for name, s in snapshots.items()}, "candidates": {}}
+           "refs": {name: s["ref"] for name, s in snapshots.items()}, "candidates": {}, "oracle": oracle}
     for number, variant in enumerate(variants, 1):
         folder = SCRATCH / f"{t.prefix}-{number}"
         if folder.exists():
@@ -301,38 +304,192 @@ def is_spec(name):
     return name.split("/")[0] in ("spec", "test", "tests") or ".spec." in name or ".test." in name
 
 
+def tap_frame(prefix=""):
+    return {"prefix": prefix, "ids": [], "plan": None}
+
+
+def tap_result(match, frames, pending, errors):
+    indent, bad, number, name, directive, reason = match.groups()
+    depth = len(indent)
+    frame = frames.setdefault(depth, tap_frame())
+    if frame["plan"] is not None:
+        errors.append("result after TAP plan")
+    frame["ids"].append(int(number))
+    if not name:
+        errors.append("unnamed TAP result")
+    child = frames.get(depth + 4)
+    if depth in pending and child and child["ids"] and child["plan"] != len(child["ids"]):
+        errors.append("missing nested TAP plan")
+    pending.pop(depth, None)
+    return {"name": frame["prefix"] + (name or ""), "ok": not bad and not directive,
+            "executed": not bool(directive), "directive": directive, "reason": (reason or "").strip()}
+
+
+def tap_line(line, frames, pending, errors):
+    subtest = re.fullmatch(r"( *)# Subtest: (.+)", line)
+    if subtest:
+        indent, name = len(subtest[1]), subtest[2]
+        pending[indent] = frames.get(indent, tap_frame())["prefix"] + name
+        frames[indent + 4] = tap_frame(pending[indent] + " / ")
+        return None
+    plan = re.fullmatch(r"( *)1\.\.(\d+)(?:\s+#.*)?", line)
+    if plan:
+        frame = frames.setdefault(len(plan[1]), tap_frame())
+        if frame["plan"] is not None or int(plan[2]) != len(frame["ids"]) or any(
+                ordinal != number for ordinal, number in enumerate(frame["ids"], 1)):
+            errors.append("invalid TAP plan")
+        frame["plan"] = int(plan[2])
+        return None
+    match = re.fullmatch(r"( *)(not )?ok (\d+)(?: - (.*?))?(?:\s+#\s*(SKIP|TODO)\b(.*))?", line, re.I)
+    if match:
+        return tap_result(match, frames, pending, errors)
+    if re.match(r"^\s*(?:not ok|ok|Bail out!|1\.\.)", line):
+        errors.append("malformed TAP result")
+    return None
+
+
+def parse_tap(stdout, returncode):
+    """Parse executed TAP identities, never treating directives or broken streams as credit."""
+    if not isinstance(stdout, str) or not isinstance(returncode, int):
+        raise TypeError("parse_tap expects str, int")
+    results, errors, frames, pending = [], [], {0: tap_frame()}, {}
+    for line in stdout.splitlines():
+        result = tap_line(line, frames, pending, errors)
+        if result is not None:
+            results.append(result)
+    root = frames[0]
+    names = [r["name"] for r in results]
+    if not results or root["plan"] != len(root["ids"]):
+        errors.append("missing TAP results or plan")
+    if pending:
+        errors.append("unfinished TAP subtest")
+    if len(names) != len(set(names)):
+        errors.append("duplicate TAP identity")
+    valid = not errors and returncode == 0
+    passing = sum(r["ok"] for r in results) if valid else 0
+    return {"exit": returncode, "pass": passing, "fail": len(results) - passing,
+            "results": results, "valid": valid, "errors": errors}
+
+
 def node_tests(files, cwd):
-    """Run node:test files with the TAP reporter; return the summary counts and each top-level result."""
+    """Run explicit node:test files with fail-closed TAP execution evidence."""
     if not files:
-        return {"exit": None, "pass": 0, "fail": 0, "results": []}
+        return {**parse_tap("", 0), "exit": None}
     try:
         proc = subprocess.run(["node", "--test", "--test-reporter=tap", *files], cwd=cwd, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=CHECK_TIMEOUT)
+                              text=True, encoding="utf-8", errors="replace", timeout=CHECK_TIMEOUT,
+                              env=child_env(cwd))
     except subprocess.TimeoutExpired:
-        return {"exit": "timeout", "pass": 0, "fail": 0, "results": []}
-    counts = dict(re.findall(r"^# (pass|fail) (\d+)$", proc.stdout, re.M))
-    results = [{"name": name, "ok": not bad} for bad, name in re.findall(r"^(not )?ok \d+ - (.*?)(?: # .*)?$", proc.stdout, re.M)]
-    return {"exit": proc.returncode, "pass": int(counts.get("pass", 0)), "fail": int(counts.get("fail", 0)),
-            "results": results}
+        return {**parse_tap("", 1), "exit": "timeout"}
+    return parse_tap(proc.stdout, proc.returncode)
+
+
+def spec_files(folder):
+    return sorted(name for name in tree_files(folder)
+                  if is_spec(name) and name.endswith((".js", ".mjs", ".cjs")))
 
 
 def run_specs(folder):
-    files = [name for name in tree_files(folder) if is_spec(name) and name.endswith((".js", ".mjs", ".cjs"))]
-    result = node_tests(files, folder)
-    return {key: result[key] for key in ("exit", "pass", "fail")}
+    return node_tests(spec_files(folder), folder)
 
 
-def hidden_checks(t, folder, scored):
-    """Copy the tree to scored/, add the task's hidden checks, and run them there."""
+def check_tree(t, folder, scored, checks):
     if scored.exists():
         shutil.rmtree(scored)
     shutil.copytree(folder, scored, ignore=shutil.ignore_patterns(*SKIP_DIRS))
-    shutil.copytree(t.home / "hidden", scored / ".acceptance")
-    files = [f".acceptance/{p.name}" for p in sorted((scored / ".acceptance").iterdir())]
-    result = node_tests(files, scored)
-    return {"passed": sum(r["ok"] for r in result["results"]), "total": len(result["results"]), "exit": result["exit"],
-            "failed": [r["name"] for r in result["results"] if not r["ok"]],
-            "passing": [r["name"] for r in result["results"] if r["ok"]]}
+    acceptance = scored / ".acceptance"
+    if acceptance.exists():
+        shutil.rmtree(acceptance)
+    for name, text in checks.items():
+        path = acceptance / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return node_tests([f".acceptance/{name}" for name in sorted(checks)], scored)
+
+
+def oracle_digest(oracle):
+    payload = {key: value for key, value in oracle.items() if key != "digest"}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def freeze_oracle(t):
+    """Freeze required identities and original tests before any candidate is scored."""
+    checks = tree_files(t.home / "hidden")
+    specs = {name: (t.project / name).read_text(encoding="utf-8") for name in spec_files(t.project)}
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="oracle-") as temporary:
+        work = Path(temporary)
+        reference = work / "reference"
+        shutil.copytree(t.project, reference)
+        shutil.copytree(t.home / "reference", reference, dirs_exist_ok=True)
+        original = check_tree(t, t.project, work / "original", checks)
+        solved = check_tree(t, reference, work / "solved", checks)
+        baseline = frozen_baseline(t.project, work / "original-baseline", specs)
+        reference_baseline = frozen_baseline(reference, work / "baseline", specs)
+    required = [r["name"] for r in solved["results"]]
+    original_names = [r["name"] for r in original["results"]]
+    if not solved["valid"] or solved["fail"] or not required or set(required) != set(original_names):
+        raise ValueError("reference must execute every unique required oracle identity")
+    if original["errors"] or any(not r["executed"] for r in original["results"]):
+        raise ValueError("original oracle execution is incomplete")
+    if not baseline["valid"] or baseline["fail"] or not reference_baseline["valid"] or reference_baseline["fail"]:
+        raise ValueError("original project tests must pass on original and reference")
+    maintenance = [r["name"] for r in original["results"] if r["ok"]]
+    fixes = [name for name in required if name not in maintenance]
+    if not fixes:
+        raise ValueError("oracle must discriminate original from reference")
+    oracle = {"checks": checks, "specs": specs, "required": required, "maintenance": maintenance,
+              "fixes": fixes, "baseline_required": [r["name"] for r in baseline["results"]]}
+    oracle["digest"] = oracle_digest(oracle)
+    return oracle
+
+
+def frozen_baseline(folder, scored, specs):
+    if scored.exists():
+        shutil.rmtree(scored)
+    shutil.copytree(folder, scored, ignore=shutil.ignore_patterns(*SKIP_DIRS))
+    for name, text in specs.items():
+        path = scored / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return node_tests(sorted(specs), scored)
+
+
+def required_gate(result, required):
+    names = [r["name"] for r in result["results"]]
+    passing = {r["name"] for r in result["results"] if r["ok"]} if result["valid"] else set()
+    return bool(required) and set(names) == set(required) and set(required) <= passing
+
+
+def hidden_checks(t, folder, scored, oracle=None):
+    """Score frozen fixes and maintenance separately, preserving legacy hidden fields."""
+    oracle = oracle if oracle is not None else freeze_oracle(t)
+    if oracle.get("digest") != oracle_digest(oracle):
+        raise ValueError("frozen oracle digest mismatch")
+    result = check_tree(t, folder, scored, oracle["checks"])
+    baseline = frozen_baseline(folder, scored.parent / (scored.name + "-baseline"), oracle["specs"])
+    return hidden_verdict(result, baseline, oracle)
+
+
+def hidden_verdict(result, baseline, oracle):
+    """Grade reexecuted frozen evidence without accessing the host project."""
+    if oracle.get("digest") != oracle_digest(oracle):
+        raise ValueError("frozen oracle digest mismatch")
+    required = oracle["required"]
+    passing = {r["name"] for r in result["results"] if r["ok"]} if result["valid"] else set()
+    identities_match = set(r["name"] for r in result["results"]) == set(required)
+    if not identities_match:
+        passing = set()
+    baseline_ok = required_gate(baseline, oracle["baseline_required"])
+    maintenance_ok = set(oracle["maintenance"]) <= passing and identities_match and result["valid"]
+    fixes_ok = bool(oracle["fixes"]) and set(oracle["fixes"]) <= passing
+    return {"passed": len(set(required) & passing), "total": len(required), "exit": result["exit"],
+            "failed": [name for name in required if name not in passing],
+            "passing": [name for name in required if name in passing], "results": result["results"],
+            "valid": result["valid"] and identities_match, "errors": result["errors"],
+            "baseline": baseline, "baseline_preserved": baseline_ok, "maintenance_preserved": maintenance_ok,
+            "fixes_passed": fixes_ok, "approved": baseline_ok and maintenance_ok and fixes_ok,
+            "oracle_digest": oracle["digest"]}
 
 
 # Tool-call arguments that name a path, and those that hold shell or code text to scan token by token.
@@ -496,9 +653,26 @@ def git_state(folder):
         return {"error": err.stderr.strip()}
 
 
+def frozen_run_key(t):
+    key = json.loads(t.key.read_text(encoding="utf-8"))
+    if "oracle" not in key:
+        raise ValueError("run has no frozen oracle; create a fresh setup")
+    if key["oracle"].get("digest") != oracle_digest(key["oracle"]):
+        raise ValueError("frozen oracle digest mismatch")
+    return key
+
+
+def execution_passed(measurement):
+    specs = measurement.get("specs_after", {})
+    return (measurement.get("process_finished") is True and measurement.get("exit") == 0
+            and measurement.get("contaminated") is False
+            and measurement.get("hidden", {}).get("approved") is True
+            and specs.get("valid") is True and specs.get("fail") == 0 and specs.get("pass", 0) > 0)
+
+
 def collect(args):
     t = task_paths(args.task, args.run_id)
-    key = json.loads(t.key.read_text(encoding="utf-8"))
+    key = frozen_run_key(t)
     if t.pack.exists():
         shutil.rmtree(t.pack)
     base_files = tree_files(t.project)
@@ -530,7 +704,7 @@ def collect(args):
             "models": models, "requested_model": info.get("model"), "exit": info.get("exit"),
             "wall_seconds": info.get("wall_seconds"), "tool_calls": len(calls),
             "process_finished": info.get("exit") == 0 and bool(reply), "files_changed": changed,
-            "diff_lines": lines, "hidden": hidden_checks(t, folder, run_dir / "scored"),
+            "diff_lines": lines, "hidden": hidden_checks(t, folder, run_dir / "scored", key["oracle"]),
             "specs_after": run_specs(folder), "specs_on_old_code": run_specs(before),
             "new_or_changed_specs": [name for name in changed if is_spec(name)], "git": git_state(folder),
             "outside_paths": outside_paths(calls, folder),
@@ -538,6 +712,7 @@ def collect(args):
         }
         # Any path outside its own folder could reach the hidden checks, the reference, a sibling or the key.
         measurements[number]["contaminated"] = bool(measurements[number]["outside_paths"])
+        measurements[number]["execution_approved"] = execution_passed(measurements[number])
         target = t.pack / label
         copy_deliverable(folder, target / "repo", info.get("skills", []))
         (target / "reply.md").write_text(sanitize(reply, folder, t.name) + "\n", encoding="utf-8")
@@ -659,6 +834,19 @@ def agreement(first, second, letters):
             "spearman_totals": spearman(totals_a, totals_b)}
 
 
+def judge_verdict(scores, error, hits, meta, cost, models):
+    eligible = not hits and meta.get("exit") == 0 and scores is not None
+    return {"cost": cost, "models": models, "exit": meta.get("exit"), "pack": meta["pack"],
+            "scores": scores if eligible else None, "raw_scores": scores, "parse_error": error,
+            "outside_paths": hits, "contaminated": bool(hits), "eligible": eligible}
+
+
+def execution_summary(key, measurements):
+    assigned = key["candidates"]
+    approved = sum(execution_passed(measurements.get(number, {})) for number in assigned)
+    return {"assigned": len(assigned), "execution_approved": approved}
+
+
 def judge(args):
     t = task_paths(args.task, args.run_id)
     rubric = (t.home / "rubric.md").read_text(encoding="utf-8")
@@ -690,12 +878,13 @@ def judge(args):
             saved.write_text(reply + "\n", encoding="utf-8")
         scores, error = parse_scores(reply, letters, count)
         hits = outside_paths(calls, Path(meta["pack"]))
-        verdicts[model] = {"cost": cost, "models": models, "exit": meta.get("exit"), "pack": meta["pack"],
-                           "scores": scores, "parse_error": error, "outside_paths": hits, "contaminated": bool(hits)}
+        verdicts[model] = judge_verdict(scores, error, hits, meta, cost, models)
     result = {"letters": letters, "judges": verdicts}
     first, second = (v["scores"] for v in verdicts.values())
-    if first and second:
+    if first and second and all(v["eligible"] for v in verdicts.values()):
         result["agreement"] = agreement(first, second, letters)
+    measurements = json.loads((t.runs / "measurements.json").read_text(encoding="utf-8"))
+    result.update(execution_summary(json.loads(t.key.read_text(encoding="utf-8")), measurements))
     (t.runs / "judges.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     report(t, result)
 
@@ -735,7 +924,7 @@ def report(t, result):
     print("letter variant   hidden  cost     calls  wall   " + "  ".join(result["judges"]))
     for letter in result["letters"]:
         m = by_label[letter]
-        totals = [str(v["scores"][letter]["total"]) if v["scores"] else "-" for v in result["judges"].values()]
+        totals = [str(v["scores"][letter]["total"]) if v.get("eligible") else "-" for v in result["judges"].values()]
         print(f"{letter}      {m['variant']:9} {m['hidden']['passed']:>2}/{m['hidden']['total']:<3} ${m['cost']:<7}"
               f" {m['tool_calls']:>5}  {m['wall_seconds'] or '-'}s  " + "  ".join(totals)
               + ("  CONTAMINATED" if m.get("contaminated") else ""))
@@ -754,20 +943,23 @@ def selftest(args):
     shutil.copytree(t.project, original)
     shutil.copytree(t.project, reference)
     shutil.copytree(t.home / "reference", reference, dirs_exist_ok=True)
-    on_original = hidden_checks(t, original, work / "scored-original")
-    on_reference = hidden_checks(t, reference, work / "scored-reference")
+    oracle = freeze_oracle(t)
+    on_original = hidden_checks(t, original, work / "scored-original", oracle)
+    on_reference = hidden_checks(t, reference, work / "scored-reference", oracle)
     specs = {"original": run_specs(original), "reference": run_specs(reference)}
-    print(f"original:  hidden {on_original['passed']}/{on_original['total']}  specs {specs['original']}")
-    print(f"reference: hidden {on_reference['passed']}/{on_reference['total']}  specs {specs['reference']}")
+    print(f"original:  hidden {on_original['passed']}/{on_original['total']}  specs "
+          f"{specs['original']['pass']} passed, {specs['original']['fail']} failed")
+    print(f"reference: hidden {on_reference['passed']}/{on_reference['total']}  specs "
+          f"{specs['reference']['pass']} passed, {specs['reference']['fail']} failed")
     for name in on_reference["failed"]:
         print(f"  reference fails: {name}")
     problems = []
     if on_original["total"] == 0 or on_original["passed"] == on_original["total"]:
         problems.append("the hidden checks do not fail on the original project")
-    if on_reference["total"] == 0 or on_reference["failed"] or on_reference["total"] != on_original["total"]:
+    if not on_reference["approved"] or on_reference["total"] != on_original["total"]:
         problems.append("the hidden checks do not all pass on the reference")
-    if specs["original"]["fail"] or specs["reference"]["fail"]:
-        problems.append("the project's own specs fail")
+    if any(not data["valid"] or data["pass"] == 0 or data["fail"] for data in specs.values()):
+        problems.append("project tests failed or did not execute completely")
     shutil.rmtree(work)
     if problems:
         sys.exit("selftest failed: " + "; ".join(problems))

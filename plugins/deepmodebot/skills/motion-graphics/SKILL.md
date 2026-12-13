@@ -40,6 +40,7 @@ Build studio-grade code-rendered videos, promos, explainers, 3D hero shots, pixe
 | Task | Read |
 | --- | --- |
 | Pick engines, inspect all 11 verified repos & license boundaries | `references/repo-stack-matrix.md` |
+| Static motion craft findings, priorities and upstream sources | `references/motion-craft-gates.md`; for interactive UI findings see `skill://frontend-ui/references/playbook/ui-craft-gates.md` |
 | Music beat-grid fitting (`librosa`), drum-band hits, SFX & `-14 LUFS` mix | `references/beat-sync-and-sound.md` |
 | 3D (`three.js`), baked Rapier physics, postprocessing, `pixelfx`, `p5.brush`, Blender MCP | `references/visual-craft-and-physics.md` |
 | `STORYBOARD.md` template, viewer *reads* timing, 3-zoom QA & `P/F/V/S/B/D/A/Q` rubric | `references/review-checklist-and-storyboard.md`, `assets/templates/STORYBOARD.md` |

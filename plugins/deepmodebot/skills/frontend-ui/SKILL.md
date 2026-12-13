@@ -40,6 +40,7 @@ Explore the project first (`package.json`, existing components, tokens), then lo
 | --- | --- |
 | Per-project `TASTE.md` (Web + Mobile lock), Vibe-Code Autopsy, Tufte/FT data viz | `references/playbook/00a-taste-constitution.md`, `dmb gate taste-init`, `assets/templates/TASTE.md` |
 | 150 binary pass/fail UX rules (IA, Fitts's Law, forms, tables, AI ops, mobile/a11y) | `references/playbook/10-ux-rules.md`, `assets/templates/UX_RULES.md` |
+| Static UI craft findings, priorities, project markers and upstream sources | `references/playbook/ui-craft-gates.md`; for video findings see `skill://motion-graphics/references/motion-craft-gates.md` |
 | Art direction, `DESIGN.md`, archetypes, starter CSS kits | `references/playbook/00-art-direction.md`, `assets/themes/awwwards-monograph.css`, `assets/themes/awwwards-brutalist.css`, `assets/themes/layouts.css`, `references/playbook/06-typography-layout.md`, `references/playbook/06a-color.md` |
 | Awwwards choreography, Lenis/GSAP single-RAF, WebGL gating | `references/playbook/05b-awwwards-choreography.md`, `references/patterns/awwwards-teardowns.md` |
 | Icons, imagery, SVG restraint & data visualization | `references/playbook/06b-media-icons-charts.md` |

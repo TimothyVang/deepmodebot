@@ -5362,7 +5362,12 @@ fn compute_code_tree_sha(
 ) -> String {
     let mut sorted: Vec<&str> = files.iter().map(String::as_str).collect();
     sorted.sort_unstable();
-    let mut buf = format!("mode:{}\n", if staged { "staged" } else { "worktree" });
+    let checkout = real_path(root);
+    let revision = base.map(|reference| {
+        dmb_git(root, &["rev-parse", "--verify", "--end-of-options", reference]).stdout
+    }).unwrap_or_default();
+    let mut buf = format!("checkout:{checkout:?}\nbase:{}\nmode:{}\n",
+        revision.trim(), if staged { "staged" } else { "worktree" });
     for rel in sorted {
         let b_src = read_git_blob(root, base, rel);
         let h_src = read_head_source(root, rel, staged);
@@ -7018,6 +7023,16 @@ function beta(y: number): number { return y + 1; }
         assert!(!MetricChange::new("npath", 1, 2).significant());
         assert!(!MetricChange::new("npath", 6, 10).significant());
         assert!(MetricChange::new("npath", 4, 8).significant());
+    }
+
+    #[test]
+    fn impact_quality_binds_receipts_to_checkout_even_with_identical_files() {
+        let first = init_py_repo("quality-first");
+        let other = init_py_repo("quality-other");
+        let files = vec!["src/app.py".to_string()];
+        let fingerprint = |root: &Path| compute_code_tree_sha(root, None, &files, false);
+        assert_ne!(fingerprint(&first.0), fingerprint(&other.0));
+        assert_eq!(fingerprint(&first.0), fingerprint(&first.0.join(".")));
     }
 
     #[test]

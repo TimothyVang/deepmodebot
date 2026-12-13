@@ -1,3 +1,4 @@
+use crate::motion_craft;
 use crate::util::{
     advance_c_like_scanner, json_escape, normalize_rel, parallel_map, walk_files, CScanState,
     SKIP_DIRS,
@@ -9,7 +10,7 @@ use std::process::ExitCode;
 const STORYBOARD_MD: &str =
     include_str!("../../../plugins/deepmodebot/skills/motion-graphics/assets/templates/STORYBOARD.md");
 
-pub const MOTION_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "scss"];
+pub const MOTION_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "scss", "py"];
 
 const STORYBOARD_CANDIDATES: &[&str] = &[
     "STORYBOARD.md",
@@ -52,15 +53,18 @@ pub fn is_remotion_file(text: &str) -> bool {
         || text.contains("useCurrentFrame(")
 }
 
-pub fn is_motion_graphics_file(rel: &str, text: &str) -> bool {
-    let low = rel.replace('\\', "/").to_ascii_lowercase();
-    if low.contains("/tests/")
+fn is_excluded_motion_path(low: &str) -> bool {
+    low.contains("/tests/")
         || low.contains("/__tests__/")
         || low.contains("/fixtures/")
         || low.starts_with("tests/")
         || low.starts_with("evals/")
         || low.starts_with("plugins/deepmodebot/")
-    {
+}
+
+pub fn is_motion_graphics_file(rel: &str, text: &str) -> bool {
+    let low = rel.replace('\\', "/").to_ascii_lowercase();
+    if is_excluded_motion_path(&low) || low.ends_with(".py") {
         return false;
     }
     if is_remotion_file(text)
@@ -197,16 +201,56 @@ fn scan_motion_line(
 }
 
 pub fn scan_motion(rel: &str, text: &str) -> Vec<MotionFinding> {
-    if !is_motion_graphics_file(rel, text) {
-        return Vec::new();
-    }
-    let remotion = is_remotion_file(text);
-    let stripped = strip_comments_keep_lines(text);
     let mut findings = Vec::new();
-    for (idx, line) in stripped.lines().enumerate() {
-        scan_motion_line(rel, idx + 1, line, remotion, &mut findings);
+    if is_motion_graphics_file(rel, text) {
+        let cleaned = strip_comments_keep_lines(text);
+        if is_motion_graphics_file(rel, &cleaned) {
+            scan_composition(rel, &cleaned, &mut findings);
+        }
     }
     findings
+}
+
+fn scan_composition(rel: &str, cleaned: &str, findings: &mut Vec<MotionFinding>) {
+    let remotion = is_remotion_file(cleaned);
+    for (idx, line) in cleaned.lines().enumerate() {
+        scan_motion_line(rel, idx + 1, line, remotion, findings);
+    }
+    findings.extend(motion_craft::scan_composition(rel, cleaned, remotion));
+}
+
+pub fn scan_motion_file(rel: &str, text: &str) -> (bool, Vec<MotionFinding>) {
+    let low = rel.replace('\\', "/").to_ascii_lowercase();
+    if is_excluded_motion_path(&low) {
+        return (false, Vec::new());
+    }
+    if low.ends_with(".py") {
+        return scan_python_file(rel, text);
+    }
+    let candidate = is_motion_graphics_file(rel, text);
+    if !candidate && !crate::encode::mentions_ffmpeg(text) {
+        return (false, Vec::new());
+    }
+    let cleaned = strip_comments_keep_lines(text);
+    let mut found = motion_craft::scan_encode(rel, &cleaned);
+    let is_motion = candidate && is_motion_graphics_file(rel, &cleaned);
+    if is_motion {
+        scan_composition(rel, &cleaned, &mut found);
+    }
+    (is_motion, found)
+}
+
+fn scan_python_file(rel: &str, text: &str) -> (bool, Vec<MotionFinding>) {
+    if !motion_craft::is_manim_scene(text) && !crate::encode::mentions_ffmpeg(text) {
+        return (false, Vec::new());
+    }
+    let source = crate::craft_scan::python_source(text);
+    let mut found = motion_craft::scan_encode(rel, &source);
+    let manim = motion_craft::is_manim_scene(&source);
+    if manim {
+        found.extend(motion_craft::scan_python(rel, &source));
+    }
+    (manim, found)
 }
 
 fn init_storyboard(root: &Path, overwrite: bool, json_mode: bool) -> ExitCode {
@@ -392,10 +436,7 @@ fn run_scan(cfg: &MotionArgs) -> ExitCode {
         let Ok(text) = fs::read_to_string(path) else {
             return (false, Vec::new());
         };
-        if !is_motion_graphics_file(&rel, &text) {
-            return (false, Vec::new());
-        }
-        (true, scan_motion(&rel, &text))
+        scan_motion_file(&rel, &text)
     });
 
     let mut scanned_motion_files = 0usize;
@@ -403,8 +444,8 @@ fn run_scan(cfg: &MotionArgs) -> ExitCode {
     for (is_motion, mut found) in per_file {
         if is_motion {
             scanned_motion_files += 1;
-            findings.append(&mut found);
         }
+        findings.append(&mut found);
     }
     let storyboard_ok = has_storyboard(&cfg.root);
     if scanned_motion_files > 0 && !storyboard_ok {
@@ -417,9 +458,9 @@ fn run_scan(cfg: &MotionArgs) -> ExitCode {
             fix: "Run `dmb gate motion init` and lock logline, palette, Banned list, BPM, and shot reads per skill://motion-graphics.",
         });
     }
-    let p0 = findings.iter().filter(|f| f.severity == "P0").count();
-    let p1 = findings.iter().filter(|f| f.severity == "P1").count();
-    let blocked = p0 > 0 || (cfg.fail_on_p1 && p1 > 0);
+    let blocked = findings.iter().any(|f| {
+        f.severity == "P0" || (f.severity == "P1" && (cfg.fail_on_p1 || motion_craft::craft_rule(f.rule).is_some()))
+    });
     print_motion_report(&findings, scanned_motion_files, storyboard_ok, blocked, cfg.json_mode);
     if blocked { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }
@@ -460,12 +501,13 @@ export const HeroShot = () => {
         assert!(rules.contains(&"motion-unbaked-physics-delta"), "got {rules:?}");
 
         let clean_remotion = r#"
-import { useCurrentFrame, interpolate, random } from "remotion";
+import { useCurrentFrame, useVideoConfig, interpolate, random } from "remotion";
 export const CleanShot = () => {
   const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const jitter = random(`seed-${frame}`) * 10;
   // Math.random() inside comments must be ignored
-  return <div style={{ transform: `translateY(${jitter}px)`, opacity: interpolate(frame, [0, 20], [0, 1]), transition: 'none' }} />;
+  return <div style={{ transform: `translateY(${jitter}px)`, opacity: interpolate(frame, [0, 0.66 * fps], [0, 1], { extrapolateRight: 'clamp' }), transition: 'none' }} />;
 };
 "#;
         let clean = scan_motion("src/compositions/CleanShot.tsx", clean_remotion);

@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 25,
+  "next_id": 34,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2238,6 +2238,402 @@
       ],
       "id": "P24",
       "name": "No unified front-door deepmode CLI alias or streaming guarded runner existed; old dmb-studio run silently exited 0 on gate rejections, lacked streaming/Ctrl-C/thread-prefix/dry-run/route/attach/cancel support, and did not install the deepmode binary alias.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100",
+          "cause_key": "The curated reference catalog did not map frontend or motion techniques to checks on submitted projects",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/slop.rs",
+            "native/dmb-gate/src/skill_check.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "native/dmb-gate/tests/support/fm100_fixtures.rs",
+            "native/crates/dmb-tools/tests/tools_tests.rs",
+            "native/crates/dmb-tools/data/repo-references.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/ui-craft-gates.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/motion-craft-gates.md",
+            ".omp/skills/verify-deepmodebot/features/repositories.md",
+            "docs/research/frontend-motion-100.md"
+          ],
+          "fixed": [
+            "catalog-crosslinks",
+            "gate-fixtures",
+            "skill-validation",
+            "binary-matrix"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "catalog-crosslinks",
+            "gate-fixtures",
+            "skill-validation",
+            "binary-matrix"
+          ],
+          "proposal_sha256": "e14e21e897a249690a3f08e78979725a1d2e6189f3cfeb99540bde98b44e7c7d",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Connect evidence to runnable checks and distinguish local static signals from upstream requirements. Validate the real binary on violating and clean input and check the shipped skill references."
+        }
+      ],
+      "id": "P25",
+      "name": "The curated reference catalog did not map frontend or motion techniques to checks on submitted projects",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "catalog-consumer",
+          "cause_key": "New records inherited the older research date and unrelated archive URL when merged",
+          "domain": "catalog-provenance",
+          "files": [
+            "native/crates/dmb-tools/src/repo_ops.rs",
+            "native/crates/dmb-tools/tests/tools_tests.rs"
+          ],
+          "fixed": [
+            "cohort-provenance-preserved",
+            "original-catalog-search-preserved"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "cohort-provenance-preserved",
+            "original-catalog-search-preserved"
+          ],
+          "proposal_sha256": "990fc078dd61621eddd3a3b7cdb1400820e59d0f9696bbefe7baeb89d4370703",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Prefer record-level reviewed and archive fields while retaining prior catalog defaults, to avoid attributing unarchived primary sources to an older archive."
+        }
+      ],
+      "id": "P26",
+      "name": "New records inherited the older research date and unrelated archive URL when merged",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100_e2e",
+          "cause_key": "Default CLI exit status allowed findings from the frontend-motion rule catalog to pass CI",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/ui-craft-gates.md",
+            "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/motion-craft-gates.md",
+            ".omp/skills/verify-deepmodebot/features/repositories.md"
+          ],
+          "fixed": [
+            "all-catalog-findings-block",
+            "clean-project-passes",
+            "legacy-defaults-preserved"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "all-catalog-findings-block",
+            "clean-project-passes",
+            "legacy-defaults-preserved"
+          ],
+          "proposal_sha256": "7aa312de4a91c31780f229144572d50db49d37906637c5f813cd0138c17e6ff5",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Promote every craft finding to a blocking severity and enforce motion craft P1 even without the opt-in flag, preserving legacy priorities and testing bad and good CLI inputs."
+        }
+      ],
+      "id": "P27",
+      "name": "Default CLI exit status allowed findings from the frontend-motion rule catalog to pass CI",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100",
+          "cause_key": "Whole-file signals incorrectly block unrelated code or hide missing guards; parallel detector lists drift and corrected fixtures did not require exit zero.",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/craft_scan.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/encode.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "native/dmb-gate/tests/support/fm100_fixtures.rs",
+            ".omp/skills/verify-deepmodebot/features/repositories.md"
+          ],
+          "fixed": [
+            "scoped-motion",
+            "scoped-ui",
+            "clean-exits",
+            "catalog-parity"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "scoped-motion",
+            "scoped-ui",
+            "clean-exits",
+            "catalog-parity"
+          ],
+          "proposal_sha256": "70d57b73e0c2cc50e80c749eb8d04dcfcea46794d50cef5057133cd1270b23a7",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Bind detectors and metadata, share source offsets and quoted-call scanning, scope motion and accessibility checks, and require clean corrected CLI runs."
+        }
+      ],
+      "id": "P28",
+      "name": "Whole-file signals incorrectly block unrelated code or hide missing guards; parallel detector lists drift and corrected fixtures did not require exit zero.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Unexecuted tests, loose Studio scores, repeat gate failures and unbound evidence obscure actual completion and effort.",
+          "domain": "agent-impact",
+          "files": [
+            "evals/outcome/run.py",
+            "evals/outcome/test_run.py",
+            "evals/outcome/replay.py",
+            "evals/outcome/test_replay.py",
+            "evals/outcome/README.md",
+            "evals/impact/pilot.py",
+            "evals/impact/test_pilot.py",
+            "evals/impact/corpus.json",
+            "evals/impact/README.md",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/agy.rs",
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-studio/src/evals.rs",
+            "native/crates/dmb-studio/src/store.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "trustworthy-oracles",
+            "scoped-proofs",
+            "isolated-replay",
+            "repeatable-pilot"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "trustworthy-oracles",
+            "scoped-proofs",
+            "isolated-replay",
+            "repeatable-pilot"
+          ],
+          "proposal_sha256": "333b9ce7b4b267b1bb32b58c6fae39251c3455e12c28c1ba43ee64b5ba540b40",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Strengthen test and task oracles, bind proof to project and subcheck, isolate replay, compare pinned repeated tasks and measure effort and agreement independently."
+        }
+      ],
+      "id": "P29",
+      "name": "Unexecuted tests, loose Studio scores, repeat gate failures and unbound evidence obscure actual completion and effort.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "The current delivery surface does not expose a controlled repeated holdout with operator costs and matched arms.",
+          "domain": "agent-impact",
+          "files": [
+            "native/crates/dmb-tools/src/dev_tools.rs",
+            "evals/impact/run.py",
+            "evals/impact/pilot.py",
+            "evals/impact/test_pilot.py",
+            "evals/impact/corpus.json",
+            "evals/impact/README.md",
+            "evals/README.md",
+            "evals/outcome/README.md",
+            ".agents/skills/verify-deepmodebot/SKILL.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            ".omp/skills/verify-deepmodebot/SKILL.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "plan-locked",
+            "heldout-coverage",
+            "failure-denominator",
+            "effort-accounting"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "plan-locked",
+            "heldout-coverage",
+            "failure-denominator",
+            "effort-accounting"
+          ],
+          "proposal_sha256": "86a118b0cf2b03bee3876aec5cd0aa2d8d16128f87ee8dbe42fe87a8c62136c0",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Expose an impact runner via verify-control, seal assignments and results, include failed and missing work, document first-run and all-repeats measures and independent judge status."
+        }
+      ],
+      "id": "P30",
+      "name": "The current delivery surface does not expose a controlled repeated holdout with operator costs and matched arms.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Blind forwarding of a repeated block causes automatic stop continuations even when verification inputs did not change.",
+          "domain": "agent-impact",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "test/impact-stop.test.mjs"
+          ],
+          "fixed": [
+            "stop-pause",
+            "changed-evidence-rechecked"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "stop-pause",
+            "changed-evidence-rechecked"
+          ],
+          "proposal_sha256": "233464f5f513e88d17b1508080896721e3012bcef3b68f9183dd457c96ab9197",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Translate native duplicate verdict into an explicit incomplete pause status instead of queuing another automatic retry; retain pre-ship block."
+        }
+      ],
+      "id": "P31",
+      "name": "Blind forwarding of a repeated block causes automatic stop continuations even when verification inputs did not change.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "impact10",
+          "cause_key": "Identical patch contents at distinct worktree paths could share a quality fingerprint; typed proofs require updated instructions.",
+          "domain": "agent-impact",
+          "files": [
+            "native/dmb-gate/src/code_quality.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "test/impact-stop.test.ts",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md"
+          ],
+          "fixed": [
+            "checkout-identity",
+            "typed-proof-receipt"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "checkout-identity",
+            "typed-proof-receipt"
+          ],
+          "proposal_sha256": "fef7e6384a5ae12ca9d349d514e8ed5b28a2d22ae2da84961352f6bf3feca570",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Bind quality to canonical checkout and base revision, document test proof forms, exercise pause transports and retain target checks."
+        }
+      ],
+      "id": "P32",
+      "name": "Identical patch contents at distinct worktree paths could share a quality fingerprint; typed proofs require updated instructions.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "replay",
+          "cause_key": "Direct impact execution mounts candidate metadata that sealed replay excludes.",
+          "domain": "agent-impact",
+          "files": [
+            "evals/outcome/replay.py",
+            "evals/outcome/test_replay.py"
+          ],
+          "fixed": [
+            "metadata-hidden",
+            "replay-preserved"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "metadata-hidden",
+            "replay-preserved"
+          ],
+          "proposal_sha256": "b6fcab0255aa2128710df8a8da62fb1cbcc9c89a94a45ee13dcbd265641c0b79",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Stage a filtered candidate for every verifier invocation and check the entire mount boundary using Docker."
+        }
+      ],
+      "id": "P33",
+      "name": "Direct impact execution mounts candidate metadata that sealed replay excludes.",
       "opened_round": 1
     }
   ],

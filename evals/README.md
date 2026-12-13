@@ -1,6 +1,6 @@
 # Evals
 
-Four suites distinguish routing, delivery outcomes, review quality and workflow coverage.
+Five suites distinguish routing, delivery outcomes, review quality, workflow coverage and repeated impact.
 They live at the repo root, not in the installed plugin.
 Raw runs stay in contained `.scratch/` directories; reviewed publication reports live in `evals/results/`.
 Retain the raw evidence behind a report. Never replace a failed attempt with a rerun under the same ID.
@@ -40,6 +40,12 @@ Each task in `outcome/tasks/` is a small project, a request in a user's words, a
 Hidden checks are the primary score. Two explicitly selected, blinded judges add a second view. Record whether they come from different model families; two models from one family are not cross-family validation.
 Design, tasks, and how to rerun are in `outcome/README.md`.
 Each run writes a results file in `results/` with notes per candidate, both judges' verdicts, and a recommendation.
+
+## Repeated impact
+
+[Impact](impact/README.md) pairs two skill revisions across five task lanes and three repetitions. It records failed and missing attempts, retries, tool denials, operator effort and task-level uncertainty. Run the original/reference controls before spending a model budget. Public controls do not establish live uplift.
+
+Studio dataset evaluation is separate. `data_type: "kv"` or `"exact"` compares trimmed text exactly; `"json"` compares a parsed response with the JSON value in `outputs.expected`. Use `"contains"` or an explicit `outputs.contains` in a `kv` example only for substring retrieval. Missing or blank expectations are unscored. A provider error is not a correct response. For independently verified file behavior, use the executable outcome or impact suite.
 
 ## Review quality
 

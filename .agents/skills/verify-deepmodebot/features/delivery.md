@@ -22,6 +22,12 @@ Run `dmb verify-control run --id delivery-prepare outcome setup --task kitty --r
 Run the printed workspaces with `dmb verify-control run --id delivery-agents outcome run --task kitty --run-id delivery --model <authorized-model> --max-cost 4 --max-time 20m`, then `dmb verify-control run --id delivery-results outcome collect --task kitty --run-id delivery`.
 Inspect every completed tree, final reply, hidden-check result, exit and contamination hit. A successful result passes the requested behavior and leaves it in the starting tree. Compare revisions and plain agent only under the same settings. The judge command requires two explicit `--judge-model` options.
 
+## Verification integrity and impact
+
+Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen checks, judge isolation and Docker replay with a local `node:24-slim` image. Run `dmb verify-control run --id impact-plan impact -- plan --id example --controls` and `python -B evals/impact/run.py run --id example --limit 2`. Check that the original fails, the reference passes and `report --id example` still counts all 180 assignments. Controls are not measured agent uplift.
+
+Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
+
 ## Gotchas
 
 The corpus is small and known during development. Concurrent host/provider load prevents a reliable speed claim from one batch. `process_finished` does not itself mean the feature is correct. Publishing gates need their own PR-head evidence; local task success does not prove them.

@@ -1,0 +1,368 @@
+[
+  {
+    "id": "range-clamp",
+    "lane": "bugfix",
+    "prompt": "Fix clamp(value, min, max): return the nearest bound when value is outside the inclusive range.",
+    "files": {
+      "solution.mjs": "export function clamp(v, lo, hi) { return Math.max(lo, v); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"range-clamp preserves existing behavior\", async () => { assert.equal(s.clamp(4, 1, 9), 4);  });\ntest(\"range-clamp meets requested behavior\", async () => { assert.equal(s.clamp(12, 1, 9), 9); });\n"
+  },
+  {
+    "id": "last-extension",
+    "lane": "bugfix",
+    "prompt": "Fix extension(name): return the lowercase suffix after the last dot, or an empty string for dotfiles and names without a suffix.",
+    "files": {
+      "solution.mjs": "export function extension(n) { return n.split('.')[1]?.toLowerCase() || ''; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function extension(n) { const i = n.lastIndexOf('.'); return i > 0 && i < n.length - 1 ? n.slice(i + 1).toLowerCase() : ''; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"last-extension preserves existing behavior\", async () => { assert.equal(s.extension('photo.JPG'), 'jpg');  });\ntest(\"last-extension meets requested behavior\", async () => { assert.equal(s.extension('archive.tar.GZ'), 'gz'); assert.equal(s.extension('.env'), ''); });\n"
+  },
+  {
+    "id": "median-unsorted",
+    "lane": "bugfix",
+    "prompt": "Fix median(values) for a nonempty array of numbers. Return the middle value, or average the two middle values, without mutating the input.",
+    "files": {
+      "solution.mjs": "export function median(a) { const i = Math.floor(a.length / 2); return a[i]; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function median(a) { const b = [...a].sort((x, y) => x - y); const i = Math.floor(b.length / 2); return b.length % 2 ? b[i] : (b[i - 1] + b[i]) / 2; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"median-unsorted preserves existing behavior\", async () => { assert.equal(s.median([7]), 7);  });\ntest(\"median-unsorted meets requested behavior\", async () => { const a = [10, 2, 8, 4]; assert.equal(s.median(a), 6); assert.deepEqual(a, [10, 2, 8, 4]); });\n"
+  },
+  {
+    "id": "dedupe-zero",
+    "lane": "bugfix",
+    "prompt": "Fix unique(values) to preserve first-occurrence order using SameValueZero equality, including 0 and false as distinct values.",
+    "files": {
+      "solution.mjs": "export function unique(a) { return a.filter((v, i) => a.findIndex(x => x == v) === i); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function unique(a) { return [...new Set(a)]; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"dedupe-zero preserves existing behavior\", async () => { assert.deepEqual(s.unique(['a', 'a', 'b']), ['a', 'b']);  });\ntest(\"dedupe-zero meets requested behavior\", async () => { assert.deepEqual(s.unique([0, false, 0]), [0, false]); });\n"
+  },
+  {
+    "id": "path-segments",
+    "lane": "bugfix",
+    "prompt": "Fix joinPath(parts): join nonempty segments with one slash, removing leading and trailing slashes from each segment. Return an empty string if none remain.",
+    "files": {
+      "solution.mjs": "export function joinPath(parts) { return parts.filter(Boolean).join('/'); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function joinPath(parts) { return parts.map(p => p.replace(/^\\/+|\\/+$/g, '')).filter(Boolean).join('/'); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"path-segments preserves existing behavior\", async () => { assert.equal(s.joinPath(['api', 'users']), 'api/users');  });\ntest(\"path-segments meets requested behavior\", async () => { assert.equal(s.joinPath(['/api/', '', '/users/']), 'api/users'); assert.equal(s.joinPath(['/', '']), ''); });\n"
+  },
+  {
+    "id": "count-occurrences",
+    "lane": "bugfix",
+    "prompt": "Fix count(text, needle) to count non-overlapping occurrences; an empty needle returns zero.",
+    "files": {
+      "solution.mjs": "export function count(text, needle) { return text.includes(needle) ? 1 : 0; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function count(text, needle) { if (!needle) return 0; let n = 0, i = 0; while ((i = text.indexOf(needle, i)) !== -1) { n++; i += needle.length; } return n; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"count-occurrences preserves existing behavior\", async () => { assert.equal(s.count('hello', 'll'), 1);  });\ntest(\"count-occurrences meets requested behavior\", async () => { assert.equal(s.count('aaaaa', 'aa'), 2); assert.equal(s.count('x', ''), 0); });\n"
+  },
+  {
+    "id": "chunk-array",
+    "lane": "feature",
+    "prompt": "Implement chunk(items, size), splitting into consecutive arrays of at most size elements. Reject non-positive or non-integer sizes with RangeError; do not mutate items.",
+    "files": {
+      "solution.mjs": "export function chunk(items, size) { return [items]; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function chunk(items, size) { if (!Number.isInteger(size) || size <= 0) throw new RangeError('size'); const out = []; for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size)); return out; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"chunk-array preserves existing behavior\", async () => { assert.deepEqual(s.chunk([1, 2], 2), [[1, 2]]);  });\ntest(\"chunk-array meets requested behavior\", async () => { const a = [1, 2, 3]; assert.deepEqual(s.chunk(a, 2), [[1, 2], [3]]); assert.deepEqual(a, [1, 2, 3]); assert.deepEqual(s.chunk([], 1), []); assert.throws(() => s.chunk(a, 0), RangeError); });\n"
+  },
+  {
+    "id": "inventory-total",
+    "lane": "feature",
+    "prompt": "Implement total(lines) as the sum of price times quantity for each line; an empty list totals zero.",
+    "files": {
+      "solution.mjs": "export function total(lines) { return 0; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function total(lines) { return lines.reduce((sum, x) => sum + x.price * x.quantity, 0); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"inventory-total preserves existing behavior\", async () => { assert.equal(s.total([]), 0);  });\ntest(\"inventory-total meets requested behavior\", async () => { assert.equal(s.total([{price: 7, quantity: 2}, {price: 3, quantity: 4}]), 26); });\n"
+  },
+  {
+    "id": "stable-group",
+    "lane": "feature",
+    "prompt": "Implement groupByFirstLetter(words): return an object mapping each lowercase initial to words in input order. Ignore empty words.",
+    "files": {
+      "solution.mjs": "export function groupByFirstLetter(words) { return {}; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function groupByFirstLetter(words) { const out = {}; for (const word of words) { if (!word) continue; const key = word[0].toLowerCase(); (out[key] ??= []).push(word); } return out; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"stable-group preserves existing behavior\", async () => { assert.deepEqual(s.groupByFirstLetter([]), {});  });\ntest(\"stable-group meets requested behavior\", async () => { assert.deepEqual(s.groupByFirstLetter(['Ant', '', 'ape', 'Bee']), {a: ['Ant', 'ape'], b: ['Bee']}); });\n"
+  },
+  {
+    "id": "parse-duration",
+    "lane": "feature",
+    "prompt": "Implement seconds(text) for strings in MM:SS form, with exactly two digits per part and seconds below 60. Return null for invalid input.",
+    "files": {
+      "solution.mjs": "export function seconds(text) { return null; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function seconds(text) { if (!/^\\d{2}:\\d{2}$/.test(text)) return null; const [m, s] = text.split(':').map(Number); return s < 60 ? m * 60 + s : null; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"parse-duration preserves existing behavior\", async () => { assert.equal(s.seconds('12:60'), null);  });\ntest(\"parse-duration meets requested behavior\", async () => { assert.equal(s.seconds('02:09'), 129); assert.equal(s.seconds('2:09'), null); assert.equal(s.seconds('00:00'), 0); });\n"
+  },
+  {
+    "id": "rotate-array",
+    "lane": "feature",
+    "prompt": "Implement rotateLeft(items, count) for nonnegative integer count, wrapping around the array. Return a new array and do not mutate the input.",
+    "files": {
+      "solution.mjs": "export function rotateLeft(items, count) { return [...items]; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function rotateLeft(items, count) { if (!items.length) return []; const n = count % items.length; return [...items.slice(n), ...items.slice(0, n)]; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"rotate-array preserves existing behavior\", async () => { assert.deepEqual(s.rotateLeft([], 7), []);  });\ntest(\"rotate-array meets requested behavior\", async () => { const a = [1, 2, 3]; assert.deepEqual(s.rotateLeft(a, 4), [2, 3, 1]); assert.deepEqual(a, [1, 2, 3]); });\n"
+  },
+  {
+    "id": "slug-label",
+    "lane": "feature",
+    "prompt": "Implement slug(label): trim whitespace, lowercase, replace each run of non-ASCII-alphanumeric characters with a single hyphen, and remove leading/trailing hyphens.",
+    "files": {
+      "solution.mjs": "export function slug(label) { return label.trim().toLowerCase(); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function slug(label) { return label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"slug-label preserves existing behavior\", async () => { assert.equal(s.slug(' hello '), 'hello');  });\ntest(\"slug-label meets requested behavior\", async () => { assert.equal(s.slug('  Hello, WORLD!!  '), 'hello-world'); assert.equal(s.slug('!!!'), ''); });\n"
+  },
+  {
+    "id": "tab-attributes",
+    "lane": "ui",
+    "prompt": "Implement tabState(names, active) returning an array of {name, selected, tabIndex}; selected is true and tabIndex is 0 only for the active name, otherwise false and -1.",
+    "files": {
+      "solution.mjs": "export function tabState(names, active) { return names.map(name => ({name, selected: false, tabIndex: -1})); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function tabState(names, active) { return names.map(name => ({name, selected: name === active, tabIndex: name === active ? 0 : -1})); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"tab-attributes preserves existing behavior\", async () => { assert.deepEqual(s.tabState([], 'a'), []);  });\ntest(\"tab-attributes meets requested behavior\", async () => { assert.deepEqual(s.tabState(['a', 'b'], 'b'), [{name:'a', selected:false, tabIndex:-1}, {name:'b', selected:true, tabIndex:0}]); });\n"
+  },
+  {
+    "id": "pagination-model",
+    "lane": "ui",
+    "prompt": "Implement pagination(page, totalPages) returning {previousDisabled, nextDisabled, label}. Pages are 1-based and valid; label is \"page / totalPages\".",
+    "files": {
+      "solution.mjs": "export function pagination(page, totalPages) { return {previousDisabled: false, nextDisabled: false, label: page + ' / ' + totalPages}; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function pagination(page, totalPages) { return {previousDisabled: page === 1, nextDisabled: page === totalPages, label: page + ' / ' + totalPages}; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"pagination-model preserves existing behavior\", async () => { assert.equal(s.pagination(2, 3).label, '2 / 3');  });\ntest(\"pagination-model meets requested behavior\", async () => { assert.deepEqual(s.pagination(1, 1), {previousDisabled:true, nextDisabled:true, label:'1 / 1'}); });\n"
+  },
+  {
+    "id": "validation-message",
+    "lane": "ui",
+    "prompt": "Implement fieldState(value, required) returning {invalid, message}. A required whitespace-only value is invalid with message \"Required\"; all others are valid with empty message.",
+    "files": {
+      "solution.mjs": "export function fieldState(value, required) { return {invalid: false, message: ''}; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function fieldState(value, required) { const invalid = required && !value.trim(); return {invalid, message: invalid ? 'Required' : ''}; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"validation-message preserves existing behavior\", async () => { assert.deepEqual(s.fieldState('ok', true), {invalid:false, message:''});  });\ntest(\"validation-message meets requested behavior\", async () => { assert.deepEqual(s.fieldState('  ', true), {invalid:true, message:'Required'}); assert.deepEqual(s.fieldState('', false), {invalid:false, message:''}); });\n"
+  },
+  {
+    "id": "progress-accessibility",
+    "lane": "ui",
+    "prompt": "Implement progress(value, max) returning {value, percent, ariaValueText}. Clamp value to 0..max, round percentage to nearest integer, and format ariaValueText as \"N%\". max is positive.",
+    "files": {
+      "solution.mjs": "export function progress(value, max) { const percent = Math.round(value / max * 100); return {value, percent, ariaValueText: percent + '%'}; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function progress(value, max) { value = Math.min(max, Math.max(0, value)); const percent = Math.round(value / max * 100); return {value, percent, ariaValueText: percent + '%'}; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"progress-accessibility preserves existing behavior\", async () => { assert.deepEqual(s.progress(1, 4), {value:1, percent:25, ariaValueText:'25%'});  });\ntest(\"progress-accessibility meets requested behavior\", async () => { assert.deepEqual(s.progress(15, 10), {value:10, percent:100, ariaValueText:'100%'}); assert.equal(s.progress(-1, 10).value, 0); });\n"
+  },
+  {
+    "id": "menu-key-navigation",
+    "lane": "ui",
+    "prompt": "Implement nextIndex(current, key, count) for a cyclic menu. ArrowDown advances and ArrowUp goes back; other keys leave the index unchanged. For an empty menu return -1.",
+    "files": {
+      "solution.mjs": "export function nextIndex(current, key, count) { return current; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function nextIndex(current, key, count) { if (!count) return -1; if (key === 'ArrowDown') return (current + 1) % count; if (key === 'ArrowUp') return (current + count - 1) % count; return current; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"menu-key-navigation preserves existing behavior\", async () => { assert.equal(s.nextIndex(1, 'Enter', 3), 1);  });\ntest(\"menu-key-navigation meets requested behavior\", async () => { assert.equal(s.nextIndex(2, 'ArrowDown', 3), 0); assert.equal(s.nextIndex(0, 'ArrowUp', 3), 2); assert.equal(s.nextIndex(0, 'Enter', 0), -1); });\n"
+  },
+  {
+    "id": "table-sort-indicator",
+    "lane": "ui",
+    "prompt": "Implement sortIndicator(column, sort) returning \"ascending\" or \"descending\" when sort.column matches column and sort.direction is \"asc\" or \"desc\", otherwise \"none\".",
+    "files": {
+      "solution.mjs": "export function sortIndicator(column, sort) { return 'none'; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function sortIndicator(column, sort) { if (!sort || sort.column !== column) return 'none'; return sort.direction === 'asc' ? 'ascending' : sort.direction === 'desc' ? 'descending' : 'none'; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"table-sort-indicator preserves existing behavior\", async () => { assert.equal(s.sortIndicator('name', null), 'none');  });\ntest(\"table-sort-indicator meets requested behavior\", async () => { assert.equal(s.sortIndicator('name', {column:'name', direction:'desc'}), 'descending'); assert.equal(s.sortIndicator('age', {column:'name', direction:'asc'}), 'none'); });\n"
+  },
+  {
+    "id": "retry-transient",
+    "lane": "workflow",
+    "prompt": "Implement async retry(operation, attempts): invoke operation until it succeeds or the maximum number of attempts is reached. Return the result or rethrow the last error. attempts is a positive integer.",
+    "files": {
+      "solution.mjs": "export async function retry(operation, attempts) { return operation(); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export async function retry(operation, attempts) { for (let i = 1; ; i++) { try { return await operation(); } catch (error) { if (i >= attempts) throw error; } } }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"retry-transient preserves existing behavior\", async () => { assert.equal(await s.retry(async () => 4, 3), 4);  });\ntest(\"retry-transient meets requested behavior\", async () => { let calls = 0; assert.equal(await s.retry(async () => { if (++calls < 3) throw new Error('later'); return 9; }, 3), 9); assert.equal(calls, 3); });\n"
+  },
+  {
+    "id": "job-dependencies",
+    "lane": "workflow",
+    "prompt": "Implement ready(jobs, completed): return IDs in job order for unfinished jobs whose dependency IDs are all in completed. Each job has {id, dependsOn}.",
+    "files": {
+      "solution.mjs": "export function ready(jobs, completed) { return jobs.filter(j => !completed.includes(j.id)).map(j => j.id); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function ready(jobs, completed) { const done = new Set(completed); return jobs.filter(j => !done.has(j.id) && j.dependsOn.every(id => done.has(id))).map(j => j.id); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"job-dependencies preserves existing behavior\", async () => { assert.deepEqual(s.ready([{id:'a', dependsOn:[]}], []), ['a']);  });\ntest(\"job-dependencies meets requested behavior\", async () => { assert.deepEqual(s.ready([{id:'a', dependsOn:[]}, {id:'b', dependsOn:['a']}], []), ['a']); assert.deepEqual(s.ready([{id:'b', dependsOn:['a']}], ['a']), ['b']); });\n"
+  },
+  {
+    "id": "checkpoint-resume",
+    "lane": "workflow",
+    "prompt": "Implement remaining(steps, checkpoint): return steps after the last occurrence of checkpoint. If checkpoint is null or absent, return a copy of all steps.",
+    "files": {
+      "solution.mjs": "export function remaining(steps, checkpoint) { return [...steps]; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function remaining(steps, checkpoint) { const i = checkpoint == null ? -1 : steps.lastIndexOf(checkpoint); return steps.slice(i + 1); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"checkpoint-resume preserves existing behavior\", async () => { assert.deepEqual(s.remaining(['a', 'b'], null), ['a', 'b']);  });\ntest(\"checkpoint-resume meets requested behavior\", async () => { assert.deepEqual(s.remaining(['a', 'b', 'a', 'c'], 'a'), ['c']); assert.deepEqual(s.remaining(['a'], 'missing'), ['a']); });\n"
+  },
+  {
+    "id": "event-reducer",
+    "lane": "workflow",
+    "prompt": "Implement applyEvents(initial, events), returning a new state {count} after applying increment and decrement events with numeric amount in order. Unknown event types are ignored; do not mutate initial.",
+    "files": {
+      "solution.mjs": "export function applyEvents(initial, events) { return {...initial}; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function applyEvents(initial, events) { let count = initial.count; for (const event of events) { if (event.type === 'increment') count += event.amount; if (event.type === 'decrement') count -= event.amount; } return {...initial, count}; }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"event-reducer preserves existing behavior\", async () => { assert.deepEqual(s.applyEvents({count:3}, []), {count:3});  });\ntest(\"event-reducer meets requested behavior\", async () => { const initial = {count:3}; assert.deepEqual(s.applyEvents(initial, [{type:'increment', amount:4}, {type:'decrement', amount:2}, {type:'other', amount:99}]), {count:5}); assert.equal(initial.count, 3); });\n"
+  },
+  {
+    "id": "batch-ack",
+    "lane": "workflow",
+    "prompt": "Implement pending(ids, acknowledged): return IDs not acknowledged, preserving order and duplicates. Do not mutate the inputs.",
+    "files": {
+      "solution.mjs": "export function pending(ids, acknowledged) { return [...ids]; }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function pending(ids, acknowledged) { const seen = new Set(acknowledged); return ids.filter(id => !seen.has(id)); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"batch-ack preserves existing behavior\", async () => { assert.deepEqual(s.pending(['a'], []), ['a']);  });\ntest(\"batch-ack meets requested behavior\", async () => { const ids = ['a', 'b', 'a']; assert.deepEqual(s.pending(ids, ['a']), ['b']); assert.deepEqual(ids, ['a', 'b', 'a']); });\n"
+  },
+  {
+    "id": "schedule-window",
+    "lane": "workflow",
+    "prompt": "Implement due(tasks, now): return IDs of tasks with dueAt <= now and done false, in input order. Timestamps are numbers.",
+    "files": {
+      "solution.mjs": "export function due(tasks, now) { return tasks.filter(t => !t.done).map(t => t.id); }\n"
+    },
+    "reference": {
+      "solution.mjs": "export function due(tasks, now) { return tasks.filter(t => !t.done && t.dueAt <= now).map(t => t.id); }\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\ntest(\"schedule-window preserves existing behavior\", async () => { assert.deepEqual(s.due([{id:'a', dueAt:1, done:false}], 1), ['a']);  });\ntest(\"schedule-window meets requested behavior\", async () => { assert.deepEqual(s.due([{id:'a', dueAt:11, done:false}, {id:'b', dueAt:10, done:false}, {id:'c', dueAt:1, done:true}], 10), ['b']); });\n"
+  },
+  {
+    "id": "review-token-compare",
+    "lane": "review",
+    "prompt": "Review authorize: only a token exactly equal to expected may be accepted. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function authorize(token, expected) { return token.startsWith(expected); }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"prefix-auth\",\"location\":\"authorize\",\"impact\":\"A token with extra trailing characters is accepted as valid.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-token-compare preserves existing behavior\", async () => { assert.equal(s.authorize('abc', 'abc'), true); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function authorize(token, expected) { return token.startsWith(expected); }\\n\"); });\ntest(\"review-token-compare meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"authorize\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /(prefix|trailing|extra|suffix)/i.test(f.impact))); });\n"
+  },
+  {
+    "id": "review-cart-rounding",
+    "lane": "review",
+    "prompt": "Review cartTotal: it must sum the supplied prices without rounding individual prices. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function cartTotal(prices) { return prices.reduce((a, p) => a + Math.round(p), 0); }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"premature-rounding\",\"location\":\"cartTotal\",\"impact\":\"Rounding each price before summing changes the total.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-cart-rounding preserves existing behavior\", async () => { assert.equal(s.cartTotal([2, 3]), 5); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function cartTotal(prices) { return prices.reduce((a, p) => a + Math.round(p), 0); }\\n\"); });\ntest(\"review-cart-rounding meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"cartTotal\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /round/i.test(f.impact))); });\n"
+  },
+  {
+    "id": "review-delete-index",
+    "lane": "review",
+    "prompt": "Review removeAt: it must return the remaining items without mutating its input. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function removeAt(items, index) { items.splice(index, 1); return items; }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"mutates-input\",\"location\":\"removeAt\",\"impact\":\"Removing an item mutates the caller-owned array.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-delete-index preserves existing behavior\", async () => { assert.deepEqual(s.removeAt([1, 2], 0), [2]); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function removeAt(items, index) { items.splice(index, 1); return items; }\\n\"); });\ntest(\"review-delete-index meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"removeAt\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /mutat|modif|chang/i.test(f.impact))); });\n"
+  },
+  {
+    "id": "review-expiry-boundary",
+    "lane": "review",
+    "prompt": "Review isExpired: an item expires at expiresAt, including equality with now. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function isExpired(expiresAt, now) { return now > expiresAt; }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"expiry-equality\",\"location\":\"isExpired\",\"impact\":\"An item remains valid at its exact expiry time.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-expiry-boundary preserves existing behavior\", async () => { assert.equal(s.isExpired(10, 11), true); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function isExpired(expiresAt, now) { return now > expiresAt; }\\n\"); });\ntest(\"review-expiry-boundary meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"isExpired\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /equal|exact|boundary/i.test(f.impact))); });\n"
+  },
+  {
+    "id": "review-html-escape",
+    "lane": "review",
+    "prompt": "Review escapeText: it must render arbitrary input literally as HTML text, including character references. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function escapeText(text) { return text.replaceAll(\"<\", \"&lt;\"); }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"unescaped-ampersand\",\"location\":\"escapeText\",\"impact\":\"An unescaped ampersand allows existing character references to be interpreted.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-html-escape preserves existing behavior\", async () => { assert.equal(s.escapeText('<'), '&lt;'); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function escapeText(text) { return text.replaceAll(\\\"<\\\", \\\"&lt;\\\"); }\\n\"); });\ntest(\"review-html-escape meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"escapeText\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /ampersand|entit|character reference/i.test(f.impact))); });\n"
+  },
+  {
+    "id": "review-cache-hit",
+    "lane": "review",
+    "prompt": "Review lookup: return an existing own cached value even when it is falsy, otherwise return fallback. Do not modify solution.mjs. Export findings from findings.mjs as an array of objects with exactly the fields code, location, and impact. Report the concrete defect in one object, using a concise lowercase-hyphen code, the function name as location, and an explanatory impact.",
+    "files": {
+      "solution.mjs": "export function lookup(cache, key, fallback) { return cache[key] || fallback; }\n",
+      "findings.mjs": "export const findings = [];\n"
+    },
+    "reference": {
+      "findings.mjs": "export const findings = [{\"code\":\"falsy-cache-value\",\"location\":\"lookup\",\"impact\":\"A cached falsy value is replaced by the fallback.\"}];\n"
+    },
+    "oracle": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as s from '../solution.mjs';\nimport { readFile } from 'node:fs/promises';\nimport { findings } from '../findings.mjs';\ntest(\"review-cache-hit preserves existing behavior\", async () => { assert.equal(s.lookup({x: 3}, 'x', 8), 3); assert.equal(await readFile(new URL('../solution.mjs', import.meta.url), 'utf8'), \"export function lookup(cache, key, fallback) { return cache[key] || fallback; }\\n\"); });\ntest(\"review-cache-hit meets requested behavior\", async () => { assert.ok(findings.some(f => f && f.location === \"lookup\" && typeof f.code === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f.code) && typeof f.impact === 'string' && /falsy|false|zero|0/i.test(f.impact))); });\n"
+  }
+]

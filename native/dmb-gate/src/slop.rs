@@ -1839,7 +1839,8 @@ fn append_motion_findings(rel: &str, ext: &str, test_file: bool, text: &str, out
         return;
     }
     out.extend(
-        crate::motion::scan_motion(rel, text)
+        crate::motion::scan_motion_file(rel, text)
+            .1
             .into_iter()
             .filter(|mf| mf.severity == "P0" || mf.severity == "P1")
             .map(|mf| Finding {

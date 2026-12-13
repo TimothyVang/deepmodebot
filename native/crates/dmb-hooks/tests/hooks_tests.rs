@@ -1187,7 +1187,7 @@ fn spec_rubric_full_lifecycle_across_agy_claude_and_omp() {
     );
     assert_eq!(bad_url["block"], true);
 
-    // Init board -> edit allowed -> stop blocked -> MAX_STOP_CONTINUATIONS=3 stops blocking on 4th
+    // Init board -> edit allowed -> incomplete Stop transitions to a terminal pause.
     let o_init: Vec<String> = vec![
         "init".into(), "--root".into(), omp_repo.to_string_lossy().into(),
         "--slug".into(), "o-s1".into(), "--session".into(), osid.into(),
@@ -1211,9 +1211,9 @@ fn spec_rubric_full_lifecycle_across_agy_claude_and_omp() {
     for attempt in 0..3 {
         let r = handle_omp_json("session-stop", &o_stop_payload);
         assert_eq!(r["decision"], "block", "stop attempt {attempt} should block");
+        assert_eq!(r["pause"], attempt > 0);
     }
-    // 4th stop hits MAX_STOP_CONTINUATIONS=3 cap and allows!
-    assert_eq!(handle_omp_json("session-stop", &o_stop_payload), json!({}));
+    assert_eq!(handle_omp_json("session-stop", &o_stop_payload)["pause"], true);
 }
 
 // ============================================================================
@@ -2311,7 +2311,7 @@ fn pause_safe_wip_commits_stop_hook_and_worker_slice_anti_tamper() {
 // ============================================================================
 
 #[test]
-fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
+fn impact_stop_pause_persists_without_mark_and_across_claude_turns() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("stop-loop-turn2");
     let proj = tmp.path().join("proj");
@@ -2331,7 +2331,7 @@ fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
     env.set("PLUGIN_DATA", agy_data.to_string_lossy());
     env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
 
-    // 1. Agy: Stop without any prior PreInvocation mark file still persists stop_continuations
+    // A fresh Stop persists the failure fingerprint without requiring prior activation.
     let agy_sid = "fresh-stop-agy";
     let init_agy: Vec<String> = vec![
         "init".into(), "--root".into(), proj.to_string_lossy().into(),
@@ -2346,26 +2346,22 @@ fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
         "terminationReason": "NO_TOOL_CALL",
         "continuationActive": true
     });
-    for attempt in 0..3 {
-        assert_eq!(
-            handle_agy_json(&agy_stop.to_string(), false).0["decision"],
-            "continue",
-            "agy stop attempt {attempt} should block"
-        );
-    }
-    // 4th attempt hits MAX_STOP_CONTINUATIONS=3 and allows even though no mark file existed initially!
-    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0, json!({}));
+    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0["decision"], "continue");
+    let paused = handle_agy_json(&agy_stop.to_string(), false).0;
+    assert_eq!(paused["pause"], true);
+    assert_eq!(paused["incomplete"], true);
+    assert!(paused.get("decision").is_none());
 
-    // Without conversationId, stop_hook_active/continuationActive prevents infinite loop
+    // Without a persistent session key, an incomplete board pauses immediately.
     let agy_stop_noid = json!({
         "hookEventName": "Stop",
         "workspacePaths": [proj.to_string_lossy()],
         "terminationReason": "NO_TOOL_CALL",
         "stop_hook_active": true
     });
-    assert_eq!(handle_agy_json(&agy_stop_noid.to_string(), false).0, json!({}));
+    assert_eq!(handle_agy_json(&agy_stop_noid.to_string(), false).0["pause"], true);
 
-    // 2. Claude: Stop without prior mark persists stop_continuations, AND Turn-2 non-/deep prompt resets it
+    // Claude retains incomplete state across repeated Stop calls.
     let claude_sid = "fresh-stop-claude";
     let init_cl: Vec<String> = vec![
         "init".into(), "--root".into(), proj.to_string_lossy().into(),
@@ -2384,16 +2380,16 @@ fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
             "claude stop attempt {attempt} should block"
         );
     }
-    assert!(!handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied);
+    assert!(handle_claude_json("stop", Some(&cdata), &claude_stop.to_string()).denied);
 
-    // Claude without mark/session_id respects stop_hook_active to avoid infinite loop
+    // Claude without a persistent session key pauses rather than auto-retrying.
     let claude_stop_noid = json!({
         "cwd": proj.to_string_lossy(),
         "stop_hook_active": true
     });
-    assert!(!handle_claude_json("stop", None, &claude_stop_noid.to_string()).denied);
+    assert!(handle_claude_json("stop", None, &claude_stop_noid.to_string()).denied);
 
-    // Turn-2+ in Session mode: activate via /deep on Turn 1, exhaust 3 stop blocks, then plain Turn-2 prompt resets stop_continuations
+    // A new user turn does not turn an unresolved failure into approval.
     env.remove("DEEPMODEBOT_SPEC_RUBRIC");
     let c_turn2_sid = "claude-turn2-sess";
     let act1 = json!({
@@ -2412,9 +2408,9 @@ fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
     for _ in 0..3 {
         assert!(handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied);
     }
-    assert!(!handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied);
+    assert!(handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied);
 
-    // Turn 2 user prompt without `/deep` resets stop_continuations on active session!
+    // An ordinary user prompt preserves the incomplete board.
     let act2 = json!({
         "prompt": "please finish S1 now",
         "session_id": c_turn2_sid,
@@ -2423,8 +2419,138 @@ fn stop_hook_loop_cap_persists_without_mark_and_claude_turn2_resets() {
     handle_claude_json("activate", Some(&cdata), &act2.to_string());
     assert!(
         handle_claude_json("stop", Some(&cdata), &stop_t2.to_string()).denied,
-        "Turn 2 must reset stop_continuations so Stop gate arms again"
+        "Turn 2 must preserve enforcement of the incomplete board"
     );
+}
+
+#[test]
+fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipts() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("impact-targets");
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("hook-data").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let project = tmp.path().join("project");
+    make_git_repo(&project, "impact-main");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { x + 1 }\n").unwrap();
+    git(&project, &["add", "src/lib.rs"]);
+    git(&project, &["commit", "-qm", "code"]);
+    let first = tmp.path().join("first");
+    let second = tmp.path().join("second");
+    git(&project, &["worktree", "add", "-qb", "impact-one", first.to_str().unwrap()]);
+    git(&project, &["worktree", "add", "-qb", "impact-two", second.to_str().unwrap()]);
+    fs::write(project.join(".deepmodebot.json"), json!({
+        "extraWriteRoots": [first, second]
+    }).to_string()).unwrap();
+    let sid = "impact-target-session";
+    for target in [&first, &second] {
+        let verdict = handle_omp_json("tool-call", &json!({
+            "ctx": {"cwd": project, "sessionId": sid},
+            "event": {"toolName": "write", "input": {"path": target.join("src/lib.rs"), "content": "updated"}}
+        }).to_string());
+        assert_ne!(verdict["block"], true, "{verdict}");
+        fs::write(target.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { if x > 0 { x + 1 } else { 0 } }\n").unwrap();
+    }
+    let unrelated = tmp.path().join("unrelated");
+    make_git_repo(&unrelated, "impact-unrelated");
+    fs::write(unrelated.join("dirty.txt"), "not this task").unwrap();
+    let stop = json!({"ctx": {"cwd": unrelated, "sessionId": sid}});
+    let missing = handle_omp_json("session-stop", &stop.to_string());
+    assert_eq!(missing["decision"], "block");
+    let reason = missing["reason"].as_str().unwrap();
+    assert!(reason.contains(first.to_str().unwrap()));
+    assert!(reason.contains(second.to_str().unwrap()));
+    assert!(!reason.contains(unrelated.to_str().unwrap()));
+    assert_eq!(handle_omp_json("session-stop", &stop.to_string())["pause"], true);
+    for target in [&first, &second] {
+        assert_eq!(dmb_gate::code_quality::run_cli(&[
+            "diff".into(), "--root".into(), target.to_string_lossy().into_owned(),
+        ]), std::process::ExitCode::SUCCESS);
+    }
+    assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
+    fs::write(second.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { if x > 2 { x + 2 } else { 1 } }\n").unwrap();
+    let stale = handle_omp_json("session-stop", &stop.to_string());
+    assert_eq!(stale["decision"], "block");
+    assert_eq!(stale["pause"], false);
+    let ship = json!({
+        "ctx": {"cwd": unrelated, "sessionId": sid},
+        "event": {"toolName": "bash", "input": {"command": "git push"}}
+    });
+    assert_eq!(handle_omp_json("tool-call", &ship.to_string())["block"], true);
+}
+
+#[test]
+fn impact_reason_and_input_changes_rearm_without_granting_approval() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("impact-reasons");
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "impact-reasons");
+    let mut gates = common::target::TargetGates::default();
+    gates.capture(&root.join("app.txt"), &[root.clone()]).unwrap();
+    assert!(!gates.stop(&root, "impact", true, true, true).unwrap().1);
+    assert!(gates.stop(&root, "impact", true, true, true).unwrap().1);
+    fs::create_dir_all(root.join(".scratch/spec-rubric/sessions")).unwrap();
+    fs::write(root.join(".scratch/spec-rubric/sessions/unrelated.json"), "{}").unwrap();
+    assert!(gates.stop(&root, "impact", true, true, true).unwrap().1);
+    fs::write(root.join("app.txt"), "changed inputs").unwrap();
+    assert!(!gates.stop(&root, "impact", true, true, true).unwrap().1);
+    assert!(gates.stop(&root, "impact", true, true, true).unwrap().1);
+    let args = vec!["init".into(), "--root".into(), root.to_string_lossy().into_owned(),
+        "--slug".into(), "impact".into(), "--session".into(), "impact".into(),
+        "--title".into(), "impact".into(), "--spec".into(), "S1|Required result|cmd:git grep -q expected -- app.txt".into()];
+    assert_eq!(dmb_state::spec_rubric::run_cli(&args), std::process::ExitCode::SUCCESS);
+    assert!(!gates.stop(&root, "impact", true, true, true).unwrap().1);
+    assert!(gates.ship(&root, "impact", true, true, "git push").is_some());
+    let unauthorized = tmp.path().join("fake-root");
+    fs::create_dir_all(&unauthorized).unwrap();
+    assert!(gates.capture(&unauthorized.join("app.txt"), &[root]).is_none());
+    fs::write(unauthorized.join(".git"), "not a git worktree").unwrap();
+    assert!(gates.capture(&unauthorized.join("app.txt"), &[unauthorized]).is_none());
+}
+
+#[test]
+fn impact_shared_stop_transports_pause_incomplete_and_keep_shipping_blocked() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("impact-transports");
+    env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "impact-transports");
+    let claude_data = tmp.path().join("claude-data").to_string_lossy().into_owned();
+    for sid in ["impact-claude", "impact-agy"] {
+        let args = vec!["init".into(), "--root".into(), root.to_string_lossy().into_owned(),
+            "--slug".into(), sid.into(), "--session".into(), sid.into(),
+            "--title".into(), "impact".into(), "--spec".into(),
+            "S1|Required result|cmd:git grep -q expected -- app.txt".into()];
+        assert_eq!(dmb_state::spec_rubric::run_cli(&args), std::process::ExitCode::SUCCESS);
+    }
+    let stop = json!({"cwd":root,"session_id":"impact-claude"});
+    let initial = handle_claude_json("stop", Some(&claude_data), &stop.to_string());
+    assert!(initial.denied);
+    let paused = handle_claude_json("stop", Some(&claude_data), &stop.to_string());
+    let verdict: Value = serde_json::from_str(paused.stdout.as_ref().unwrap()).unwrap();
+    assert_eq!(verdict["continue"], false);
+    assert_eq!(verdict["pause"], true);
+    assert!(verdict.get("decision").is_none());
+    assert!(handle_claude_json("if-active", Some(&claude_data), &json!({
+        "cwd":root,"session_id":"impact-claude","tool_name":"Bash",
+        "tool_input":{"command":"git push"}
+    }).to_string()).denied);
+    let agy_stop = json!({
+        "workspacePaths":[root],"conversationId":"impact-agy","hookEventName":"Stop",
+        "terminationReason":"NO_TOOL_CALL"
+    });
+    assert_eq!(handle_agy_json(&agy_stop.to_string(), false).0["decision"], "continue");
+    let paused = handle_agy_json(&agy_stop.to_string(), false).0;
+    assert_eq!(paused["incomplete"], true);
+    assert!(paused["systemMessage"].as_str().unwrap().contains("NOT approval"));
+    assert!(paused.get("decision").is_none());
+    assert_eq!(handle_agy_json(&json!({
+        "workspacePaths":[root],"conversationId":"impact-agy","hookEventName":"PreToolUse",
+        "toolCall":{"name":"run_command","args":{"CommandLine":"git push"}}
+    }).to_string(), false).0["decision"], "deny");
 }
 
 #[test]

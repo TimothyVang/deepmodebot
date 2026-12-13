@@ -218,18 +218,22 @@ pub fn run(args: &[String]) -> ExitCode {
     run_with_default_parent(args, Path::new("plugins/deepmodebot/skills"))
 }
 
-fn collect_skill_dirs(args: &[String], default_parent: &Path) -> (bool, Vec<PathBuf>) {
+fn collect_skill_dirs(args: &[String], default_parent: &Path) -> Result<(bool, Vec<PathBuf>), &'static str> {
     let mut as_json = false;
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for a in args {
-        if a == "--json" {
-            as_json = true;
-        } else if !a.starts_with("--") {
-            dirs.push(dmb_core::paths::real_path(Path::new(a)));
+    let mut dirs = Vec::new();
+    let mut root = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--json" => as_json = true,
+            "--root" => root = Some(args.next().filter(|v| !v.starts_with('-')).ok_or("--root needs a directory")?),
+            flag if flag.starts_with('-') => return Err("unknown skill-check option"),
+            dir => dirs.push(PathBuf::from(dir)),
         }
     }
+    let base = Path::new(root.unwrap_or("."));
     if dirs.is_empty() {
-        let default_real = dmb_core::paths::real_path(default_parent);
+        let default_real = dmb_core::paths::real_path(&base.join(default_parent));
         if let Ok(rd) = fs::read_dir(&default_real) {
             dirs.extend(
                 rd.flatten()
@@ -239,8 +243,10 @@ fn collect_skill_dirs(args: &[String], default_parent: &Path) -> (bool, Vec<Path
             );
         }
         dirs.sort();
+    } else {
+        dirs = dirs.into_iter().map(|p| dmb_core::paths::real_path(&base.join(p))).collect();
     }
-    (as_json, dirs)
+    Ok((as_json, dirs))
 }
 
 fn collect_sibling_names(dirs: &[PathBuf]) -> HashSet<String> {
@@ -258,7 +264,10 @@ fn collect_sibling_names(dirs: &[PathBuf]) -> HashSet<String> {
 }
 
 fn run_with_default_parent(args: &[String], default_parent: &Path) -> ExitCode {
-    let (as_json, dirs) = collect_skill_dirs(args, default_parent);
+    let (as_json, dirs) = match collect_skill_dirs(args, default_parent) {
+        Ok(selection) => selection,
+        Err(msg) => { eprintln!("skill-check: {msg}"); return ExitCode::from(2); }
+    };
     if dirs.is_empty() {
         let msg = "no skill directories found";
         if as_json {
@@ -382,6 +391,20 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn frontend_motion_100_root_scans_nested_skills_and_reports_broken_references() {
+        let project = crate::tests::TestRepo::new("skill-check-root");
+        let skill = project.0.join("plugins/deepmodebot/skills/sample");
+        fs::create_dir_all(&skill).unwrap();
+        let args = ["--root".into(), project.0.to_string_lossy().into_owned()];
+        let header = "---\nname: sample\ndescription: Verify root discovery.\n---\n";
+        fs::write(skill.join("SKILL.md"), header).unwrap();
+        assert_eq!(run(&args), ExitCode::SUCCESS);
+        fs::write(skill.join("SKILL.md"), format!("{header}Use `scripts/absent.py`.\n")).unwrap();
+        assert_eq!(run(&args), ExitCode::from(1));
+        assert_eq!(run(&["--root".into()]), ExitCode::from(2));
     }
 
     #[test]

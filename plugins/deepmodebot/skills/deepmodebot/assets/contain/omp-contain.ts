@@ -79,6 +79,17 @@ function callRustHook(
 	}
 }
 
+type PauseNotice = (message: string) => void;
+
+export function stopDecision(result: Record<string, unknown> | undefined, notice: PauseNotice) {
+	if (!result) return;
+	if (result.decision === "block" && result.pause !== true) return result;
+	if (result.pause !== true && result.block !== true) return result;
+	const reason = typeof result.reason === "string" ? result.reason : "Verification unavailable";
+	notice(`Deepmode paused, verification incomplete. ${reason}`);
+	return { continue: false };
+}
+
 export default function (api: {
 	on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void;
 }): void {
@@ -118,5 +129,16 @@ export default function (api: {
 	});
 	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
 	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
-	api.on("session_stop", async (ev, ctx) => callRustHook("session-stop", ev, ctx));
+	api.on("session_stop", async (ev, ctx) => {
+		const ui = ctx?.ui as
+			| { notify?(message: string, type: string): void; setStatus?(key: string, value?: string): void }
+			| undefined;
+		const result = callRustHook("session-stop", ev, ctx, true);
+		if (!result) ui?.setStatus?.("deepmodebot-pause", undefined);
+		return stopDecision(result, (message) => {
+			ui?.setStatus?.("deepmodebot-pause", "Paused: verification incomplete");
+			if (ctx.hasUI && ui?.notify) ui.notify(message, "warning");
+			else console.error(message);
+		});
+	});
 }

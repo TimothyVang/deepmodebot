@@ -3093,7 +3093,7 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
         println!(
             "Usage:\n\
   dmb verify-control doctor [--root DIR]\n\
-  dmb verify-control run --id <slug> [check|outcome|review|workflows] [--root DIR] [-- args...]"
+  dmb verify-control run --id <slug> [check|outcome|review|workflows|impact] [--root DIR] [-- args...]"
         );
         return ExitCode::SUCCESS;
     }
@@ -3152,9 +3152,9 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             if target.is_empty() {
                 target = "check".to_string();
             }
-            if !matches!(target.as_str(), "check" | "outcome" | "review" | "workflows") {
+            if !matches!(target.as_str(), "check" | "outcome" | "review" | "workflows" | "impact") {
                 eprintln!(
-                    "verify-control run: target must be one of check, outcome, review, workflows"
+                    "verify-control run: target must be one of check, outcome, review, workflows, impact"
                 );
                 return ExitCode::from(2);
             }

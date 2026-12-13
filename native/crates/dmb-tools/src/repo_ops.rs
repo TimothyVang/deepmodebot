@@ -604,8 +604,8 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
                 .to_string();
             let ref_info = ReferenceInfo {
                 github_id: gid,
-                reviewed: reviewed.clone(),
-                archive: archive.clone(),
+                reviewed: rval.get("reviewed").and_then(Value::as_str).unwrap_or(&reviewed).to_owned(),
+                archive: rval.get("archive").and_then(Value::as_str).unwrap_or(&archive).to_owned(),
                 topics: topics.clone(),
                 sources,
                 caution,

@@ -1,13 +1,13 @@
 use crate::common::{
-    allow_nested_subagents, anti_tamper_write_deny_reason, check_pre_ship_verdict_for_cmd,
-    check_stop_verdict, code_quality_directive, code_quality_enabled, containment_deny_reason,
+    allow_nested_subagents, anti_tamper_write_deny_reason,
+    code_quality_directive, code_quality_enabled, containment_deny_reason,
     extra_write_roots_for, find_shell_reward_hack, holdout_command_hit, holdout_reason_backticked,
     holdout_tool_hit, is_nested_env, is_non_scratch_repo_write, is_ship_command, path_inside_any,
     prune_old_files, record_thrash_signal, resolve_project_roots, rule_deny_reason,
     rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
     spec_hook_check, spec_rubric_directive, spec_rubric_mode, ui_or_motion_contract_deny_reason,
     unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
-    ThrashSignal, ThrashState, CLAUDE_NESTED_REASON, MARK_MAX_AGE_SECS, MAX_STOP_CONTINUATIONS,
+    ThrashSignal, ThrashState, CLAUDE_NESTED_REASON, MARK_MAX_AGE_SECS,
     REWARD_HACK_SUFFIX_AGY_CLAUDE,
 };
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
@@ -50,9 +50,9 @@ struct ClaudeMarkState {
     #[serde(default)]
     edited_repo: bool,
     #[serde(default)]
-    stop_continuations: usize,
-    #[serde(default)]
     thrash: ThrashState,
+    #[serde(default)]
+    gates: crate::common::target::TargetGates,
 }
 
 fn default_true() -> bool {
@@ -165,10 +165,7 @@ fn read_mark_state(mark: &Path) -> Option<ClaudeMarkState> {
                 .get("edited_repo")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            stop_continuations: map
-                .get("stop_continuations")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
+            gates: map.get("gates").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             thrash: map
                 .get("thrash")
                 .and_then(|v| serde_json::from_value::<ThrashState>(v.clone()).ok())
@@ -293,7 +290,7 @@ fn handle_claude_bash(
     active: bool,
     spec_enforced: bool,
     has_worker: bool,
-    edited_repo: bool,
+    mark_state: Option<&ClaudeMarkState>,
 ) -> ClaudeOutput {
     if has_worker {
         if let Some(reason) = worker_slice_shell_deny_reason(cmd_str) {
@@ -309,9 +306,12 @@ fn handle_claude_bash(
         ));
     }
     if is_ship_command(cmd_str) {
-        if let Some(reason) =
-            check_pre_ship_verdict_for_cmd(root, sid, spec_mode, spec_enforced, edited_repo, cmd_str)
-        {
+        let default = ClaudeMarkState::default();
+        let state = mark_state.unwrap_or(&default);
+        if let Some(reason) = state.gates.ship(
+            root, sid, state.spec_enforced || spec_enforced || spec_mode == SpecMode::Always,
+            state.edited_repo, cmd_str,
+        ) {
             return ClaudeOutput::deny(&reason);
         }
     }
@@ -323,34 +323,20 @@ fn handle_stop(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let cwd = resolve_cwd(event);
     let roots = resolve_project_roots(&cwd);
     let root = &roots[0];
-    let spec_mode = spec_rubric_mode(root);
     let sid = session_id(event);
-    let state = mark.and_then(read_mark_state);
-    let continuations = state.as_ref().map_or(0, |s| s.stop_continuations);
-    let continuation_active = event
-        .get("stop_hook_active")
-        .or_else(|| event.get("continuationActive"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if continuations >= MAX_STOP_CONTINUATIONS || (continuation_active && mark.is_none()) {
-        return ClaudeOutput::allow();
+    let mut state = mark.and_then(read_mark_state).unwrap_or_default();
+    let verdict = state.gates.stop(root, &sid, state.spec_enforced, state.edited_repo, state.active)
+        .map(|(reason, pause)| (reason, pause || mark.is_none()));
+    if let Some(mp) = mark {
+        write_mark_state(mp, &state);
     }
-    let enforced =
-        state.as_ref().is_some_and(|s| s.spec_enforced) || spec_mode == SpecMode::Always;
-    let edited = state.as_ref().is_some_and(|s| s.edited_repo);
-    let active = state.as_ref().is_some_and(|s| s.active);
-    if let Some(reason) = check_stop_verdict(root, &sid, spec_mode, enforced, edited, active) {
-        if let Some(mp) = mark {
-            let mut st = state.unwrap_or_default();
-            st.active = active;
-            st.spec_enforced = enforced;
-            st.edited_repo = edited;
-            st.stop_continuations = continuations + 1;
-            write_mark_state(mp, &st);
-        }
-        return ClaudeOutput::stdout_json(json!({ "decision": "block", "reason": reason }), true);
+    match verdict {
+        Some((reason, true)) => ClaudeOutput::stdout_json(
+            json!({ "continue": false, "stopReason": reason, "pause": true }), true),
+        Some((reason, false)) => ClaudeOutput::stdout_json(
+            json!({ "decision": "block", "reason": reason, "pause": false }), true),
+        None => ClaudeOutput::allow(),
     }
-    ClaudeOutput::allow()
 }
 
 fn claude_context_output(event_name: &str, text: String) -> ClaudeOutput {
@@ -450,8 +436,8 @@ fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
         spec_injected: prev.spec_injected,
         resume_injected: prev.resume_injected,
         edited_repo: prev.edited_repo,
-        stop_continuations: 0,
         thrash: ThrashState::default(),
+        gates: prev.gates,
     };
     let ctx_parts = collect_activate_context(
         root,
@@ -553,7 +539,7 @@ fn handle_claude_write_tool(
     spec_enforced: bool,
     has_worker: bool,
     mark: Option<&Path>,
-    mark_state: Option<ClaudeMarkState>,
+    mut mark_state: Option<ClaudeMarkState>,
 ) -> ClaudeOutput {
     let root = &roots[0];
     let target_abs = absolute(target, cwd);
@@ -580,6 +566,14 @@ fn handle_claude_write_tool(
     ) {
         return ClaudeOutput::deny(&reason);
     }
+    let st = mark_state.get_or_insert_with(ClaudeMarkState::default);
+    let Some(target_root) = st.gates.capture(&resolved_path, roots) else {
+        return ClaudeOutput::deny(&containment_deny_reason(root, target));
+    };
+    if let Some(mp) = mark {
+        write_mark_state(mp, st);
+    }
+    let root = &target_root;
     let abs_str = target_abs.to_string_lossy();
     let non_scratch = !has_worker && is_non_scratch_repo_write(root, &target_abs);
     if non_scratch && spec_enforced {
@@ -710,7 +704,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
             active,
             spec_enforced,
             worker.is_some(),
-            mark_state.as_ref().is_some_and(|s| s.edited_repo),
+            mark_state.as_ref(),
         );
         if out.denied {
             return out;
