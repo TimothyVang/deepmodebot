@@ -1037,7 +1037,14 @@ pub fn evaluate_manifest(
         let sid = item.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let title = item.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let cmd = item.get("check").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let (s_code, s_out) = run_check(&cmd, root, protect, minutes);
+        let (s_code, s_out) = match feedback_check(&cmd, root, protect, minutes) {
+            Ok(result) => result,
+            Err(reason) => {
+                let mut summary = make_summary(passed, false, results);
+                summary["invalid_feedback"] = json!(true);
+                return (Some(4), format!("Slice {sid}: {reason}"), summary);
+            }
+        };
         let tail_line = s_out
             .lines()
             .rev()
@@ -1618,6 +1625,39 @@ pub fn clear_caches(root: &Path, protect: &[String]) {
             }
         }
     }
+}
+
+fn feedback_command(command: &str) -> Result<(&str, bool), String> {
+    let raw = command.trim();
+    let typed = raw.strip_prefix("test:");
+    let cmd = typed.unwrap_or(raw).trim();
+    if cmd == "false" {
+        return Err("No acceptance check configured. Replace the scaffold's `false` with a behavioral check.".into());
+    }
+    spec_rubric::validate_proof_cmd(cmd)
+        .map_err(|e| format!("Invalid feedback: {e}. Supply a check that can detect a broken outcome."))?;
+    Ok((cmd, typed.is_some()))
+}
+
+fn feedback_check(
+    command: &str,
+    root: &Path,
+    protect: &[String],
+    minutes: f64,
+) -> Result<(Option<i32>, String), String> {
+    let (cmd, typed) = feedback_command(command)?;
+    let before = protect_digest(root, protect);
+    let (code, output) = run_check(cmd, root, protect, minutes);
+    if before != protect_digest(root, protect) {
+        return Err("Verification changed protected inputs. Restore them and make the check read-only.".into());
+    }
+    if matches!(code, Some(126 | 127 | 9009)) || output.starts_with("check spawn failed:") {
+        return Err(format!("Cannot run verification; repair the command before dispatch.\n{output}"));
+    }
+    if code == Some(0) && typed && !spec_rubric::test_output_passed(&output) {
+        return Err(format!("Test proof missing, empty, skipped or failing. Run the selected tests before dispatch.\n{output}"));
+    }
+    Ok((code, output))
 }
 
 pub fn run_check(
@@ -2829,6 +2869,101 @@ pub struct GateEvalOutcome {
     pub manifest_summary: Option<Value>,
 }
 
+impl GateEvalOutcome {
+    fn invalid(reason: String) -> Self {
+        Self { exit_code: Some(4), stage: "invalid_feedback".into(), output: reason, manifest_summary: None }
+    }
+
+    fn stop_reason(&self) -> Option<(&'static str, u8)> {
+        match self.stage.as_str() {
+            "invalid_feedback" => Some(("invalid_feedback", 4)),
+            "tampered_holdout" => Some(("tampered_holdout", 4)),
+            "sme_gate" => Some(("sme_gate_required", 6)),
+            _ if self.exit_code.is_none() => Some(("check_timeout", 5)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FeedbackClock {
+    rounds: std::cell::Cell<usize>,
+    seconds: std::cell::Cell<f64>,
+}
+
+impl FeedbackClock {
+    fn measure(&self, started: Instant) {
+        self.rounds.set(self.rounds.get() + 1);
+        self.seconds.set(self.seconds.get() + started.elapsed().as_secs_f64());
+    }
+}
+
+fn report_existing_success(manifest: Option<&Value>, sprint: Option<i64>) {
+    let deferred = manifest.and_then(|m| m.get("deferred_slices")).and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+    if deferred.is_empty() {
+        println!("check already passes; nothing to do");
+    } else {
+        println!("sprint {sprint:?} check already passes; nothing to do (total scope incomplete; deferred: {})", deferred.join(", "));
+    }
+}
+
+fn new_rule_violations(
+    findings: Vec<(String, usize, String, String)>,
+    baseline: &HashMap<(String, String), usize>,
+    stage: &str,
+    policy: &str,
+) -> Option<GateEvalOutcome> {
+    let mut seen = HashMap::new();
+    let mut added = Vec::new();
+    for (file, line, rule, msg) in findings {
+        let key = (file, rule);
+        let prior = baseline.get(&key).copied().unwrap_or(0);
+        let count = seen.entry(key.clone()).or_insert(0);
+        *count += 1;
+        if *count > prior {
+            added.push(format!("{}:{line}: [{}] {msg}", key.0, key.1));
+        }
+    }
+    (!added.is_empty()).then(|| GateEvalOutcome {
+        exit_code: Some(1),
+        stage: stage.to_string(),
+        output: format!("[{policy} gate failed]\n{}\n", added.join("\n")),
+        manifest_summary: None,
+    })
+}
+
+fn manifest_gate(
+    data: &Value,
+    root: &Path,
+    protect: &[String],
+    minutes: f64,
+    sprint: Option<i64>,
+) -> Result<Value, GateEvalOutcome> {
+    let (code, output, summary) = evaluate_manifest(data, root, protect, minutes, sprint);
+    let (stage, exit_code) = if summary["invalid_feedback"] == true {
+        ("invalid_feedback", Some(4))
+    } else if summary["sme_gate_blocked"] == true {
+        ("sme_gate", Some(6))
+    } else if code != Some(0) {
+        ("manifest", code)
+    } else {
+        return Ok(summary);
+    };
+    Err(GateEvalOutcome {
+        exit_code, stage: stage.into(), output, manifest_summary: Some(summary),
+    })
+}
+
+fn check_holdouts(root: &Path) -> Option<GateEvalOutcome> {
+    let (stage, code, output) = match run_holdouts(root) {
+        Ok(report) if report["ok"] == true => return None,
+        Ok(report) => ("holdout", 1, format!("[private holdout gate failed]\n{report:#}\n")),
+        Err(error) => ("tampered_holdout", 4, format!("[private holdout error] {error}\n")),
+    };
+    Some(GateEvalOutcome { exit_code: Some(code), stage: stage.into(), output, manifest_summary: None })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_gates(
     root: &Path,
@@ -2860,9 +2995,15 @@ pub fn evaluate_gates(
         };
     }
 
-    // 2. Fast static check
+    let check_cmd = fields.get("check").map(String::as_str).unwrap_or_default();
+    if let Err(reason) = feedback_command(check_cmd) {
+        return GateEvalOutcome::invalid(reason);
+    }
     if let Some(fast_cmd) = fields.get("fast_check").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let (fc, fout) = run_check(fast_cmd, root, protect, fast_check_minutes);
+        let (fc, fout) = match feedback_check(fast_cmd, root, protect, fast_check_minutes) {
+            Ok(result) => result,
+            Err(reason) => return GateEvalOutcome::invalid(reason),
+        };
         if fc != Some(0) {
             return GateEvalOutcome {
                 exit_code: fc,
@@ -2873,82 +3014,32 @@ pub fn evaluate_gates(
         }
     }
 
-    // 3. Slop gate
     if forbid_slop {
-        let cur = scan_repo_slop_native(root, slop_skip);
-        let mut seen: HashMap<(String, String), usize> = HashMap::new();
-        let mut added = Vec::new();
-        for (file, line, rule, msg) in cur {
-            let key = (file.clone(), rule.clone());
-            let c = seen.entry(key.clone()).or_insert(0);
-            *c += 1;
-            if *c > slop_baseline.get(&key).copied().unwrap_or(0) {
-                added.push(format!("{file}:{line}: [{rule}] {msg}"));
-            }
-        }
-        if !added.is_empty() {
-            return GateEvalOutcome {
-                exit_code: Some(1),
-                stage: "slop_guard".to_string(),
-                output: format!("[forbid_slop gate failed]\n{}\n", added.join("\n")),
-                manifest_summary: None,
-            };
+        if let Some(failure) = new_rule_violations(
+            scan_repo_slop_native(root, slop_skip), slop_baseline, "slop_guard", "forbid_slop",
+        ) {
+            return failure;
         }
     }
-
-    // 4. Reward-hack gate
     if forbid_reward_hacks {
-        let cur = scan_repo_reward_native(root, slop_skip);
-        let mut seen: HashMap<(String, String), usize> = HashMap::new();
-        let mut added = Vec::new();
-        for (file, line, rule, msg) in cur {
-            let key = (file.clone(), rule.clone());
-            let c = seen.entry(key.clone()).or_insert(0);
-            *c += 1;
-            if *c > reward_baseline.get(&key).copied().unwrap_or(0) {
-                added.push(format!("{file}:{line}: [{rule}] {msg}"));
-            }
-        }
-        if !added.is_empty() {
-            return GateEvalOutcome {
-                exit_code: Some(1),
-                stage: "reward_guard".to_string(),
-                output: format!("[forbid_reward_hacks gate failed]\n{}\n", added.join("\n")),
-                manifest_summary: None,
-            };
+        if let Some(failure) = new_rule_violations(
+            scan_repo_reward_native(root, slop_skip), reward_baseline, "reward_guard", "forbid_reward_hacks",
+        ) {
+            return failure;
         }
     }
 
-    // 5. Scope manifest
-    let mut manifest_summary: Option<Value> = None;
-    if let Some(mdata) = manifest_data {
-        let (mc, mout, msum) = evaluate_manifest(mdata, root, protect, check_minutes, active_sprint);
-        let sme_blocked = msum
-            .get("sme_gate_blocked")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        manifest_summary = Some(msum);
-        if sme_blocked {
-            return GateEvalOutcome {
-                exit_code: Some(6),
-                stage: "sme_gate".to_string(),
-                output: mout,
-                manifest_summary,
-            };
-        }
-        if mc != Some(0) {
-            return GateEvalOutcome {
-                exit_code: mc,
-                stage: "manifest".to_string(),
-                output: mout,
-                manifest_summary,
-            };
-        }
-    }
-
-    // 6. Acceptance check
-    let check_cmd = fields.get("check").map(String::as_str).unwrap_or("false");
-    let (cc, cout) = run_check(check_cmd, root, protect, check_minutes);
+    let manifest_summary = match manifest_data
+        .map(|data| manifest_gate(data, root, protect, check_minutes, active_sprint))
+        .transpose()
+    {
+        Ok(summary) => summary,
+        Err(outcome) => return outcome,
+    };
+    let (cc, cout) = match feedback_check(check_cmd, root, protect, check_minutes) {
+        Ok(result) => result,
+        Err(reason) => return GateEvalOutcome { manifest_summary, ..GateEvalOutcome::invalid(reason) },
+    };
     if cc != Some(0) {
         return GateEvalOutcome {
             exit_code: cc,
@@ -2958,30 +3049,9 @@ pub fn evaluate_gates(
         };
     }
 
-    // 7. Private holdouts
     if run_holdout_suites {
-        match run_holdouts(root) {
-            Ok(hrep) => {
-                if !hrep["ok"].as_bool().unwrap_or(false) {
-                    return GateEvalOutcome {
-                        exit_code: Some(1),
-                        stage: "holdout".to_string(),
-                        output: format!(
-                            "[private holdout gate failed]\n{}\n",
-                            serde_json::to_string_pretty(&hrep).unwrap_or_default()
-                        ),
-                        manifest_summary,
-                    };
-                }
-            }
-            Err(e) => {
-                return GateEvalOutcome {
-                    exit_code: Some(4),
-                    stage: "tampered_holdout".to_string(),
-                    output: format!("[private holdout error] {e}\n"),
-                    manifest_summary,
-                };
-            }
+        if let Some(failure) = check_holdouts(root) {
+            return GateEvalOutcome { manifest_summary, ..failure };
         }
     }
 
@@ -4551,6 +4621,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 .get("check_minutes")
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(15.0);
+            let check_started = Instant::now();
             let res = evaluate_gates(
                 &root,
                 &parsed.fields,
@@ -4573,6 +4644,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         "ok": res.exit_code == Some(0),
                         "exit_code": res.exit_code,
                         "stage": res.stage,
+                        "verification_seconds": check_started.elapsed().as_secs_f64(),
                         "manifest": res.manifest_summary,
                         "output": res.output,
                     }))
@@ -4757,6 +4829,8 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let slop_base = head_slop_counts(&root, &slop_skip);
             let reward_base = HashMap::new();
 
+            let run_started = Instant::now();
+            let clock = FeedbackClock::default();
             let initial = evaluate_gates(
                 &root,
                 &parsed.fields,
@@ -4777,8 +4851,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 chrono::Utc::now().format("%Y%m%dT%H%M%S"),
                 std::process::id()
             );
-            let run_started = Instant::now();
-
+            clock.measure(run_started);
+            let initial_seconds = clock.seconds.get();
+            let initial_failure = initial.stop_reason();
             let mut cur_code = initial.exit_code;
             let mut cur_stage = initial.stage;
             let mut cur_output = initial.output;
@@ -4802,6 +4877,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     "check_exit": check_exit.map(|c| json!(c)).unwrap_or(json!("timeout")),
                     "stage": stage,
                     "elapsed_seconds": run_started.elapsed().as_secs_f64(),
+                    "initial_verification_seconds": initial_seconds,
+                    "verification_seconds": clock.seconds.get(),
+                    "verification_rounds": clock.rounds.get(),
                     "spent_usd": spent_usd.get(),
                     "max_cost_usd": effective_max_cost,
                 });
@@ -4822,29 +4900,15 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 let _ = atomic_write_text_contained(&latest_summary_path, &enc, &log_dir);
             };
 
+            if let Some((reason, exit)) = initial_failure {
+                eprintln!("{cur_output}");
+                write_summary(exit.into(), reason, 0, &cur_stage, cur_code, None);
+                return ExitCode::from(exit);
+            }
             if cur_code == Some(0) && !is_improve {
-                let deferred: Vec<&str> = last_manifest
-                    .as_ref()
-                    .and_then(|m| m.get("deferred_slices"))
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                if !deferred.is_empty() {
-                    println!(
-                        "sprint {:?} check already passes; nothing to do (total scope incomplete; deferred: {})",
-                        active_sprint,
-                        deferred.join(", ")
-                    );
-                } else {
-                    println!("check already passes; nothing to do");
-                }
+                report_existing_success(last_manifest.as_ref(), active_sprint);
                 write_summary(0, "already_met", 0, &cur_stage, cur_code, None);
                 return ExitCode::SUCCESS;
-            }
-            if cur_stage == "sme_gate" {
-                print!("{cur_output}");
-                write_summary(6, "sme_gate_required", 0, &cur_stage, cur_code, None);
-                return ExitCode::from(6);
             }
 
             let mut improve_state = ImproveState::default();
@@ -5059,6 +5123,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 let progressed = post_state != last_post_state;
                 last_post_state = post_state;
 
+                let check_started = Instant::now();
                 let res = evaluate_gates(
                     &root,
                     &parsed.fields,
@@ -5074,16 +5139,17 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     check_m,
                     true,
                 );
+                clock.measure(check_started);
+                if let Some((reason, exit)) = res.stop_reason() {
+                    eprintln!("{}", res.output);
+                    write_summary(exit.into(), reason, iter, &res.stage, res.exit_code, is_improve.then_some(&improve_state));
+                    return ExitCode::from(exit);
+                }
                 cur_code = res.exit_code;
                 cur_stage = res.stage;
                 cur_output = res.output;
                 last_manifest = res.manifest_summary;
 
-                if cur_stage == "tampered_holdout" {
-                    eprint!("{cur_output}");
-                    write_summary(4, "tampered_holdout", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
-                    return ExitCode::from(4);
-                }
 
                 if cur_code == Some(0) && is_improve {
                     let s_idx = improve_state.idx;
@@ -5155,10 +5221,6 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
 
-                if cur_code.is_none() {
-                    write_summary(5, "check_timeout", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
-                    return ExitCode::from(5);
-                }
                 if harness_exit != Some(0) {
                     write_summary(5, "harness_failure", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
                     return ExitCode::from(5);

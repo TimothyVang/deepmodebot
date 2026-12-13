@@ -8,9 +8,12 @@ Use Python 3.12+, Docker with a local Linux `node:24-slim` image and Git. The im
 
 ```sh
 python -B evals/impact/run.py plan --id dry-one --controls
+python -B evals/impact/run.py preflight --id dry-one
 python -B evals/impact/run.py run --id dry-one --limit 2
 python -B evals/impact/run.py report --id dry-one
 ```
+
+`preflight` runs the original and reference for every scheduled task in separate offline containers without calling a model. It requires complete, unique, executed matching test identities, passing maintenance and failing repair on the original, and all checks passing on the reference. Timeouts, skipped or malformed checks, and inconsistent exit codes fail closed. Evidence, TAP output and elapsed times are retained under `.scratch/impact/<id>/preflight/`. Live `run` repeats this preflight before any agent call, including resumed or limited runs; a failed preflight dispatches nothing. `--controls` remains a diagnostic run, independent of this gate.
 
 The original should fail and the reference should pass. Reporting a partial plan deliberately exits 1. `run` without a limit takes the remaining assignments; started attempts are never overwritten. A blocked verifier or model mismatch stops dispatch with exit 2. Interrupted attempts remain abandoned. Keep the `.scratch/impact/<id>/` directory. To capture a command separately use `dmb verify-control run --id <fresh-evidence-id> impact -- report --id dry-one`.
 
@@ -25,7 +28,7 @@ python -B evals/impact/run.py effort --id trial-one --attempt a001 --active-seco
 python -B evals/impact/run.py report --id trial-one
 ```
 
-Confirm subscription access and the total allowance first. A full live run dispatches 180 attempts: 30 tasks × 3 repetitions × 2 arms. `--max-cost` is a per-process accounting cap, not an invoice guarantee. The seed determines shuffled pairs and order within each pair. Distinct task IDs and a minimum of two uniquely named top-level literal `test('name', ...)` cases per oracle are required. Use one preservation test and one independent fix test. Hidden checks import the candidate's files from `../`. Every case must fail on its original and pass with the `reference` overlay before using a new corpus.
+Confirm subscription access and the total allowance first. A full live run dispatches 180 attempts: 30 tasks × 3 repetitions × 2 arms. `--max-cost` is a per-process accounting cap, not an invoice guarantee. The seed determines shuffled pairs and order within each pair. Distinct task IDs and uniquely named top-level literal `test('name', ...)` cases are required. Name at least one maintenance test with the suffix ` preserves existing behavior` and one independent repair test with the suffix ` meets requested behavior`; all maintenance tests must pass and at least one repair test must fail on the original. Hidden checks import the candidate's files from `../`.
 
 ## Read the results
 
