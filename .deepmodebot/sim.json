@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 25,
+  "next_id": 28,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2238,6 +2238,143 @@
       ],
       "id": "P24",
       "name": "No unified front-door deepmode CLI alias or streaming guarded runner existed; old dmb-studio run silently exited 0 on gate rejections, lacked streaming/Ctrl-C/thread-prefix/dry-run/route/attach/cancel support, and did not install the deepmode binary alias.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100",
+          "cause_key": "The curated reference catalog did not map frontend or motion techniques to checks on submitted projects",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/slop.rs",
+            "native/dmb-gate/src/skill_check.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "native/dmb-gate/tests/frontend_motion_boundaries.rs",
+            "native/dmb-gate/tests/support/fm100_fixtures.rs",
+            "native/crates/dmb-tools/tests/tools_tests.rs",
+            "native/crates/dmb-tools/data/repo-references.json",
+            "plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/ui-craft-gates.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/motion-craft-gates.md",
+            ".omp/skills/verify-deepmodebot/features/repositories.md",
+            "docs/research/frontend-motion-100.md"
+          ],
+          "fixed": [
+            "catalog-crosslinks",
+            "gate-fixtures",
+            "skill-validation",
+            "binary-matrix"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "catalog-crosslinks",
+            "gate-fixtures",
+            "skill-validation",
+            "binary-matrix"
+          ],
+          "proposal_sha256": "e14e21e897a249690a3f08e78979725a1d2e6189f3cfeb99540bde98b44e7c7d",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Connect evidence to runnable checks and distinguish local static signals from upstream requirements. Validate the real binary on violating and clean input and check the shipped skill references."
+        }
+      ],
+      "id": "P25",
+      "name": "The curated reference catalog did not map frontend or motion techniques to checks on submitted projects",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "catalog-consumer",
+          "cause_key": "New records inherited the older research date and unrelated archive URL when merged",
+          "domain": "catalog-provenance",
+          "files": [
+            "native/crates/dmb-tools/src/repo_ops.rs",
+            "native/crates/dmb-tools/tests/tools_tests.rs"
+          ],
+          "fixed": [
+            "cohort-provenance-preserved",
+            "original-catalog-search-preserved"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "cohort-provenance-preserved",
+            "original-catalog-search-preserved"
+          ],
+          "proposal_sha256": "990fc078dd61621eddd3a3b7cdb1400820e59d0f9696bbefe7baeb89d4370703",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Prefer record-level reviewed and archive fields while retaining prior catalog defaults, to avoid attributing unarchived primary sources to an older archive."
+        }
+      ],
+      "id": "P26",
+      "name": "New records inherited the older research date and unrelated archive URL when merged",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "frontend_motion_100_e2e",
+          "cause_key": "Default CLI exit status allowed findings from the frontend-motion rule catalog to pass CI",
+          "domain": "frontend-motion",
+          "files": [
+            "native/dmb-gate/src/ui_craft.rs",
+            "native/dmb-gate/src/motion_craft.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/tests/frontend_motion_100_e2e.rs",
+            "plugins/deepmodebot/skills/frontend-ui/SKILL.md",
+            "plugins/deepmodebot/skills/frontend-ui/assets/templates/UX_RULES.md",
+            "plugins/deepmodebot/skills/frontend-ui/references/playbook/ui-craft-gates.md",
+            "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+            "plugins/deepmodebot/skills/motion-graphics/references/motion-craft-gates.md",
+            ".omp/skills/verify-deepmodebot/features/repositories.md"
+          ],
+          "fixed": [
+            "all-catalog-findings-block",
+            "clean-project-passes",
+            "legacy-defaults-preserved"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "omp/openai-codex-gpt-6.2-astra",
+          "predicted": [
+            "all-catalog-findings-block",
+            "clean-project-passes",
+            "legacy-defaults-preserved"
+          ],
+          "proposal_sha256": "7aa312de4a91c31780f229144572d50db49d37906637c5f813cd0138c17e6ff5",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Promote every craft finding to a blocking severity and enforce motion craft P1 even without the opt-in flag, preserving legacy priorities and testing bad and good CLI inputs."
+        }
+      ],
+      "id": "P27",
+      "name": "Default CLI exit status allowed findings from the frontend-motion rule catalog to pass CI",
       "opened_round": 1
     }
   ],

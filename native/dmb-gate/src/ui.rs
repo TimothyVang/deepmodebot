@@ -1187,7 +1187,7 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
             });
         }
     }
-
+    out.extend(crate::ui_craft::scan(rel, &ext, &cleaned, &low_full, is_markup));
     out
 }
 
@@ -1256,6 +1256,9 @@ pub fn run(args: &[String]) -> ExitCode {
         scan_ui(&rel, &txt)
     });
     let mut findings: Vec<UiFinding> = per_file.into_iter().flatten().collect();
+    if root.is_dir() {
+        findings.extend(crate::ui_craft::scan_project(&root));
+    }
     findings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
 
     let p0 = findings.iter().filter(|f| f.severity == "P0").count();

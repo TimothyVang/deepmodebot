@@ -2,8 +2,1894 @@
   "schemaVersion": 2,
   "reviewed": "2026-11-26",
   "archive": "https://drive.google.com/drive/folders/1x8ioZmwn9W_iu3LMzi4vH7fdZs2IwugN",
-  "scope": "Primary identities, README and license scopes inspected. Source code, benchmark performance, production security and medical suitability were not independently exercised. Reference tags are leads, not deployment approval.",
+  "scope": "Historical references inspected primary identities, README and license scopes; the frontend-motion-100 cohort additionally cites selected upstream source and documentation. Benchmark performance, production security and medical suitability were not independently exercised. Reference tags are leads, not deployment approval.",
   "repos": {
+      "adobe/leonardo": {
+        "github_id": 216595188,
+        "topics": [
+          "static low contrast"
+        ],
+        "sources": [
+          "https://github.com/adobe/leonardo/blob/main/packages/contrast-colors/index.js#L15",
+          "https://github.com/adobe/leonardo/blob/main/packages/contrast-colors/index.js#L26",
+          "https://github.com/adobe/leonardo/blob/main/README.md#L12"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-static-low-contrast"
+        ]
+      },
+      "adobe/react-spectrum": {
+        "github_id": 208362715,
+        "topics": [
+          "hand rolled modal"
+        ],
+        "sources": [
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/dialog/useDialog.ts#L122",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/dialog/useDialog.ts#L131",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/overlays/useModalOverlay.ts#L78",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/overlays/useModalOverlay.ts#L83",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/overlays/useModalOverlay.ts#L92",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/overlays/useOverlay.ts#L33",
+          "https://github.com/adobe/react-spectrum/blob/main/packages/react-aria/src/overlays/useOverlay.ts#L168"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-hand-rolled-modal"
+        ]
+      },
+      "ai/size-limit": {
+        "github_id": 95340099,
+        "topics": [
+          "no perf budget"
+        ],
+        "sources": [
+          "https://github.com/ai/size-limit/blob/main/README.md#L6",
+          "https://github.com/ai/size-limit/blob/main/README.md#L138"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-perf-budget"
+        ]
+      },
+      "airbnb/lottie-web": {
+        "github_id": 31085130,
+        "topics": [
+          "autoplay loop animation unguarded"
+        ],
+        "sources": [
+          "https://github.com/airbnb/lottie-web/blob/master/player/js/animation/AnimationItem.js#L43",
+          "https://github.com/airbnb/lottie-web/blob/master/player/js/animation/AnimationItem.js#L89",
+          "https://github.com/airbnb/lottie-web/blob/master/player/js/animation/AnimationItem.js#L91",
+          "https://github.com/airbnb/lottie-web/blob/master/player/js/animation/AnimationItem.js#L454",
+          "https://github.com/airbnb/lottie-web/blob/master/README.md#L126",
+          "https://github.com/airbnb/lottie-web/blob/master/README.md#L139"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-loop-animation-unguarded"
+        ]
+      },
+      "alphagov/govuk-frontend": {
+        "github_id": 68194979,
+        "topics": [
+          "input missing autocomplete",
+          "number input for codes"
+        ],
+        "sources": [
+          "https://github.com/alphagov/govuk-frontend/blob/main/packages/govuk-frontend/src/govuk/components/input/input.yaml#L130",
+          "https://github.com/alphagov/govuk-frontend/blob/main/packages/govuk-frontend/src/govuk/components/input/input.yaml#L133",
+          "https://github.com/alphagov/govuk-frontend/blob/main/packages/govuk-frontend/src/govuk/components/input/template.njk#L52"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-input-missing-autocomplete",
+          "ui-number-input-for-codes"
+        ]
+      },
+      "animate-css/animate.css": {
+        "github_id": 2561582,
+        "topics": [
+          "autoplay loop animation unguarded"
+        ],
+        "sources": [
+          "https://github.com/animate-css/animate.css/blob/main/animate.css#L23",
+          "https://github.com/animate-css/animate.css/blob/main/animate.css#L99",
+          "https://github.com/animate-css/animate.css/blob/main/animate.css#L106",
+          "https://github.com/animate-css/animate.css/blob/main/source/_base.css#L6",
+          "https://github.com/animate-css/animate.css/blob/main/source/_base.css#L58",
+          "https://github.com/animate-css/animate.css/blob/main/README.md"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-loop-animation-unguarded"
+        ]
+      },
+      "apache/echarts": {
+        "github_id": 9185792,
+        "topics": [
+          "chart default palette",
+          "chart no accessible name"
+        ],
+        "sources": [
+          "https://github.com/apache/echarts/blob/master/src/component/aria/preprocessor.ts#L23-L38",
+          "https://github.com/apache/echarts/blob/master/src/visual/aria.ts#L52",
+          "https://github.com/apache/echarts/blob/master/src/component/aria.ts"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-chart-default-palette",
+          "ui-chart-no-accessible-name"
+        ]
+      },
+      "argos-ci/argos": {
+        "github_id": 76593355,
+        "topics": [
+          "no visual regression"
+        ],
+        "sources": [
+          "https://github.com/argos-ci/argos/blob/main/README.md#L10",
+          "https://github.com/argos-ci/argos/blob/main/apps/backend/src/database/models/ScreenshotDiffReview.ts",
+          "https://github.com/argos-ci/argos/blob/main/apps/backend/src/media/diff-job.ts"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-visual-regression"
+        ]
+      },
+      "argyleink/open-props": {
+        "github_id": 402643958,
+        "topics": [
+          "token drift"
+        ],
+        "sources": [
+          "https://github.com/argyleink/open-props/blob/main/src/props.easing.css#L4",
+          "https://github.com/argyleink/open-props/blob/main/src/props.easing.css#L52",
+          "https://github.com/argyleink/open-props/blob/main/src/props.animations.css#L4"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-motion-token-drift"
+        ]
+      },
+      "ariakit/ariakit": {
+        "github_id": 104133653,
+        "topics": [
+          "hand rolled modal"
+        ],
+        "sources": [
+          "https://github.com/ariakit/ariakit/blob/main/packages/ariakit-react-components/src/dialog/dialog.tsx#L53",
+          "https://github.com/ariakit/ariakit/blob/main/packages/ariakit-react-components/src/dialog/dialog.tsx#L209",
+          "https://github.com/ariakit/ariakit/blob/main/packages/ariakit-react-components/src/dialog/dialog.tsx#L215",
+          "https://github.com/ariakit/ariakit/blob/main/packages/ariakit-react-components/src/dialog/dialog.tsx#L303",
+          "https://github.com/ariakit/ariakit/blob/main/packages/ariakit-react-components/src/dialog/dialog.tsx#L318"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NONE; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-hand-rolled-modal"
+        ]
+      },
+      "biomejs/biome": {
+        "github_id": 671654508,
+        "topics": [
+          "positive tabindex",
+          "autofocus"
+        ],
+        "sources": [
+          "https://github.com/biomejs/biome/blob/main/crates/biome_js_analyze/src/lint/a11y/no_autofocus.rs#L17",
+          "https://github.com/biomejs/biome/blob/main/crates/biome_js_analyze/src/lint/a11y/no_autofocus.rs#L36",
+          "https://github.com/biomejs/biome/blob/main/crates/biome_js_analyze/src/lint/a11y/no_positive_tabindex.rs#L23",
+          "https://github.com/biomejs/biome/blob/main/crates/biome_js_analyze/src/lint/a11y/no_positive_tabindex.rs#L37"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-positive-tabindex",
+          "ui-autofocus"
+        ]
+      },
+      "carbon-design-system/carbon": {
+        "github_id": 84835535,
+        "topics": [
+          "slow ui transition"
+        ],
+        "sources": [
+          "https://github.com/carbon-design-system/carbon/blob/main/packages/motion/tokens/motion.tokens.json#L8",
+          "https://github.com/carbon-design-system/carbon/blob/main/packages/motion/tokens/motion.tokens.json#L32",
+          "https://github.com/carbon-design-system/carbon/blob/main/packages/motion/tokens/motion.tokens.json#L37",
+          "https://github.com/carbon-design-system/carbon/blob/main/packages/motion/tokens/motion.tokens.json#L44"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-slow-ui-transition"
+        ]
+      },
+      "chakra-ui/zag": {
+        "github_id": 383777434,
+        "topics": [
+          "hand rolled modal"
+        ],
+        "sources": [
+          "https://github.com/chakra-ui/zag/blob/main/packages/machines/dialog/src/dialog.machine.ts#L14",
+          "https://github.com/chakra-ui/zag/blob/main/packages/machines/dialog/src/dialog.machine.ts#L18",
+          "https://github.com/chakra-ui/zag/blob/main/packages/machines/dialog/src/dialog.machine.ts#L66",
+          "https://github.com/chakra-ui/zag/blob/main/packages/machines/dialog/src/dialog.connect.ts#L84"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-hand-rolled-modal"
+        ]
+      },
+      "clauderic/dnd-kit": {
+        "github_id": 316086701,
+        "topics": [
+          "dnd no keyboard sensor"
+        ],
+        "sources": [
+          "https://github.com/clauderic/dnd-kit/blob/main/packages/dom/src/core/manager/manager.ts#L34",
+          "https://github.com/clauderic/dnd-kit/blob/main/packages/dom/src/core/sensors/keyboard/KeyboardSensor.ts#L60",
+          "https://github.com/clauderic/dnd-kit/blob/main/packages/dom/src/core/sensors/keyboard/KeyboardSensor.ts#L62",
+          "https://github.com/clauderic/dnd-kit/blob/main/packages/dom/src/sortable/plugins/SortableKeyboardPlugin.ts#L22",
+          "https://github.com/clauderic/dnd-kit/blob/main/apps/templates/react-sortable/src/App.jsx"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-dnd-no-keyboard-sensor"
+        ]
+      },
+      "color-js/color.js": {
+        "github_id": 256891013,
+        "topics": [
+          "static low contrast"
+        ],
+        "sources": [
+          "https://github.com/color-js/color.js/blob/main/src/contrast.js#L20-L45",
+          "https://github.com/color-js/color.js/blob/main/src/contrast/WCAG21.js#L13-L24",
+          "https://github.com/color-js/color.js/blob/main/src/contrast/index.js#L1-L2"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-static-low-contrast"
+        ]
+      },
+      "darkroomengineering/lenis": {
+        "github_id": 461908156,
+        "topics": [
+          "lenis dual clock"
+        ],
+        "sources": [
+          "https://github.com/darkroomengineering/lenis/blob/main/README.md#L145",
+          "https://github.com/darkroomengineering/lenis/blob/main/README.md#L151",
+          "https://github.com/darkroomengineering/lenis/blob/main/README.md#L155",
+          "https://github.com/darkroomengineering/lenis/blob/main/README.md#L160",
+          "https://github.com/darkroomengineering/lenis/blob/main/README.md#L119"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-lenis-dual-clock"
+        ]
+      },
+      "darkroomengineering/tempus": {
+        "github_id": 509531775,
+        "topics": [
+          "lenis dual clock"
+        ],
+        "sources": [
+          "https://github.com/darkroomengineering/tempus/blob/main/packages/core/src/tempus.ts#L37",
+          "https://github.com/darkroomengineering/tempus/blob/main/packages/core/src/tempus.ts#L164",
+          "https://github.com/darkroomengineering/tempus/blob/main/packages/core/src/tempus.ts#L169",
+          "https://github.com/darkroomengineering/tempus/blob/main/packages/core/src/tempus.ts#L253",
+          "https://github.com/darkroomengineering/tempus/blob/main/packages/core/src/tempus.ts#L264"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-lenis-dual-clock"
+        ]
+      },
+      "dcastil/tailwind-merge": {
+        "github_id": 386221246,
+        "topics": [
+          "tailwind conflicting classes"
+        ],
+        "sources": [
+          "https://github.com/dcastil/tailwind-merge/blob/main/README.md#L19",
+          "https://github.com/dcastil/tailwind-merge/blob/main/README.md#L20"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-tailwind-conflicting-classes"
+        ]
+      },
+      "dequelabs/axe-core": {
+        "github_id": 37205440,
+        "topics": [
+          "aria hidden focusable"
+        ],
+        "sources": [
+          "https://github.com/dequelabs/axe-core/blob/develop/lib/rules/aria-hidden-focus.json#L4",
+          "https://github.com/dequelabs/axe-core/blob/develop/lib/rules/aria-hidden-focus.json#L23"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MPL-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-aria-hidden-focusable"
+        ]
+      },
+      "design-tokens/community-group": {
+        "github_id": 193155645,
+        "topics": [
+          "token drift"
+        ],
+        "sources": [
+          "https://github.com/design-tokens/community-group/blob/main/schemas/src/2025.10/format/values/duration.json#L4",
+          "https://github.com/design-tokens/community-group/blob/main/schemas/src/2025.10/format/values/duration.json#L5"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-motion-token-drift"
+        ]
+      },
+      "dip/cmdk": {
+        "github_id": 514395914,
+        "topics": [
+          "animated command palette"
+        ],
+        "sources": [
+          "https://github.com/dip/cmdk/blob/main/README.md#L7",
+          "https://github.com/dip/cmdk/blob/main/README.md#L192",
+          "https://github.com/dip/cmdk/blob/main/README.md#L432",
+          "https://github.com/dip/cmdk/blob/main/cmdk/src/index.tsx#L831",
+          "https://github.com/dip/cmdk/blob/main/website/components/cmdk/framer.tsx#L1"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-animated-command-palette"
+        ]
+      },
+      "emilkowalski/sonner": {
+        "github_id": 605531164,
+        "topics": [
+          "toast without live region"
+        ],
+        "sources": [
+          "https://github.com/emilkowalski/sonner/blob/main/src/index.tsx#L625",
+          "https://github.com/emilkowalski/sonner/blob/main/src/index.tsx#L786",
+          "https://github.com/emilkowalski/sonner/blob/main/src/index.tsx#L790"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-toast-without-live-region"
+        ]
+      },
+      "emilkowalski/vaul": {
+        "github_id": 667019519,
+        "topics": [
+          "setstate on pointermove"
+        ],
+        "sources": [
+          "https://github.com/emilkowalski/vaul/blob/main/src/index.tsx#L398"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-setstate-on-pointermove"
+        ]
+      },
+      "evilmartians/oklch-picker": {
+        "github_id": 461203410,
+        "topics": [
+          "oklch out of srgb gamut"
+        ],
+        "sources": [
+          "https://github.com/evilmartians/oklch-picker/blob/main/lib/colors.ts#L13-L18",
+          "https://github.com/evilmartians/oklch-picker/blob/main/lib/colors.ts#L36-L38",
+          "https://github.com/evilmartians/oklch-picker/blob/main/README.md#L12-L14"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-oklch-out-of-srgb-gamut"
+        ]
+      },
+      "excalidraw/excalidraw": {
+        "github_id": 231283452,
+        "topics": [
+          "rough unseeded"
+        ],
+        "sources": [
+          "https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/types.ts#L71",
+          "https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/types.ts#L73",
+          "https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/newElement.ts#L162",
+          "https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/shape.ts#L205",
+          "https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/shape.ts#L687"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-rough-unseeded"
+        ]
+      },
+      "ffmpegwasm/ffmpeg.wasm": {
+        "github_id": 215530281,
+        "topics": [
+          "encode missing yuv420p"
+        ],
+        "sources": [
+          "https://github.com/ffmpegwasm/ffmpeg.wasm/blob/main/apps/website/docs/getting-started/usage.md#L45",
+          "https://github.com/ffmpegwasm/ffmpeg.wasm/blob/main/apps/website/docs/getting-started/usage.md#L103"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-encode-missing-yuv420p"
+        ]
+      },
+      "flackr/scroll-timeline": {
+        "github_id": 205447845,
+        "topics": [
+          "unguarded newer css"
+        ],
+        "sources": [
+          "https://github.com/flackr/scroll-timeline/blob/master/src/init-polyfill.js#L30",
+          "https://github.com/flackr/scroll-timeline/blob/master/README.md#L37"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-unguarded-newer-css"
+        ]
+      },
+      "floating-ui/floating-ui": {
+        "github_id": 54994103,
+        "topics": [
+          "floating no collision"
+        ],
+        "sources": [
+          "https://github.com/floating-ui/floating-ui/blob/master/packages/dom/src/middleware.ts#L54",
+          "https://github.com/floating-ui/floating-ui/blob/master/packages/dom/src/middleware.ts#L62",
+          "https://github.com/floating-ui/floating-ui/blob/master/packages/dom/src/middleware.ts#L71",
+          "https://github.com/floating-ui/floating-ui/blob/master/packages/dom/src/middleware.ts#L81",
+          "https://github.com/floating-ui/floating-ui/blob/master/packages/dom/src/middleware.ts#L91"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-floating-no-collision"
+        ]
+      },
+      "fontsource/fontsource": {
+        "github_id": 264742473,
+        "topics": [
+          "font display missing",
+          "font weight bloat"
+        ],
+        "sources": [
+          "https://github.com/fontsource/fontsource/blob/main/packages/core/src/css/face-rule.ts#L34",
+          "https://github.com/fontsource/fontsource/blob/main/packages/core/src/css/face-rule.ts#L49"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-font-display-missing",
+          "ui-font-weight-bloat"
+        ]
+      },
+      "formkit/auto-animate": {
+        "github_id": 491235501,
+        "topics": [
+          "preference override"
+        ],
+        "sources": [
+          "https://github.com/formkit/auto-animate/blob/master/src/index.ts#L1108",
+          "https://github.com/formkit/auto-animate/blob/master/src/index.ts#L1167",
+          "https://github.com/formkit/auto-animate/blob/master/src/index.ts#L1170",
+          "https://github.com/formkit/auto-animate/blob/master/src/index.ts#L1171"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-motion-preference-override"
+        ]
+      },
+      "garris/BackstopJS": {
+        "github_id": 25268795,
+        "topics": [
+          "no visual regression"
+        ],
+        "sources": [
+          "https://github.com/garris/BackstopJS/blob/master/README.md#L9",
+          "https://github.com/garris/BackstopJS/blob/master/README.md#L69"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-visual-regression"
+        ]
+      },
+      "GoogleChrome/lighthouse": {
+        "github_id": 53370988,
+        "topics": [
+          "render blocking font import",
+          "img missing dimensions"
+        ],
+        "sources": [
+          "https://github.com/GoogleChrome/lighthouse/blob/main/core/audits/unsized-images.js#L49",
+          "https://github.com/GoogleChrome/lighthouse/blob/main/core/audits/unsized-images.js#L59",
+          "https://github.com/GoogleChrome/lighthouse/blob/main/core/audits/unsized-images.js#L76"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-render-blocking-font-import",
+          "ui-img-missing-dimensions"
+        ]
+      },
+      "GoogleChrome/lighthouse-ci": {
+        "github_id": 180241820,
+        "topics": [
+          "no perf budget"
+        ],
+        "sources": [
+          "https://github.com/GoogleChrome/lighthouse-ci/blob/main/docs/configuration.md#L703",
+          "https://github.com/GoogleChrome/lighthouse-ci/blob/main/docs/configuration.md#L728",
+          "https://github.com/GoogleChrome/lighthouse-ci/blob/main/docs/configuration.md#L753"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-perf-budget"
+        ]
+      },
+      "GoogleChrome/web-vitals": {
+        "github_id": 249512698,
+        "topics": [
+          "web vitals unmeasured"
+        ],
+        "sources": [
+          "https://github.com/GoogleChrome/web-vitals/blob/main/src/index.ts#L17",
+          "https://github.com/GoogleChrome/web-vitals/blob/main/src/index.ts#L19",
+          "https://github.com/GoogleChrome/web-vitals/blob/main/src/index.ts#L20"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-web-vitals-unmeasured"
+        ]
+      },
+      "GoogleChromeLabs/squoosh": {
+        "github_id": 124303364,
+        "topics": [
+          "img no modern format"
+        ],
+        "sources": [
+          "https://github.com/GoogleChromeLabs/squoosh/tree/dev/codecs/avif"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-img-no-modern-format"
+        ]
+      },
+      "greensock/GSAP": {
+        "github_id": 5905330,
+        "topics": [
+          "gsap missing cleanup"
+        ],
+        "sources": [
+          "https://github.com/greensock/GSAP/blob/master/src/gsap-core.js#L2886",
+          "https://github.com/greensock/GSAP/blob/master/src/gsap-core.js#L2938",
+          "https://github.com/greensock/GSAP/blob/master/src/gsap-core.js#L3142"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NONE; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-gsap-missing-cleanup"
+        ]
+      },
+      "heygen-com/hyperframes": {
+        "github_id": 1177402105,
+        "topics": [
+          "autoplay timeline"
+        ],
+        "sources": [
+          "https://github.com/heygen-com/hyperframes/blob/main/README.md#L242",
+          "https://github.com/heygen-com/hyperframes/blob/main/README.md#L244",
+          "https://github.com/heygen-com/hyperframes/blob/main/README.md#L250",
+          "https://github.com/heygen-com/hyperframes/blob/main/packages/core/src/runtime/adapters/seek-dispatch.ts#L5"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-autoplay-timeline"
+        ]
+      },
+      "hotwired/turbo": {
+        "github_id": 319370263,
+        "topics": [
+          "view transition unguarded"
+        ],
+        "sources": [
+          "https://github.com/hotwired/turbo/blob/main/src/core/drive/page_snapshot.js#L85-L87",
+          "https://github.com/hotwired/turbo/blob/main/src/core/drive/page_view.js#L109-L110",
+          "https://github.com/hotwired/turbo/blob/main/src/core/drive/view_transitioner.js#L6",
+          "https://github.com/hotwired/turbo/blob/main/src/core/drive/view_transitioner.js#L21",
+          "https://github.com/hotwired/turbo/blob/main/src/core/drive/visit.js#L461"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-view-transition-unguarded"
+        ]
+      },
+      "ibelick/motion-primitives": {
+        "github_id": 823738767,
+        "topics": [
+          "animated number no tabular"
+        ],
+        "sources": [
+          "https://github.com/ibelick/motion-primitives/blob/main/components/core/sliding-number.tsx#L29"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-animated-number-no-tabular"
+        ]
+      },
+      "joe-bell/cva": {
+        "github_id": 443732549,
+        "topics": [
+          "classname template concat"
+        ],
+        "sources": [
+          "https://github.com/joe-bell/cva/blob/main/packages/cva/src/index.ts#L38"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-classname-template-concat"
+        ]
+      },
+      "jsx-eslint/eslint-plugin-jsx-a11y": {
+        "github_id": 51954402,
+        "topics": [
+          "positive tabindex",
+          "invalid anchor href",
+          "redundant img alt"
+        ],
+        "sources": [
+          "https://github.com/jsx-eslint/eslint-plugin-jsx-a11y/blob/main/src/rules/tabindex-no-positive.js#L13",
+          "https://github.com/jsx-eslint/eslint-plugin-jsx-a11y/blob/main/src/rules/tabindex-no-positive.js#L36",
+          "https://github.com/jsx-eslint/eslint-plugin-jsx-a11y/blob/main/src/rules/tabindex-no-positive.js#L39"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-positive-tabindex",
+          "ui-invalid-anchor-href",
+          "ui-redundant-img-alt"
+        ]
+      },
+      "juliangarnier/anime": {
+        "github_id": 53809090,
+        "topics": [
+          "autoplay loop animation unguarded"
+        ],
+        "sources": [
+          "https://github.com/juliangarnier/anime/blob/master/src/core/globals.js#L45",
+          "https://github.com/juliangarnier/anime/blob/master/src/core/globals.js#L48",
+          "https://github.com/juliangarnier/anime/blob/master/README.md#L132"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-loop-animation-unguarded"
+        ]
+      },
+      "locomotivemtl/locomotive-scroll": {
+        "github_id": 70737507,
+        "topics": [
+          "scroll handler layout read"
+        ],
+        "sources": [
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/package.json#L3",
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/package.json#L58",
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/core/IO.ts#L24",
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/core/IO.ts#L74",
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/core/Core.ts#L5",
+          "https://github.com/locomotivemtl/locomotive-scroll/blob/main/packages/lib/core/ScrollElement.ts#L611"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-scroll-handler-layout-read"
+        ]
+      },
+      "LottieFiles/dotlottie-web": {
+        "github_id": 707552684,
+        "topics": [
+          "autoplay loop animation unguarded"
+        ],
+        "sources": [
+          "https://github.com/LottieFiles/dotlottie-web/blob/main/packages/web/src/dotlottie.ts#L238",
+          "https://github.com/LottieFiles/dotlottie-web/blob/main/packages/web/src/dotlottie.ts#L239",
+          "https://github.com/LottieFiles/dotlottie-web/blob/main/packages/web/src/dotlottie.ts#L1346",
+          "https://github.com/LottieFiles/dotlottie-web/blob/main/README.md#L60",
+          "https://github.com/LottieFiles/dotlottie-web/blob/main/README.md#L61"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-loop-animation-unguarded"
+        ]
+      },
+      "lovell/sharp": {
+        "github_id": 12226786,
+        "topics": [
+          "img no modern format"
+        ],
+        "sources": [
+          "https://github.com/lovell/sharp/blob/main/lib/output.mjs#L809",
+          "https://github.com/lovell/sharp/blob/main/lib/output.mjs#L1232",
+          "https://github.com/lovell/sharp/blob/main/docs/src/content/docs/api-output.md#L584",
+          "https://github.com/lovell/sharp/blob/main/docs/src/content/docs/api-output.md#L780"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-img-no-modern-format"
+        ]
+      },
+      "lucide-icons/lucide": {
+        "github_id": 270722949,
+        "topics": [
+          "inline svg unlabeled"
+        ],
+        "sources": [
+          "https://github.com/lucide-icons/lucide/blob/main/packages/shared/src/build/buildLucideIconNode.ts#L73",
+          "https://github.com/lucide-icons/lucide/blob/main/packages/shared/src/utils/hasA11yProp.ts#L7",
+          "https://github.com/lucide-icons/lucide/blob/main/packages/lucide-react/src/Icon.ts#L67",
+          "https://github.com/lucide-icons/lucide/blob/main/packages/lucide-react/src/Icon.ts#L77"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-inline-svg-unlabeled"
+        ]
+      },
+      "made-in-common/fontaine": {
+        "github_id": 543064943,
+        "topics": [
+          "font no fallback metrics"
+        ],
+        "sources": [
+          "https://github.com/made-in-common/fontaine/blob/main/packages/fontaine/src/css.ts#L315-L320",
+          "https://github.com/made-in-common/fontaine/blob/main/README.md#L15"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-font-no-fallback-metrics"
+        ]
+      },
+      "magicuidesign/magicui": {
+        "github_id": 658921780,
+        "topics": [
+          "animated number no tabular"
+        ],
+        "sources": [
+          "https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/number-ticker.tsx#L4",
+          "https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/number-ticker.tsx#L26",
+          "https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/number-ticker.tsx#L27",
+          "https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/number-ticker.tsx#L66"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-animated-number-no-tabular"
+        ]
+      },
+      "ManimCommunity/manim": {
+        "github_id": 265122478,
+        "topics": [
+          "python unseeded random"
+        ],
+        "sources": [
+          "https://github.com/ManimCommunity/manim/blob/main/manim/_config/utils.py#L1815",
+          "https://github.com/ManimCommunity/manim/blob/main/manim/_config/utils.py#L1817",
+          "https://github.com/ManimCommunity/manim/blob/main/manim/scene/scene.py#L201",
+          "https://github.com/ManimCommunity/manim/blob/main/manim/scene/scene.py#L298",
+          "https://github.com/ManimCommunity/manim/blob/main/manim/scene/scene.py#L299"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-python-unseeded-random"
+        ]
+      },
+      "material-foundation/material-color-utilities": {
+        "github_id": 416447320,
+        "topics": [
+          "static low contrast"
+        ],
+        "sources": [
+          "https://github.com/material-foundation/material-color-utilities/blob/main/concepts/contrast_for_accessibility.md#L40-L41",
+          "https://github.com/material-foundation/material-color-utilities/blob/main/typescript/contrast/contrast.ts#L46"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-static-low-contrast"
+        ]
+      },
+      "mattdesl/canvas-sketch-util": {
+        "github_id": 144850393,
+        "topics": [
+          "unseeded noise"
+        ],
+        "sources": [
+          "https://github.com/mattdesl/canvas-sketch-util/blob/master/docs/random.md#L9"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-unseeded-noise"
+        ]
+      },
+      "mdn/browser-compat-data": {
+        "github_id": 55001853,
+        "topics": [
+          "unguarded newer css"
+        ],
+        "sources": [
+          "https://github.com/mdn/browser-compat-data/blob/main/css/properties/animation-timeline.json"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: CC0-1.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-unguarded-newer-css"
+        ]
+      },
+      "microsoft/fluentui": {
+        "github_id": 60537144,
+        "topics": [
+          "z index arms race"
+        ],
+        "sources": [
+          "https://github.com/microsoft/fluentui/blob/master/packages/tokens/src/global/durations.ts#L4",
+          "https://github.com/microsoft/fluentui/blob/master/packages/style-utilities/src/styles/zIndexes.ts#L8",
+          "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-motion/library/src/motions/motionTokens.ts#L4"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-z-index-arms-race"
+        ]
+      },
+      "microsoft/playwright": {
+        "github_id": 221981891,
+        "topics": [
+          "no visual regression"
+        ],
+        "sources": [
+          "https://github.com/microsoft/playwright/blob/main/docs/src/test-snapshots-js.md#L15",
+          "https://github.com/microsoft/playwright/blob/main/docs/src/api/class-pageassertions.md#L264"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-visual-regression"
+        ]
+      },
+      "midrender/revideo": {
+        "github_id": 770297271,
+        "topics": [
+          "hardcoded frame numbers"
+        ],
+        "sources": [
+          "https://github.com/midrender/revideo/blob/main/packages/core/src/flow/scheduling.ts#L18",
+          "https://github.com/midrender/revideo/blob/main/packages/core/src/flow/scheduling.ts#L21",
+          "https://github.com/midrender/revideo/blob/main/packages/core/src/flow/scheduling.ts#L22"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-hardcoded-frame-numbers"
+        ]
+      },
+      "mojs/mojs": {
+        "github_id": 21234201,
+        "topics": [
+          "autoplay timeline"
+        ],
+        "sources": [
+          "https://github.com/mojs/mojs/blob/main/src/tween/tweenable.babel.js#L20",
+          "https://github.com/mojs/mojs/blob/main/src/tween/tweenable.babel.js#L106",
+          "https://github.com/mojs/mojs/blob/main/src/tween/timeline.babel.js#L169"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-autoplay-timeline"
+        ]
+      },
+      "motion-canvas/motion-canvas": {
+        "github_id": 520955562,
+        "topics": [
+          "hardcoded frame numbers"
+        ],
+        "sources": [
+          "https://github.com/motion-canvas/motion-canvas/blob/main/packages/core/src/flow/scheduling.ts#L45",
+          "https://github.com/motion-canvas/motion-canvas/blob/main/packages/core/src/flow/scheduling.ts#L48",
+          "https://github.com/motion-canvas/motion-canvas/blob/main/packages/core/src/utils/useRandom.ts#L15",
+          "https://github.com/motion-canvas/motion-canvas/blob/main/packages/core/src/utils/useRandom.ts#L16"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-hardcoded-frame-numbers"
+        ]
+      },
+      "motiondivision/motion": {
+        "github_id": 157846876,
+        "topics": [
+          "setstate on pointermove",
+          "preference override"
+        ],
+        "sources": [
+          "https://github.com/motiondivision/motion/blob/main/packages/framer-motion/src/context/MotionConfigContext.tsx#L7",
+          "https://github.com/motiondivision/motion/blob/main/packages/framer-motion/src/context/MotionConfigContext.tsx#L38",
+          "https://github.com/motiondivision/motion/blob/main/packages/framer-motion/src/context/MotionConfigContext.tsx#L73",
+          "https://github.com/motiondivision/motion/blob/main/packages/framer-motion/src/value/use-motion-value.ts#L25"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-setstate-on-pointermove",
+          "ui-motion-preference-override"
+        ]
+      },
+      "observablehq/plot": {
+        "github_id": 308464842,
+        "topics": [
+          "chart no accessible name"
+        ],
+        "sources": [
+          "https://github.com/observablehq/plot/blob/main/src/mark.js#L23",
+          "https://github.com/observablehq/plot/blob/main/src/mark.js#L260-L261"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: ISC; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-chart-no-accessible-name"
+        ]
+      },
+      "oxc-project/oxc": {
+        "github_id": 599431918,
+        "topics": [
+          "redundant img alt"
+        ],
+        "sources": [
+          "https://github.com/oxc-project/oxc/blob/main/crates/oxc_linter/src/rules/jsx_a11y/img_redundant_alt.rs"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-redundant-img-alt"
+        ]
+      },
+      "pa11y/pa11y": {
+        "github_id": 8576730,
+        "topics": [
+          "no automated a11y check"
+        ],
+        "sources": [
+          "https://github.com/pa11y/pa11y/blob/main/README.md#L65",
+          "https://github.com/pa11y/pa11y/blob/main/README.md#L91",
+          "https://github.com/pa11y/pa11y/blob/main/README.md#L94"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: LGPL-3.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-automated-a11y-check"
+        ]
+      },
+      "petyosi/react-virtuoso": {
+        "github_id": 184704110,
+        "topics": [
+          "large list no virtualization"
+        ],
+        "sources": [
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/listSystem.ts#L15",
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/listSystem.ts#L96",
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/listSystem.ts#L105",
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/listSystem.ts#L120",
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/Virtuoso.tsx#L86",
+          "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/Virtuoso.tsx#L171"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NONE; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-large-list-no-virtualization"
+        ]
+      },
+      "phosphor-icons/core": {
+        "github_id": 464291051,
+        "topics": [
+          "mixed icon sets"
+        ],
+        "sources": [
+          "https://github.com/phosphor-icons/core/blob/main/README.md#L25",
+          "https://github.com/phosphor-icons/core/blob/main/README.md#L30",
+          "https://github.com/phosphor-icons/core/blob/main/README.md#L62",
+          "https://github.com/phosphor-icons/core/blob/main/package.json#L3"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-mixed-icon-sets"
+        ]
+      },
+      "pixijs/pixijs": {
+        "github_id": 7741856,
+        "topics": [
+          "webgl no context loss",
+          "gpu resource leak",
+          "engine ticker"
+        ],
+        "sources": [
+          "https://github.com/pixijs/pixijs/blob/dev/src/rendering/renderers/gl/context/GlContextSystem.ts#L399",
+          "https://github.com/pixijs/pixijs/blob/dev/src/rendering/renderers/gl/context/GlContextSystem.ts#L425",
+          "https://github.com/pixijs/pixijs/blob/dev/src/rendering/renderers/gl/texture/GlTextureSystem.ts#L721"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-webgl-no-context-loss",
+          "ui-gpu-resource-leak",
+          "motion-engine-ticker"
+        ]
+      },
+      "pmndrs/drei": {
+        "github_id": 259117468,
+        "topics": [
+          "webgl uncapped dpr"
+        ],
+        "sources": [
+          "https://github.com/pmndrs/drei/blob/master/src/core/AdaptiveDpr.tsx#L20",
+          "https://github.com/pmndrs/drei/blob/master/src/core/PerformanceMonitor.tsx#L15"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-webgl-uncapped-dpr"
+        ]
+      },
+      "pmndrs/math": {
+        "github_id": 422704936,
+        "topics": [
+          "framerate dependent lerp"
+        ],
+        "sources": [
+          "https://github.com/pmndrs/math/blob/main/src/time/spring.ts#L5",
+          "https://github.com/pmndrs/math/blob/main/src/time/spring.ts#L25",
+          "https://github.com/pmndrs/math/blob/main/src/time/spring.ts#L47-L48",
+          "https://github.com/pmndrs/math/blob/main/src/time/easing.ts"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-framerate-dependent-lerp"
+        ]
+      },
+      "pmndrs/react-spring": {
+        "github_id": 124257233,
+        "topics": [
+          "overbouncy spring"
+        ],
+        "sources": [
+          "https://github.com/pmndrs/react-spring/blob/next/packages/core/src/constants.ts#L3",
+          "https://github.com/pmndrs/react-spring/blob/next/packages/core/src/constants.ts#L5",
+          "https://github.com/pmndrs/react-spring/blob/next/packages/core/src/AnimationConfig.ts#L19",
+          "https://github.com/pmndrs/react-spring/blob/next/packages/core/src/AnimationConfig.ts#L28",
+          "https://github.com/pmndrs/react-spring/blob/next/packages/core/src/AnimationConfig.ts#L123"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-overbouncy-spring"
+        ]
+      },
+      "pmndrs/react-three-fiber": {
+        "github_id": 172521926,
+        "topics": [
+          "r3f setstate in useframe",
+          "r3f alloc in useframe",
+          "engine wall clock"
+        ],
+        "sources": [
+          "https://github.com/pmndrs/react-three-fiber/blob/master/docs/advanced/pitfalls.mdx#L21-L29",
+          "https://github.com/pmndrs/react-three-fiber/blob/master/docs/advanced/pitfalls.mdx#L44",
+          "https://github.com/pmndrs/react-three-fiber/blob/master/docs/advanced/pitfalls.mdx#L192-L206"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-r3f-setstate-in-useframe",
+          "ui-r3f-alloc-in-useframe",
+          "motion-engine-wall-clock"
+        ]
+      },
+      "pmndrs/use-gesture": {
+        "github_id": 126505563,
+        "topics": [
+          "setstate on pointermove"
+        ],
+        "sources": [
+          "https://github.com/pmndrs/use-gesture/blob/main/README.md#L59",
+          "https://github.com/pmndrs/use-gesture/blob/main/README.md#L63",
+          "https://github.com/pmndrs/use-gesture/blob/main/README.md#L67",
+          "https://github.com/pmndrs/use-gesture/blob/main/packages/react/src/useDrag.ts"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-setstate-on-pointermove"
+        ]
+      },
+      "primer/react": {
+        "github_id": 121814210,
+        "topics": [
+          "color scheme missing"
+        ],
+        "sources": [
+          "https://github.com/primer/react/blob/main/packages/react/src/BaseStyles.module.css#L20",
+          "https://github.com/primer/react/blob/main/packages/react/src/BaseStyles.module.css#L24",
+          "https://github.com/primer/react/blob/main/packages/react/src/BaseStyles.module.css#L28",
+          "https://github.com/primer/react/blob/main/packages/react/src/internal/components/ThemeProviderBase.tsx#L17"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-color-scheme-missing"
+        ]
+      },
+      "processing/p5.js": {
+        "github_id": 8424040,
+        "topics": [
+          "engine wall clock",
+          "unseeded noise"
+        ],
+        "sources": [
+          "https://github.com/processing/p5.js/blob/main/src/math/random.js#L32",
+          "https://github.com/processing/p5.js/blob/main/src/math/random.js#L75",
+          "https://github.com/processing/p5.js/blob/main/src/math/random.js#L278",
+          "https://github.com/processing/p5.js/blob/main/src/math/random.js#L281",
+          "https://github.com/processing/p5.js/blob/main/src/math/noise.js#L271",
+          "https://github.com/processing/p5.js/blob/main/src/math/noise.js#L466"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: LGPL-2.1; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-engine-wall-clock",
+          "motion-unseeded-noise"
+        ]
+      },
+      "radix-ui/primitives": {
+        "github_id": 273499522,
+        "topics": [
+          "floating no collision"
+        ],
+        "sources": [
+          "https://github.com/radix-ui/primitives/blob/main/packages/react/popper/src/popper.tsx#L197",
+          "https://github.com/radix-ui/primitives/blob/main/packages/react/popper/src/popper.tsx#L200",
+          "https://github.com/radix-ui/primitives/blob/main/packages/react/popper/src/popper.tsx#L250",
+          "https://github.com/radix-ui/primitives/blob/main/packages/react/popper/src/popper.tsx#L259",
+          "https://github.com/radix-ui/primitives/blob/main/packages/react/popover/src/popover.tsx#L91"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-floating-no-collision"
+        ]
+      },
+      "recharts/recharts": {
+        "github_id": 40345658,
+        "topics": [
+          "chart default palette"
+        ],
+        "sources": [
+          "https://github.com/recharts/recharts/blob/main/src/cartesian/Area.tsx#L477-L479",
+          "https://github.com/recharts/recharts/blob/main/src/cartesian/Line.tsx#L498",
+          "https://github.com/recharts/recharts/blob/main/storybook/stories/Examples/AreaChart.stories.tsx#L35-L36",
+          "https://github.com/recharts/recharts/blob/main/storybook/stories/API/cartesian/Bar.stories.tsx#L167"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-chart-default-palette"
+        ]
+      },
+      "remotion-dev/remotion": {
+        "github_id": 274495425,
+        "topics": [
+          "remotion native media",
+          "remotion font unloaded",
+          "delayrender unbalanced",
+          "interpolate unclamped",
+          "odd dimensions",
+          "text below floor"
+        ],
+        "sources": [
+          "https://github.com/remotion-dev/remotion/blob/main/packages/eslint-plugin/src/rules/warn-native-media-tag.ts#L45",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/eslint-plugin/src/rules/warn-native-media-tag.ts#L57",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/eslint-plugin/src/rules/even-dimensions.ts#L65",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/eslint-plugin/src/rules/even-dimensions.ts#L68",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/docs/docs/interpolate.mdx#L251",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/docs/docs/interpolate.mdx#L262",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/core/src/interpolate.ts#L600",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/docs/docs/offthreadvideo.mdx#L14",
+          "https://github.com/remotion-dev/remotion/blob/main/packages/docs/docs/delay-render.mdx#L12"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-remotion-native-media",
+          "motion-remotion-font-unloaded",
+          "motion-delayrender-unbalanced",
+          "motion-interpolate-unclamped",
+          "motion-odd-dimensions",
+          "motion-text-below-floor"
+        ]
+      },
+      "rive-app/rive-wasm": {
+        "github_id": 288047403,
+        "topics": [
+          "autoplay loop animation unguarded"
+        ],
+        "sources": [
+          "https://github.com/rive-app/rive-wasm/blob/master/js/src/rive.ts#L2857",
+          "https://github.com/rive-app/rive-wasm/blob/master/js/src/rive.ts#L2865",
+          "https://github.com/rive-app/rive-wasm/blob/master/js/src/rive.ts#L441",
+          "https://github.com/rive-app/rive-wasm/blob/master/js/src/rive.ts#L444"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-loop-animation-unguarded"
+        ]
+      },
+      "romboHQ/tailwindcss-motion": {
+        "github_id": 860621440,
+        "topics": [
+          "tailwind motion no safe variant"
+        ],
+        "sources": [
+          "https://github.com/romboHQ/tailwindcss-motion/blob/main/README.md#L75",
+          "https://github.com/romboHQ/tailwindcss-motion/blob/main/src/presets.ts#L666",
+          "https://github.com/romboHQ/tailwindcss-motion/blob/main/src/keyframes.ts#L40"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms. Verification did not confirm the proposed rule as an upstream requirement.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-tailwind-motion-no-safe-variant"
+        ]
+      },
+      "rough-stuff/rough": {
+        "github_id": 76342242,
+        "topics": [
+          "rough unseeded"
+        ],
+        "sources": [
+          "https://github.com/rough-stuff/rough/blob/master/src/generator.ts#L30",
+          "https://github.com/rough-stuff/rough/blob/master/src/math.ts#L1",
+          "https://github.com/rough-stuff/rough/blob/master/src/math.ts#L13",
+          "https://github.com/rough-stuff/rough/blob/master/src/math.ts#L16",
+          "https://github.com/rough-stuff/rough/blob/master/src/core.ts#L33"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-rough-unseeded"
+        ]
+      },
+      "rsms/inter": {
+        "github_id": 101033179,
+        "topics": [
+          "font display missing"
+        ],
+        "sources": [
+          "https://github.com/rsms/inter/blob/master/misc/dist/inter.css#L10",
+          "https://github.com/rsms/inter/blob/master/misc/dist/inter.css#L17",
+          "https://github.com/rsms/inter/blob/master/docs/inter.css#L22"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: OFL-1.1; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-font-display-missing"
+        ]
+      },
+      "seek-oss/capsize": {
+        "github_id": 269211843,
+        "topics": [
+          "font no fallback metrics"
+        ],
+        "sources": [
+          "https://github.com/seek-oss/capsize/blob/master/packages/core/src/createFontStack.ts#L79",
+          "https://github.com/seek-oss/capsize/blob/master/packages/core/src/createFontStack.ts#L98-L105"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-font-no-fallback-metrics"
+        ]
+      },
+      "shadcn-ui/ui": {
+        "github_id": 585146387,
+        "topics": [
+          "theme flash"
+        ],
+        "sources": [
+          "https://github.com/shadcn-ui/ui/blob/main/apps/v4/components/theme-provider.tsx#L4",
+          "https://github.com/shadcn-ui/ui/blob/main/apps/v4/components/theme-provider.tsx#L44",
+          "https://github.com/shadcn-ui/ui/blob/main/apps/v4/app/layout.tsx#L79"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-theme-flash"
+        ]
+      },
+      "shuding/next-view-transitions": {
+        "github_id": 786470832,
+        "topics": [
+          "view transition unguarded"
+        ],
+        "sources": [
+          "https://github.com/shuding/next-view-transitions/blob/main/src/browser-native-events.ts#L25-L26",
+          "https://github.com/shuding/next-view-transitions/blob/main/src/use-transition-router.ts#L25",
+          "https://github.com/shuding/next-view-transitions/blob/main/src/link.tsx#L53"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-view-transition-unguarded"
+        ]
+      },
+      "software-mansion/react-native-reanimated": {
+        "github_id": 130961487,
+        "topics": [
+          "overbouncy spring"
+        ],
+        "sources": [
+          "https://github.com/software-mansion/react-native-reanimated/blob/main/packages/react-native-reanimated/src/animation/spring/springConfigs.ts#L14",
+          "https://github.com/software-mansion/react-native-reanimated/blob/main/packages/react-native-reanimated/src/animation/spring/springConfigs.ts#L25",
+          "https://github.com/software-mansion/react-native-reanimated/blob/main/packages/react-native-reanimated/src/animation/spring/springConfigs.ts#L36",
+          "https://github.com/software-mansion/react-native-reanimated/blob/main/packages/react-native-reanimated/src/animation/spring/springConfigs.ts#L48",
+          "https://github.com/software-mansion/react-native-reanimated/blob/main/packages/react-native-reanimated/src/animation/spring/spring.ts#L264"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-overbouncy-spring"
+        ]
+      },
+      "spite/ccapture.js": {
+        "github_id": 5657854,
+        "topics": [
+          "realtime capture"
+        ],
+        "sources": [
+          "https://github.com/spite/ccapture.js/blob/master/src/TimeWarp.js#L14",
+          "https://github.com/spite/ccapture.js/blob/master/src/TimeWarp.js#L137",
+          "https://github.com/spite/ccapture.js/blob/master/src/TimeWarp.js#L146",
+          "https://github.com/spite/ccapture.js/blob/master/src/TimeWarp.js#L160",
+          "https://github.com/spite/ccapture.js/blob/master/src/TimeWarp.js#L188",
+          "https://github.com/spite/ccapture.js/blob/master/src/CCapture.js#L125",
+          "https://github.com/spite/ccapture.js/blob/master/src/CCapture.js#L130",
+          "https://github.com/spite/ccapture.js/blob/master/README.md#L59"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-realtime-capture"
+        ]
+      },
+      "storybookjs/storybook": {
+        "github_id": 54173593,
+        "topics": [
+          "no automated a11y check"
+        ],
+        "sources": [
+          "https://github.com/storybookjs/storybook/blob/next/code/addons/a11y/README.md#L3",
+          "https://github.com/storybookjs/storybook/blob/next/docs/_snippets/addon-a11y-add.md#L2"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-no-automated-a11y-check"
+        ]
+      },
+      "style-dictionary/style-dictionary": {
+        "github_id": 75121110,
+        "topics": [
+          "arbitrary value soup"
+        ],
+        "sources": [
+          "https://github.com/style-dictionary/style-dictionary/blob/main/README.md#L19"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-arbitrary-value-soup"
+        ]
+      },
+      "stylelint/stylelint": {
+        "github_id": 27549019,
+        "topics": [
+          "important overuse"
+        ],
+        "sources": [
+          "https://github.com/stylelint/stylelint/blob/main/lib/rules/declaration-no-important/index.mjs#L7",
+          "https://github.com/stylelint/stylelint/blob/main/lib/rules/declaration-no-important/index.mjs#L10",
+          "https://github.com/stylelint/stylelint/blob/main/lib/rules/declaration-no-important/index.mjs#L27"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-important-overuse"
+        ]
+      },
+      "sveltejs/svelte": {
+        "github_id": 74293321,
+        "topics": [
+          "svelte transition no reduced motion"
+        ],
+        "sources": [
+          "https://github.com/sveltejs/svelte/blob/main/packages/svelte/src/motion/index.js#L7-L31",
+          "https://github.com/sveltejs/svelte/blob/main/packages/svelte/src/transition/index.js#L73"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-svelte-transition-no-reduced-motion"
+        ]
+      },
+      "swup/swup": {
+        "github_id": 106345099,
+        "topics": [
+          "view transition unguarded"
+        ],
+        "sources": [
+          "https://github.com/swup/swup/blob/main/src/Swup.ts#L189",
+          "https://github.com/swup/swup/blob/main/src/modules/Visit.ts#L33",
+          "https://github.com/swup/swup/blob/main/README.md#L64-L72"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-view-transition-unguarded"
+        ]
+      },
+      "tailwindlabs/headlessui": {
+        "github_id": 295992065,
+        "topics": [
+          "hand rolled modal"
+        ],
+        "sources": [
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L24",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L208",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L240",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L246",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L269",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L288",
+          "https://github.com/tailwindlabs/headlessui/blob/main/packages/@headlessui-react/src/components/dialog/dialog.tsx#L295"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-hand-rolled-modal"
+        ]
+      },
+      "tailwindlabs/tailwindcss": {
+        "github_id": 106017343,
+        "topics": [
+          "hover motion on touch",
+          "100vh mobile jump",
+          "tailwind motion no safe variant"
+        ],
+        "sources": [
+          "https://github.com/tailwindlabs/tailwindcss/blob/main/packages/tailwindcss/src/variants.ts#L787",
+          "https://github.com/tailwindlabs/tailwindcss/blob/main/packages/tailwindcss/src/variants.ts#L1003",
+          "https://github.com/tailwindlabs/tailwindcss/blob/main/packages/tailwindcss/src/variants.ts#L1004"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-hover-motion-on-touch",
+          "ui-100vh-mobile-jump",
+          "ui-tailwind-motion-no-safe-variant"
+        ]
+      },
+      "TanStack/virtual": {
+        "github_id": 262255533,
+        "topics": [
+          "large list no virtualization"
+        ],
+        "sources": [
+          "https://github.com/TanStack/virtual/blob/main/packages/virtual-core/src/index.ts#L103",
+          "https://github.com/TanStack/virtual/blob/main/packages/virtual-core/src/index.ts#L108",
+          "https://github.com/TanStack/virtual/blob/main/packages/virtual-core/src/index.ts#L526",
+          "https://github.com/TanStack/virtual/blob/main/packages/virtual-core/src/index.ts#L2035",
+          "https://github.com/TanStack/virtual/blob/main/packages/react-virtual/src/index.tsx#L290"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-large-list-no-virtualization"
+        ]
+      },
+      "testing-library/testing-library-docs": {
+        "github_id": 163549691,
+        "topics": [
+          "testid over role"
+        ],
+        "sources": [
+          "https://github.com/testing-library/testing-library-docs/blob/main/docs/queries/about.mdx#L94"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-testid-over-role"
+        ]
+      },
+      "theatre-js/theatre": {
+        "github_id": 15393566,
+        "topics": [
+          "autoplay timeline"
+        ],
+        "sources": [
+          "https://github.com/theatre-js/theatre/blob/main/packages/core/src/sequences/TheatreSequence.ts#L29",
+          "https://github.com/theatre-js/theatre/blob/main/packages/core/src/sequences/TheatreSequence.ts#L40",
+          "https://github.com/theatre-js/theatre/blob/main/packages/core/src/sequences/TheatreSequence.ts#L77",
+          "https://github.com/theatre-js/theatre/blob/main/packages/core/src/sequences/TheatreSequence.ts#L81"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-autoplay-timeline"
+        ]
+      },
+      "thi-ng/umbrella": {
+        "github_id": 118700275,
+        "topics": [
+          "unseeded noise"
+        ],
+        "sources": [
+          "https://github.com/thi-ng/umbrella/blob/develop/packages/random/src/sfc32.ts#L14",
+          "https://github.com/thi-ng/umbrella/blob/develop/packages/random/src/sfc32.ts#L23",
+          "https://github.com/thi-ng/umbrella/blob/develop/packages/random/src/api.ts#L93",
+          "https://github.com/thi-ng/umbrella/blob/develop/packages/random/src/system.ts#L8",
+          "https://github.com/thi-ng/umbrella/blob/develop/packages/random/src/constants.ts#L4"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-unseeded-noise"
+        ]
+      },
+      "tweenjs/tween.js": {
+        "github_id": 691146,
+        "topics": [
+          "tween wallclock update"
+        ],
+        "sources": [
+          "https://github.com/tweenjs/tween.js/blob/main/src/Group.ts#L60",
+          "https://github.com/tweenjs/tween.js/blob/main/src/Now.ts#L1",
+          "https://github.com/tweenjs/tween.js/blob/main/README.md#L43"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-tween-wallclock-update"
+        ]
+      },
+      "Vanilagy/mediabunny": {
+        "github_id": 850821713,
+        "topics": [
+          "realtime capture"
+        ],
+        "sources": [
+          "https://github.com/Vanilagy/mediabunny/blob/main/src/media-source.ts#L1540",
+          "https://github.com/Vanilagy/mediabunny/blob/main/src/media-source.ts#L1567",
+          "https://github.com/Vanilagy/mediabunny/blob/main/src/media-source.ts#L1573"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MPL-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "motion-realtime-capture"
+        ]
+      },
+      "vercel/next.js": {
+        "github_id": 70107786,
+        "topics": [
+          "next raw img"
+        ],
+        "sources": [
+          "https://github.com/vercel/next.js/blob/canary/packages/eslint-plugin-next/src/rules/no-img-element.ts#L28-L37",
+          "https://github.com/vercel/next.js/blob/canary/packages/eslint-plugin-next/src/rules/no-img-element.ts#L51",
+          "https://github.com/vercel/next.js/blob/canary/packages/next/src/shared/lib/get-img-props.ts#L499"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-next-raw-img"
+        ]
+      },
+      "w3c/wcag": {
+        "github_id": 9967702,
+        "topics": [
+          "autoplay media unmuted"
+        ],
+        "sources": [
+          "https://github.com/w3c/wcag/blob/main/guidelines/sc/20/audio-control.html#L7",
+          "https://github.com/w3c/wcag/blob/main/understanding/20/audio-control.html#L36"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: NOASSERTION; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-autoplay-media-unmuted"
+        ]
+      },
+      "web-platform-dx/web-features": {
+        "github_id": 488925126,
+        "topics": [
+          "unguarded newer css"
+        ],
+        "sources": [
+          "https://github.com/web-platform-dx/web-features/blob/main/features/scroll-driven-animations.yml#L9",
+          "https://github.com/web-platform-dx/web-features/blob/main/features/scroll-driven-animations.yml#L11",
+          "https://github.com/web-platform-dx/web-features/blob/main/packages/compute-baseline/src/baseline/index.ts#L43"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: Apache-2.0; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-unguarded-newer-css"
+        ]
+      },
+      "withastro/docs": {
+        "github_id": 377377122,
+        "topics": [
+          "astro client load overuse"
+        ],
+        "sources": [
+          "https://github.com/withastro/docs/blob/main/src/content/docs/en/reference/directives-reference.mdx#L116"
+        ],
+        "caution": "Source association is not endorsement of Deepmode's heuristic or thresholds; verify applicability and false positives. GitHub license: MIT; review component and redistribution terms.",
+        "cohort": "frontend-motion-100",
+      "reviewed": "2026-12-07",
+      "archive": "",
+        "enforces": [
+          "ui-astro-client-load-overuse"
+        ]
+      },
     "0xCodez/iphone-mirror-windows": {
       "github_id": 1450491758,
       "topics": [

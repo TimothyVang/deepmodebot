@@ -1,6 +1,8 @@
 # UX_RULES.md — 150 Enforceable UX Rules
 
-> **How to use this file:** Every rule below is binary (pass/fail). Run it as a design, implementation, and PR checklist across web (`1440×900`) and mobile (`390×844`) surfaces. Pair with [TASTE.md](TASTE.md) for locked visual tokens, typography, and motion.
+> **How to use this file:** Review the 150 numbered design rules across web (`1440×900`) and mobile (`390×844`), recording each distinct rule once as pass, fail, or not applicable with evidence; overlapping observations do not earn duplicate scores. Pair with [TASTE.md](TASTE.md) for visual tokens, typography, and motion. These are human-review criteria, not 150 automated detectors.
+
+> Run `dmb gate ui <target>` and, for video, `dmb gate motion`. Every finding in `skill://frontend-ui/references/playbook/ui-craft-gates.md` and `skill://motion-graphics/references/motion-craft-gates.md` blocks by default. Use `dmb gate visual-gate <url-or-dir> --mode <operate|persuade> --out-dir .scratch/ui-gate` for rendered evidence. Dependency markers do not prove tests or monitoring run; static checks do not establish WCAG conformance.
 
 ---
 
