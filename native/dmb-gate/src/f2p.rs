@@ -1139,6 +1139,8 @@ pub fn verify(
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    let options = if args.first().is_some_and(|a| matches!(a.as_str(), "freeze" | "verify")) { &args[1..] } else { args };
+    if let Some(code) = crate::util::gate_args("f2p", options, "dmb gate f2p <verify|freeze> [--root DIR] [--base REF] [--test-cmd CMD] [--worker ID] [--timeout SECONDS] [--json]", &["--json"], &["--root", "--base", "--test-cmd", "--worker", "--timeout"], 0, false, false) { return code; }
     let Some(action) = args.first().map(String::as_str) else {
         eprintln!("Usage: dmb-gate f2p <verify|freeze> --root DIR ...");
         return ExitCode::from(2);

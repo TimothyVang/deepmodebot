@@ -36,7 +36,7 @@
   --border-strong: oklch(0 0 0 / 0.16);
   --rim-light: inset 0 1px 0 oklch(1 0 0 / 0.90);
   --shadow-float: 0 6px 24px oklch(0 0 0 / 0.08), 0 1px 3px oklch(0 0 0 / 0.05);
-  --accent: oklch(0.49 0.16 250);
+  --accent: oklch(0.49 0.1386 250);
   --accent-fg: oklch(0.99 0.002 250);
   --accent-soft: oklch(0.49 0.16 250 / 0.10);
 }

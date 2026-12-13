@@ -215,6 +215,7 @@ Usage:\n\
   dmb github-app update --target DIR [--prefix SUBDIR] [--source DIR] [--dry-run] [--json]\n\
   dmb github-app cleanup [--repo OWNER/REPO] [--apply] [--json]\n\
   dmb github-app status [--json]\n\
+  dmb github-app preflight [--json]   Check configured reviewer/verifier models locally without dispatch\n\
   dmb github-app install-autostart | uninstall-autostart\n\
   dmb github-app webhook [--addr 127.0.0.1:8787] [--secret-env DMB_WEBHOOK_SECRET]\n\
   dmb github-app review-context --repo DIR --base OID --head OID [--max-files N] [--max-file-bytes N] [--max-total-bytes N]"
@@ -268,7 +269,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "install" => install::run_cli(rest),
         "review-context" => review_context::run_cli(rest),
         "webhook" => dmb_net::run_cli(args),
-        "once" | "watch" | "update" | "cleanup" | "status" | "install-autostart"
+        "once" | "watch" | "update" | "cleanup" | "status" | "preflight" | "install-autostart"
         | "uninstall-autostart" => bot::run_cli(args),
         _ => {
             eprintln!("github-app: unknown subcommand {sub:?}");

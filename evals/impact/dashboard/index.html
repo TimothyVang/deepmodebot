@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Impact operator · Deepmode Studio</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to run metrics</a>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Deepmode Studio impact dashboard"><span class="brand-mark" aria-hidden="true">D</span><span>Deepmode<span class="brand-sub">STUDIO / LOCAL</span></span></a>
+    <div class="nav-label">OBSERVABILITY</div>
+    <nav aria-label="Dashboard"><a href="#main" aria-current="page"><span>Impact operator</span><span aria-hidden="true">↗</span></a><a href="#failures">Failure memory</a></nav>
+    <div class="sidebar-foot"><span class="local-dot" aria-hidden="true"></span> Loopback only<p>Read-only evidence.<br>No prompts or source files.</p></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><span class="breadcrumb">Workspace <span>/</span> Evaluations <span>/</span> <strong>Impact</strong></span><span class="local-tag">LOCAL SURFACE</span></header>
+    <main id="main">
+      <div class="page-heading"><div><p class="eyebrow">PAIRED IMPACT BENCHMARK</p><h1>Impact operator</h1><p class="intro">Verified outcomes. Visible friction. Every assigned attempt counts.</p></div><div class="refresh-controls"><button id="refresh" type="button">Refresh now</button><label class="toggle"><input id="live" type="checkbox" checked> Auto-refresh · 5s</label></div></div>
+      <div class="feed-line"><p id="connection" role="status" aria-live="polite">Connecting to local evidence…</p><time id="updated"></time></div>
+      <div id="network-error" class="notice danger" role="alert" hidden></div>
+      <div id="runs" aria-label="Impact runs"><div class="loading">Reading pinned run evidence…</div></div>
+      <section id="failures" class="failure-section" aria-labelledby="failure-title"><div class="section-heading"><div><p class="eyebrow">LEARNING SIGNAL</p><h2 id="failure-title">Failure memory</h2></div><span id="failure-state" class="badge">Not configured</span></div><div id="failure-metrics" class="failure-grid"></div><p class="footnote">Counts only. Counterexample content and prompts never leave the local evidence store.</p></section>
+      <footer>Deepmode Studio <span>·</span> Read-only impact telemetry <span>·</span> Missing measurements are shown as —, never zero.</footer>
+    </main>
+  </div>
+  <noscript>This dashboard needs JavaScript to refresh local run metrics. Use the impact report CLI to inspect evidence without JavaScript.</noscript>
+</body>
+</html>

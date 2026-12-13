@@ -764,6 +764,7 @@ pub fn audit_target(target: &Path) -> Result<SeoReport, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("seo", args, "dmb gate seo [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
     let mut target = PathBuf::from(".");
     let mut strict = false;
     let mut as_json = false;

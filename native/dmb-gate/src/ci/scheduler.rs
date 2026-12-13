@@ -1,0 +1,192 @@
+use super::*;
+use std::sync::mpsc;
+
+#[cfg(target_os = "windows")]
+fn available_memory_mb() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatus {
+        length: u32, load: u32, total_phys: u64, avail_phys: u64,
+        total_page: u64, avail_page: u64, total_virtual: u64, avail_virtual: u64,
+        avail_extended: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32; }
+    let mut status = MemoryStatus { length: std::mem::size_of::<MemoryStatus>() as u32,
+        load: 0, total_phys: 0, avail_phys: 0, total_page: 0, avail_page: 0,
+        total_virtual: 0, avail_virtual: 0, avail_extended: 0 };
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 { None }
+    else { Some(status.avail_phys.min(status.avail_page) / (1024 * 1024)) }
+}
+
+#[cfg(target_os = "linux")]
+fn available_memory_mb() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let host = text.lines().find_map(|line| line.strip_prefix("MemAvailable:")?
+        .split_whitespace().next()?.parse::<u64>().ok().map(|kb| kb / 1024))?;
+    let bounded = [
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ].into_iter().filter_map(|(limit, used)| {
+        let limit = fs::read_to_string(limit).ok()?.trim().parse::<u64>().ok()?;
+        let used = fs::read_to_string(used).ok()?.trim().parse::<u64>().ok()?;
+        Some(limit.saturating_sub(used) / (1024 * 1024))
+    }).min();
+    Some(bounded.map_or(host, |limit| host.min(limit)))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn available_memory_mb() -> Option<u64> { None }
+
+pub(super) struct Adaptive {
+    pub limit: usize,
+    cap: usize,
+    baseline: Option<f64>,
+    elapsed: f64,
+    completions: usize,
+}
+
+impl Adaptive {
+    fn new(cap: usize) -> Self {
+        Self { limit: 1, cap, baseline: None, elapsed: 0.0, completions: 0 }
+    }
+
+    fn observe(&mut self, seconds: f64, saturated: bool) {
+        if !saturated { return; }
+        self.elapsed += seconds.max(0.000_001);
+        self.completions += 1;
+        if self.completions < self.limit { return; }
+        let rate = self.completions as f64 / self.elapsed;
+        if self.baseline.is_some_and(|previous| rate < previous * 0.9) {
+            self.limit = self.limit.saturating_sub(1).max(1);
+        } else if self.limit < self.cap {
+            self.limit += 1;
+        }
+        self.baseline = Some(rate);
+        self.elapsed = 0.0;
+        self.completions = 0;
+    }
+}
+
+fn memory_cap(budget: Option<u64>, available: Option<u64>, per_job: u64, active: usize) -> usize {
+    let configured = budget.map(|mb| mb / per_job).unwrap_or(u64::MAX);
+    // Keep a quarter of currently available memory free for the OS and other work.
+    let live = available.map(|mb| (mb - mb / 4) / per_job + active as u64).unwrap_or(1);
+    configured.min(live).min(usize::MAX as u64) as usize
+}
+
+fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>) -> JobResult {
+    let started = Instant::now();
+    for step in &job.steps {
+        let (ok, output) = run_shell(root, &step.run);
+        let failure = if ok && !step.allow_zero_tests { test_count_failure(&step.run, &output) } else { None };
+        if failure.is_some() || !ok && !step.continue_on_error {
+            let tail = output_tail(&output);
+            return JobResult { id: id.into(), status: "failed", seconds: started.elapsed().as_secs_f64(), hash: None,
+                tail: match failure {
+                    Some(reason) if !tail.is_empty() => format!("{reason}\n{tail}"),
+                    Some(reason) => reason, None => tail.into(),
+                } };
+        }
+    }
+    JobResult { id: id.into(), status: "passed", seconds: started.elapsed().as_secs_f64(), hash, tail: String::new() }
+}
+
+fn settled_without_dispatch(id: &str, job: &Job, hashes: &BTreeMap<String, String>,
+    cache: &BTreeMap<String, String>, done: &BTreeMap<String, JobResult>) -> Option<JobResult>
+{
+    if job.needs.iter().any(|dep| !matches!(done[dep].status, "passed" | "cached")) {
+        return Some(JobResult { id: id.into(), status: "skipped", seconds: 0.0, hash: None,
+            tail: "prerequisite did not pass".into() });
+    }
+    let hash = hashes.get(id)?;
+    if cache.get(id) != Some(hash) || job.needs.iter().any(|dep| done[dep].status != "cached") {
+        return None;
+    }
+    Some(JobResult { id: id.into(), status: "cached", seconds: 0.0, hash: Some(hash.clone()), tail: String::new() })
+}
+
+fn execute_guarded(root: &Path, id: String, job: &Job, hash: Option<String>) -> JobResult {
+    std::panic::catch_unwind(|| execute(root, &id, job, hash))
+        .unwrap_or_else(|_| JobResult { id, status: "failed", seconds: 0.0, hash: None,
+            tail: "worker thread panicked".into() })
+}
+
+fn refuse_pending(pending: &mut HashSet<String>, done: &mut BTreeMap<String, JobResult>) {
+    for id in pending.drain() {
+        done.insert(id.clone(), JobResult { id, status: "failed", seconds: 0.0, hash: None,
+            tail: "insufficient available memory for job reservation".into() });
+    }
+}
+
+pub(super) fn dispatch(root: &Path, wf: &Workflow, hashes: &BTreeMap<String, String>,
+    cache: &BTreeMap<String, String>, options: &options::Options) -> Vec<JobResult>
+{
+    let cpus = thread::available_parallelism().map_or(1, |n| n.get());
+    let cap = cpus.min(options.parallelism).min(wf.jobs.len()).max(1);
+    let mut adaptive = Adaptive::new(cap);
+    let mut pending = wf.jobs.keys().cloned().collect::<HashSet<_>>();
+    let mut done = BTreeMap::<String, JobResult>::new();
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        let mut active = 0;
+        let mut last_completion = Instant::now();
+        while !pending.is_empty() || active > 0 {
+            let limit = adaptive.limit.min(memory_cap(options.memory_mb, available_memory_mb(), options.job_memory_mb, active));
+            let ready = wf.jobs.iter().filter(|(id, job)| pending.contains(*id)
+                && job.needs.iter().all(|dep| done.contains_key(dep)))
+                .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+            for id in ready {
+                let job = &wf.jobs[&id];
+                if let Some(result) = settled_without_dispatch(&id, job, hashes, cache, &done) {
+                    pending.remove(&id);
+                    done.insert(id, result);
+                    continue;
+                }
+                if active >= limit { continue; }
+                pending.remove(&id);
+                active += 1;
+                let hash = hashes.get(&id).cloned();
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    let _ = sender.send(execute_guarded(root, id, job, hash));
+                });
+            }
+            let ready_exists = pending.iter().any(|id|
+                wf.jobs[id].needs.iter().all(|dep| done.contains_key(dep)));
+            if active == 0 && (limit == 0 || !ready_exists) {
+                refuse_pending(&mut pending, &mut done);
+                break;
+            }
+            if active < limit && ready_exists { continue; }
+            let result = receiver.recv().expect("active job always sends a completion");
+            let elapsed = last_completion.elapsed().as_secs_f64();
+            last_completion = Instant::now();
+            adaptive.observe(elapsed, active >= adaptive.limit && !pending.is_empty());
+            active -= 1;
+            done.insert(result.id.clone(), result);
+        }
+    });
+    done.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autonomy_ci_adaptation_respects_memory_and_measured_throughput() {
+        assert_eq!(memory_cap(Some(2048), Some(4096), 512, 0), 4);
+        assert_eq!(memory_cap(None, Some(256), 512, 0), 0);
+        assert_eq!(memory_cap(None, None, 512, 0), 1);
+        let mut policy = Adaptive::new(4);
+        policy.observe(1.0, true);
+        assert_eq!(policy.limit, 2);
+        policy.observe(0.4, true);
+        policy.observe(0.4, true);
+        assert_eq!(policy.limit, 3);
+        for _ in 0..3 { policy.observe(2.0, true); }
+        assert_eq!(policy.limit, 2);
+        for _ in 0..20 { policy.observe(0.01, true); }
+        assert!(policy.limit <= 4);
+    }
+}

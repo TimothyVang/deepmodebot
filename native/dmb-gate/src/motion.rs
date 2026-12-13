@@ -466,6 +466,7 @@ fn run_scan(cfg: &MotionArgs) -> ExitCode {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("motion", args, "dmb gate motion [init|scan] [PATH] [--root DIR] [--files PATH...] [--fail-on-p1] [--overwrite] [--json]", &["--fail-on-p1", "--overwrite", "--json"], &["--root"], if matches!(args.first().map(String::as_str), Some("init" | "scan")) { 2 } else { 1 }, true, false) { return code; }
     let cfg = parse_motion_args(args);
     if cfg.sub == "init" {
         init_storyboard(&cfg.root, cfg.overwrite, cfg.json_mode)

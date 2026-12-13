@@ -2,7 +2,7 @@
 :root, [data-theme="light"] {
   color-scheme: light;
   --bg-canvas: oklch(0.978 0.006 75);
-  --bg-surface: oklch(0.998 0.002 75);
+  --bg-surface: oklch(0.998 0.0015 75);
   --bg-raised: oklch(0.96 0.008 75);
   --bg-sunken: oklch(0.94 0.009 75);
   --fg-primary: oklch(0.18 0.012 45);

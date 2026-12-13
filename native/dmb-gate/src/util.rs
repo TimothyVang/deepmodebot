@@ -3,6 +3,55 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+fn valid_value(arg: &str) -> bool {
+    !arg.is_empty() && !arg.starts_with('-')
+}
+
+pub(crate) fn gate_args(
+    command: &str,
+    args: &[String],
+    usage: &str,
+    switches: &[&str],
+    values: &[&str],
+    max_positionals: usize,
+    files: bool,
+    root_equals: bool,
+) -> Option<std::process::ExitCode> {
+    use std::process::ExitCode;
+    let mut args = args.iter().map(String::as_str).peekable();
+    let mut remaining = max_positionals;
+    let mut help = false;
+    while let Some(arg) = args.next() {
+        let problem = match arg {
+            "--help" | "-h" => { help = true; continue; }
+            "--files" if files => {
+                if args.next_if(|s| valid_value(s)).is_none() {
+                    "expected at least one path after"
+                } else {
+                    while args.next_if(|s| valid_value(s)).is_some() {}
+                    continue;
+                }
+            }
+            _ if switches.contains(&arg) => continue,
+            _ if values.contains(&arg) => {
+                if args.next_if(|s| valid_value(s)).is_some() { continue; }
+                "expected a value after"
+            }
+            _ if root_equals && arg.strip_prefix("--root=").is_some_and(valid_value) => continue,
+            _ if remaining > 0 && valid_value(arg) => { remaining -= 1; continue; }
+            _ => "unexpected argument",
+        };
+        eprintln!("dmb-gate {command}: {problem} {arg}\nUsage: {usage}");
+        return Some(ExitCode::from(2));
+    }
+    if help {
+        println!("Usage: {usage}");
+        Some(ExitCode::SUCCESS)
+    } else {
+        None
+    }
+}
+
 pub const SKIP_DIRS: &[&str] = &[
     ".git",
     ".worktrees",

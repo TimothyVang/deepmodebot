@@ -782,20 +782,80 @@ pub fn render_launchd_plist(brand: &Brand, program_args: &[String], log_file: &P
     )
 }
 
+fn validate_bot_options(cmd: &str, rest: &[String]) -> Result<(), String> {
+    let allowed: &[(&str, bool)] = match cmd {
+        "preflight" | "status" => &[("--json", false)],
+        "cleanup" => &[("--repo", true), ("--apply", false), ("--json", false)],
+        "once" | "watch" => &[("--repo", true), ("--item", true), ("--dry-run", false), ("--interval", true), ("--backlog", false)],
+        "update" => &[("--target", true), ("--repo", true), ("--source", true), ("--prefix", true), ("--dry-run", false), ("--json", false)],
+        "install-autostart" | "uninstall-autostart" => &[],
+        _ => return Err("unknown bot command".into()),
+    };
+    let mut seen = HashSet::new();
+    let mut cursor = 0;
+    while cursor < rest.len() {
+        let flag = rest[cursor].as_str();
+        let Some((_, takes_value)) = allowed.iter().find(|(name, _)| *name == flag) else {
+            return Err("unknown bot argument".into());
+        };
+        if !seen.insert(flag) {
+            return Err(format!("duplicate {flag}"));
+        }
+        if *takes_value {
+            let Some(value) = rest.get(cursor + 1).filter(|v| !v.is_empty() && !v.starts_with('-')) else {
+                return Err(format!("{flag} requires a value"));
+            };
+            if flag == "--interval" && !value.parse::<u64>().is_ok_and(|n| n >= 5) {
+                return Err("--interval must be an integer of at least 5 seconds".into());
+            }
+            cursor += 2;
+        } else {
+            cursor += 1;
+        }
+    }
+
+    Ok(())
+}
+
+fn preflight_reviewers(bot_cfg_path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(bot_cfg_path).map_err(|_| "cannot read bot.json; configure reviewer roles first")?;
+    let config: BotConfig = serde_json::from_str(&text).map_err(|_| "bot.json has invalid configuration")?;
+    let roles = std::iter::once(&config.reviewer).chain(config.verifiers.iter());
+    let mut checks = BTreeMap::new();
+    for role in roles {
+        if role.agent != "omp" {
+            return Err("sealed reviewer supports only omp; configured agent cannot enforce the OAuth/no-tools policy".into());
+        }
+        let model = role.model.as_deref().filter(|m| !m.is_empty())
+            .ok_or("every reviewer and verifier requires an explicit PROVIDER/MODEL")?;
+        if !checks.contains_key(model) {
+            checks.insert(model.to_string(), crate::pr_agent::preflight_model(model)?);
+        }
+    }
+    Ok(json!({"ok": true, "dispatch": false, "reviewers": checks}))
+}
+
 pub fn run_cli(args: &[String]) -> ExitCode {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        eprintln!("bot: specify once | watch | update | cleanup | status | preflight | install-autostart | uninstall-autostart");
+        return ExitCode::from(2);
+    };
+    let rest = &args[1..];
+    if let Err(error) = validate_bot_options(cmd, rest) {
+        println!("{}", json!({"ok": false, "error": error}));
+        return ExitCode::from(2);
+    }
     let brand = load_brand();
     let cfg_dir = config_dir(&brand);
     let work_dir = cache_dir(&brand);
     let bot_cfg_path = cfg_dir.join("bot.json");
     let state_path = cfg_dir.join("bot-state.json");
 
-    let Some(cmd) = args.first().map(String::as_str) else {
-        eprintln!("bot: specify once | watch | update | cleanup | status | install-autostart | uninstall-autostart");
-        return ExitCode::from(2);
-    };
-    let rest = &args[1..];
-
     match cmd {
+        "preflight" => match preflight_reviewers(&bot_cfg_path) {
+            Ok(value) => { println!("{}", dmb_core::json::to_pretty(&value)); ExitCode::SUCCESS }
+            Err(error) => { println!("{}", json!({"ok": false, "error": error})); ExitCode::FAILURE }
+        },
         "status" => {
             let as_json = rest.iter().any(|a| a == "--json");
             let state = load_state(&state_path);
@@ -911,7 +971,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                         i += 1;
                     }
                     "--interval" if i + 1 < rest.len() => {
-                        interval = rest[i + 1].parse().unwrap_or(120).max(5);
+                        interval = rest[i + 1].parse().expect("interval validated before dispatch");
                         i += 2;
                     }
                     "--backlog" => i += 1,
@@ -1245,6 +1305,21 @@ pub fn run_cli(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autonomy_review_bot_rejects_invalid_flags_without_polling() {
+        for args in [
+            vec!["once", "--interval", "NaN"],
+            vec!["once", "--interval", "4"],
+            vec!["once", "--repo"],
+            vec!["once", "--repo", "--dry-run"],
+            vec!["watch", "--unknown"],
+            vec!["status", "--json", "--json"],
+            vec!["preflight", "--model", "p/m"],
+        ] {
+            assert_eq!(run_cli(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()), ExitCode::from(2));
+        }
+    }
 
     #[test]
     fn test_bot_json_parsing_panel_gates_and_prompts() {

@@ -568,6 +568,10 @@ fn handle_claude_write_tool(
     }
     let st = mark_state.get_or_insert_with(ClaudeMarkState::default);
     let Some(target_root) = st.gates.capture(&resolved_path, roots) else {
+        if !path_inside_any(&resolved_path, roots) && !path_inside_any(&resolved_path, &extra_write_roots_for(roots))
+            && path_inside_any(&resolved_path, &allowed_roots_claude(roots)) {
+            return ClaudeOutput::allow();
+        }
         return ClaudeOutput::deny(&containment_deny_reason(root, target));
     };
     if let Some(mp) = mark {

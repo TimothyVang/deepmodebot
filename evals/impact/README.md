@@ -30,6 +30,29 @@ python -B evals/impact/run.py report --id trial-one
 
 Confirm subscription access and the total allowance first. A full live run dispatches 180 attempts: 30 tasks × 3 repetitions × 2 arms. `--max-cost` is a per-process accounting cap, not an invoice guarantee. The seed determines shuffled pairs and order within each pair. Distinct task IDs and uniquely named top-level literal `test('name', ...)` cases are required. Name at least one maintenance test with the suffix ` preserves existing behavior` and one independent repair test with the suffix ` meets requested behavior`; all maintenance tests must pass and at least one repair test must fail on the original. Hidden checks import the candidate's files from `../`.
 
+## Run a private campaign
+
+Use the checkout for the Python evaluation tools. All commands below are subcommands of `python -B evals/impact/run.py`; `dmb verify-control run --id <fresh-id> impact -- <command>` captures finite commands. Use an explicitly authorized subscription, private input and a dedicated worker host. Nothing runs on a schedule unless you start it.
+
+```sh
+campaign --id trial --baseline <sha> --candidate <sha> --model <provider/model> --max-cost 1 --max-time 5m --cycles 2 --interval 3600 --pool <private-inbox> --history <private.db> --exclude <development.json> --plan-only
+strategy rank --run trial-c1-m0 --arm baseline --lane review
+strategy dispatch --campaign trial --allow-model <provider/model> --lane review --repo <path> --id review-one --prompt 'Review the change' --dry-run
+dashboard --id trial-c1-m0 --port 8768
+```
+
+Repeat `--model` to compare models on the same tasks. Each cycle permanently reserves 30 new cases from JSON arrays in the inbox. Keep one history DB outside the inbox; it contains private material. Keep the hidden `.lease-history` markers in the pool and beside its files. They pin the database path, identity and committed lease prefix. Restoring an older database alone fails closed. Preserve these files together: restoring or deleting both database and markers destroys local exposure evidence. Reservations survive crashes and **plan-only consumes them too**.
+
+For a real comparison use a fresh ID and replace `--plan-only` with `--allow-model-runs` (180 attempts per model per cycle). A plan is not dispatch authority. Dispatch also requires an explicit model allowlist and either a dry run or live authorization. It selects the most reliable eligible model on the requested lane of the latest matched cycle. It checks each cycle's records again and uses isolated pinned skills for a guarded Studio worktree turn.
+
+The candidate must gain at least five percentage points without a lane loss. Each paired task gets one vote in an exact one-sided sign test, with 0.05 divided across planned cycles and models. Every comparison must pass. For retirement use the same SHA for both arms and `--retire-skill <optional-name>`. The candidate omits that skill; retirement requires significant mean relative token savings of at least 5% and every attempt passing in both arms. Only that campaign's active set changes; the installation is untouched. No controls, missing outcomes, malformed test runs, or model errors confer promotion. Do not restart campaigns to search for a favorable seed.
+
+## Reproduce and contain regressions
+
+- `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output. `export` writes a runnable regression. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
+- `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
+- `recovery approve --help` describes the local file deployment adapter. The approval binds target, replacement, known-good rollback bytes, trusted Python health probe, expiry and monitoring window. Higher measurements are worse. Run once via `recovery run --approval <file> --digest <approved-hash>`. Inspect the receipt before any recovery action after interruption. No remote deployment credentials or services are implied.
+
 ## Read the results
 
 The denominator is all assigned attempts, including errors, contamination, missing results and abandoned work. The report gives first-trial success and success in all three runs. The paired interval resamples tasks, not individual repeats. Missing pairs, abandoned attempts or model drift suppress the comparison. A 30-task pilot is not a rare-failure estimate. Control results are never model performance.

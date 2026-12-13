@@ -142,6 +142,22 @@ fn make_git_repo(path: &Path, branch: &str) {
     git(path, &["commit", "-q", "--allow-empty", "-m", "init"]);
 }
 
+#[test]
+fn autonomy_ci_merge_requires_uncached_proof_but_never_executes_jobs_in_hook() {
+    let temp = TempDir::new("ci-merge");
+    let root = temp.path();
+    make_git_repo(root, "main");
+    fs::create_dir(root.join(".deepmodebot")).unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"),
+        "on: [pre-merge]\njobs:\n  smoke:\n    steps:\n      - run: echo check > not-authorized\n").unwrap();
+    let check = |cmd| common::check_pre_ship_verdict_for_cmd(root, "merge-probe", common::SpecMode::Off, false, false, cmd);
+    assert!(check("gh pr view 1").is_none());
+    for cmd in ["gh pr merge 1", "gh.exe pr merge 2 --squash", "git status && gh pr merge 3"] {
+        assert!(check(cmd).unwrap().contains("--full"));
+    }
+    assert!(!root.join("not-authorized").exists());
+}
+
 fn make_dir_link(link: &Path, target: &Path) -> bool {
     #[cfg(windows)]
     {

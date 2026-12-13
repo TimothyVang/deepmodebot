@@ -11,12 +11,12 @@
   --border-subtle: oklch(0.17 0.008 255 / 0.10);
   --border-strong: oklch(0.17 0.008 255 / 0.22);
   --shadow-surface: 0 1px 2px oklch(0 0 0 / 0.025);
-  --accent: oklch(0.44 0.14 252);
+  --accent: oklch(0.44 0.1316 252);
   --accent-fg: oklch(0.99 0.003 252);
   --accent-soft: oklch(0.44 0.14 252 / 0.09);
   --status-danger: oklch(0.46 0.15 24);
-  --status-warn: oklch(0.47 0.13 78);
-  --status-ok: oklch(0.44 0.13 152);
+  --status-warn: oklch(0.47 0.0979 78);
+  --status-ok: oklch(0.44 0.1157 152);
   --radius-sm: 4px;
   --radius-md: 6px;
   --font-display: "IBM Plex Sans", -apple-system, sans-serif;

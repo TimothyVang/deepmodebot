@@ -615,6 +615,7 @@ pub fn scan_repo(root: &Path) -> SecReport {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("sec", args, "dmb gate sec [PATH] [--root DIR] [--strict] [--advisory] [--json]", &["--strict", "--advisory", "--json"], &["--root"], 1, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut strict = false;
     let mut advisory = false;

@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 36,
+  "next_id": 44,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -2718,6 +2718,413 @@
       ],
       "id": "P35",
       "name": "Generated UI cases showed that a negated or disjunctive CSS condition can falsely exempt an unsafe declaration.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "autonomy24",
+          "cause_key": "Operator cannot distinguish stale binary, stale tests, wasted attempts, unverified races or uncontrolled promotion.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs",
+            "native/crates/dmb-cli/src/frontdoor.rs",
+            "native/crates/dmb-cli/src/install.rs",
+            "native/crates/dmb-cli/src/autoupdate.rs",
+            "native/crates/dmb-cli/src/clients.rs",
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/ci.rs",
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/ui_extras.rs",
+            "native/crates/dmb-studio/src/arena.rs",
+            "native/crates/dmb-studio/src/harness.rs",
+            "native/crates/dmb-studio/src/cli_runner.rs",
+            "native/crates/dmb-tools/src/pr_agent.rs",
+            "native/crates/dmb-tools/src/dev_tools.rs",
+            "native/crates/dmb-tools/src/github_app/bot.rs",
+            "evals/impact/pilot.py",
+            "evals/impact/run.py",
+            "evals/impact/failures.py",
+            "evals/impact/strategy.py",
+            "evals/impact/campaign.py",
+            "evals/impact/holdout.py",
+            "evals/impact/recovery.py",
+            "evals/impact/fuzz.py",
+            "evals/impact/dashboard.py"
+          ],
+          "fixed": [
+            "identity",
+            "admission",
+            "scheduling",
+            "learning",
+            "evidence",
+            "recovery"
+          ],
+          "missed": [],
+          "passed": 98,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "identity",
+            "admission",
+            "scheduling",
+            "learning",
+            "evidence",
+            "recovery"
+          ],
+          "proposal_sha256": "9f6d2c5a84c9fb3877e35f4430bf3cb3c7d1ca2ec16089f3c4baacf9ae0a02de",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 98,
+          "what": "Bind dispatch, caches, evaluation and rollout to explicit identity and observed outcomes; add operator controls and reversible evidence-backed automation."
+        }
+      ],
+      "id": "P36",
+      "name": "Operator cannot distinguish stale binary, stale tests, wasted attempts, unverified races or uncontrolled promotion.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "Session activation, process descendants, cache proofs, independently evaluated workflows and operator evidence cross multiple native and evaluation entry points.",
+          "domain": "verified-autonomy",
+          "files": [
+            "evals/impact/campaign.py",
+            "evals/impact/dashboard.py",
+            "evals/impact/dashboard/dashboard.css",
+            "evals/impact/dashboard/dashboard.js",
+            "evals/impact/dashboard/index.html",
+            "evals/impact/failures.py",
+            "evals/impact/fuzz.py",
+            "evals/impact/fuzzing/browser.py",
+            "evals/impact/fuzzing/desktop.py",
+            "evals/impact/fuzzing/subjects.py",
+            "evals/impact/fuzzing/workflow.html",
+            "evals/impact/holdout.py",
+            "evals/impact/recovery.py",
+            "evals/impact/strategy.py",
+            "evals/impact/test_campaign.py",
+            "evals/impact/test_dashboard.py",
+            "evals/impact/test_failures.py",
+            "evals/impact/test_fuzz.py",
+            "evals/impact/test_holdout.py",
+            "evals/impact/test_recovery.py",
+            "evals/impact/test_strategy.py",
+            "native/crates/dmb-tools/src/pr_agent/reviewer.rs",
+            "native/dmb-gate/src/ci/cache.rs",
+            "native/dmb-gate/src/ci/options.rs",
+            "native/dmb-gate/src/ci/receipt.rs",
+            "native/dmb-gate/src/ci/scheduler.rs",
+            "native/dmb-gate/src/ci/test_ci.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+            ".omp/skills/verify-deepmodebot/features/review.md",
+            "evals/impact/README.md",
+            "evals/impact/pilot.py",
+            "evals/impact/run.py",
+            "evals/impact/test_pilot.py",
+            "native/crates/dmb-cli/src/clients.rs",
+            "native/crates/dmb-cli/src/main.rs",
+            "native/crates/dmb-cli/src/state.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "native/crates/dmb-studio/data/index.html",
+            "native/crates/dmb-studio/src/arena.rs",
+            "native/crates/dmb-studio/src/cli_runner.rs",
+            "native/crates/dmb-studio/src/guard.rs",
+            "native/crates/dmb-studio/src/harness.rs",
+            "native/crates/dmb-studio/src/orchestrator.rs",
+            "native/crates/dmb-studio/src/providers/agent_loop.rs",
+            "native/crates/dmb-studio/tests/studio_integration.rs",
+            "native/crates/dmb-tools/src/dev_tools.rs",
+            "native/crates/dmb-tools/src/github_app/bot.rs",
+            "native/crates/dmb-tools/src/github_app/mod.rs",
+            "native/crates/dmb-tools/src/pr_agent.rs",
+            "native/dmb-gate/src/agents.rs",
+            "native/dmb-gate/src/bench.rs",
+            "native/dmb-gate/src/ci.rs",
+            "native/dmb-gate/src/cleanup.rs",
+            "native/dmb-gate/src/docs.rs",
+            "native/dmb-gate/src/f2p.rs",
+            "native/dmb-gate/src/guard.rs",
+            "native/dmb-gate/src/lib.rs",
+            "native/dmb-gate/src/map.rs",
+            "native/dmb-gate/src/motion.rs",
+            "native/dmb-gate/src/perf.rs",
+            "native/dmb-gate/src/sec.rs",
+            "native/dmb-gate/src/seo.rs",
+            "native/dmb-gate/src/sim.rs",
+            "native/dmb-gate/src/ui.rs",
+            "native/dmb-gate/src/ui_extras.rs",
+            "native/dmb-gate/src/util.rs",
+            "native/dmb-gate/src/worker_gate.rs"
+          ],
+          "fixed": [
+            "check",
+            "agents",
+            "sim-interface",
+            "strict-ui",
+            "rejected-options"
+          ],
+          "missed": [],
+          "passed": 5,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "check",
+            "agents",
+            "sim-interface",
+            "strict-ui",
+            "rejected-options"
+          ],
+          "proposal_sha256": "20da05e581c9b02a43d7c7149080fb63d0538677cef45c8ad765a8ae532495d3",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Exercise the final joined checkout after integrating the shared contracts, handling Windows command quoting and profile cleanup and checking fail-closed delivery."
+        }
+      ],
+      "id": "P37",
+      "name": "Session activation, process descendants, cache proofs, independently evaluated workflows and operator evidence cross multiple native and evaluation entry points.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "Repository-local test directories inherit the outer Git root unless the unrelated fixture owns a repository; pinned Tk producers must avoid dynamic source evaluation.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs",
+            "evals/impact/failures.py",
+            "evals/impact/fuzzing/subjects.py"
+          ],
+          "fixed": [
+            "installer-boundary",
+            "desktop-subject"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "installer-boundary",
+            "desktop-subject"
+          ],
+          "proposal_sha256": "59538a6759cd69c77af4eb89d07356b3f99a1b9d8c1dcd99565894d053f7be4d",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Verify package discovery against a separate Git root and use a validated scratch entrypoint for the trusted Tk worker."
+        }
+      ],
+      "id": "P38",
+      "name": "Repository-local test directories inherit the outer Git root unless the unrelated fixture owns a repository; pinned Tk producers must avoid dynamic source evaluation.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "theme-gate",
+          "cause_key": "Full UI acceptance rejects ten starter color tokens outside the sRGB gamut.",
+          "domain": "frontend",
+          "files": [
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/canvas.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/swiss.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/tactile.css",
+            "plugins/deepmodebot/skills/frontend-ui/assets/themes/workbench.css"
+          ],
+          "fixed": [
+            "starter-gamut",
+            "browser-observation"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "starter-gamut",
+            "browser-observation"
+          ],
+          "proposal_sha256": "7542a9d04d94b9c08827a8fbe7586032ed2841e0a413ad76c4b187ea9d1c886f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Preserve hue and lightness while reducing chroma only on reported tokens, checked with the real browser and Rust UI gate."
+        }
+      ],
+      "id": "P39",
+      "name": "Full UI acceptance rejects ten starter color tokens outside the sRGB gamut.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A missing or reclassified local workflow may silently remove merge checks; nested fixture repositories and out-of-project client artifacts require authoritative root resolution.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "native/dmb-gate/src/ci/receipt.rs",
+            "native/crates/dmb-core/src/paths.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/agy.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-tools/tests/tools_integration.rs",
+            "native/crates/dmb-studio/tests/studio_integration.rs",
+            "native/crates/dmb-state/src/memory.rs"
+          ],
+          "fixed": [
+            "merge-admission",
+            "worktree-boundaries",
+            "verified-winner",
+            "pr-command"
+          ],
+          "missed": [],
+          "passed": 18,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "merge-admission",
+            "worktree-boundaries",
+            "verified-winner",
+            "pr-command"
+          ],
+          "proposal_sha256": "dff82e2a461542e41278321cdeee27cb248825f0a5fd66d40eec6e3518e4e6f5",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 18,
+          "what": "Require fresh full validation for every managed merge, keep operator and artifact boundaries distinct, and exercise changed CLI and winner contracts through callers."
+        }
+      ],
+      "id": "P40",
+      "name": "A missing or reclassified local workflow may silently remove merge checks; nested fixture repositories and out-of-project client artifacts require authoritative root resolution.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "An isolated disposable checkout nested under a host checkout must not silently acquire the host worktree or its release authority.",
+          "domain": "verified-autonomy",
+          "files": [
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            "native/crates/dmb-studio/src/cli_runner.rs"
+          ],
+          "fixed": [
+            "isolated-sandbox",
+            "mandatory-merge"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "isolated-sandbox",
+            "mandatory-merge"
+          ],
+          "proposal_sha256": "634b736a385849b0b0384a0647c1c72d1275655640f5aa0262b6b70e76144b11",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Verify the implicit sandbox respects Git discovery boundaries, explicit worktree remains explicit, and missing workflows fail merge admission."
+        }
+      ],
+      "id": "P41",
+      "name": "An isolated disposable checkout nested under a host checkout must not silently acquire the host worktree or its release authority.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A restored lease ledger can retain the correct UUID while losing new exposures, and installed package files may drift independently of lockfiles.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/cache.rs",
+            "native/dmb-gate/src/ci/options.rs",
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "evals/impact/holdout.py",
+            "evals/impact/test_holdout.py",
+            "evals/impact/README.md"
+          ],
+          "fixed": [
+            "restore-protection",
+            "package-content"
+          ],
+          "missed": [],
+          "passed": 36,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "restore-protection",
+            "package-content"
+          ],
+          "proposal_sha256": "0e78af0c70befe76487db072343d670d7704be79bdcf82e2139760c09a8ff711",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 36,
+          "what": "Bind lease history to an independent durable prefix commitment and include local installed dependency contents in cache and full-merge fingerprints."
+        }
+      ],
+      "id": "P42",
+      "name": "A restored lease ledger can retain the correct UUID while losing new exposures, and installed package files may drift independently of lockfiles.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "integration",
+          "cause_key": "A runtime dependency may contain valid Python bytecode or data with temporary-looking names; AppExecLink files point to actual executables rather than readable PE bytes.",
+          "domain": "verified-autonomy",
+          "files": [
+            "native/dmb-gate/src/ci/cache.rs",
+            "native/dmb-gate/src/ci/test_ci.rs",
+            "native/crates/dmb-core/Cargo.toml",
+            "native/crates/dmb-core/src/paths.rs"
+          ],
+          "fixed": [
+            "executable-alias",
+            "bytecode",
+            "temporary-contents"
+          ],
+          "missed": [],
+          "passed": 14,
+          "policy": "omp/openai-codex-gpt-6.3-astra",
+          "predicted": [
+            "executable-alias",
+            "bytecode",
+            "temporary-contents"
+          ],
+          "proposal_sha256": "3bb0cd1f90ccc93f4f2fbdb49b4a63a67f3b02384f616b3cdabbd3b2fdf8cf68",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 14,
+          "what": "Treat all package contents as verification inputs, inspect Windows AppExecLink target data without invoking it, and prove cache and receipt rejection for changed dependency bytes."
+        }
+      ],
+      "id": "P43",
+      "name": "A runtime dependency may contain valid Python bytecode or data with temporary-looking names; AppExecLink files point to actual executables rather than readable PE bytes.",
       "opened_round": 1
     }
   ],

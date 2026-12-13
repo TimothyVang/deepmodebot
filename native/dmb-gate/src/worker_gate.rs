@@ -1218,6 +1218,8 @@ pub fn init_slice(
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    let options = if args.first().is_some_and(|a| matches!(a.as_str(), "init-slice" | "check-write" | "verify-receipt")) { &args[1..] } else { args };
+    if let Some(code) = crate::util::gate_args("worker", options, "dmb gate worker <init-slice|check-write|verify-receipt> [--root DIR] [--worker ID] [--owned GLOBS] [--path PATH] [--receipt-file FILE] [--from-text FILE] [--transcript FILE] [--transcript-format FORMAT] [--build-owner] [--force] [--receipt-stdin] [--strict] [--json]", &["--build-owner", "--force", "--receipt-stdin", "--strict", "--json"], &["--root", "--worker", "--owned", "--path", "--receipt-file", "--from-text", "--transcript", "--transcript-format"], 0, false, false) { return code; }
     let Some(action) = args.first().map(String::as_str) else {
         eprintln!("Usage: dmb-gate worker <init-slice|check-write|verify-receipt> --root DIR ...");
         return ExitCode::from(2);

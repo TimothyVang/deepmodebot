@@ -236,8 +236,16 @@ impl Manager {
     pub async fn run(&self, mut req: RunRequest) -> Result<RunResult, String> {
         let chosen = self.select_harness(&req.harness)?;
         req.harness = chosen.clone();
+        let timeout = if req.timeout.is_zero() {
+            Duration::from_secs(20 * 60)
+        } else {
+            req.timeout.min(Duration::from_secs(20 * 60))
+        };
+        req.timeout = timeout;
         if chosen == "direct" {
-            self.run_direct(req).await
+            tokio::time::timeout(timeout, self.run_direct(req))
+                .await
+                .map_err(|_| format!("harness timed out after {}ms", timeout.as_millis()))?
         } else {
             self.run_cli(req).await
         }
@@ -474,6 +482,8 @@ impl Manager {
         let mut cmd = Command::new(&resolved_bin);
         #[cfg(windows)]
         cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd.kill_on_drop(true)
             .args(&args)
             .env_clear()
@@ -493,15 +503,20 @@ impl Manager {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("start {bin}: {e}"))?;
-        let job_guard = match dmb_core::windows_job::JobGuard::new_kill_on_close() {
-            Ok(job) => {
-                if let Some(pid) = child.id() {
-                    let _ = job.assign_pid(pid);
+        struct ProcessTreeGuard(Option<u32>);
+        impl Drop for ProcessTreeGuard {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    dmb_core::process::kill_process_tree(pid);
                 }
-                Some(job)
             }
-            Err(_) => None,
-        };
+        }
+        let _tree_guard = ProcessTreeGuard(child.id());
+        let job_guard = dmb_core::windows_job::JobGuard::new_kill_on_close()
+            .map_err(|e| format!("create process job: {e}"))?;
+        if let Some(pid) = child.id() {
+            job_guard.assign_pid(pid).map_err(|e| format!("assign process job: {e}"))?;
+        }
 
         struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
         impl<T> Drop for AbortOnDrop<T> {
@@ -594,9 +609,7 @@ impl Manager {
             }
             Err(_) => {
                 timed_out = true;
-                if let Some(ref job) = job_guard {
-                    job.terminate(124);
-                }
+                job_guard.terminate(124);
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 None

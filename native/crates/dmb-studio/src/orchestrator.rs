@@ -10,6 +10,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -43,10 +44,55 @@ pub struct RunInput {
     pub extra_args: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub max_attempts: i32,
+    #[serde(default)]
+    pub timeout_seconds: u64,
+    #[serde(default)]
+    pub skip_checkpoint: bool,
 }
 
 fn is_zero_i32(v: &i32) -> bool {
     *v == 0
+}
+
+async fn bounded_phase<T>(
+    deadline: tokio::time::Instant,
+    cancel: &mut watch::Receiver<bool>,
+    phase: &str,
+    future: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        result = future => Ok(result),
+        _ = tokio::time::sleep_until(deadline) => Err(format!("run timed out{phase}")),
+        _ = cancel.changed() => Err(format!("run cancelled{phase}")),
+    }
+}
+
+async fn checkpoint_workspace(work_dir: &str, run_id: &str, deadline: tokio::time::Instant) -> Result<String, String> {
+    if work_dir.is_empty() {
+        return Ok(String::new());
+    }
+    let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let repo = guard::run_cmd_async(work_dir, timeout, "git", &["rev-parse", "--is-inside-work-tree"]).await;
+    if !repo.ok {
+        return Ok(String::new());
+    }
+    let add = guard::run_cmd_async(work_dir, timeout, "git", &["add", "-A"]).await;
+    if !add.ok {
+        return Err(format!("checkpoint add failed: {}", add.output));
+    }
+    let message = format!("deepmode-studio checkpoint {}", run_id.chars().take(8).collect::<String>());
+    let commit = guard::run_cmd_async(work_dir, timeout, "git", &[
+        "-c", "user.name=deepmode-studio", "-c", "user.email=studio@localhost",
+        "commit", "-m", &message, "--allow-empty",
+    ]).await;
+    if !commit.ok {
+        return Err(format!("checkpoint commit failed: {}", commit.output));
+    }
+    let head = guard::run_cmd_async(work_dir, timeout, "git", &["rev-parse", "--verify", "HEAD"]).await;
+    if !head.ok {
+        return Err(format!("checkpoint head failed: {}", head.output));
+    }
+    Ok(head.output.trim().to_string())
 }
 
 fn resolve_max_attempts(requested: i32, configured: i32) -> i32 {
@@ -460,10 +506,18 @@ impl Engine {
             self.cfg.read().unwrap_or_else(|e| e.into_inner()).max_iterations,
         );
         let mut verified = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(
+            if input.timeout_seconds == 0 { 1200 } else { input.timeout_seconds.min(1200) }
+        );
         let mut tried_harnesses = HashSet::new();
         tried_harnesses.insert(resolved_harness.clone());
 
         for attempt in 1..=max_attempts {
+            if tokio::time::Instant::now() >= deadline {
+                root_run.status = "error".to_string();
+                root_run.error = "run timed out".to_string();
+                break;
+            }
             if *cancel_rx.borrow() {
                 root_run.status = "error".to_string();
                 root_run.error = "run cancelled".to_string();
@@ -518,15 +572,14 @@ impl Engine {
                 work_dir: t.worktree_path.clone(),
                 native_session_id: t.native_session_id.clone(),
                 extra_args: input.extra_args.clone(),
+                timeout: deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_millis(1)),
                 tool_fence: Some(self.guard.tool_fence(&t.worktree_path, Vec::new())),
                 on_event: Some(on_event),
                 ..Default::default()
             };
 
-            let run_outcome = tokio::select! {
-                res = self.harness.run(run_req) => res,
-                _ = cancel_rx.changed() => Err("run cancelled".to_string()),
-            };
+            let run_outcome = bounded_phase(deadline, &mut cancel_rx, "", self.harness.run(run_req))
+                .await.and_then(|result| result);
 
             let (res_opt, run_err) = match run_outcome {
                 Ok(r) => (Some(r), None),
@@ -639,18 +692,23 @@ impl Engine {
             }
 
             final_answer = safe_text;
-            let decision = self
-                .guard
-                .evaluate(
-                    &t.worktree_path,
-                    &t.base_commit,
-                    &final_answer,
-                    &all_events,
-                    &prior_fingerprints,
-                    prior_rejections,
-                    input.force_code_gates,
-                )
-                .await;
+            let decision = match bounded_phase(deadline, &mut cancel_rx, " during verification", self.guard.evaluate(
+                &t.worktree_path,
+                &t.base_commit,
+                &final_answer,
+                &all_events,
+                &prior_fingerprints,
+                prior_rejections,
+                input.force_code_gates,
+            )).await {
+                Ok(decision) => decision,
+                Err(error) => {
+                    root_run.status = "error".to_string();
+                    root_run.error = error;
+                    final_answer = root_run.error.clone();
+                    break;
+                }
+            };
             for gr in &decision.results {
                 let mut gv = GateVerdictRecord {
                     id: String::new(),
@@ -681,7 +739,7 @@ impl Engine {
             }
             if decision.action == "stop" {
                 if self.guard.revert_on_fail {
-                    self.guard.revert_workspace(&t.worktree_path, &t.base_commit);
+                    let _ = tokio::time::timeout_at(deadline, self.guard.revert_workspace(&t.worktree_path, &t.base_commit)).await;
                 }
                 final_answer = decision.message.clone();
                 root_run.error = decision.message;
@@ -695,7 +753,7 @@ impl Engine {
 
         if !verified && root_run.status != "error" {
             if self.guard.revert_on_fail {
-                self.guard.revert_workspace(&t.worktree_path, &t.base_commit);
+                let _ = tokio::time::timeout_at(deadline, self.guard.revert_workspace(&t.worktree_path, &t.base_commit)).await;
             }
             root_run.status = "error".to_string();
             root_run.error = format!(
@@ -717,14 +775,30 @@ impl Engine {
         let _ = self.store.upsert_run(&mut root_run);
         let _ = self.store.update_thread(&mut t);
 
-        if verified && root_run.status == "success" {
-            let git_commit = self.sandbox.checkpoint_commit(
-                &t.worktree_path,
-                &format!(
-                    "deepmode-studio checkpoint {}",
-                    run_id.chars().take(8).collect::<String>()
-                ),
-            );
+        if verified && root_run.status == "success" && !input.skip_checkpoint {
+            let checkpoint_result = bounded_phase(
+                deadline, &mut cancel_rx, " during checkpoint",
+                checkpoint_workspace(&t.worktree_path, &run_id, deadline),
+            ).await.and_then(|result| result);
+            let git_commit = match checkpoint_result {
+                Ok(commit) => commit,
+                Err(error) => {
+                    root_run.status = "error".to_string();
+                    root_run.error = error.clone();
+                    root_run.end_time = now_iso();
+                    t.status = "error".to_string();
+                    let _ = self.store.upsert_run(&mut root_run);
+                    let _ = self.store.update_thread(&mut t);
+                    self.emit(ThreadEvent {
+                        event: "error".to_string(),
+                        thread_id: thread_id.to_string(),
+                        run_id: run_id.clone(),
+                        data: json!({"error": error}),
+                        timestamp: String::new(),
+                    });
+                    return Err(error);
+                }
+            };
             let (parent_cp, next_turn) = match self
                 .store
                 .latest_checkpoint_meta(thread_id)

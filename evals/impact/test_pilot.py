@@ -178,4 +178,31 @@ class ImpactPilot(unittest.TestCase):
             helper.mkdir(parents=True)
             (folder / 'events.jsonl').write_text(json.dumps({'type': 'tool_denied'}), encoding='utf8')
             (helper / 'log.jsonl').write_text(json.dumps({'type': 'auto_retry_start'}), encoding='utf8')
-            self.assertEqual(run.friction(folder), {'retries': 1, 'tool_denials': 1})
+            self.assertEqual(run.friction(folder), {'retries': 1, 'tool_denials': 1, 'tokens': None})
+            event = {'type': 'message_end', 'message': {'role': 'assistant', 'usage': {'totalTokens': 70}}}
+            (folder / 'events.jsonl').write_text(json.dumps(event), encoding='utf8')
+            event['message']['usage'] = {'input': 10, 'output': 5, 'cacheRead': 20}
+            (helper / 'log.jsonl').write_text(json.dumps(event), encoding='utf8')
+            self.assertEqual(run.friction(folder)['tokens'], 105)
+            event['message']['usage'] = {}
+            (helper / 'log.jsonl').write_text(json.dumps(event), encoding='utf8')
+            self.assertIsNone(run.friction(folder)['tokens'])
+
+    def test_failures_cost_tokens_and_corrections_missing_is_not_zero(self):
+        rows = [row for row in self.rows if row['arm'] == 'baseline']
+        for row in rows:
+            row.update(tokens=200, verification_seconds=0.5)
+        rows[0]['status'] = 'failed'
+        notes = {r['attempt']: dict.fromkeys(pilot.EFFORT, 1) for r in rows}
+        arm = pilot.arm_summary(rows, notes)
+        self.assertEqual(arm['tokens_per_verified'], 18000/89)
+        self.assertEqual(arm['effort']['corrections_per_verified'], 90/89)
+        self.assertEqual(arm['verification_seconds'], 45)
+        del notes[rows[0]['attempt']]
+        del rows[0]['tokens']
+        arm = pilot.arm_summary(rows, notes)
+        self.assertIsNone(arm['tokens_per_verified'])
+        self.assertIsNone(arm['effort']['corrections_per_verified'])
+        rows[0]['tokens'] = -1
+        with self.assertRaisesRegex(ValueError, 'tokens'):
+            pilot.arm_summary(rows, notes)

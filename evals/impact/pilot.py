@@ -120,7 +120,15 @@ def effort_summary(rows, notes, passed):
     seconds = sum(totals[field] for field in EFFORT if field.endswith('_seconds'))
     complete = len(observed) == len(rows)
     return {**totals, 'recorded': len(observed), 'complete': complete,
+            'corrections_per_verified': totals['correction_turns'] / passed if complete and passed else None,
             'accepted_per_operator_hour': 3600 * passed / seconds if complete and seconds else None}
+
+
+def measured_total(rows, field, types):
+    values = [row.get(field) for row in rows]
+    if any(type(value) not in types or not math.isfinite(value) or value < 0 for value in values if value is not None):
+        raise ValueError(f'invalid measurement: {field}')
+    return sum(values) if values and None not in values else None
 
 
 def arm_summary(rows, notes):
@@ -130,15 +138,21 @@ def arm_summary(rows, notes):
     durations = sorted(r['wall_seconds'] for r in rows if r.get('wall_seconds') is not None)
     total = sum(durations)
     passed = statuses['passed']
+    tokens = measured_total(rows, 'tokens', (int,))
+    observed = {f'observed_{key}': measured_total([r for r in rows if r.get(key) is not None], key, types)
+                for key, types in [('cost', (float, int)), ('tokens', (int,)), ('verification_seconds', (float, int))]}
     return {'assigned': len(rows), 'statuses': dict(statuses), 'pass_rate': passed / len(rows),
             'first_run': mean(first), 'all_three': sum(k == TRIALS for k in successes.values()) / len(first),
-            'timed': len(durations), 'worker_seconds': total,
+            **observed, 'timed': len(durations), 'worker_seconds': total,
             'p50_seconds': median(durations) if durations else None,
             'p95_seconds': durations[math.ceil(.95 * len(durations)) - 1] if durations else None,
             'accepted_per_worker_hour': 3600 * passed / total if total and len(durations) == len(rows) else None,
             'tool_calls': sum(r.get('tool_calls', 0) for r in rows),
             'helper_calls': sum(r.get('helper_calls', 0) for r in rows),
-            'cost_estimate': sum(r.get('cost', 0) for r in rows),
+            'cost_estimate': measured_total(rows, 'cost', (float, int)),
+            'verification_seconds': measured_total(rows, 'verification_seconds', (float, int)),
+            'tokens': tokens,
+            'tokens_per_verified': tokens / passed if tokens is not None and passed else None,
             'retried_tasks': len({r['task'] for r in rows if r.get('retries', 0)}),
             'retries': sum(r.get('retries', 0) for r in rows),
             'tool_denials': sum(r.get('tool_denials', 0) for r in rows),

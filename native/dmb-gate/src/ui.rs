@@ -1192,6 +1192,7 @@ pub fn scan_ui(rel: &str, text: &str) -> Vec<UiFinding> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("ui", args, "dmb gate ui [PATH] [--root DIR] [--fail-on-p1] [--browser-snippet] [--json]", &["--fail-on-p1", "--warn-only", "--browser-snippet", "--json"], &["--root"], 1, false, true) { return code; }
     let mut target = PathBuf::from(".");
     let mut fail_on_p1 = true;
     let mut as_json = false;

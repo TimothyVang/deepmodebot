@@ -143,6 +143,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn autonomy_flags_reject_invalid_before_side_effects() {
+        let repo = TestRepo::new("flags");
+        let marker = repo.0.join("cache.pyc");
+        std::fs::write(&marker, b"keep").unwrap();
+        let root = repo.0.to_string_lossy().into_owned();
+        let args = |parts: &[&str]| parts.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(ui::run(&args(&["--help"])), ExitCode::SUCCESS);
+        assert_eq!(ui::run(&args(&["--browser-snippet", "--unknown"])), ExitCode::from(2));
+        assert_eq!(ui::run(&args(&["--root", "--json"])), ExitCode::from(2));
+        assert_eq!(seo::run(&args(&["--unknown"])), ExitCode::from(2));
+        assert_eq!(motion::run(&args(&["init", "--root", &root, "--unknown"])), ExitCode::from(2));
+        assert!(!repo.0.join("STORYBOARD.md").exists());
+        assert_eq!(motion::run(&args(&["--files", "--json"])), ExitCode::from(2));
+        assert_eq!(ui_extras::run_taste_init(&args(&["--root", &root, "--force", "--unknown"])), ExitCode::from(2));
+        assert!(!repo.0.join("TASTE.md").exists());
+        assert_eq!(ui_extras::run_visual_gate(&args(&["--out-dir", &root, "--bad"])), ExitCode::from(2));
+        assert_eq!(ui_extras::run_motion_diff(&args(&["one", "two", "--bad"])), ExitCode::from(2));
+        assert_eq!(cleanup::run(&args(&["--root", &root, "--apply", "--unknown"])), ExitCode::from(2));
+        assert!(marker.exists());
+    }
+
+    #[test]
     fn sha256_matches_nist_vectors() {
         assert_eq!(
             util::sha256_hex(b""),

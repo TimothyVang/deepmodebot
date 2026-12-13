@@ -867,6 +867,7 @@ pub fn audit_path(target: &Path) -> Result<DocReport, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("docs", args, "dmb gate docs [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
     let mut target: Option<PathBuf> = None;
     let mut strict = false;
     let mut as_json = false;

@@ -1081,6 +1081,9 @@ async fn exec_workspace_tool(
                 c
             };
             cmd.kill_on_drop(true);
+            #[cfg(unix)]
+            cmd.process_group(0);
+            cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
             cmd.env_clear();
             cmd.envs(
                 crate::config::scrubbed_child_env(true)
@@ -1090,7 +1093,24 @@ async fn exec_workspace_tool(
             if !work_dir.is_empty() {
                 cmd.current_dir(work_dir);
             }
-            let res = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await;
+            let res = tokio::time::timeout(Duration::from_secs(90), async {
+                let child = cmd.spawn().map_err(|e| e.to_string())?;
+                struct ProcessTree(Option<u32>);
+                impl Drop for ProcessTree {
+                    fn drop(&mut self) {
+                        if let Some(pid) = self.0 {
+                            dmb_core::process::kill_process_tree(pid);
+                        }
+                    }
+                }
+                let _tree = ProcessTree(child.id());
+                let job = dmb_core::windows_job::JobGuard::new_kill_on_close()
+                    .map_err(|e| e.to_string())?;
+                if let Some(pid) = child.id() {
+                    job.assign_pid(pid).map_err(|e| e.to_string())?;
+                }
+                child.wait_with_output().await.map_err(|e| e.to_string())
+            }).await;
             match res {
                 Ok(Ok(output)) => {
                     let code = output.status.code().unwrap_or(1);
@@ -1172,6 +1192,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn autonomy_arena_cancelled_direct_tool_kills_descendants() {
+        let dir = std::env::temp_dir().join(format!("dmb-direct-cancel-{}", dmb_core::crypto::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut args = Map::new();
+        args.insert("command".to_string(), Value::String("(sleep 1; echo survived > marker) & wait".to_string()));
+        let start = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(100),
+            exec_workspace_tool(dir.to_str().unwrap(), "execute", &args),
+        ).await;
+        assert!(result.is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert!(!dir.join("marker").exists(), "cancelled subprocess survived");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn walk_files_skips_symlinks_and_caps_recursion_depth() {

@@ -99,6 +99,12 @@ fn resolve_verified_pkg_root_from(
     cwd: Option<PathBuf>,
     npm_root: Option<PathBuf>,
 ) -> Result<PathBuf, String> {
+    if let Some(sr) = state_root.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(sr);
+        if is_valid_pkg_root(&p) {
+            return Ok(dmb_core::paths::real_path(&p));
+        }
+    }
     if let Some(r) = env_root {
         if is_valid_pkg_root(&r) {
             return Ok(dmb_core::paths::real_path(&r));
@@ -109,12 +115,6 @@ fn resolve_verified_pkg_root_from(
             if is_valid_pkg_root(anc) {
                 return Ok(dmb_core::paths::real_path(anc));
             }
-        }
-    }
-    if let Some(sr) = state_root.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(sr);
-        if is_valid_pkg_root(&p) {
-            return Ok(dmb_core::paths::real_path(&p));
         }
     }
     if let Some(cwd_p) = cwd {
@@ -162,6 +162,37 @@ fn pkg_version(root: &Path) -> String {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(str::to_string))
         .unwrap_or_else(|| dmb_core::VERSION.to_string())
+}
+
+fn runtime_fingerprint(root: &Path) -> Result<String, String> {
+    fn collect(root: &Path, dir: &Path, entries: &mut Vec<(String, String)>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_symlink() {
+                return Err(format!("runtime contains symlink: {}", path.display()));
+            } else if kind.is_dir() {
+                collect(root, &path, entries)?;
+            } else if kind.is_file() {
+                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?
+                    .to_string_lossy().replace('\\', "/");
+                let hash = dmb_core::crypto::sha256_file(&path).map_err(|e| e.to_string())?;
+                entries.push((relative, hash));
+            }
+        }
+        Ok(())
+    }
+    let plugin = root.join("plugins").join(PKG);
+    let mut entries = Vec::new();
+    collect(&plugin, &plugin, &mut entries)?;
+    entries.sort_unstable();
+    let encoded = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
+    Ok(dmb_core::crypto::sha256_hex(&encoded))
+}
+
+fn executable_fingerprint(path: &Path) -> Result<String, String> {
+    dmb_core::crypto::sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn confirm(question: &str, auto_yes: bool) -> bool {
@@ -239,33 +270,59 @@ fn report(results: &[clients::ClientResult], quiet: bool) -> bool {
     results.iter().all(|r| r.ok)
 }
 
-fn copy_binary_file(src: &Path, dst: &Path) -> Result<(), String> {
-    let src_key = dmb_core::paths::norm_compare_key(src);
-    if dmb_core::paths::norm_compare_key(dst) == src_key {
-        return Ok(());
-    }
-    if fs::copy(src, dst).is_ok() {
-        return Ok(());
-    }
-    if cfg!(windows) && dst.exists() {
-        let old = dst.with_extension("exe.old");
-        let _ = fs::remove_file(&old);
-        if fs::rename(dst, &old).is_ok() {
-            match fs::copy(src, dst) {
-                Ok(_) => {
-                    let _ = fs::remove_file(&old);
-                    return Ok(());
-                }
-                Err(e) => {
-                    let _ = fs::rename(&old, dst);
-                    return Err(format!("failed copying {} -> {}: {e}", src.display(), dst.display()));
-                }
-            }
+fn retain_previous_alias(dst: &Path, backup: &Path) -> Result<(), String> {
+    if let Err(e) = fs::remove_file(backup) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(format!("previous alias still in use {}: {e}", backup.display()));
         }
     }
-    fs::copy(src, dst)
-        .map(|_| ())
-        .map_err(|e| format!("failed copying {} -> {}: {e}", src.display(), dst.display()))
+    fs::hard_link(dst, backup).or_else(|_| fs::copy(dst, backup).map(|_| ()))
+        .map_err(|e| format!("failed retaining {}: {e}", dst.display()))
+}
+
+fn copy_binary_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if dmb_core::paths::norm_compare_key(dst) == dmb_core::paths::norm_compare_key(src) {
+        return Ok(());
+    }
+    let parent = dst.parent().ok_or_else(|| format!("invalid binary destination {}", dst.display()))?;
+    let suffix = dmb_core::crypto::random_hex(12);
+    let staged = parent.join(format!(".dmb-stage-{suffix}"));
+    let alias = dst.file_name().ok_or("missing binary alias name")?.to_string_lossy();
+    let backup = parent.join(format!(".dmb-previous-{alias}"));
+    let result = (|| -> Result<(), String> {
+        fs::copy(src, &staged).map_err(|e| format!("failed staging {}: {e}", dst.display()))?;
+        let staged_hash = executable_fingerprint(&staged)?;
+        if executable_fingerprint(src)? != staged_hash {
+            return Err(format!("staged binary differs from {}", src.display()));
+        }
+        if dst.exists() {
+            if executable_fingerprint(dst)? == staged_hash {
+                return Ok(());
+            }
+            retain_previous_alias(dst, &backup)?;
+        }
+        let mut moved = false;
+        let replace = fs::rename(&staged, dst).or_else(|err| {
+            if !cfg!(windows) || err.kind() != io::ErrorKind::PermissionDenied || !backup.is_file() {
+                return Err(err);
+            }
+            fs::remove_file(&backup)?;
+            fs::rename(dst, &backup)?;
+            moved = true;
+            fs::rename(&staged, dst)
+        });
+        if let Err(e) = replace {
+            if moved {
+                fs::rename(&backup, dst).map_err(|restore| {
+                    format!("failed installing {}: {e}; restore from {} failed: {restore}", dst.display(), backup.display())
+                })?;
+            }
+            return Err(format!("failed installing {}: {e}", dst.display()));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(staged);
+    result
 }
 
 fn install_bin_aliases(bin_dir: &Path) -> Result<PathBuf, String> {
@@ -424,7 +481,56 @@ fn setup_user_bin_and_path(quiet: bool) -> bool {
 }
 
 
+fn install_options(command: &str, args: &[String]) -> Result<(), ExitCode> {
+    let usage = match command {
+        "setup" => " [--clients LIST] [--no-init] [--no-auto-update] [--yes] [--quiet] [--dry-run]",
+        "update" => " [--no-self-update] [--quiet] [--dry-run]",
+        _ => "",
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        if matches!(arg, "--help" | "-h") {
+            println!("Usage: dmb {command}{usage}");
+            return Err(ExitCode::SUCCESS);
+        }
+        let (key, value) = arg.split_once('=').map_or((arg, None), |(k, v)| (k, Some(v)));
+        let valid = match (command, key) {
+            ("setup", "--clients") => value.or_else(|| iter.next()).is_some_and(|v| !v.is_empty() && !v.starts_with('-')),
+            ("setup", "--yes" | "--no-auto-update" | "--no-init")
+            | ("update", "--no-self-update")
+            | ("setup" | "update", "--dry-run" | "--quiet") => value.is_none(),
+            _ => false,
+        };
+        if !valid || !seen.insert(key) {
+            eprintln!("{command}: unexpected or incomplete argument {arg}\nUsage: dmb {command}{usage}");
+            return Err(ExitCode::from(2));
+        }
+    }
+    Ok(())
+}
+
 fn cmd_setup(args: &[String]) -> ExitCode {
+    state::with_lock(|| {
+        if flag(args, "dry-run") {
+            match state::read_journal() {
+                Ok(None) => return cmd_setup_locked(args),
+                Ok(Some(_)) => { eprintln!("deepmodebot setup: pending upgrade recovery; run without --dry-run"); return ExitCode::from(1); }
+                Err(e) => { eprintln!("deepmodebot setup: cannot read upgrade journal: {e}"); return ExitCode::from(1); }
+            }
+        }
+        if let Err(e) = recover_upgrade() {
+            eprintln!("deepmodebot setup: {e}");
+            return ExitCode::from(1);
+        }
+        cmd_setup_locked(args)
+    }).unwrap_or_else(|| {
+        eprintln!("deepmodebot setup: another installation is running");
+        ExitCode::from(1)
+    })
+}
+
+fn cmd_setup_locked(args: &[String]) -> ExitCode {
     let quiet = flag(args, "quiet");
     let prev_state = state::read_state();
     let root = match resolve_verified_pkg_root(Some(&prev_state)) {
@@ -463,13 +569,11 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         if auto {
             println!("  - turn on hourly auto-update (dmb update --quiet)");
         }
-        if let Some(ref gr) = git_root {
-            if do_init {
-                println!(
-                    "  - bootstrap {} (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md, CLAUDE.md)",
-                    gr.display()
-                );
-            }
+        if let Some(gr) = git_root.as_ref().filter(|_| do_init) {
+            println!(
+                "  - bootstrap {} (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md, CLAUDE.md)",
+                gr.display()
+            );
         }
     }
     if flag(args, "dry-run") {
@@ -490,6 +594,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         last_result: serde_json::to_value(&results).ok(),
         last_update: Some(dmb_core::time::now_iso8601_ms()),
         pkg_root: Some(dmb_core::paths::real_path(&root).to_string_lossy().into_owned()),
+        executable_sha256: env::current_exe().ok().and_then(|p| executable_fingerprint(&p).ok()),
+        runtime_sha256: runtime_fingerprint(&root).ok(),
     };
     if auto {
         let exe = dmb_core::env::resolve_dmb_binary();
@@ -499,16 +605,16 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         }
         st.auto_update = aok;
     }
-    state::write_state(&st);
-    if do_init {
-        if let Some(gr) = git_root {
-            let init_args = vec!["--root".to_string(), gr.to_string_lossy().to_string()];
-            let init_rc = dmb_state::setup::run_project_setup_cli(&init_args);
-            if init_rc != ExitCode::SUCCESS {
-                ok = false;
-                if !quiet {
-                    eprintln!("  FAIL repo bootstrap ({}): exited non-zero", gr.display());
-                }
+    if let Err(e) = state::write_state(&st) {
+        eprintln!("deepmodebot setup: cannot save installation state: {e}");
+        ok = false;
+    }
+    if let Some(gr) = git_root.filter(|_| do_init) {
+        let init_args = vec!["--root".to_string(), gr.to_string_lossy().to_string()];
+        if dmb_state::setup::run_project_setup_cli(&init_args) != ExitCode::SUCCESS {
+            ok = false;
+            if !quiet {
+                eprintln!("  FAIL repo bootstrap ({}): exited non-zero", gr.display());
             }
         }
     }
@@ -628,6 +734,9 @@ fn run_slop_secondary_rule_check(rest: &[String]) -> ExitCode {
 }
 
 fn cmd_gate(args: &[String]) -> ExitCode {
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h" | "help")) {
+        return dmb_gate::run_cli(args);
+    }
     let sub = args
         .first()
         .filter(|a| !a.starts_with('-'))
@@ -809,11 +918,11 @@ fn discover_global_npm_pkg_root() -> Option<PathBuf> {
 enum SelfUpdateOutcome {
     NoChange,
     DryRunDone,
-    Upgraded(PathBuf, String),
+    Upgraded(PathBuf, String, PathBuf),
     Failed,
 }
 
-fn perform_self_update(ver: &str, root: &Path, quiet: bool, dry_run: bool) -> SelfUpdateOutcome {
+fn perform_self_update(ver: &str, quiet: bool, dry_run: bool) -> SelfUpdateOutcome {
     if which("npm").is_none() {
         return SelfUpdateOutcome::NoChange;
     }
@@ -841,30 +950,112 @@ fn perform_self_update(ver: &str, root: &Path, quiet: bool, dry_run: bool) -> Se
     let spec = format!("{PKG}@{target_ver}");
     if dry_run {
         if !quiet {
-            println!("self-update dry-run: would run `npm install -g {spec}` and sync clients");
+            println!("self-update dry-run: would stage {spec} in a versioned runtime and sync clients");
         }
         return SelfUpdateOutcome::DryRunDone;
     }
     state::log(&format!("installing upgrade: {spec} ({})", dec.reason));
-    let inst = run_cmd("npm", &["install", "-g", &spec]);
-    if inst.code != 0 {
-        let detail: String = inst.out.trim().chars().take(300).collect();
-        state::log(&format!("upgrade failed ({}): {detail}", inst.code));
-        if !quiet {
-            eprintln!("self-update failed ({}): {detail}", inst.code);
-        }
+    let versions = deepmodebot_home().join("versions");
+    let stage = versions.join(format!("stage-{}", dmb_core::crypto::random_hex(12)));
+    if let Err(e) = fs::create_dir_all(&versions).and_then(|_| fs::create_dir(&stage)) {
+        if !quiet { eprintln!("self-update: cannot create staging directory: {e}"); }
         return SelfUpdateOutcome::Failed;
     }
-    state::log(&format!("installed {spec}"));
-    if !quiet {
-        println!("upgraded {PKG} to {target_ver}");
+    match stage_upgrade(&stage, &spec, target_ver) {
+        Ok((root, binary)) => {
+            state::log(&format!("staged {spec} at {}", root.display()));
+            SelfUpdateOutcome::Upgraded(root, target_ver.to_string(), binary)
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage);
+            state::log(&format!("upgrade failed: {e}"));
+            if !quiet { eprintln!("self-update: {e}"); }
+            SelfUpdateOutcome::Failed
+        }
     }
-    let next_root = discover_global_npm_pkg_root().unwrap_or_else(|| root.to_path_buf());
-    let mut next_ver = pkg_version(&next_root);
-    if next_ver == ver && target_ver != "latest" {
-        next_ver = target_ver.to_string();
+}
+
+fn stage_upgrade(stage: &Path, spec: &str, version: &str) -> Result<(PathBuf, PathBuf), String> {
+    let stage_arg = stage.to_string_lossy();
+    let install = run_cmd("npm", &["install", "--prefix", &stage_arg, "--no-save", spec]);
+    if install.code != 0 {
+        return Err(format!("npm install failed ({}): {}", install.code, install.out.trim().chars().take(300).collect::<String>()));
     }
-    SelfUpdateOutcome::Upgraded(next_root, next_ver)
+    let root = stage.join("node_modules").join(PKG);
+    if !is_valid_pkg_root(&root) || pkg_version(&root) != version {
+        return Err("staged package is invalid or has an unexpected version".into());
+    }
+    runtime_fingerprint(&root)?;
+    let manifest = root.join("native").join("Cargo.toml");
+    let target = stage.join("native-target");
+    let build = run_cmd("cargo", &["build", "--release", "--locked", "--manifest-path",
+        &manifest.to_string_lossy(), "--target-dir", &target.to_string_lossy()]);
+    let binary = target.join("release").join(if cfg!(windows) { "dmb.exe" } else { "dmb" });
+    if build.code != 0 || !binary.is_file() {
+        return Err(format!("staged native build failed: {}", build.out.trim()));
+    }
+    let probe = run_cmd(&binary.to_string_lossy(), &["--version"]);
+    if probe.code != 0 || probe.stdout.trim() != version {
+        return Err("staged binary reports an unexpected version".into());
+    }
+    Ok((root, binary))
+}
+
+fn recover_upgrade() -> Result<(), String> {
+    let Some(journal) = state::read_journal()? else { return Ok(()); };
+    restore_upgrade_binaries(&journal.binaries)?;
+    let previous = &journal.previous;
+    let root = previous.pkg_root.as_deref().map(PathBuf::from)
+        .filter(|p| is_valid_pkg_root(p))
+        .ok_or_else(|| "upgrade recovery needs the previous package root".to_string())?;
+    let version = previous.version.as_deref()
+        .ok_or_else(|| "upgrade recovery needs the previous version".to_string())?;
+    let results = sync_clients(&previous.clients, &root, version);
+    if !report(&results, false) {
+        return Err("upgrade recovery failed; journal retained for retry".to_string());
+    }
+    state::write_state(previous)?;
+    state::clear_journal()
+}
+
+fn restore_upgrade_binaries(binaries: &[state::BinaryBackup]) -> Result<(), String> {
+    for binary in binaries {
+        match &binary.backup {
+            Some(backup) => copy_binary_file(backup, &binary.destination)?,
+            None => match fs::remove_file(&binary.destination) {
+                Ok(()) => {},
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+                Err(e) => return Err(format!("cannot remove {}: {e}", binary.destination.display())),
+            },
+        }
+    }
+    Ok(())
+}
+
+fn prepare_upgrade_journal(previous: &state::InstallState, backup_dir: &Path) -> Result<state::UpgradeJournal, String> {
+    fs::create_dir_all(backup_dir).map_err(|e| e.to_string())?;
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let bin_dir = deepmodebot_home().join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let mut destinations: Vec<PathBuf> = frontdoor::BIN_ALIASES.iter()
+        .map(|alias| bin_dir.join(format!("{alias}{ext}"))).collect();
+    if let Some(active) = find_active_user_path_bin_dir(&home_dir(), env::var_os("PATH").as_deref(), &bin_dir) {
+        for alias in ["dmb", "deepmode"] {
+            destinations.push(active.join(format!("{alias}{ext}")));
+        }
+    }
+    let mut binaries = Vec::new();
+    for (index, destination) in destinations.into_iter().enumerate() {
+        let backup = if destination.exists() {
+            let backup = backup_dir.join(format!("{index}.bin"));
+            fs::copy(&destination, &backup).map_err(|e| format!("cannot back up {}: {e}", destination.display()))?;
+            Some(backup)
+        } else {
+            None
+        };
+        binaries.push(state::BinaryBackup { destination, backup });
+    }
+    Ok(state::UpgradeJournal { previous: previous.clone(), binaries })
 }
 
 fn execute_update_sync(
@@ -877,14 +1068,16 @@ fn execute_update_sync(
 ) -> ExitCode {
     let mut effective_root = root.to_path_buf();
     let mut effective_ver = ver.to_string();
+    let mut staged_binary = None;
     if !no_self_update {
-        match perform_self_update(ver, root, quiet, dry_run) {
+        match perform_self_update(ver, quiet, dry_run) {
             SelfUpdateOutcome::NoChange => {}
             SelfUpdateOutcome::DryRunDone => return ExitCode::SUCCESS,
             SelfUpdateOutcome::Failed => return ExitCode::from(1),
-            SelfUpdateOutcome::Upgraded(r, v) => {
+            SelfUpdateOutcome::Upgraded(r, v, binary) => {
                 effective_root = r;
                 effective_ver = v;
+                staged_binary = Some(binary);
             }
         }
     }
@@ -903,17 +1096,70 @@ fn execute_update_sync(
         }
         return ExitCode::SUCCESS;
     }
-    let results = sync_clients(&st.clients, &effective_root, &effective_ver);
-    let ok = report(&results, quiet);
-    let next = state::InstallState {
-        clients: st.clients.clone(),
-        auto_update: st.auto_update,
-        version: Some(effective_ver.clone()),
-        last_result: serde_json::to_value(&results).ok(),
-        last_update: Some(dmb_core::time::now_iso8601_ms()),
-        pkg_root: Some(dmb_core::paths::real_path(&effective_root).to_string_lossy().into_owned()),
+    let mut journaled = false;
+    let transaction = (|| -> Result<(Vec<clients::ClientResult>, bool), String> {
+        let journal = if let Some(binary) = &staged_binary {
+            let stage = binary.parent().and_then(Path::parent).and_then(Path::parent)
+                .ok_or("invalid staged binary path")?;
+            let mut previous = st.clone();
+            previous.pkg_root = Some(dmb_core::paths::real_path(root).to_string_lossy().into_owned());
+            previous.version = Some(ver.to_string());
+            let journal = prepare_upgrade_journal(&previous, &stage.join("previous-binaries"))?;
+            state::write_journal(&journal)?;
+            journaled = true;
+            Some(journal)
+        } else {
+            None
+        };
+        let results = sync_clients(&st.clients, &effective_root, &effective_ver);
+        let ok = report(&results, quiet);
+        if !ok && journaled {
+            return Err("client synchronization failed".into());
+        }
+        if let (Some(binary), Some(journal)) = (&staged_binary, &journal) {
+            for entry in &journal.binaries {
+                copy_binary_file(binary, &entry.destination)?;
+            }
+        }
+        let next = state::InstallState {
+            clients: st.clients.clone(),
+            auto_update: st.auto_update,
+            version: Some(effective_ver.clone()),
+            last_result: serde_json::to_value(&results).ok(),
+            last_update: Some(dmb_core::time::now_iso8601_ms()),
+            pkg_root: Some(dmb_core::paths::real_path(&effective_root).to_string_lossy().into_owned()),
+            executable_sha256: match &staged_binary {
+                Some(binary) => Some(executable_fingerprint(binary)?),
+                None => st.executable_sha256.clone(),
+            },
+            runtime_sha256: Some(runtime_fingerprint(&effective_root)?),
+        };
+        state::write_state(&next)?;
+        if journaled {
+            state::clear_journal()?;
+            journaled = false;
+            if let Some(stage) = staged_binary.as_deref().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent) {
+                for name in ["previous-binaries", "native-target"] {
+                    if let Err(e) = fs::remove_dir_all(stage.join(name)) {
+                        state::log(&format!("retained upgrade scratch {name}: {e}"));
+                    }
+                }
+            }
+        }
+        Ok((results, ok))
+    })();
+    let (results, ok) = match transaction {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("deepmodebot update: {e}");
+            if journaled {
+                if let Err(rollback) = recover_upgrade() {
+                    eprintln!("deepmodebot update: rollback incomplete: {rollback}");
+                }
+            }
+            return ExitCode::from(1);
+        }
     };
-    state::write_state(&next);
     let summary = results
         .iter()
         .map(|r| format!("{}={} ({})", r.id, if r.ok { "ok" } else { "FAIL" }, r.detail))
@@ -932,32 +1178,39 @@ fn cmd_update(args: &[String]) -> ExitCode {
     let quiet = flag(args, "quiet");
     let dry_run = flag(args, "dry-run");
     let no_self_update = flag(args, "no-self-update");
-    let st = state::read_state();
-    if st.clients.is_empty() {
-        println!("Nothing configured yet. Run: dmb setup");
-        return ExitCode::from(1);
-    }
-    let root = match resolve_verified_pkg_root(Some(&st)) {
-        Ok(r) => r,
-        Err(e) => {
-            if !quiet {
-                eprintln!("deepmodebot update: {e}");
+    let run_sync = || {
+        if dry_run {
+            match state::read_journal() {
+                Ok(None) => {}
+                Ok(Some(_)) => { eprintln!("deepmodebot update: pending upgrade recovery; run without --dry-run"); return ExitCode::from(1); }
+                Err(e) => { eprintln!("deepmodebot update: cannot read upgrade journal: {e}"); return ExitCode::from(1); }
             }
+        } else if let Err(e) = recover_upgrade() {
+            eprintln!("deepmodebot update: {e}");
             return ExitCode::from(1);
         }
+        let st = state::read_state();
+        if st.clients.is_empty() {
+            println!("Nothing configured yet. Run: dmb setup");
+            return ExitCode::from(1);
+        }
+        let root = match resolve_verified_pkg_root(Some(&st)) {
+            Ok(r) => r,
+            Err(e) => {
+                if !quiet { eprintln!("deepmodebot update: {e}"); }
+                return ExitCode::from(1);
+            }
+        };
+        let ver = pkg_version(&root);
+        execute_update_sync(&st, &root, &ver, no_self_update, quiet, dry_run)
     };
-    let ver = pkg_version(&root);
-    let run_sync = || execute_update_sync(&st, &root, &ver, no_self_update, quiet, dry_run);
-    if no_self_update && env::var("DEEPMODEBOT_LOCK_HELD").as_deref() == Ok("1") {
-        return run_sync();
-    }
     match state::with_lock(run_sync) {
         Some(rc) => rc,
         None => {
             if !quiet {
-                println!("Another update is running; skipped.");
+                eprintln!("Another installation is running or the update lock is unavailable.");
             }
-            ExitCode::SUCCESS
+            ExitCode::from(1)
         }
     }
 }
@@ -981,15 +1234,41 @@ fn cmd_doctor() -> ExitCode {
             .map(|u| format!(", last run {u}"))
             .unwrap_or_default()
     );
+    let executable = env::current_exe().map_err(|e| e.to_string())
+        .and_then(|p| executable_fingerprint(&p));
     let mut ok = true;
+    if let (Ok(hash), Some(path_bin)) = (&executable, which("dmb")) {
+        if executable_fingerprint(&path_bin).as_deref() != Ok(hash.as_str()) {
+            eprintln!("  FAIL dmb on PATH differs from running executable");
+            ok = false;
+        }
+    }
+    for (name, result, expected) in [
+        ("executable", executable, st.executable_sha256.as_deref()),
+        ("runtime", runtime_fingerprint(&root), st.runtime_sha256.as_deref()),
+    ] {
+        match result {
+            Ok(hash) => {
+                println!("{name} SHA-256: {hash}");
+                if expected != Some(hash.as_str()) {
+                    eprintln!("  FAIL {name} differs from setup fingerprint (or fingerprint is missing)");
+                    ok = false;
+                }
+            }
+            Err(e) => { eprintln!("  FAIL {name} fingerprint: {e}"); ok = false; }
+        }
+    }
     for c in clients::CLIENTS {
+        let managed = st.clients.iter().any(|x| x == c.id);
         if which(c.bin).is_none() {
-            println!("  -    {}: not on PATH", c.label);
+            println!("  {} {}: not on PATH", if managed { "FAIL" } else { "-   " }, c.label);
+            if managed { ok = false; }
             continue;
         }
         let v = clients::installed_version(c.id, &run_cmd);
-        let managed = st.clients.iter().any(|x| x == c.id);
-        let good = v.as_deref() == Some(ver.as_str());
+        let diffs = if managed { clients::runtime_diffs(c.id, &root, &ver, &home_dir(), &run_cmd) } else { Vec::new() };
+        let good = v.as_deref() == Some(ver.as_str()) && diffs.is_empty();
+        for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", c.label); }
         if managed && !good {
             ok = false;
         }
@@ -1011,6 +1290,19 @@ fn cmd_doctor() -> ExitCode {
 }
 
 fn cmd_uninstall() -> ExitCode {
+    state::with_lock(|| {
+        if let Err(e) = recover_upgrade() {
+            eprintln!("deepmodebot uninstall: {e}");
+            return ExitCode::from(1);
+        }
+        cmd_uninstall_locked()
+    }).unwrap_or_else(|| {
+        eprintln!("deepmodebot uninstall: another installation is running");
+        ExitCode::from(1)
+    })
+}
+
+fn cmd_uninstall_locked() -> ExitCode {
     let st = state::read_state();
     let mut failed = Vec::new();
     for id in &st.clients {
@@ -1035,7 +1327,9 @@ fn cmd_uninstall() -> ExitCode {
             auto_update: false,
             ..st
         };
-        state::write_state(&next);
+        if let Err(e) = state::write_state(&next) {
+            eprintln!("deepmodebot uninstall: cannot save installation state: {e}");
+        }
         eprintln!(
             "deepmodebot uninstall: failed to remove {} (kept in state for retry).",
             failed.join(", ")
@@ -1165,6 +1459,11 @@ fn main() -> ExitCode {
     let first = args[0].as_str();
     let rest = &args[1..];
 
+    if matches!(first, "setup" | "update" | "doctor" | "uninstall" | "build-native") {
+        if let Err(rc) = install_options(first, rest) {
+            return rc;
+        }
+    }
     match first {
         "-V" | "--version" | "version" => {
             println!("{}", dmb_core::VERSION);
@@ -1232,12 +1531,97 @@ mod tests {
     use super::*;
 
     #[test]
+    fn autonomy_install_rejects_unsafe_typos_and_mutating_help() {
+        for (command, arg) in [("uninstall", "--dry-run"), ("setup", "--clients"), ("update", "--dryrun")] {
+            assert_eq!(install_options(command, &[arg.into()]), Err(ExitCode::from(2)));
+            assert_eq!(install_options(command, &["--help".into()]), Err(ExitCode::SUCCESS));
+        }
+    }
+
+    #[test]
+    fn autonomy_install_fingerprints_detect_same_version_content_changes() {
+        let tmp = std::env::temp_dir().join(format!("dmb-install-{}", dmb_core::crypto::random_hex(8)));
+        let plugin = tmp.join("plugins").join(PKG);
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("runtime.js"), b"first").unwrap();
+        let first = runtime_fingerprint(&tmp).unwrap();
+        fs::write(plugin.join("runtime.js"), b"other").unwrap();
+        assert_ne!(first, runtime_fingerprint(&tmp).unwrap());
+        let binary = tmp.join("dmb");
+        fs::write(&binary, b"binary-one").unwrap();
+        let first = executable_fingerprint(&binary).unwrap();
+        fs::write(&binary, b"binary-two").unwrap();
+        assert_ne!(first, executable_fingerprint(&binary).unwrap());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn autonomy_install_interrupted_binary_upgrade_restores_and_is_repeatable() {
+        let tmp = std::env::temp_dir().join(format!("dmb-install-{}", dmb_core::crypto::random_hex(8)));
+        fs::create_dir_all(&tmp).unwrap();
+        let destination = tmp.join("dmb");
+        let backup = tmp.join("previous");
+        let created = tmp.join("new-alias");
+        fs::write(&destination, b"new").unwrap();
+        fs::write(&backup, b"old").unwrap();
+        fs::write(&created, b"new").unwrap();
+        let journal = vec![
+            state::BinaryBackup { destination: destination.clone(), backup: Some(backup) },
+            state::BinaryBackup { destination: created.clone(), backup: None },
+        ];
+        restore_upgrade_binaries(&journal).unwrap();
+        restore_upgrade_binaries(&journal).unwrap();
+        assert_eq!(fs::read(destination).unwrap(), b"old");
+        assert!(!created.exists());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn autonomy_install_binary_replacement_retains_previous_bytes() {
+        let tmp = std::env::temp_dir().join(format!("dmb-install-{}", dmb_core::crypto::random_hex(8)));
+        fs::create_dir_all(&tmp).unwrap();
+        let source = tmp.join("source");
+        let destination = tmp.join("dmb");
+        fs::write(&source, b"new executable").unwrap();
+        fs::write(&destination, b"old executable").unwrap();
+        copy_binary_file(&source, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new executable");
+        let backups: Vec<_> = fs::read_dir(&tmp).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(".dmb-previous-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"old executable");
+        fs::write(&source, b"next executable").unwrap();
+        copy_binary_file(&source, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"next executable");
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"new executable");
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 3);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn autonomy_install_state_root_precedes_old_executable_package() {
+        let tmp = std::env::temp_dir().join(format!("dmb-install-{}", dmb_core::crypto::random_hex(8)));
+        let old = tmp.join("old");
+        let new = tmp.join("new");
+        for root in [&old, &new] {
+            fs::create_dir_all(root.join("plugins").join(PKG)).unwrap();
+            fs::write(root.join("package.json"), "{}").unwrap();
+        }
+        let result = resolve_verified_pkg_root_from(None, Some(old.join("dmb")), Some(new.to_str().unwrap()), None, None).unwrap();
+        assert_eq!(dmb_core::paths::norm_compare_key(&result), dmb_core::paths::norm_compare_key(&new));
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn verified_pkg_root_rejects_cwd_without_plugin_and_uses_state() {
         let tmp = std::env::temp_dir().join(format!("dmb-cli-pkgroot-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let bad_cwd = tmp.join("unrelated-repo");
         let good_root = tmp.join("deepmodebot-checkout");
         fs::create_dir_all(&bad_cwd).unwrap();
+        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&bad_cwd).status().unwrap();
+        assert!(init.success(), "fixture must have its own repository boundary");
         fs::create_dir_all(good_root.join("plugins").join("deepmodebot")).unwrap();
         fs::write(good_root.join("package.json"), r#"{"name":"deepmodebot","version":"1.0.0"}"#).unwrap();
 

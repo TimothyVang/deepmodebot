@@ -187,18 +187,13 @@ fn integration_diff_coverage_git_plan_verify_and_all_coverage_formats() {
 
     // pr-agent offline dry-run for review, describe, improve, ask
     for cmd in ["review", "describe", "improve", "ask"] {
-        assert_eq!(
-            run_cli(&str_args(&[
-                "pr-agent",
-                "https://github.com/acme/demo/pull/42",
-                cmd,
-                "--diff",
-                &diff_file.to_string_lossy(),
-                "--dry-run",
-                "--json"
-            ])),
-            ExitCode::SUCCESS
-        );
+        let mut request = str_args(&["pr-agent", "https://github.com/acme/demo/pull/42", cmd]);
+        if cmd == "ask" {
+            assert_eq!(run_cli(&request), ExitCode::from(2));
+            request.push("Which changed lines lack coverage?".into());
+        }
+        request.extend(str_args(&["--diff", &diff_file.to_string_lossy(), "--dry-run", "--json"]));
+        assert_eq!(run_cli(&request), ExitCode::SUCCESS);
     }
 
     let _ = fs::remove_dir_all(&tmp);

@@ -1083,78 +1083,18 @@ async fn test_session_watcher_and_memory_rules_api() {
 }
 
 #[tokio::test]
-async fn test_arena_parallel_race_and_analytics_prompts_rules() {
-    let (mock_url, _mock_task) = spawn_mock_llm(|_| async {
-        json!({
-            "choices": [{"message": {"role": "assistant", "content": "arena-candidate-answer"}}],
-            "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4}
-        })
-    })
-    .await;
-
+async fn test_arena_rejects_client_acceptance_and_analytics_prompts_rules() {
     let th = new_test_server("arena", "UNUSED_ARENA").await;
-    let key_env = "DMB_TEST_ARENA_KEY";
-    std::env::set_var(key_env, "dummy");
-    th.srv.providers.registry.register_custom(
-        "mock-arena",
-        "Mock Arena",
-        CustomProviderEntry {
-            base_url: mock_url,
-            api: "openai-completions".to_string(),
-            api_key: key_env.to_string(),
-            models: vec![
-                CustomModelDef {
-                    id: "a1".to_string(),
-                    name: String::new(),
-                },
-                CustomModelDef {
-                    id: "a2".to_string(),
-                    name: String::new(),
-                },
-            ],
-            ..Default::default()
-        },
-    );
-
-    // 1. Launch parallel 2-candidate Arena match
-    let resp = th
-        .client
-        .post(format!("{}/api/studio/arena/run", th.base_url))
+    let resp = th.client.post(format!("{}/api/studio/arena/run", th.base_url))
         .json(&json!({
-            "prompt": "Explain f2p gate",
-            "repo_root": "",
-            "candidates": [
-                {"harness": "direct", "model": "mock-arena/a1"},
-                {"harness": "direct", "model": "mock-arena/a2"}
-            ]
+            "prompt": "race",
+            "candidates": [{"harness": "direct"}],
+            "acceptance_command": ["attacker-controlled"]
         }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 202);
-    let m: Value = resp.json().await.unwrap();
-    let mid = m["id"].as_str().unwrap().to_string();
+        .send().await.unwrap();
+    assert_eq!(resp.status(), 400);
 
-    let mut final_status = String::new();
-    for _ in 0..40 {
-        let st: Value = th
-            .client
-            .get(format!("{}/api/studio/arena/{mid}", th.base_url))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        final_status = st["status"].as_str().unwrap_or("").to_string();
-        if final_status == "completed" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(80)).await;
-    }
-    assert_eq!(final_status, "completed");
-
-    // 2. Prompt snapshot + Rule Approve/Reject + Analytics + MCP Servers + Tier-3 SSH Sandbox
+    // Prompt snapshot + Rule Approve/Reject + Analytics + MCP Servers + Tier-3 SSH Sandbox
     let repo_root = th.srv.cfg.read().unwrap().repo_root.clone();
     std::fs::write(Path::new(&repo_root).join("AGENTS.md"), "# Test Agents\n").unwrap();
     let rp = th
@@ -1636,6 +1576,13 @@ async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge()
             .args(["-C", &mpath, "checkout", "--", "big.txt"])
             .status();
 
+        let base_commit = dmb_studio::sandbox::git_head(&mpath);
+        let candidate = th._tmp.path().join("accepted-worktree");
+        let worktree = candidate.to_string_lossy().into_owned();
+        let add = Command::new("git").args(["-C", &mpath, "worktree", "add", "--detach", &worktree, &base_commit])
+            .output().unwrap();
+        assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+        std::fs::write(candidate.join("big.txt"), &big_content).unwrap();
         let rec = dmb_studio::arena::MatchRecord {
             id: "match-big-merge".to_string(),
             prompt: "big diff merge test".to_string(),
@@ -1648,6 +1595,9 @@ async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge()
                 label: "cand-0".to_string(),
                 harness: "direct".to_string(),
                 status: "success".to_string(),
+                worktree,
+                base_commit,
+                acceptance_passed: true,
                 diff: big_diff.clone(),
                 diff_lines: big_diff.lines().count(),
                 ..Default::default()
