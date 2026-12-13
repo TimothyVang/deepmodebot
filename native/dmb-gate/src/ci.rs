@@ -1,10 +1,17 @@
-use crate::util::{glob_match, json_escape, normalize_rel, parallel_map, sha256_hex, walk_files, SKIP_DIRS};
+use crate::util::{glob_match, json_escape, normalize_rel, sha256_hex};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Instant;
+
+mod cache;
+mod options;
+mod scheduler;
+mod receipt;
+#[cfg(test)]
+mod test_ci;
 
 #[derive(Clone, Debug)]
 pub struct Step {
@@ -28,6 +35,8 @@ pub struct Workflow {
     pub jobs: BTreeMap<String, Job>,
     allow_soft_fail: bool,
 }
+
+pub use receipt::require_full_for_merge;
 
 fn unquote(s: &str) -> String {
     let t = s.trim();
@@ -357,35 +366,6 @@ pub fn topo_waves(jobs: &BTreeMap<String, Job>) -> Result<Vec<Vec<String>>, Stri
         return Err("cyclic job dependency in ci.yml".to_string());
     }
     Ok(waves)
-}
-
-pub fn merkle_job_hash(root: &Path, job: &Job, all_files: &[(String, PathBuf)]) -> String {
-    let mut matched: Vec<&(String, PathBuf)> = Vec::new();
-    for entry in all_files {
-        if job.inputs.iter().any(|pat| glob_match(pat, &entry.0)) {
-            matched.push(entry);
-        }
-    }
-    let step_sig: String = job
-        .steps
-        .iter()
-        .map(|s| format!("{}\0{}\0{}\0{}", s.name, s.run, s.continue_on_error, s.allow_zero_tests))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let file_hashes: Vec<String> = parallel_map(&matched, |(rel, path)| {
-        let bytes = fs::read(path).unwrap_or_default();
-        format!("{}:{}", rel, sha256_hex(&bytes))
-    });
-    let mut payload = String::from("executed-test-count-v1\0");
-    payload.push_str(&root.to_string_lossy());
-    payload.push('\n');
-    payload.push_str(&step_sig);
-    payload.push('\n');
-    for fh in file_hashes {
-        payload.push_str(&fh);
-        payload.push('\n');
-    }
-    sha256_hex(payload.as_bytes())
 }
 
 fn load_cache(path: &Path) -> BTreeMap<String, String> {
@@ -817,11 +797,15 @@ fn output_tail(output: &str) -> &str {
 }
 
 fn run_shell(root: &Path, cmd_str: &str) -> (bool, String) {
-    let mut cmd = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(cmd_str);
+        c.args(["/d", "/s", "/c"]).raw_arg(format!("\"{cmd_str}\""));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = Command::new("sh");
         c.arg("-c").arg(cmd_str);
         c
@@ -854,44 +838,26 @@ struct JobResult {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    let mut root = PathBuf::from(".");
-    let mut cached = false;
-    let mut action = "run";
-    let mut as_json = false;
-    let mut filter_jobs: HashSet<String> = HashSet::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "run" | "validate" | "plan" => {
-                action = &args[i];
-                i += 1;
-            }
-            "--root" if i + 1 < args.len() => {
-                root = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--cached" => {
-                cached = true;
-                i += 1;
-            }
-            "--json" => {
-                as_json = true;
-                i += 1;
-            }
-            "--jobs" if i + 1 < args.len() => {
-                for j in args[i + 1].split(',') {
-                    if !j.trim().is_empty() {
-                        filter_jobs.insert(j.trim().to_string());
-                    }
-                }
-                i += 2;
-            }
-            _ => i += 1,
+    let options = match options::Options::parse(args) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            print!("{}", options::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("dmb-gate ci: {error}\n{}", options::HELP);
+            return ExitCode::from(2);
+        }
+    };
+    let cached = options.cached;
+    let as_json = options.json;
+    let root = dmb_core::paths::real_path(&options.root);
+    if options.action == "run" && options.full {
+        if let Err(error) = receipt::invalidate(&root) {
+            eprintln!("dmb-gate ci: {error}");
+            return ExitCode::from(1);
         }
     }
-
-    let root = dmb_core::paths::real_path(&root);
     let ci_file = root.join(".deepmodebot/ci.yml");
     let Ok(txt) = fs::read_to_string(&ci_file) else {
         eprintln!("dmb-gate ci: missing {}", ci_file.display());
@@ -902,21 +868,27 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("dmb-gate ci: {error}");
         return ExitCode::from(1);
     }
-    if !filter_jobs.is_empty() {
-        let mut unknown: Vec<&str> = filter_jobs
-            .iter()
-            .filter(|k| !wf.jobs.contains_key(k.as_str()))
-            .map(String::as_str)
-            .collect();
+    if let Err(error) = topo_waves(&wf.jobs) {
+        eprintln!("dmb-gate ci: {error}");
+        return ExitCode::from(1);
+    }
+    let unfiltered_cache_workflow = if cached && !options.jobs.is_empty() { Some(wf.clone()) } else { None };
+    if !options.jobs.is_empty() {
+        let mut selected = options.jobs.clone();
+        let mut unknown = selected.iter().filter(|id| !wf.jobs.contains_key(*id))
+            .cloned().collect::<Vec<_>>();
         if !unknown.is_empty() {
-            unknown.sort_unstable();
+            unknown.sort();
             eprintln!("dmb-gate ci: unknown --jobs entry: {}", unknown.join(", "));
             return ExitCode::from(2);
         }
-        wf.jobs.retain(|k, _| filter_jobs.contains(k));
-        for j in wf.jobs.values_mut() {
-            j.needs.retain(|d| filter_jobs.contains(d));
+        let mut stack = selected.iter().cloned().collect::<Vec<_>>();
+        while let Some(id) = stack.pop() {
+            for dep in &wf.jobs[&id].needs {
+                if selected.insert(dep.clone()) { stack.push(dep.clone()); }
+            }
         }
+        wf.jobs.retain(|id, _| selected.contains(id));
     }
     let waves = match topo_waves(&wf.jobs) {
         Ok(w) => w,
@@ -925,7 +897,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match action {
+    match options.action.as_str() {
         "validate" => {
             if as_json {
                 println!("{{\"ok\":true}}");
@@ -949,6 +921,15 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         _ => {}
     }
+    let full_before = if options.full {
+        match receipt::fingerprint(&root, &wf) {
+            Ok(digest) => Some(digest),
+            Err(error) => {
+                eprintln!("dmb-gate ci: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else { None };
     let t0 = Instant::now();
     let cache_path = root.join(".scratch/dmb-ci-cache.kv");
     let mut cache = if cached {
@@ -957,123 +938,30 @@ pub fn run(args: &[String]) -> ExitCode {
         BTreeMap::new()
     };
 
-    let all_files: Vec<(String, PathBuf)> = if cached {
-        walk_files(&root, None, SKIP_DIRS)
-            .into_iter()
-            .map(|p| (normalize_rel(&root, &p), p))
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let mut results: Vec<JobResult> = Vec::new();
-    let mut failed = false;
-
-    for wave in waves {
-        if failed {
-            for jid in wave {
-                results.push(JobResult {
-                    id: jid,
-                    status: "skipped",
-                    seconds: 0.0,
-                    hash: None,
-                    tail: String::new(),
-                });
-            }
-            continue;
-        }
-        let cache_ref = &cache;
-        let files_ref = &all_files;
-        let root_ref = &root;
-        let wf_ref = &wf;
-
-        let wave_res: Vec<JobResult> = thread::scope(|s| {
-            let mut handles = Vec::with_capacity(wave.len());
-            for jid in wave {
-                handles.push(s.spawn(move || {
-                    let Some(job) = wf_ref.jobs.get(&jid) else {
-                        return JobResult {
-                            id: jid,
-                            status: "failed",
-                            seconds: 0.0,
-                            hash: None,
-                            tail: "missing job".into(),
-                        };
-                    };
-                    let jt0 = Instant::now();
-                    let h = if cached && !job.inputs.is_empty() {
-                        Some(merkle_job_hash(root_ref, job, files_ref))
-                    } else {
-                        None
-                    };
-                    if let Some(digest) = &h {
-                        if cache_ref.get(&jid) == Some(digest) {
-                            return JobResult {
-                                id: jid,
-                                status: "cached",
-                                seconds: 0.0,
-                                hash: h,
-                                tail: String::new(),
-                            };
-                        }
-                    }
-                    for step in &job.steps {
-                        let (ok, output) = run_shell(root_ref, &step.run);
-                        let failure = if ok && !step.allow_zero_tests {
-                            test_count_failure(&step.run, &output)
-                        } else {
-                            None
-                        };
-                        if failure.is_some() || !ok && !step.continue_on_error {
-                            let tail = output_tail(&output);
-                            let tail = match failure {
-                                Some(reason) if !tail.is_empty() => format!("{reason}\n{tail}"),
-                                Some(reason) => reason,
-                                None => tail.to_owned(),
-                            };
-                            return JobResult {
-                                id: jid,
-                                status: "failed",
-                                seconds: jt0.elapsed().as_secs_f64(),
-                                hash: None,
-                                tail,
-                            };
-                        }
-                    }
-                    JobResult {
-                        id: jid,
-                        status: "passed",
-                        seconds: jt0.elapsed().as_secs_f64(),
-                        hash: h,
-                        tail: String::new(),
-                    }
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or(JobResult {
-                        id: "unknown".into(),
-                        status: "failed",
-                        seconds: 0.0,
-                        hash: None,
-                        tail: "worker thread panicked".into(),
-                    })
-                })
-                .collect()
-        });
-
-        for jr in wave_res {
-            if jr.status == "failed" {
+    let cache_workflow = unfiltered_cache_workflow.as_ref().unwrap_or(&wf);
+    let hashes = if cached { cache::reusable_hashes(&root, cache_workflow, &waves) } else { BTreeMap::new() };
+    let results = scheduler::dispatch(&root, &wf, &hashes, &cache, &options);
+    let mut failed = results.iter().any(|result| result.status == "failed");
+    if !failed {
+        if let Some(before) = full_before {
+            if let Err(error) = receipt::record(&root, &wf, &before) {
+                eprintln!("dmb-gate ci: {error}");
                 failed = true;
-            } else if let Some(d) = &jr.hash {
-                cache.insert(jr.id.clone(), d.clone());
             }
-            results.push(jr);
         }
     }
-
     if cached {
+        let after = cache::reusable_hashes(&root, cache_workflow, &waves);
+        for result in &results {
+            cache.remove(&result.id);
+            if matches!(result.status, "passed" | "cached") {
+                if let Some(hash) = &result.hash {
+                    if after.get(&result.id) == Some(hash) {
+                        cache.insert(result.id.clone(), hash.clone());
+                    }
+                }
+            }
+        }
         save_cache(&cache_path, &cache);
     }
 
@@ -1092,7 +980,7 @@ pub fn run(args: &[String]) -> ExitCode {
             })
             .collect();
         println!(
-            "{{\"ok\":{},\"engine\":\"rust-parallel\",\"workflow\":{},\"seconds\":{:.3},\"jobs\":[{}]}}",
+            "{{\"ok\":{},\"engine\":\"rust-adaptive\",\"workflow\":{},\"seconds\":{:.3},\"jobs\":[{}]}}",
             !failed,
             json_escape(&wf.name),
             total_secs,

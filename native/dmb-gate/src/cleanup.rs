@@ -115,6 +115,7 @@ fn find_bytecode_targets(root: &Path) -> Vec<Target> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("cleanup", args, "dmb gate cleanup [--root DIR] [--dry-run | --apply] [--json]", &["--dry-run", "--apply", "--json"], &["--root"], 0, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut apply = false;
     let mut as_json = false;

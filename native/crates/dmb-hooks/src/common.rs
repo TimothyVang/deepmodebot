@@ -283,6 +283,7 @@ struct CommonRegexes {
     reward_hack_bounded: Vec<Regex>,
     reward_hack_unbounded: Vec<Regex>,
     publish_cmd: Regex,
+    pr_merge: Regex,
     commit_cmd: Regex,
     ui_entry_page: Regex,
     ui_exempt_dir: Regex,
@@ -369,8 +370,9 @@ fn rx() -> &'static CommonRegexes {
             )
             .expect("valid regex"),
         ],
+        pr_merge: Regex::new(r"(?i)(?:^|[\s;&|(])gh(?:\.exe)?\s+pr\s+merge\b").expect("valid regex"),
         publish_cmd: Regex::new(
-            r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\bpush\b|gh\s+pr\s+(?:create|merge)\b)",
+            r"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\bpush\b|gh(?:\.exe)?\s+pr\s+(?:create|merge)\b)",
         )
         .expect("valid regex"),
         commit_cmd: Regex::new(r"(?i)(?:^|[\s;&|(])git\b[^\n;&|]*\bcommit\b")
@@ -713,7 +715,16 @@ pub fn check_pre_ship_verdict_for_cmd(
                 .to_string(),
         );
     }
-    check_pre_ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo)
+    if let Some(reason) = check_pre_ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo) {
+        return Some(reason);
+    }
+    if kind == ShipCommandKind::Publish {
+        let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
+        if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
+            return dmb_gate::ci::require_full_for_merge(root).err();
+        }
+    }
+    None
 }
 
 pub fn check_stop_verdict(

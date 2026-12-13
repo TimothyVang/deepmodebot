@@ -84,6 +84,7 @@ fn git_branch(root: &Path) -> String {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("map", args, "dmb gate map [--root DIR] [--out FILE] [--json]", &["--json"], &["--root", "--out"], 0, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut out_path: Option<PathBuf> = None;
     let mut as_json = false;

@@ -14,7 +14,7 @@
     }
     * { box-sizing: border-box; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; height: 100dvh; overflow: hidden; }
     aside { width: 225px; background: var(--panel); box-shadow: inset -1px 0 0 var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 6px; }
     .brand { font-weight: 700; font-size: 15px; padding: 6px 10px 12px; box-shadow: inset 0 -1px 0 var(--border); display: flex; align-items: center; gap: 8px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
@@ -53,6 +53,22 @@
     .msg.assistant { background: #111926; box-shadow: inset 0 0 0 1px var(--border); }
     .muted { color: var(--muted); font-size: 12px; }
     .mono { font-family: var(--mono); }
+    header button, #tab-arena :is(button, input, select) { min-height: 44px; }
+    #tab-arena .row > * { max-width: 100%; }
+    #tab-arena p, #arena-notice { overflow-wrap: anywhere; line-height: 1.5; font-size: 14px; }
+    @media (max-width: 760px) {
+      body { flex-direction: column; }
+      aside { width: 100%; padding: 8px; }
+      aside > div:last-child { display: none; }
+      nav { display: flex; overflow: auto; }
+      nav button { white-space: nowrap; gap: 8px; min-height: 44px; }
+      header, .kpis { flex-wrap: wrap; gap: 8px; }
+      .content { padding: 12px; }
+      .grid2 { grid-template-columns: minmax(0, 1fr); }
+      #tab-arena .row { display: grid; grid-template-columns: 1fr 2fr; }
+      #tab-arena .row > :is(span, button) { grid-column: 1 / -1; }
+      #tab-arena .row > input { width: 100% !important; min-width: 0; }
+    }
   </style>
 </head>
 <body>
@@ -163,7 +179,8 @@
       <!-- MULTI-AGENT ARENA -->
       <section id="tab-arena" class="tab">
         <div class="card">
-          <h3><span>Parallel Multi-Agent Arena (Isolated Worktrees + 1-Click Merge Winner)</span></h3>
+          <h3><span>Compare solutions in separate worktrees</span></h3>
+          <p class="muted">Only the winner can merge. Studio tests its patch in a clean checkout. Before launching Studio, set <code>DMB_ARENA_ACCEPTANCE_JSON</code> in the server environment to an array of absolute paths outside the repo: a verifier, or an interpreter and its script.</p>
           <textarea id="arena-prompt" rows="2" placeholder="Describe a bug fix or feature to race across 2–3 harnesses/models in parallel…"></textarea>
           <div class="row" style="margin-top:8px">
             <select id="ar-h1"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="direct">direct</option><option value="omp">omp</option></select>
@@ -174,7 +191,8 @@
             <span class="muted">vs</span>
             <select id="ar-h3"><option value="">(none)</option><option value="direct">direct</option><option value="codex">codex</option><option value="agy">agy</option><option value="claude">claude</option></select>
             <input id="ar-m3" list="all-models" placeholder="model #3 (e.g. maven/...)" style="width:170px" />
-            <button class="btn" onclick="launchArena()">Launch Parallel Race</button>
+            <button class="btn" id="arena-launch" onclick="launchArena()">Run comparison</button>
+            <span id="arena-notice" role="status"></span>
           </div>
         </div>
         <div id="arena-matches"></div>
@@ -887,7 +905,8 @@ async function loadArena() {
         el('strong', {}, `#${c.index+1} ${c.label||''}${c.index===m.winner_index?' ★':''}`),
         el('div', { class: 'row' },
           el('span', { class: 'badge ' + (c.status==='error'?'err':c.status==='running'?'run':'ok') }, `${c.status||''} (${(c.score||0).toFixed(0)}pts)`),
-          el('button', { class: 'btn', onclick: () => mergeArenaWinner(m.id, c.index) }, 'Merge Winner')
+          m.status === 'completed' && c.acceptance_passed && c.index === m.winner_index &&
+            el('button', { class: 'btn', onclick: () => mergeArenaWinner(m.id, c.index) }, 'Merge winner')
         )
       ),
       el('div', { class: 'muted mono' }, `Gates: ${c.gates_passed}/${c.gates_total} | Diff: ${c.diff_lines} lines | ${c.duration_ms}ms`),
@@ -905,9 +924,30 @@ async function launchArena() {
   ];
   const h3 = document.getElementById('ar-h3').value;
   if (h3) candidates.push({ harness: h3, model: document.getElementById('ar-m3').value.trim() });
-  await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: promptText, candidates }) });
-  document.getElementById('arena-prompt').value = '';
-  loadArena();
+  const notice = document.getElementById('arena-notice');
+  const launch = document.getElementById('arena-launch');
+  launch.disabled = true;
+  let unavailable = false;
+  notice.textContent = 'Starting comparison…';
+  try {
+    const result = await api('/api/studio/arena/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: promptText, candidates }) });
+    if (!result.id) {
+      notice.textContent = result.error || 'Comparison could not start. Check the server configuration.';
+      if (result.error?.includes('DMB_ARENA_ACCEPTANCE_JSON')) {
+        unavailable = true;
+        launch.textContent = 'Verifier unavailable';
+        notice.textContent = 'Set the verifier on the server, restart Studio, then reload this page.';
+      }
+      return;
+    }
+    document.getElementById('arena-prompt').value = '';
+    notice.textContent = 'Comparison started.';
+    await loadArena();
+  } catch {
+    notice.textContent = 'Connection lost. Refresh the match list before trying again.';
+  } finally {
+    launch.disabled = unavailable;
+  }
 }
 
 async function mergeArenaWinner(id, idx) {

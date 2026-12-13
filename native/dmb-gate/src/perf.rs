@@ -236,6 +236,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = crate::util::gate_args("perf", args, "dmb gate perf [--root DIR] [--files PATH...] [--fail-on-high] [--include-tests] [--json]", &["--fail-on-high", "--include-tests", "--json"], &["--root"], 0, true, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut fail_on_high = false;
     let mut as_json = false;

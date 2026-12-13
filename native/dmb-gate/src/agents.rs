@@ -549,6 +549,8 @@ fn check(root: &Path) -> Vec<String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    let options = if args.first().is_some_and(|a| matches!(a.as_str(), "build" | "check" | "user")) { &args[1..] } else { args };
+    if let Some(code) = crate::util::gate_args("agents", options, "dmb gate agents [build|check|user] [PATH] [--root DIR] [--overwrite] [--dry-run] [--write] [--json]", &["--overwrite", "--dry-run", "--write", "--json"], &["--root"], 1, false, false) { return code; }
     let mut action = "check";
     let mut start = 0usize;
     if let Some(first @ ("build" | "check" | "user")) = args.first().map(String::as_str) {

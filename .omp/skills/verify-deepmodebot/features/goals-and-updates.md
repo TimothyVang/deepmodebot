@@ -25,6 +25,10 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass. In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
 
+## Install identity and upgrade recovery
+
+Use a disposable home. Exercise the `autonomy_install` tests for same-version drift, competing upgrades, previous binary retention and recovery. Check `dmb doctor` reports executable and package hashes and rejects a stale PATH binary. `dmb update --dry-run --no-self-update` must not repair a pending journal; the next actual update must recover it first. Client marketplaces are external processes: verify each managed cache before treating a multi-client upgrade as complete.
+
 ## Three-reviewer panel cache
 
 - Every PR receives three independent verifier contexts at one head; all three votes must be valid and at least two must PASS.

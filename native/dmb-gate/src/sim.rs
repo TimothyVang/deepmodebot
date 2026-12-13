@@ -1517,6 +1517,18 @@ pub fn store_status(root: &Path) -> Result<serde_json::Value, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    const USAGE: &str = "dmb gate sim [check|init|read|propose|record|transfer|status] [--root DIR] [OPTIONS]";
+    if args.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
+        println!("Usage: {USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    for pair in args.windows(2) {
+        if pair[0].starts_with("--") && !matches!(pair[0].as_str(), "--force" | "--json" | "--accepted" | "--no-accepted" | "--staged" | "--advisory" | "--fixed" | "--missed")
+            && (pair[1].starts_with("--") || pair[1].is_empty()) {
+            eprintln!("sim: {} requires a value", pair[0]);
+            return ExitCode::from(2);
+        }
+    }
     let cmd = match args.first().map(String::as_str) {
         Some(c @ ("init" | "read" | "propose" | "record" | "transfer" | "status" | "check")) => c,
         _ => "check",
@@ -1593,7 +1605,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     let v = missed.get_or_insert_with(Vec::new);
                     while i < args.len() && !args[i].starts_with("--") { v.push(args[i].clone()); i += 1; }
                 }
-                _ => i += 1,
+                other => { eprintln!("sim: unknown argument or missing value {other}"); return ExitCode::from(2); }
             }
         }
 
@@ -1729,6 +1741,17 @@ pub fn run(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autonomy_flags_sim_rejects_invalid_before_init() {
+        let repo = crate::tests::TestRepo::new("sim-flags");
+        let root = repo.0.to_string_lossy().into_owned();
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::run(&args(&["init", "--root", &root, "--bogus"])), std::process::ExitCode::from(2));
+        assert!(!repo.0.join(".deepmodebot").exists());
+        assert_eq!(super::run(&args(&["record", "--root", "--json"])), std::process::ExitCode::from(2));
+        assert_eq!(super::run(&args(&["--help"])), std::process::ExitCode::SUCCESS);
+    }
+
     use super::*;
 
     fn obj(src: &str) -> Json {

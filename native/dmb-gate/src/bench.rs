@@ -307,7 +307,37 @@ pub fn run_cmd_bench(cmd: &[String], runs: usize, warmup: usize) -> Result<CmdBe
     })
 }
 
+fn validate_options(args: &[String]) -> Option<ExitCode> {
+    const USAGE: &str = "dmb gate bench http --url URL [--concurrency N] [--duration SECONDS] [--warmup SECONDS] [--gzip] [--json] | cmd [--runs N] [--warmup N] [--json] [--] COMMAND [ARG...]";
+    if let Some(sub) = args.first().map(String::as_str) {
+        match sub {
+            "http" => {
+                if let Some(code) = crate::util::gate_args("bench http", &args[1..], USAGE, &["--gzip", "--json"], &["--url", "--concurrency", "--duration", "--warmup"], 0, false, false) { return Some(code); }
+            }
+            "cmd" => {
+                let mut end = 1;
+                while end < args.len() {
+                    match args[end].as_str() {
+                        "--" => break,
+                        "--runs" | "--warmup" => {
+                            end += 1;
+                            if end < args.len() && !args[end].starts_with('-') { end += 1; }
+                        }
+                        option if option.starts_with('-') => end += 1,
+                        _ => break,
+                    }
+                }
+                if let Some(code) = crate::util::gate_args("bench cmd", &args[1..end], USAGE, &["--json"], &["--runs", "--warmup"], 0, false, false) { return Some(code); }
+            }
+            "--help" | "-h" | "help" if args.len() == 1 => { println!("Usage: {USAGE}"); return Some(ExitCode::SUCCESS); }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn run(args: &[String]) -> ExitCode {
+    if let Some(code) = validate_options(args) { return code; }
     let Some(subcmd) = args.first().map(String::as_str) else {
         eprintln!("Usage: dmb-gate bench <http|cmd> ...");
         return ExitCode::from(2);
@@ -454,6 +484,15 @@ pub fn run(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autonomy_flags_bench_rejects_options_before_starting_commands() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::run(&args(&["--help"])), std::process::ExitCode::SUCCESS);
+        assert_eq!(super::run(&args(&["http", "--url", "--json"])), std::process::ExitCode::from(2));
+        assert_eq!(super::run(&args(&["cmd", "--bogus", "should-not-run"])), std::process::ExitCode::from(2));
+        assert_eq!(super::run(&args(&["cmd", "--runs", "--json"])), std::process::ExitCode::from(2));
+    }
+
     use super::*;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};

@@ -745,6 +745,8 @@ async fn execute_cli_run(
         force_code_gates: opts.force_gates,
         extra_args: opts.extra_args.clone(),
         max_attempts: opts.max_attempts,
+        timeout_seconds: 0,
+        skip_checkpoint: false,
     };
     let run_res = run_with_ctrl_c(&srv, &thread.thread_id, input).await;
     if let Some(h) = stream_handle {

@@ -81,10 +81,10 @@ fn cache_dirs_for_client(id: &str, version: &str, home: &Path) -> Vec<PathBuf> {
     }
 }
 
-pub fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> usize {
+fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> Result<usize, String> {
     let src = pkg_root.join("plugins").join(PLUGIN);
-    if !src.exists() {
-        return 0;
+    if !src.is_dir() {
+        return Err(format!("plugin source missing: {}", src.display()));
     }
     let mut updated = 0;
     for dir in cache_dirs_for_client(id, version, home) {
@@ -93,11 +93,44 @@ pub fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) 
         }
         let nested = dir.join("plugins").join(PLUGIN);
         let dst = if nested.exists() { nested } else { dir };
-        if !tree_diffs(&src, &dst, 5).is_empty() && mirror(&src, &dst).is_ok() {
+        if !tree_diffs(&src, &dst, 5).is_empty() {
+            mirror(&src, &dst).map_err(|e| format!("cannot sync {}: {e}", dst.display()))?;
+            let differences = tree_diffs(&src, &dst, 1);
+            if !differences.is_empty() {
+                return Err(format!("cache mismatch after sync at {}: {}", dst.display(), differences[0]));
+            }
             updated += 1;
         }
     }
-    updated
+    Ok(updated)
+}
+
+pub fn runtime_diffs<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, pkg_root: &Path, version: &str, home: &Path, run: &F) -> Vec<String> {
+    let src = pkg_root.join("plugins").join(PLUGIN);
+    if id == "agy" {
+        let dst = run_json(run, "agy", &["plugin", "list", "--json"])
+            .and_then(|v| v.as_array()?.iter()
+                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
+                .and_then(|p| p.get("path").and_then(Value::as_str)).map(PathBuf::from))
+            .unwrap_or_else(|| home.join(".gemini/config/plugins").join(PLUGIN));
+        return tree_diffs(&src, &dst, 5).into_iter()
+            .map(|diff| format!("{}: {diff}", dst.display())).collect();
+    }
+    let mut diffs = Vec::new();
+    let dirs = cache_dirs_for_client(id, version, home);
+    if !dirs.is_empty() && !dirs.iter().any(|dir| dir.exists()) {
+        diffs.push("managed cache not found".to_string());
+    }
+    for dir in dirs {
+        if dir.exists() {
+            let nested = dir.join("plugins").join(PLUGIN);
+            let dst = if nested.exists() { nested } else { dir };
+            for diff in tree_diffs(&src, &dst, 5) {
+                diffs.push(format!("{}: {diff}", dst.display()));
+            }
+        }
+    }
+    diffs
 }
 
 fn norm(p: &Path) -> String {
@@ -289,7 +322,10 @@ pub fn ensure_client<F: Fn(&str, &[&str]) -> CmdResult>(
             ),
         };
     }
-    let synced = sync_client_cache(id, pkg_root, version, home);
+    let synced = match sync_client_cache(id, pkg_root, version, home) {
+        Ok(count) => count,
+        Err(detail) => return ClientResult { id: id.to_string(), ok: false, detail },
+    };
     let base = if before.as_deref() == Some(version) {
         format!("already {}", after.as_deref().unwrap_or(version))
     } else {
@@ -459,7 +495,8 @@ mod tests {
 
     #[test]
     fn claude_replaces_github_marketplace_and_updates() {
-        let pkg = std::env::temp_dir().join("dmb-fake-pkg-claude");
+        let pkg = std::env::temp_dir().join(format!("dmb-fake-pkg-{}", dmb_core::crypto::random_hex(8)));
+        fs::create_dir_all(pkg.join("plugins").join(PLUGIN)).unwrap();
         let calls = RefCell::new(Vec::<String>::new());
         let source = RefCell::new(Some(serde_json::json!({"source":"github","repo":"TimothyVang/deepmodebot"})));
         let installed = RefCell::new(Some("0.8.1".to_string()));
@@ -499,6 +536,23 @@ mod tests {
         assert_eq!(res.detail, "0.8.1 -> 0.9.0");
         assert!(calls.borrow().iter().any(|c| c == "plugin marketplace remove deepmodebot"));
         assert!(calls.borrow().iter().any(|c| c == &format!("plugin update {PLUGIN_ID}")));
+        fs::remove_dir_all(pkg).unwrap();
+    }
+
+    #[test]
+    fn autonomy_install_cache_sync_reports_failed_copy() {
+        let tmp = std::env::temp_dir().join(format!("dmb-cache-{}", dmb_core::crypto::random_hex(8)));
+        let pkg = tmp.join("pkg");
+        let src = pkg.join("plugins").join(PLUGIN).join("blocked");
+        let home = tmp.join("home");
+        let cache = cache_dirs_for_client("claude", "1.0", &home).remove(0);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("runtime"), "new").unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("blocked"), "existing file").unwrap();
+        assert!(sync_client_cache("claude", &pkg, "1.0", &home).is_err());
+        assert_eq!(fs::read_to_string(cache.join("blocked")).unwrap(), "existing file");
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

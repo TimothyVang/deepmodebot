@@ -379,23 +379,23 @@ impl Engine {
         })
     }
 
-    pub fn revert_workspace(&self, work_dir: &str, base_commit: &str) {
+    pub async fn revert_workspace(&self, work_dir: &str, base_commit: &str) {
         if work_dir.is_empty()
             || base_commit.is_empty()
             || !valid_commit_re().is_match(base_commit)
         {
             return;
         }
-        let _ = run_cmd_sync(
+        let _ = run_cmd_async(
             work_dir,
             Duration::from_secs(20),
             "git",
             &["reset", "--hard", base_commit, "--"],
-        );
-        let _ = run_cmd_sync(work_dir, Duration::from_secs(20), "git", &["clean", "-fd"]);
+        ).await;
+        let _ = run_cmd_async(work_dir, Duration::from_secs(20), "git", &["clean", "-fd"]).await;
     }
 
-    pub fn should_run_code_gates(
+    pub async fn should_run_code_gates(
         &self,
         work_dir: &str,
         base_commit: &str,
@@ -411,7 +411,7 @@ impl Engine {
             }
         }
         if !work_dir.is_empty() && !base_commit.is_empty() {
-            let (dirty, head_moved) = git_changed_since(work_dir, base_commit);
+            let (dirty, head_moved) = git_changed_since(work_dir, base_commit).await;
             if dirty || head_moved {
                 return true;
             }
@@ -466,7 +466,7 @@ impl Engine {
             return self.decide(res, prior_fingerprints, prior_rejections);
         }
 
-        if !self.should_run_code_gates(work_dir, base_commit, events, force_code_gates) {
+        if !self.should_run_code_gates(work_dir, base_commit, events, force_code_gates).await {
             return Decision {
                 action: "allow".to_string(),
                 skipped: true,
@@ -487,12 +487,12 @@ impl Engine {
         };
         if let Some(dmb_gate_bin) = self.find_native_gate_bin() {
             if !work_dir.is_empty() {
-                let mut r = run_cmd_sync(
+                let mut r = run_cmd_async(
                     work_dir,
                     Duration::from_secs(45),
                     &dmb_gate_bin,
                     &["slop", "--root", work_dir],
-                );
+                ).await;
                 r.name = "dmb-gate:slop".to_string();
                 results.push(r);
             }
@@ -523,7 +523,16 @@ impl Engine {
             args.push(base_commit);
         }
         args.push("--");
-        let diff_res = run_cmd_sync(work_dir, Duration::from_secs(20), "git", &args);
+        let diff_res = run_cmd_async(work_dir, Duration::from_secs(20), "git", &args).await;
+        if !diff_res.ok {
+            return GateResult {
+                name: "blind-judge".to_string(),
+                ok: false,
+                exit_code: diff_res.exit_code,
+                problems: vec!["unable to inspect candidate diff".to_string()],
+                output: diff_res.output,
+            };
+        }
         let mut diff = diff_res.output.trim().to_string();
         if diff.is_empty() {
             return GateResult {
@@ -852,23 +861,21 @@ pub fn check_trace_receipt(events: &[StreamEvent], final_text: &str) -> GateResu
     }
 }
 
-fn git_changed_since(work_dir: &str, base_commit: &str) -> (bool, bool) {
-    let st = run_cmd_sync(
+async fn git_changed_since(work_dir: &str, base_commit: &str) -> (bool, bool) {
+    let st = run_cmd_async(
         work_dir,
         Duration::from_secs(10),
         "git",
         &["status", "--porcelain"],
-    );
-    let dirty = st.exit_code == 0 && !st.output.trim().is_empty();
-    let hd = run_cmd_sync(
+    ).await;
+    let dirty = !st.ok || !st.output.trim().is_empty();
+    let hd = run_cmd_async(
         work_dir,
         Duration::from_secs(10),
         "git",
         &["rev-parse", "--verify", "HEAD"],
-    );
-    let head_moved = hd.exit_code == 0
-        && !hd.output.trim().is_empty()
-        && hd.output.trim() != base_commit.trim();
+    ).await;
+    let head_moved = !hd.ok || hd.output.trim() != base_commit.trim();
     (dirty, head_moved)
 }
 
@@ -995,93 +1002,58 @@ fn parse_shell_segments(cmd: &str) -> Vec<Vec<String>> {
     segments
 }
 
-fn run_cmd_sync(dir: &str, timeout: Duration, bin: &str, args: &[&str]) -> GateResult {
-    let mut cmd = dmb_core::process::new_command(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if !dir.is_empty() {
-        cmd.current_dir(dir);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            return GateResult {
-                name: String::new(),
-                ok: false,
-                exit_code: 1,
-                output: e.to_string(),
-                problems: Vec::new(),
-            };
+pub(crate) async fn run_cmd_async(dir: &str, timeout: Duration, bin: &str, args: &[&str]) -> GateResult {
+    use tokio::io::AsyncReadExt;
+    let operation = async {
+        let mut cmd = tokio::process::Command::new(bin);
+        #[cfg(windows)]
+        cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.kill_on_drop(true).args(args).stdin(Stdio::null())
+            .stdout(Stdio::piped()).stderr(Stdio::piped());
+        if !dir.is_empty() {
+            cmd.current_dir(dir);
         }
-    };
-    let out_reader = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = s.by_ref().take(4 * 1024 * 1024).read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_reader = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            let _ = s.by_ref().take(4 * 1024 * 1024).read_to_end(&mut buf);
-            buf
-        })
-    });
-
-    let deadline = std::time::Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if !timeout.is_zero() && std::time::Instant::now() >= deadline {
-                    timed_out = true;
-                    let pid = child.id();
-                    let _ = child.kill();
-                    dmb_core::process::kill_process_tree(pid);
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        struct Tree(Option<u32>);
+        impl Drop for Tree {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 { dmb_core::process::kill_process_tree(pid); }
             }
         }
-    };
-
-    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-    let mut combined = String::from_utf8_lossy(&stdout_bytes).to_string();
-    combined.push_str(&String::from_utf8_lossy(&stderr_bytes));
-
-    if timed_out {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
+        let _tree = Tree(child.id());
+        let job = dmb_core::windows_job::JobGuard::new_kill_on_close().map_err(|e| e.to_string())?;
+        if let Some(pid) = child.id() {
+            job.assign_pid(pid).map_err(|e| e.to_string())?;
         }
-        combined.push_str("command timed out");
-        return GateResult {
-            name: String::new(),
-            ok: false,
-            exit_code: 124,
-            output: combined,
-            problems: vec!["command timed out".to_string()],
-        };
-    }
-    let code = status.and_then(|s| s.code()).unwrap_or(1);
-    GateResult {
-        name: String::new(),
-        ok: code == 0,
-        exit_code: code,
-        output: combined,
-        problems: Vec::new(),
+        async fn drain<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+            let mut retained = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut chunk).await {
+                if n == 0 { break; }
+                let keep = (4 * 1024 * 1024usize).saturating_sub(retained.len()).min(n);
+                retained.extend_from_slice(&chunk[..keep]);
+            }
+            retained
+        }
+        let stdout = child.stdout.take().ok_or("missing stdout")?;
+        let stderr = child.stderr.take().ok_or("missing stderr")?;
+        let (status, stdout, stderr) = tokio::join!(child.wait(), drain(stdout), drain(stderr));
+        let status = status.map_err(|e| e.to_string())?;
+        let mut output = String::from_utf8_lossy(&stdout).into_owned();
+        output.push_str(&String::from_utf8_lossy(&stderr));
+        Ok::<_, String>((status, output))
+    };
+    match tokio::time::timeout(timeout, operation).await {
+        Ok(Ok((status, output))) => GateResult {
+            ok: status.success(),
+            exit_code: status.code().unwrap_or(1),
+            output,
+            ..Default::default()
+        },
+        Ok(Err(error)) => GateResult { exit_code: 1, output: error, ..Default::default() },
+        Err(_) => GateResult { exit_code: 124, output: "gate timed out".to_string(), ..Default::default() },
     }
 }
 
@@ -1229,15 +1201,34 @@ mod tests {
         assert!(check_trace_receipt(&paired_ev, receipt).ok);
     }
 
-    #[test]
-    fn run_cmd_sync_enforces_timeout() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn autonomy_arena_guard_timeout_kills_descendants() {
+        let dir = std::env::temp_dir().join(format!("dmb-guard-cancel-{}", dmb_core::crypto::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = std::time::Instant::now();
+        let result = run_cmd_async(
+            dir.to_str().unwrap(),
+            Duration::from_millis(100),
+            "sh",
+            &["-c", "(sleep 1; echo survived > marker) & wait"],
+        ).await;
+        assert_eq!(result.exit_code, 124);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert!(!dir.join("marker").exists(), "timed-out gate left a child running");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn autonomy_arena_run_cmd_enforces_timeout() {
         let (bin, args): (&str, &[&str]) = if cfg!(windows) {
             ("ping", &["-n", "6", "127.0.0.1"])
         } else {
             ("sleep", &["5"])
         };
         let start = std::time::Instant::now();
-        let res = run_cmd_sync("", Duration::from_millis(250), bin, args);
+        let res = run_cmd_async("", Duration::from_millis(250), bin, args).await;
         assert!(!res.ok);
         assert_eq!(res.exit_code, 124);
         assert!(start.elapsed() < Duration::from_secs(4));

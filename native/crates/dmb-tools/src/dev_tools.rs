@@ -852,8 +852,15 @@ pub fn run_check(args: &[String]) -> ExitCode {
                 as_json = true;
                 i += 1;
             }
-            _ => i += 1,
+            other => {
+                eprintln!("check: unknown option or missing value {other}");
+                return ExitCode::from(2);
+            }
         }
+    }
+    if root_arg.as_deref().is_some_and(|s| s.is_empty() || s.starts_with('-')) {
+        eprintln!("check: --root requires a directory");
+        return ExitCode::from(2);
     }
     let root = find_repo_root(root_arg.as_deref());
     let report = run_repo_check(&root, fix);
@@ -3105,11 +3112,12 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             let mut root_arg: Option<String> = None;
             let mut i = 0;
             while i < rest.len() {
-                if rest[i] == "--root" && i + 1 < rest.len() {
+                if rest[i] == "--root" && root_arg.is_none() && rest.get(i + 1).is_some_and(|v| !v.is_empty() && !v.starts_with('-')) {
                     root_arg = Some(rest[i + 1].clone());
                     i += 2;
                 } else {
-                    i += 1;
+                    eprintln!("verify-control doctor: expected [--root DIR]");
+                    return ExitCode::from(2);
                 }
             }
             let root = find_repo_root(root_arg.as_deref());
@@ -3131,18 +3139,18 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
                 if rest[i] == "--" {
                     extra.extend_from_slice(&rest[i + 1..]);
                     break;
-                } else if rest[i] == "--id" && i + 1 < rest.len() {
+                } else if rest[i] == "--id" && id.is_empty() && i + 1 < rest.len() {
                     id = rest[i + 1].clone();
                     i += 2;
-                } else if rest[i] == "--root" && i + 1 < rest.len() {
+                } else if rest[i] == "--root" && root_arg.is_none() && rest.get(i + 1).is_some_and(|v| !v.is_empty() && !v.starts_with('-')) {
                     root_arg = Some(rest[i + 1].clone());
                     i += 2;
                 } else if target.is_empty() && !rest[i].starts_with('-') {
                     target = rest[i].clone();
                     i += 1;
                 } else {
-                    extra.push(rest[i].clone());
-                    i += 1;
+                    eprintln!("verify-control run: invalid option {}; pass runner arguments after --", rest[i]);
+                    return ExitCode::from(2);
                 }
             }
             if !dpats().slug_id_re.is_match(&id) {
@@ -3151,6 +3159,10 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
             }
             if target.is_empty() {
                 target = "check".to_string();
+            }
+            if target == "check" && !extra.is_empty() {
+                eprintln!("verify-control check takes no extra arguments");
+                return ExitCode::from(2);
             }
             if !matches!(target.as_str(), "check" | "outcome" | "review" | "workflows" | "impact") {
                 eprintln!(

@@ -19,6 +19,10 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod reviewer;
+
+pub(crate) use reviewer::preflight_model;
+
 // ============================================================================
 // Constants & regexes (parity with diff_coverage.py & pr_agent_local.py)
 // ============================================================================
@@ -133,7 +137,7 @@ fn pats() -> &'static Patterns {
         )
         .expect("valid regex"),
         credential_env: Regex::new(
-            r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS|COOKIES|PAT)(?:_ID)?$|^(?:AWS|AZURE|GOOGLE|GCLOUD|VERTEX|BEDROCK|ANTHROPIC|OPENAI|CLAUDE_CODE_USE|OMP_AUTH_BROKER|PI_AUTH_BROKER)_",
+            r"(?i)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS|COOKIES|PAT)(?:_ID)?$|^(?:AWS|AZURE|GOOGLE|GCLOUD|VERTEX|BEDROCK|ANTHROPIC|OPENAI|CODEX|GEMINI|CLAUDE_CODE_USE|OMP_AUTH_BROKER|PI_AUTH_BROKER)_",
         )
         .expect("valid regex"),
         env_var_line: Regex::new(r"(?m)^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=").expect("valid regex"),
@@ -1301,7 +1305,7 @@ pub fn verify_oauth_store(
         }
     }
 
-    if kinds.len() != 1 || !kinds.contains("oauth") {
+    if kinds.len() != 1 || !kinds.contains("oauth") || ids.is_empty() || ids.contains("") {
         return Err(format!(
             "pr-agent: `{provider}` logins are {:?}, not OAuth only",
             kinds
@@ -1329,7 +1333,9 @@ pub fn verify_oauth_store(
         if !seen_paths.insert(env_file.clone()) || !env_file.is_file() {
             continue;
         }
-        if let Ok(text) = fs::read_to_string(&env_file) {
+        {
+            let text = fs::read_to_string(&env_file)
+                .map_err(|_| "pr-agent: cannot read .env policy input; check read permissions".to_string())?;
             let mut risky = BTreeSet::new();
             for caps in pats().env_var_line.captures_iter(&text) {
                 let var = caps[1].to_string();
@@ -2136,52 +2142,83 @@ fn print_pr_agent_help() {
         "dmb pr-agent — local PR review, describe, improve, and ask workflow orchestrator\n\
 Usage:\n\
   dmb pr-agent <pr-url> [review|describe|improve|ask <question>] [--diff FILE] [--model M] [--dry-run] [--json]\n\
-  dmb pr-agent check-oauth --agent-dir DIR --model PROVIDER/MODEL"
+  dmb pr-agent check-oauth --agent-dir DIR --model PROVIDER/MODEL\n\
+  dmb pr-agent preflight --model PROVIDER/MODEL [--agent-dir DIR] [--executable PATH] [--expected-sha256 HASH] [--json]\n\
+  dmb pr-agent review-sealed --model PROVIDER/MODEL --diff FILE [--agent-dir DIR] [--executable PATH] [--expected-sha256 HASH] [--timeout 180] [--max-cost 0.25] [--json]\n\
+Sealed review prints verified JSON only and never posts to GitHub. Preflight never dispatches a model."
     );
 }
 
+fn run_check_oauth(args: &[String]) -> ExitCode {
+    let mut agent_dir = String::new();
+    let mut model = String::new();
+    let mut i = 1;
+    let mut seen = HashSet::new();
+    while i < args.len() {
+        if !seen.insert(args[i].as_str()) {
+            println!("{}", json!({"ok": false, "error": "duplicate check-oauth flag"}));
+            return ExitCode::from(2);
+        }
+        match args[i].as_str() {
+            "--agent-dir" if i + 1 < args.len() => {
+                agent_dir = args[i + 1].clone();
+                i += 2;
+            }
+            "--model" if i + 1 < args.len() => {
+                model = args[i + 1].clone();
+                i += 2;
+            }
+            "--json" => i += 1,
+            _ => {
+                println!("{}", json!({"ok": false, "error": "unknown argument or missing value in check-oauth"}));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if agent_dir.is_empty() || model.is_empty() || agent_dir.starts_with('-') || model.starts_with('-') {
+        println!("{}", json!({"ok": false, "error": "check-oauth requires --agent-dir DIR and --model PROVIDER/MODEL"}));
+        return ExitCode::from(2);
+    }
+    match verify_oauth_store(Path::new(&agent_dir), &model, &[]) {
+        Ok(ids) => {
+            println!("{}", dmb_core::json::to_pretty(&json!({
+                "ok": true,
+                "model": model,
+                "credentials": ids,
+            })));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            println!("{}", json!({"ok": false, "error": error}));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn run_pr_agent(args: &[String]) -> ExitCode {
-    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
-        print_pr_agent_help();
-        return ExitCode::SUCCESS;
-    }
-
-    if args[0] == "check-oauth" {
-        let mut agent_dir = String::new();
-        let mut model = String::new();
-        let mut i = 1;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--agent-dir" if i + 1 < args.len() => {
-                    agent_dir = args[i + 1].clone();
-                    i += 2;
-                }
-                "--model" if i + 1 < args.len() => {
-                    model = args[i + 1].clone();
-                    i += 2;
-                }
-                _ => i += 1,
-            }
+    match args.first().map(String::as_str) {
+        None | Some("-h" | "--help" | "help") => {
+            print_pr_agent_help();
+            ExitCode::SUCCESS
         }
-        match verify_oauth_store(Path::new(&agent_dir), &model, &[]) {
-            Ok(ids) => {
-                println!(
-                    "{}",
-                    dmb_core::json::to_pretty(&json!({
-                        "ok": true,
-                        "model": model,
-                        "credentials": ids,
-                    }))
-                );
-                return ExitCode::SUCCESS;
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::FAILURE;
-            }
-        }
+        Some("preflight" | "review-sealed") => reviewer::run(args),
+        Some("check-oauth") => run_check_oauth(args),
+        Some(_) => run_pr_workflow(args),
     }
+}
 
+struct PrWorkflowOptions<'a> {
+    repo: String,
+    pr_num: u64,
+    command: &'a str,
+    question: Option<String>,
+    diff_file: Option<String>,
+    model: Option<String>,
+    dry_run: bool,
+    as_json: bool,
+}
+
+fn parse_pr_workflow(args: &[String]) -> Result<PrWorkflowOptions<'_>, String> {
     let mut positional = Vec::new();
     let mut diff_file: Option<String> = None;
     let mut model: Option<String> = None;
@@ -2189,7 +2226,11 @@ pub fn run_pr_agent(args: &[String]) -> ExitCode {
     let mut as_json = false;
 
     let mut i = 0;
+    let mut seen = HashSet::new();
     while i < args.len() {
+        if args[i].starts_with('-') && !seen.insert(args[i].as_str()) {
+            return Err("duplicate pr-agent flag".into());
+        }
         match args[i].as_str() {
             "--diff" if i + 1 < args.len() => {
                 diff_file = Some(args[i + 1].clone());
@@ -2207,32 +2248,44 @@ pub fn run_pr_agent(args: &[String]) -> ExitCode {
                 as_json = true;
                 i += 1;
             }
-            s => {
-                positional.push(s.to_string());
+            s if !s.starts_with('-') => {
+                positional.push(s);
                 i += 1;
             }
+            _ => return Err("unknown pr-agent flag or missing flag value".into()),
         }
     }
 
-    let Some(pr_url) = positional.first() else {
-        eprintln!("pr-agent: missing <pr-url>");
-        return ExitCode::from(2);
-    };
-    let Some((repo, pr_num)) = parse_pr_url(pr_url) else {
-        eprintln!("pr-agent: invalid GitHub PR URL: {pr_url}");
-        return ExitCode::from(2);
-    };
-    let command = positional
-        .get(1)
-        .map(String::as_str)
-        .unwrap_or("review");
+    let pr_url = positional.first().ok_or("pr-agent: missing <pr-url>")?;
+    let (repo, pr_num) = parse_pr_url(pr_url).ok_or("pr-agent: invalid GitHub PR URL")?;
+    let command = positional.get(1).copied().unwrap_or("review");
     let question = if positional.len() > 2 {
         Some(positional[2..].join(" "))
     } else {
         None
     };
 
-    let (title, diff_text) = if let Some(ref df) = diff_file {
+    if !matches!(command, "review" | "describe" | "improve" | "ask")
+        || (command != "ask" && question.is_some())
+        || (command == "ask" && question.as_deref().is_none_or(|q| q.trim().is_empty()))
+        || diff_file.as_deref().is_some_and(|v| v.starts_with('-'))
+        || model.as_deref().is_some_and(|v| v.starts_with('-') || v.is_empty())
+    {
+        return Err("expected review, describe, improve, or ask QUESTION and valid flag values".into());
+    }
+    Ok(PrWorkflowOptions { repo, pr_num, command, question, diff_file, model, dry_run, as_json })
+}
+
+fn run_pr_workflow(args: &[String]) -> ExitCode {
+    let options = match parse_pr_workflow(args) {
+        Ok(options) => options,
+        Err(error) => {
+            println!("{}", json!({"ok": false, "error": error}));
+            return ExitCode::from(2);
+        }
+    };
+    let PrWorkflowOptions { repo, pr_num, command, question, diff_file, model, dry_run, as_json } = options;
+    let (title, diff_text) = if let Some(df) = &diff_file {
         let Ok(t) = fs::read_to_string(df) else {
             eprintln!("pr-agent: cannot read diff {df}");
             return ExitCode::FAILURE;
@@ -2322,6 +2375,33 @@ pub fn run_pr_agent(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autonomy_review_workflow_options_preserve_offline_behavior() {
+        let args = [
+            "https://github.com/owner/repo/pull/12", "ask", "Explain", "this",
+            "--diff", "change.patch", "--dry-run", "--json",
+        ].map(String::from);
+        let options = parse_pr_workflow(&args).unwrap();
+        assert_eq!(options.repo, "owner/repo");
+        assert_eq!(options.pr_num, 12);
+        assert_eq!(options.command, "ask");
+        assert_eq!(options.question.as_deref(), Some("Explain this"));
+        assert_eq!(options.diff_file.as_deref(), Some("change.patch"));
+        assert!(options.dry_run && options.as_json);
+    }
+
+    #[test]
+    fn autonomy_review_workflow_rejects_ambiguous_options() {
+        for args in [
+            vec!["https://github.com/owner/repo/pull/12", "--diff", "--json"],
+            vec!["https://github.com/owner/repo/pull/12", "--json", "--json"],
+            vec!["https://github.com/owner/repo/pull/12", "ask"],
+            vec!["https://github.com/owner/repo/pull/12", "review", "unexpected"],
+        ] {
+            assert!(parse_pr_workflow(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+        }
+    }
 
     #[test]
     fn test_diff_coverage_lcov_parsing_and_hunks() {

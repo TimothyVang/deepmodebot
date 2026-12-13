@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InstallState {
@@ -19,6 +19,10 @@ pub struct InstallState {
     pub last_update: Option<String>,
     #[serde(rename = "pkgRoot", default, skip_serializing_if = "Option::is_none")]
     pub pkg_root: Option<String>,
+    #[serde(rename = "executableSha256", default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    #[serde(rename = "runtimeSha256", default, skip_serializing_if = "Option::is_none")]
+    pub runtime_sha256: Option<String>,
 }
 
 pub fn state_dir() -> PathBuf {
@@ -40,10 +44,46 @@ pub fn read_state() -> InstallState {
         .unwrap_or_default()
 }
 
-pub fn write_state(state: &InstallState) {
-    let _ = fs::create_dir_all(state_dir());
+pub fn write_state(state: &InstallState) -> Result<(), String> {
+    fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
     let body = format!("{}\n", dmb_core::json::to_pretty(state));
-    let _ = dmb_core::paths::atomic_write_text(&state_path(), &body);
+    dmb_core::paths::atomic_write_text(&state_path(), &body).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryBackup {
+    pub destination: PathBuf,
+    pub backup: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpgradeJournal {
+    pub previous: InstallState,
+    pub binaries: Vec<BinaryBackup>,
+}
+
+pub fn read_journal() -> Result<Option<UpgradeJournal>, String> {
+    let path = state_dir().join("upgrade-journal.json");
+    match fs::read_to_string(path) {
+        Ok(body) => serde_json::from_str(&body).map(Some).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn write_journal(journal: &UpgradeJournal) -> Result<(), String> {
+    fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+    let body = format!("{}\n", dmb_core::json::to_pretty(journal));
+    dmb_core::paths::atomic_write_text(&state_dir().join("upgrade-journal.json"), &body)
+        .map_err(|e| e.to_string())
+}
+
+pub fn clear_journal() -> Result<(), String> {
+    match fs::remove_file(state_dir().join("upgrade-journal.json")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn clear_state() {
@@ -94,7 +134,10 @@ fn lock_is_stale(lock: &Path, now_ms: i64) -> bool {
 }
 
 fn with_lock_in<T, F: FnOnce() -> T>(lock_dir: &Path, f: F) -> Option<T> {
-    let _ = fs::create_dir_all(lock_dir);
+    fs::create_dir_all(lock_dir).ok()?;
+    let guard = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(lock_dir.join("upgrade.guard")).ok()?;
+    guard.try_lock().ok()?;
     let lock = lock_dir.join("update.lock");
     let now = dmb_core::time::now_unix_ms();
     for attempt in 0..2 {
@@ -128,7 +171,7 @@ mod tests {
     use dmb_core::crypto::random_hex;
 
     #[test]
-    fn with_lock_preserves_fresh_empty_lock_reclaims_stale_and_drops_on_panic() {
+    fn autonomy_install_preserves_fresh_empty_lock_reclaims_stale_and_drops_on_panic() {
         let dir = std::env::temp_dir().join(format!("dmb-cli-lock-{}", random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
         let lock = dir.join("update.lock");
@@ -145,7 +188,12 @@ mod tests {
         assert_eq!(with_lock_in(&dir, || 42usize), Some(42));
         assert!(!lock.exists());
 
-        // Panic inside closure still removes update.lock via Drop guard.
+        let nested = with_lock_in(&dir, || {
+            fs::write(&lock, format!("{old_ts}")).unwrap();
+            with_lock_in(&dir, || 42usize)
+        });
+        assert_eq!(nested, Some(None));
+        assert!(!lock.exists());
         let panicked = std::panic::catch_unwind(|| {
             with_lock_in(&dir, || -> () {
                 panic!("boom");

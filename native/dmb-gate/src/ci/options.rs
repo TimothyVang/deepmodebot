@@ -1,0 +1,79 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+pub(super) const HELP: &str = "Usage: dmb gate ci [run|validate|plan] [OPTIONS]\n\n  --root PATH          Repository containing .deepmodebot/ci.yml\n  --jobs ID[,ID...]     Select jobs and their transitive prerequisites\n  --cached             Reuse successful, dependency-aware input snapshots\n  --full               Run every job without reading or writing the cache\n  --parallelism N      Maximum concurrent jobs (also capped by available CPUs)\n  --memory-mb N        Maximum aggregate job memory budget in MiB\n  --job-memory-mb N    Reserved memory per job, default 512 MiB\n  --json               Emit a JSON result\n  -h, --help           Print this help\n\nDispatch is dependency-ready, CPU/memory bounded and throughput-adaptive.\nCache snapshots include undeclared repository files, workflow, environment and\nresolved executable bytes. Missing inputs, unreadable files, symlinks or unknown\ncommands disable reuse. --full cannot be combined with --cached or --jobs.\nA successful unchanged --full writes .scratch/dmb-ci-full.json. Workflows with\non: [pre-merge] require this source/HEAD/tool-bound receipt before merge. Build,\ndependency and ephemeral editor files are excluded from receipt source hashing.\n";
+
+pub(super) struct Options {
+    pub root: PathBuf,
+    pub action: String,
+    pub cached: bool,
+    pub full: bool,
+    pub json: bool,
+    pub jobs: HashSet<String>,
+    pub parallelism: usize,
+    pub memory_mb: Option<u64>,
+    pub job_memory_mb: u64,
+}
+
+impl Options {
+    pub fn parse(args: &[String]) -> Result<Option<Self>, String> {
+        let mut out = Self { root: ".".into(), action: "run".into(), cached: false, full: false,
+            json: false, jobs: HashSet::new(), parallelism: usize::MAX,
+            memory_mb: None, job_memory_mb: 512 };
+        let mut seen = HashSet::new();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let arg = arg.as_str();
+            if matches!(arg, "--help" | "-h") { return Ok(None); }
+            let key = if matches!(arg, "run" | "validate" | "plan") { "action" } else { arg };
+            if !seen.insert(key.to_owned()) { return Err(format!("duplicate option: {arg}")); }
+            out.apply_argument(arg, &mut args)?;
+        }
+        out.validate()?;
+        Ok(Some(out))
+    }
+
+    fn apply_argument(&mut self, arg: &str, args: &mut std::slice::Iter<'_, String>) -> Result<(), String> {
+        match arg {
+            "run" | "validate" | "plan" => self.action = arg.into(),
+            "--cached" => self.cached = true,
+            "--full" => self.full = true,
+            "--json" => self.json = true,
+            "--root" => self.root = required_value(arg, args)?.into(),
+            "--jobs" => self.jobs = job_ids(required_value(arg, args)?)?,
+            "--parallelism" => self.parallelism = usize::try_from(positive_value(arg, args)?)
+                .map_err(|_| "--parallelism is too large")?,
+            "--memory-mb" => self.memory_mb = Some(positive_value(arg, args)?),
+            "--job-memory-mb" => self.job_memory_mb = positive_value(arg, args)?,
+            _ => return Err(format!("unknown CI argument: {arg}")),
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.full && (self.cached || !self.jobs.is_empty()) {
+            return Err("--full cannot be combined with --cached or --jobs".into());
+        }
+        if self.action != "run" && (self.cached || self.full) {
+            return Err("--cached and --full apply only to run".into());
+        }
+        Ok(())
+    }
+}
+
+fn required_value<'a>(arg: &str, args: &mut std::slice::Iter<'a, String>) -> Result<&'a str, String> {
+    args.next().map(String::as_str).filter(|value| !value.is_empty() && !value.starts_with('-'))
+        .ok_or_else(|| format!("{arg} requires a value"))
+}
+
+fn positive_value(arg: &str, args: &mut std::slice::Iter<'_, String>) -> Result<u64, String> {
+    required_value(arg, args)?.parse::<u64>().ok().filter(|value| *value > 0)
+        .ok_or_else(|| format!("{arg} requires a positive integer"))
+}
+
+fn job_ids(value: &str) -> Result<HashSet<String>, String> {
+    value.split(',').map(str::trim).map(|job| {
+        if job.is_empty() { Err("--jobs contains an empty job ID".into()) }
+        else { Ok(job.to_owned()) }
+    }).collect()
+}
