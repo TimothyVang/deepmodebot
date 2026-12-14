@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 47,
+  "next_id": 48,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3321,6 +3321,35 @@
       ],
       "id": "P46",
       "name": "Missing review revision bindings allow independently approved checks on unrelated commits",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Browser fuzz workers could not discover the documented repo-local Playwright dependency path.",
+          "domain": "verified-autonomy",
+          "files": [
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 3,
+          "policy": "omp",
+          "predicted": [],
+          "proposal_sha256": "a0f13f5755b22bb512a4caefe36ff392ba342c3da012601c0fbd52524e7e7dd2",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Document the pinned local Playwright install and automatic fuzz-worker discovery so verification uses the isolated dependency path consistently."
+        }
+      ],
+      "id": "P47",
+      "name": "Browser fuzz workers could not discover the documented repo-local Playwright dependency path.",
       "opened_round": 1
     }
   ],
