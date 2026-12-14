@@ -47,6 +47,35 @@ For a real comparison use a fresh ID and replace `--plan-only` with `--allow-mod
 
 The candidate must gain at least five percentage points without a lane loss. Each paired task gets one vote in an exact one-sided sign test, with 0.05 divided across planned cycles and models. Every comparison must pass. For retirement use the same SHA for both arms and `--retire-skill <optional-name>`. The candidate omits that skill; retirement requires significant mean relative token savings of at least 5% and every attempt passing in both arms. Only that campaign's active set changes; the installation is untouched. No controls, missing outcomes, malformed test runs, or model errors confer promotion. Do not restart campaigns to search for a favorable seed.
 
+## Compare and route across experiments
+
+Dispatch replays every cycle. Pass repeatable `--history-campaign NAME` to include other completed campaigns with matching models, runtime, variants and caps. Tasks must be disjoint. Earlier evidence affects model ranking, never the primary campaign's approval. Each model reports lane reliability and explicit probability coverage. The confidence protocol asks for a final `DMB_CONFIDENCE=0.85` line before verification. The report shows Brier score and expected calibration error over measured outcomes; a missing prediction isn't a zero.
+
+Run `strategy shadow --dispatch <delivery-id> --campaign <proposed-campaign> --allow-model <provider/model>` against a recorded delivery. It compares decisions, historical scores and the observed production gate result. It never dispatches the proposal or claims a result for an unexecuted alternative. Keep delivery files private. Add `--lessons <store> --lesson-lane backend` to dispatch for approved, unexpired recommendations bound to the selected project. `transfer --help` covers receipt issuance, export and independently authorized import. Share only the closed taxonomy bundle, not the private signing key or failure store.
+
+Inspect dependencies via `skills inspect --ref HEAD --skill tournament`. A required skill cannot be retired. Preview conservative Markdown compression via `skills preview --ref HEAD --skill app-automation-relay`. Use `--compress-skill NAME` instead of retirement on identical pinned revisions. Zero-reduction variants are rejected. Both arms must pass every task and meet the same significant 5% token saving threshold before activating the smaller variant. Byte savings alone are not model performance.
+
+Each routed delivery permits one Studio attempt with the selected per-process accounting cap. Delivery keeps the project's rules and extensions. The estimate covers isolated trial conditions, not the success probability of a live project turn.
+
+A transferable regression must assert `/engineering/lane` and its matching metric on the original and repaired artifacts. Boundary validation, state invariants and regression oracles require `invalid_inputs_rejected`, `invalid_transitions_rejected` or `counterexamples_detected` to become 1. Resource lifecycle and deterministic replay require `resources_outstanding` or `replay_mismatches` to reach 0. A generic green check cannot establish a lesson.
+
+## Schedule bounded experiments
+
+Use a JSON request such as `{"mode":"controls","limit":2}` for offline execution. Run these through `python -B evals/impact/run.py`:
+
+```sh
+scheduler prepare --id nightly --request controls.json --count 2 --interval 30 --max-attempts 4 --budget 0 --wall-seconds 300
+scheduler run --id nightly --approve <printed-digest>
+scheduler status --id nightly
+scheduler cancel --id nightly
+```
+
+Model requests use keys `model` (array of exact provider/model names), `baseline`, `candidate`, `pool`, `history`, `max_cost` and `max_time`. Each scheduled experiment reserves 180 attempts per model and the sum of their accounting caps up front. Run requires both the plan digest and `--allow-model-runs`. Keep the scheduler process running. It executes one experiment at a time, stops on errors, low disk, cancellation or expiry, and refuses an already claimed ID. No daemon, new subscription or billing guarantee is implied.
+
+## Check a consumer independently
+
+`contracts --root DIR --base COMMIT --spec contract.json --trust-programs` generates an oracle from an independent JSON contract and checks a disposable copy with the real mutation gate. Supply a trusted `command` argv that reads one JSON value on stdin and emits one JSON value, `examples` and `assumptions` arrays of input/output pairs, and `properties` such as `{"kind":"integer_range","min":1,"max":3,"invalid":[null]}` or `{"kind":"idempotent","inputs":[1,2]}`. Empty checks, surviving mutations and invalid observations do not pass. The local copy is not a hostile-code sandbox.
+
 ## Reproduce and contain regressions
 
 - `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output. `export` writes a runnable regression. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.

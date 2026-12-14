@@ -1,5 +1,6 @@
 """Compare pinned skill snapshots on fresh paired tasks. Never run model calls during planning."""
 import argparse
+import hashlib
 import io
 import json
 import math
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
-from evals.impact import pilot
+from evals.impact import pilot, portfolio
 from evals.outcome import replay
 from evals.outcome import run as outcome
 
@@ -40,31 +41,49 @@ def trials_root(name):
 
 def freeze_settings(args):
     image = replay.local_image(args.image)
-    retire = getattr(args, 'retire_skill', None)
     if args.controls:
-        if args.model or args.baseline or args.candidate or retire:
+        if any(getattr(args, k, None) for k in ('model', 'baseline', 'candidate', 'retire_skill', 'compress_skill')):
             raise ValueError('controls use the original and reference trees, never agents')
         return {'mode': 'controls', 'image': image}
     if not all([args.model, args.baseline, args.candidate, args.max_cost, args.max_time]):
         raise ValueError('provide --model, --baseline, --candidate, --max-cost and --max-time or use --controls')
     if not math.isfinite(args.max_cost) or args.max_cost <= 0 or not re.fullmatch('[1-9][0-9]*[smh]', args.max_time):
         raise ValueError('require positive caps, e.g. --max-cost 1 --max-time 5m')
-    refs = comparison_refs(args, retire)
-    return {'mode': 'agent', 'model': args.model, 'refs': refs, 'image': image, 'retire_skill': retire,
+    return {'mode': 'agent', 'model': args.model, **comparison_settings(args), 'image': image,
+            'confidence_protocol': 1,
             'max_cost': args.max_cost, 'max_time': args.max_time,
             'omp': subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip()}
 
 
-def comparison_refs(args, retire):
+def comparison_settings(args):
+    retire = getattr(args, 'retire_skill', None)
+    compress = getattr(args, 'compress_skill', None)
+    if retire and compress:
+        raise ValueError('test one skill change at a time')
+    settings = {'retire_skill': retire, 'compress_skill': compress}
     snapshots = {arm: outcome.skill_snapshot(getattr(args, arm)) for arm in pilot.ARMS}
     refs = {arm: value['ref'] for arm, value in snapshots.items()}
-    if retire is not None:
-        if (refs['candidate'] != refs['baseline'] or retire not in snapshots['baseline']['skills']
-                or retire == 'deepmodebot'):
-            raise ValueError('retirement requires one optional skill and two identical pinned revisions')
-    elif refs['candidate'] == refs['baseline']:
-        raise ValueError('choose distinct pinned revisions')
-    return refs
+    if bool(retire or compress) != (refs['candidate'] == refs['baseline']):
+        raise ValueError('skill variants require identical revisions; other comparisons require distinct revisions')
+    candidate = variant(snapshots['candidate'], settings)
+    settings['candidate_sha256'] = hashlib.sha256(candidate['archive']).hexdigest()
+    return {**settings, 'refs': refs}
+
+
+def variant(snapshot, settings):
+    from evals.impact import skills
+    retire, compress = settings.get('retire_skill'), settings.get('compress_skill')
+    if retire:
+        skills.validate_retirement(snapshot, retire)
+        snapshot = {**snapshot, 'retired': retire}
+    elif compress:
+        snapshot = skills.compress(snapshot, compress)
+        if snapshot['compression']['bytes_saved'] <= 0:
+            raise ValueError('compression produced no verified reduction')
+    expected = settings.get('candidate_sha256')
+    if expected and hashlib.sha256(snapshot['archive']).hexdigest() != expected:
+        raise ValueError('candidate skill bytes changed after planning')
+    return snapshot
 
 
 def plan_run(args):
@@ -101,6 +120,9 @@ def materialize(folder, files):
 
 
 def install_snapshot(skills, snapshot, retired=None):
+    if retired:
+        from evals.impact.skills import validate_retirement
+        validate_retirement(snapshot, retired)
     skills.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(snapshot['archive'])) as tar:
         tar.extractall(skills, members=(m for m in tar if m.name.split('/')[0] != retired), filter='data')
@@ -159,15 +181,22 @@ def read_events(paths):
 def agent_result(folder, settings, snapshot, prompt):
     project = folder / 'project'
     request, flags = prepare_agent(project, snapshot, prompt)
+    if settings.get('confidence_protocol') == 1:
+        request += ('\nBefore independent verification, predict the probability your answer passes all checks.'
+                    ' End your reply with exactly DMB_CONFIDENCE=<probability from 0 to 1>.')
     model = settings['model']
     outcome.runtime_config(folder, model)
     cmd = outcome.omp_command(shutil.which('omp') or 'omp', folder, SimpleNamespace(**settings), model, flags) + [request]
     create(folder / 'command.json', cmd)
     with (folder / 'events.jsonl').open('xb') as stdout, (folder / 'stderr.txt').open('xb') as stderr:
-        proc = subprocess.run(cmd, cwd=project, env=outcome.child_env(project), stdout=stdout, stderr=stderr)
+        cap = settings['max_time']
+        seconds = int(cap[:-1]) * {'s': 1, 'm': 60, 'h': 3600}[cap[-1]]
+        proc = subprocess.run(cmd, cwd=project, env=outcome.child_env(project), stdout=stdout, stderr=stderr,
+                              timeout=seconds + 15, check=False)
     answer, cost, models, calls = outcome.read_run(folder)
     hits = outcome.outside_paths(calls, project)
     result = {**friction(folder), 'exit': proc.returncode, 'models': models, 'cost': cost, 'contaminated': bool(hits),
+              'confidence': portfolio.confidence(answer) if settings.get('confidence_protocol') == 1 else None,
               'outside_paths': hits, 'tool_calls': len(calls), 'helper_calls': sum('helper' in c for c in calls)}
     if proc.returncode or not answer:
         result['status'] = 'error'
@@ -308,7 +337,7 @@ def run_plan(args):
             raise ValueError('omp version changed since planning')
         outcome.omp_oauth_credentials(settings['model'])
         snapshots = {arm: outcome.skill_snapshot(ref) for arm, ref in settings['refs'].items()}
-        snapshots['candidate']['retired'] = settings.get('retire_skill')
+        snapshots['candidate'] = variant(snapshots['candidate'], settings)
     attempted = []
     for assignment in plan['assignments']:
         if (root / assignment['attempt']).exists():
@@ -366,13 +395,22 @@ def evidence(root):
 
 def report(args):
     plan, _, records, notes = evidence(trials_root(args.id))
-    return pilot.summarize(plan, records, notes)
+    report = pilot.summarize(plan, records, notes)
+    if plan['settings'].get('confidence_protocol') == 1:
+        for arm, summary in report['arms'].items():
+            calibration = portfolio.calibration([row for row in records if row['arm'] == arm])
+            summary['calibration'] = {**calibration, 'assigned': summary['assigned']}
+    return report
 
 
 def main():
-    tools = ('strategy', 'campaign', 'holdout', 'failures', 'recovery', 'fuzz', 'dashboard')
+    tools = ('strategy', 'campaign', 'holdout', 'failures', 'recovery', 'fuzz', 'dashboard',
+             'contracts', 'skills', 'transfer', 'scheduler')
     if len(sys.argv) > 1 and sys.argv[1] in tools:
-        return subprocess.call([sys.executable, '-B', str(HERE / (sys.argv[1] + '.py')), *sys.argv[2:]])
+        import runpy
+        name = sys.argv.pop(1)
+        runpy.run_module('evals.impact.' + name, run_name='__main__', alter_sys=True)
+        return 0
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      epilog='Operator commands: ' + ', '.join(tools) + '. Pass <command> --help.')
     cmds = parser.add_subparsers(required=True)
@@ -386,7 +424,9 @@ def main():
             cmd.add_argument('--exclude', type=Path, action='append', default=[])
             cmd.add_argument('--seed', type=int, default=7)
             cmd.add_argument('--controls', action='store_true')
-            cmd.add_argument('--retire-skill', help='compare a revision to itself without this optional skill')
+            variant_flags = cmd.add_mutually_exclusive_group()
+            variant_flags.add_argument('--retire-skill', help='compare a revision to itself without this optional skill')
+            variant_flags.add_argument('--compress-skill', help='compare a revision to a deterministic compact variant')
             cmd.add_argument('--image', default='node:24-slim')
             for option in ('model', 'candidate', 'baseline', 'max-time'):
                 cmd.add_argument('--' + option)

@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 mod cache;
+mod build_pool;
 mod options;
 mod scheduler;
 mod receipt;
@@ -796,7 +797,7 @@ fn output_tail(output: &str) -> &str {
     &output[start..]
 }
 
-fn run_shell(root: &Path, cmd_str: &str) -> (bool, String) {
+fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -> (bool, String) {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -812,6 +813,9 @@ fn run_shell(root: &Path, cmd_str: &str) -> (bool, String) {
     };
     cmd.current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1");
+    if let Some(pool) = pool {
+        if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }
+    }
     match cmd.output() {
         Ok(out) => {
             let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -841,23 +845,66 @@ pub fn run(args: &[String]) -> ExitCode {
     let options = match options::Options::parse(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            print!("{}", options::HELP);
+            print!("{}{}", options::HELP, options::BUILD_HELP);
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("dmb-gate ci: {error}\n{}", options::HELP);
+            eprintln!("dmb-gate ci: {error}\n{}{}", options::HELP, options::BUILD_HELP);
             return ExitCode::from(2);
         }
     };
-    let cached = options.cached;
-    let as_json = options.json;
-    let root = dmb_core::paths::real_path(&options.root);
-    if options.action == "run" && options.full {
-        if let Err(error) = receipt::invalidate(&root) {
+    if options.action != "run" {
+        return run_worktree(&options, None);
+    }
+    let additional = options.build_worktree.as_deref();
+    if let Some(other) = additional {
+        let first = dmb_core::paths::real_path(&options.root);
+        if first == dmb_core::paths::real_path(other) {
+            eprintln!("dmb-gate ci: --build-worktree must name a different worktree");
+            return ExitCode::from(2);
+        }
+    }
+    for root in std::iter::once(options.root.as_path()).chain(additional) {
+        if options.full {
+            if let Err(error) = receipt::invalidate(root) {
+                eprintln!("dmb-gate ci: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        let text = match fs::read_to_string(root.join(".deepmodebot/ci.yml")) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("dmb-gate ci: cannot read workflow: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        let workflow = parse_ci_yaml(&text);
+        if let Err(error) = validate_workflow(&workflow).and_then(|_| topo_waves(&workflow.jobs).map(|_| ())) {
             eprintln!("dmb-gate ci: {error}");
             return ExitCode::from(1);
         }
     }
+    let pool = match build_pool::BuildPool::start(&options.root, additional) {
+        Ok(pool) => pool,
+        Err(error) => {
+            eprintln!("dmb-gate ci: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut result = run_worktree(&options, pool.as_ref());
+    if let Some(root) = additional {
+        let mut other = options.clone();
+        other.root = root.to_owned();
+        let second = run_worktree(&other, pool.as_ref());
+        if second != ExitCode::SUCCESS { result = second; }
+    }
+    result
+}
+
+fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>) -> ExitCode {
+    let cached = options.cached;
+    let as_json = options.json;
+    let root = dmb_core::paths::real_path(&options.root);
     let ci_file = root.join(".deepmodebot/ci.yml");
     let Ok(txt) = fs::read_to_string(&ci_file) else {
         eprintln!("dmb-gate ci: missing {}", ci_file.display());
@@ -940,7 +987,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let cache_workflow = unfiltered_cache_workflow.as_ref().unwrap_or(&wf);
     let hashes = if cached { cache::reusable_hashes(&root, cache_workflow, &waves) } else { BTreeMap::new() };
-    let results = scheduler::dispatch(&root, &wf, &hashes, &cache, &options);
+    let results = scheduler::dispatch_with_pool(&root, &wf, &hashes, &cache, options, pool);
     let mut failed = results.iter().any(|result| result.status == "failed");
     if !failed {
         if let Some(before) = full_before {

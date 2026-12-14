@@ -292,6 +292,13 @@ fn handle_claude_bash(
     has_worker: bool,
     mark_state: Option<&ClaudeMarkState>,
 ) -> ClaudeOutput {
+    if let Some(state) = mark_state {
+        for target in &state.gates.roots {
+            if let Some(reason) = crate::common::target::verification_shell_deny_reason(target) {
+                return ClaudeOutput::deny(&reason);
+            }
+        }
+    }
     if has_worker {
         if let Some(reason) = worker_slice_shell_deny_reason(cmd_str) {
             return ClaudeOutput::deny(&reason);

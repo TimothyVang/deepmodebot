@@ -74,10 +74,10 @@ fn memory_cap(budget: Option<u64>, available: Option<u64>, per_job: u64, active:
     configured.min(live).min(usize::MAX as u64) as usize
 }
 
-fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>) -> JobResult {
+fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
     let started = Instant::now();
     for step in &job.steps {
-        let (ok, output) = run_shell(root, &step.run);
+        let (ok, output) = run_shell(root, &step.run, pool);
         let failure = if ok && !step.allow_zero_tests { test_count_failure(&step.run, &output) } else { None };
         if failure.is_some() || !ok && !step.continue_on_error {
             let tail = output_tail(&output);
@@ -105,8 +105,8 @@ fn settled_without_dispatch(id: &str, job: &Job, hashes: &BTreeMap<String, Strin
     Some(JobResult { id: id.into(), status: "cached", seconds: 0.0, hash: Some(hash.clone()), tail: String::new() })
 }
 
-fn execute_guarded(root: &Path, id: String, job: &Job, hash: Option<String>) -> JobResult {
-    std::panic::catch_unwind(|| execute(root, &id, job, hash))
+fn execute_guarded(root: &Path, id: String, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
+    std::panic::catch_unwind(|| execute(root, &id, job, hash, pool))
         .unwrap_or_else(|_| JobResult { id, status: "failed", seconds: 0.0, hash: None,
             tail: "worker thread panicked".into() })
 }
@@ -118,8 +118,16 @@ fn refuse_pending(pending: &mut HashSet<String>, done: &mut BTreeMap<String, Job
     }
 }
 
+#[cfg(test)]
 pub(super) fn dispatch(root: &Path, wf: &Workflow, hashes: &BTreeMap<String, String>,
     cache: &BTreeMap<String, String>, options: &options::Options) -> Vec<JobResult>
+{
+    dispatch_with_pool(root, wf, hashes, cache, options, None)
+}
+
+pub(super) fn dispatch_with_pool(root: &Path, wf: &Workflow, hashes: &BTreeMap<String, String>,
+    cache: &BTreeMap<String, String>, options: &options::Options,
+    pool: Option<&build_pool::BuildPool>) -> Vec<JobResult>
 {
     let cpus = thread::available_parallelism().map_or(1, |n| n.get());
     let cap = cpus.min(options.parallelism).min(wf.jobs.len()).max(1);
@@ -148,7 +156,7 @@ pub(super) fn dispatch(root: &Path, wf: &Workflow, hashes: &BTreeMap<String, Str
                 let hash = hashes.get(&id).cloned();
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let _ = sender.send(execute_guarded(root, id, job, hash));
+                    let _ = sender.send(execute_guarded(root, id, job, hash, pool));
                 });
             }
             let ready_exists = pending.iter().any(|id|

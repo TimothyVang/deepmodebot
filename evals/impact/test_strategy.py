@@ -45,7 +45,7 @@ class Strategy(unittest.TestCase):
 
     def test_skill_omission_changes_actual_explicit_load_paths(self):
         snapshot = run.outcome.skill_snapshot('HEAD')
-        retired = next(name for name in snapshot['skills'] if name != 'deepmodebot')
+        retired = 'tournament'
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'skills'
             flags = run.install_snapshot(path, snapshot, retired)

@@ -56,6 +56,14 @@ If a finding establishes a real bug missing from the labels, mark the case inval
 
 Precision, expected-bug recall, clean-case false-positive rate, missed bugs and errors are reported. Bug recall denominator includes every attempted expected bug; failed or invalid bug runs count as misses. Clean-case false-positive rate uses only valid clean reviews; failed clean runs are reported separately and never count as clean successes. Valid-only bug recall and failure counts are also reported. Zero-denominator metrics are null. A finding near a labeled line or a model self-score is not evidence of correctness.
 
+## Verify and revisit findings
+
+Use `python -B evals/review/run.py <command> --help`. `reproduce` binds the case, finding, base, head and typed probes to an operator-supplied SHA-256. An external consumer verifier needs a separate approval and a pinned script outside the reviewed repository. Run only trusted verifiers. Repeated observations must distinguish base and head. An unavailable or unstable probe is not a resolution.
+
+`reliability` combines adjudication with verified reproductions. `bind-change` records patch and file identities, context and tool dependencies. Supply explicit per-file dependencies with `--file-dependencies`, including an empty list only for genuinely independent files. `incremental` carries a diagnostic only on matching dependencies and unchanged content, never a vote. `rereview` tracks open blockers, verified fixes, scope changes and the round limit. A stale binding cannot authorize a merge.
+
+Static probes are diagnostic only. To reproduce or resolve a finding, authorize a consumer with `schema: 1`, `script`, `script_sha256`, `test_id`, `finding_sha256`, `base` and `head`. The script receives `--worktree` and `--test-id` and returns one JSON object with `schema: 1`, matching `test_id` and boolean `passed`. A changed static assertion cannot substitute for the behavioral transition.
+
 ## Corpus provenance and limitations
 
 The default corpus is `cases-v2.json`. Pytest and Requests are calibration/development data;

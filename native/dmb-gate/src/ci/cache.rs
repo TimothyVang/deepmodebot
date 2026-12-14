@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "incremental.rs"]
+mod incremental;
+
 pub(super) struct Snapshot {
     digest: String,
     files: BTreeMap<String, String>,
@@ -11,6 +14,13 @@ fn frame(payload: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub(super) fn file_identity(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    if app_alias(path) {
+        let (target, alias) = dmb_core::paths::app_execution_alias(path)?;
+        let metadata = fs::symlink_metadata(path).ok()?;
+        let mode = u32::from(metadata.permissions().readonly());
+        return Some(format!("{mode}:{alias}:{}", dmb_core::crypto::sha256_file(&target).ok()?));
+    }
     let metadata = fs::metadata(path).ok()?;
     #[cfg(unix)]
     let mode = {
@@ -20,12 +30,18 @@ pub(super) fn file_identity(path: &Path) -> Option<String> {
     #[cfg(not(unix))]
     let mode = u32::from(metadata.permissions().readonly());
     let digest = dmb_core::crypto::sha256_file(path);
-    #[cfg(windows)]
-    if digest.is_err() {
-        let (target, alias) = dmb_core::paths::app_execution_alias(path)?;
-        return Some(format!("{mode}:{alias}:{}", dmb_core::crypto::sha256_file(&target).ok()?));
-    }
     Some(format!("{mode}:{}", digest.ok()?))
+}
+
+fn app_alias(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+            && dmb_core::paths::app_execution_alias(path).is_some()
+    }
+    #[cfg(not(windows))]
+    { let _ = path; false }
 }
 
 fn installed_dependency(rel: &str) -> bool {
@@ -42,10 +58,10 @@ fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
     for entry in entries {
         let path = entry.path();
         let rel = normalize_rel(root, &path);
-        if dir == root && matches!(rel.as_str(), ".scratch" | ".git") { continue; }
         let kind = entry.file_type().ok()?;
         let name = entry.file_name();
         let name = name.to_str()?;
+        if matches!(name, ".scratch" | ".git") && !installed_dependency(&rel) { continue; }
         let editor_file = name.ends_with('~') || name.ends_with(".swp")
             || name.ends_with(".swo") || name.ends_with(".tmp") || name.ends_with(".temp")
             || name == ".DS_Store" || name.starts_with(".#");
@@ -53,12 +69,13 @@ fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
         if kind.is_dir() && generated(&rel, name) {
             continue;
         }
-        if kind.is_symlink() { return None; }
+        let alias = !kind.is_dir() && (!kind.is_file() || kind.is_symlink()) && app_alias(&path);
+        if kind.is_symlink() && !alias { return None; }
         frame(payload, rel.as_bytes());
         if kind.is_dir() {
             frame(payload, b"directory");
             scan_source(root, &path, payload)?;
-        } else if kind.is_file() {
+        } else if kind.is_file() || alias {
             frame(payload, b"file");
             frame(payload, file_identity(&path)?.as_bytes());
         } else { return None; }
@@ -66,7 +83,7 @@ fn scan_source(root: &Path, dir: &Path, payload: &mut Vec<u8>) -> Option<()> {
     Some(())
 }
 
-fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<String, String>) -> Option<()> {
+fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<String, String>, cache: &mut incremental::Cache) -> Option<()> {
     let mut entries = fs::read_dir(dir).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
@@ -81,9 +98,13 @@ fn collect_inputs(root: &Path, dir: &Path, wf: &Workflow, files: &mut BTreeMap<S
                 .any(|pattern| pattern.strip_prefix(rel.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
             continue;
         }
-        if kind.is_symlink() { return None; }
-        if kind.is_dir() { collect_inputs(root, &path, wf, files)?; }
-        else if kind.is_file() { files.insert(rel, file_identity(&path)?); }
+        let alias = !kind.is_dir() && (!kind.is_file() || kind.is_symlink()) && app_alias(&path);
+        if kind.is_symlink() && !alias { return None; }
+        if kind.is_dir() { collect_inputs(root, &path, wf, files, cache)?; }
+        else if kind.is_file() || alias {
+            let identity = if installed_dependency(&rel) { cache.identity(&path, &rel)? } else { file_identity(&path)? };
+            files.insert(rel, identity);
+        }
         else { return None; }
     }
     Some(())
@@ -112,8 +133,11 @@ impl Snapshot {
         }
         let exe = std::env::current_exe().ok()?;
         frame(&mut payload, file_identity(&exe)?.as_bytes());
+        frame(&mut payload, super::build_pool::receipt_identity(root).ok()?.as_bytes());
         let mut files = BTreeMap::new();
-        collect_inputs(root, root, wf, &mut files)?;
+        let mut cache = incremental::Cache::load(root);
+        collect_inputs(root, root, wf, &mut files, &mut cache)?;
+        cache.save();
         for (rel, identity) in &files {
             let declared = wf.jobs.values().any(|job| job.inputs.iter().any(|pattern| glob_match(pattern, rel)));
             if shared_config(rel) || !declared {
@@ -160,7 +184,7 @@ pub(super) fn resolve_tool(root: &Path, token: &str) -> Option<PathBuf> {
     let candidate = Path::new(token);
     if candidate.is_absolute() || token.contains(['/', '\\']) {
         let path = root.join(candidate);
-        return path.is_file().then_some(path);
+        return (path.is_file() || app_alias(&path)).then_some(path);
     }
     let path = std::env::var_os("PATH")?;
     let extensions = if cfg!(windows) {
@@ -170,7 +194,7 @@ pub(super) fn resolve_tool(root: &Path, token: &str) -> Option<PathBuf> {
     for dir in std::env::split_paths(&path) {
         for extension in std::iter::once("").chain(extensions.iter().map(String::as_str)) {
             let path = dir.join(format!("{token}{extension}"));
-            if path.is_file() { return Some(path); }
+            if path.is_file() || app_alias(&path) { return Some(path); }
         }
     }
     None
