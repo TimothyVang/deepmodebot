@@ -581,7 +581,7 @@ fn memory_cli_worktree_resolution_anti_hack_and_rule_gating() {
 
     // Library init_db creates <main-checkout>/.scratch/deepmode-memory.db
     let db_file = memory::init_db(repo).unwrap();
-    assert_eq!(db_file, repo.join(".scratch/deepmode-memory.db"));
+    assert_eq!(db_file, dmb_core::paths::real_path(repo).join(".scratch/deepmode-memory.db"));
     assert!(db_file.is_file());
 
     // CLI init --json

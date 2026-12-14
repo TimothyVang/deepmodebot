@@ -1,0 +1,48 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            binary: dmb.exe
+          - os: ubuntu-latest
+            binary: dmb
+          - os: macos-15
+            binary: dmb
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Rust workspace tests
+        run: cargo test --manifest-path native/Cargo.toml --locked --workspace --no-fail-fast
+      - name: Release binary checks
+        run: |
+          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb
+          binary="native/target/release/${{ matrix.binary }}"
+          test "$("$binary" --version | tr -d '\r')" = "$(node -p "require('./package.json').version" | tr -d '\r')"
+          "$binary" check --root .
+      - name: Node tests against the release binary
+        if: matrix.os == 'ubuntu-latest'
+        run: DMB_BIN="$PWD/native/target/release/dmb" npm test

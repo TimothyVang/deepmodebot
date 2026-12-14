@@ -1,6 +1,6 @@
 use dmb_core::process::new_command;
 use serde::Serialize;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::{ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
@@ -81,8 +81,7 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, path.to_string()))
 }
 
-fn read_http_response(stream: &mut TcpStream) -> Result<(u16, bool), String> {
-    let mut reader = BufReader::new(stream);
+fn read_http_response(reader: &mut impl BufRead) -> Result<(u16, bool), String> {
     let mut status_line = String::new();
     let n = reader.read_line(&mut status_line).map_err(|e| e.to_string())?;
     if n == 0 {
@@ -186,7 +185,7 @@ pub fn run_http_bench(
             let mut local_lats = Vec::new();
             let mut local_err = 0usize;
             let mut local_tot = 0usize;
-            let mut conn: Option<TcpStream> = None;
+            let mut conn: Option<BufReader<TcpStream>> = None;
 
             while Instant::now() < stop_at {
                 let now = Instant::now();
@@ -196,7 +195,7 @@ pub fn run_http_bench(
                             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
                             let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
                             let _ = s.set_nodelay(true);
-                            conn = Some(s);
+                            conn = Some(BufReader::new(s));
                         }
                         Err(_) => {
                             if now >= record_after {
@@ -211,6 +210,7 @@ pub fn run_http_bench(
                 let s = conn.as_mut().expect("checked invariant");
                 let t0 = Instant::now();
                 let res = s
+                    .get_mut()
                     .write_all(&req_c)
                     .map_err(|e| e.to_string())
                     .and_then(|_| read_http_response(s));
@@ -484,6 +484,8 @@ pub fn run(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     #[test]
     fn autonomy_flags_bench_rejects_options_before_starting_commands() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -555,7 +557,7 @@ mod tests {
             s.write_all(resp).unwrap();
             s.write_all(resp).unwrap();
         });
-        let mut client = TcpStream::connect(addr).unwrap();
+        let mut client = BufReader::new(TcpStream::connect(addr).unwrap());
         assert_eq!(read_http_response(&mut client).unwrap(), (200, true));
         assert_eq!(read_http_response(&mut client).unwrap(), (200, true));
         let _ = srv.join();
