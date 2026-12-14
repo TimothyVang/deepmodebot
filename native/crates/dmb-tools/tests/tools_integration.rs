@@ -252,7 +252,10 @@ async fn integration_pr_thread_arena_http_server_and_host_guard() {
 
 #[test]
 fn integration_local_updates_checkout_and_copy_sync() {
-    let tmp = std::env::temp_dir().join(format!("dmb-tools-int-updates-{}", Uuid::new_v4()));
+    // Canonical temp root: macOS temp_dir() lives under the /var -> /private/var symlink, and
+    // sync_copy deliberately refuses copies reached through a symlinked ancestor.
+    let tmp = dmb_core::paths::real_path(&std::env::temp_dir())
+        .join(format!("dmb-tools-int-updates-{}", Uuid::new_v4()));
     let canonical_repo = tmp.join("canonical");
     let copy_dir = tmp.join("skill-copy");
     let cache_dir = tmp.join("cache");
