@@ -58,6 +58,8 @@ Precision, expected-bug recall, clean-case false-positive rate, missed bugs and 
 
 ## Verify and revisit findings
 
+Reproduction and scoring require the reviewed case's `context_bindings` entry to name the exact `base` and `head` commits. A diff-only run without pinned revisions can still be adjudicated, but cannot supply reproduction evidence.
+
 Use `python -B evals/review/run.py <command> --help`. `reproduce` binds the case, finding, base, head and typed probes to an operator-supplied SHA-256. An external consumer verifier needs a separate approval and a pinned script outside the reviewed repository. Run only trusted verifiers. Repeated observations must distinguish base and head. An unavailable or unstable probe is not a resolution.
 
 `reliability` combines adjudication with verified reproductions. `bind-change` records patch and file identities, context and tool dependencies. Supply explicit per-file dependencies with `--file-dependencies`, including an empty list only for genuinely independent files. `incremental` carries a diagnostic only on matching dependencies and unchanged content, never a vote. `rereview` tracks open blockers, verified fixes, scope changes and the round limit. A stale binding cannot authorize a merge.

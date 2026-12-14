@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 46,
+  "next_id": 47,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3285,6 +3285,42 @@
       ],
       "id": "P45",
       "name": "Proof, reviewer and packaging changes require shared command, client and receipt bindings across the final production and test file inventory.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "reproduction",
+          "cause_key": "Missing review revision bindings allow independently approved checks on unrelated commits",
+          "domain": "review",
+          "files": [
+            "evals/review/evidence.py",
+            "evals/review/test_evidence.py",
+            "evals/review/README.md"
+          ],
+          "fixed": [
+            "unbound",
+            "mismatch"
+          ],
+          "missed": [],
+          "passed": 37,
+          "policy": "omp",
+          "predicted": [
+            "unbound",
+            "mismatch"
+          ],
+          "proposal_sha256": "64dd43c6f6a1159d7449eac3b34945f3497126b7f13e35a1240e5fafe1ce9690",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 37,
+          "what": "Require full reviewed commit identities at execution and scoring, including negative tests for missing and reversed bindings."
+        }
+      ],
+      "id": "P46",
+      "name": "Missing review revision bindings allow independently approved checks on unrelated commits",
       "opened_round": 1
     }
   ],

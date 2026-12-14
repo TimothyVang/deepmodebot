@@ -260,6 +260,17 @@ def _consumer_probe(root, script, test_id, deadline):
         return result['passed']
 
 
+def _require_reviewed_revisions(record, evidence):
+    bindings = record.get('context_bindings')
+    binding = bindings.get(evidence['case_id']) if isinstance(bindings, dict) else None
+    if not isinstance(binding, dict):
+        raise ValueError('reproduction requires a review context binding for this case')
+    for side in ('base', 'head'):
+        oid = binding.get(side)
+        if not isinstance(oid, str) or not OID.fullmatch(oid) or evidence[side] != oid:
+            raise ValueError(f'reproduction {side} must match the pinned review context binding')
+
+
 def reproduce(repo, record, plan, approval, work_root, *, timeout=30, verifier=None, verifier_approval=None):
     _validate_plan(plan, approval)
     verifier_bytes = _authorized_verifier(repo, verifier, verifier_approval, plan)
@@ -271,9 +282,7 @@ def reproduce(repo, record, plan, approval, work_root, *, timeout=30, verifier=N
                if canonical_digest(finding) == plan['finding_sha256']]
     if len(matches) != 1:
         raise ValueError('plan must bind exactly one valid existing review finding')
-    binding = record.get('context_bindings', {}).get(plan['case_id'])
-    if binding and any(binding.get(key) != plan[key] for key in ('base', 'head')):
-        raise ValueError('plan revisions differ from the existing review context binding')
+    _require_reviewed_revisions(record, plan)
     deadline = time.monotonic() + timeout
     receipt = {'schema': 1, 'run_sha256': canonical_digest(record), 'plan_sha256': approval,
                'finding_sha256': plan['finding_sha256'], 'case_id': plan['case_id'],
@@ -517,9 +526,7 @@ def reliability(run, adjudication, corpus, run_digest, reproductions):
     for receipt in reproductions:
         status = _verified_receipt(receipt)
         key = (receipt['case_id'], receipt['finding_sha256'])
-        binding = run.get('context_bindings', {}).get(receipt['case_id'])
-        if binding and any(receipt.get(field) != binding.get(field) for field in ('base', 'head')):
-            raise ValueError('reproduction revisions differ from adjudicated run context')
+        _require_reviewed_revisions(run, receipt)
         if receipt['run_sha256'] != run_digest or key not in known or key in seen:
             raise ValueError('reproduction is stale, duplicated, or not bound to this adjudicated run')
         seen.add(key)

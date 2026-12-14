@@ -30,7 +30,8 @@ class EvidenceTests(unittest.TestCase):
         self.git('commit', '-qam', 'head')
         self.head = self.git('rev-parse', 'HEAD').strip()
         self.finding = {'id': 'F1', 'file': 'value.json', 'claim': 'unsafe', 'severity': 'P1'}
-        self.record = {'results': [{'case_id': 'case', 'status': 'valid', 'findings': [self.finding]}]}
+        self.record = {'results': [{'case_id': 'case', 'status': 'valid', 'findings': [self.finding]}],
+                       'context_bindings': {'case': {'base': self.base, 'head': self.head}}}
         self.plan = {'schema': 1, 'case_id': 'case', 'finding_sha256': evidence.canonical_digest(self.finding),
                      'base': self.base, 'head': self.head, 'commands': [
                          {'type': 'json_equals', 'path': 'value.json', 'pointer': '/safe', 'expected': True}]}
@@ -42,6 +43,15 @@ class EvidenceTests(unittest.TestCase):
     def reproduce(self, plan=None):
         plan = plan or self.plan
         return evidence.reproduce(self.repo, self.record, plan, evidence.canonical_digest(plan), self.root / 'work')
+
+    def test_reproduction_requires_the_reviewed_commit_pair_before_launch(self):
+        plan, verifier = self.consumer()
+        for bindings in (None, {}, {'case': None}, {'case': {}}, {'case': {'base': self.base}},
+                         {'case': {'base': self.head, 'head': self.base}}):
+            with self.subTest(bindings=bindings), self.assertRaisesRegex(ValueError, 'context binding'):
+                self.record['context_bindings'] = bindings
+                self.execute_consumer(plan, verifier)
+        self.assertFalse((self.root / 'work').exists())
 
     def test_static_observation_is_repeated_but_has_no_behavioral_authority(self):
         before = self.git('status', '--porcelain')
@@ -154,6 +164,9 @@ class EvidenceTests(unittest.TestCase):
         receipt['receipt_sha256'] = evidence.canonical_digest({k: v for k, v in receipt.items() if k != 'receipt_sha256'})
         metrics = evidence.reliability(run, adj, corpus, 'digest', [receipt])
         self.assertEqual(metrics['reproducibility'], 1.0)
+        for bindings in (None, {}, {'case': None}, {'case': {'base': self.head, 'head': self.base}}):
+            with self.subTest(bindings=bindings), self.assertRaisesRegex(ValueError, 'context binding'):
+                evidence.reliability(dict(run, context_bindings=bindings), adj, corpus, 'digest', [receipt])
         self.assertEqual(metrics['missed_expected_bugs'], 0)
         observation = self.reproduce()
         observation['run_sha256'] = 'digest'
@@ -275,6 +288,7 @@ class EvidenceTests(unittest.TestCase):
     def test_unrelated_static_flip_cannot_resolve_or_certify_a_finding(self):
         binding = evidence.change_binding(self.repo, self.base, self.head, [], {})
         reverse_binding = evidence.change_binding(self.repo, self.head, self.base, [], {})
+        self.record['context_bindings']['case'] = reverse_binding
         receipt = self.reproduce(dict(self.plan, base=self.head, head=self.base))
         self.assertEqual(receipt['status'], 'inconclusive')
         previous = {'binding': binding, 'open_blockers': [self.finding]}
@@ -320,6 +334,8 @@ class EvidenceTests(unittest.TestCase):
         plan, verifier = self.consumer()
         plan = dict(plan, base=self.head, head=self.base)
         verifier = dict(verifier, base=self.head, head=self.base)
+        regression = self.reproduce()
+        self.record['context_bindings']['case'] = current_binding
         fixed = self.execute_consumer(plan, verifier)
         self.assertEqual(fixed['status'], 'fixed')
         previous = {'binding': previous_binding, 'open_blockers': [self.finding], 'round': 1}
@@ -327,7 +343,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result['open_blockers'], [])
         self.assertFalse(result['converged'])
         with self.assertRaises(ValueError):
-            evidence.convergence(previous, current_binding, [], ['value.json'], [self.reproduce()])
+            evidence.convergence(previous, current_binding, [], ['value.json'], [regression])
 
     def test_timeout_and_unknown_finding_are_not_success(self):
         with self.assertRaises(ValueError):
