@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 50,
+  "next_id": 51,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3484,6 +3484,40 @@
       ],
       "id": "P49",
       "name": "compute_tree_fingerprint re-read every untracked file's full content on each call and counted containment-mandated .worktrees checkouts as tree content, so session-stop exceeded its 10s budget on cold large roots and any new worktree staled every board",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "hook-url-latency",
+          "cause_key": "word_variants split every prefix:/path at the colon, so network URLs yielded //host/path variants that real_path canonicalized as Windows UNC paths, triggering SMB connection attempts of 20-45 seconds",
+          "domain": "efficiency",
+          "files": [
+            "native/crates/dmb-hooks/src/common.rs"
+          ],
+          "fixed": [
+            "fresh-web-url-hook-fast",
+            "unc-holdout-still-denied"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "fresh-web-url-hook-fast",
+            "unc-holdout-still-denied"
+          ],
+          "proposal_sha256": "573ff5a90d5cf249f7d64630bd594d3ac07e1c0d70e424771c4470e838e609bd",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Skip the variant split at http, https, ws, wss and ftp scheme separators while keeping file, UNC and prefix:/path variants scanned"
+        }
+      ],
+      "id": "P50",
+      "name": "word_variants split every prefix:/path at the colon, so network URLs yielded //host/path variants that real_path canonicalized as Windows UNC paths, triggering SMB connection attempts of 20-45 seconds",
       "opened_round": 1
     }
   ],
