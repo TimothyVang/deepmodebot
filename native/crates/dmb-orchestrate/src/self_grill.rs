@@ -1527,8 +1527,7 @@ pub fn inspect_diff(
                 for raw in un.stdout.lines() {
                     let norm = raw.trim().replace('\\', "/");
                     if norm.is_empty()
-                        || norm.starts_with(".scratch/")
-                        || norm.starts_with(".worktrees/")
+                        || norm.split('/').any(|part| SKIP_DIRS.contains(&part))
                     {
                         continue;
                     }

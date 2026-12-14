@@ -275,6 +275,12 @@ fn test_self_grill_full_lifecycle_and_blind_leak_scanner() {
             ("proofs/Main.lean", "theorem ok : True := trivial\n"),
         ],
     );
+    fs::create_dir_all(tmp.path().join("node_modules/generated")).unwrap();
+    fs::write(
+        tmp.path().join("node_modules/generated/index.js"),
+        "generated\n",
+    )
+    .unwrap();
     // Dirty sensitive file with high-scent comment, TS file with workaround smell, and Lean sorry
     fs::write(
         tmp.path().join("src/auth.py"),
@@ -294,6 +300,10 @@ fn test_self_grill_full_lifecycle_and_blind_leak_scanner() {
 
     // 1. check-diff catches sensitive_paths, added_comments, workaround_smells, and proof_escapes
     let diff = self_grill::inspect_diff(tmp.path(), None, false, None).expect("inspect_diff");
+    assert!(!diff["files"].as_array().unwrap().iter().any(|path| {
+        path.as_str()
+            .is_some_and(|path| path.starts_with("node_modules/"))
+    }));
     assert!(!diff["sensitive_paths"].as_array().unwrap().is_empty());
     assert!(!diff["added_comments"].as_array().unwrap().is_empty());
     assert!(!diff["proof_escapes"].as_array().unwrap().is_empty());
