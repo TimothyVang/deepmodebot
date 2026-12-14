@@ -2987,6 +2987,9 @@ fn test_prompt_upgrade_decodes_one_deliverable_per_prose_ask() {
     let (items, _) = deliverables("Update component A. Add retries. Enable logs.");
     assert_eq!(items.len(), 3, "single-letter sentence end: {items:?}");
 
+    let (items, _) = deliverables("Add authentication\n\nThis service needs retries");
+    assert_eq!(items.len(), 2, "paragraphs separate asks: {items:?}");
+
     let (items, size) = deliverables(
         "Fix the login crash. The crash happens when the token expires. Expected behavior is redirecting to sign-in.",
     );

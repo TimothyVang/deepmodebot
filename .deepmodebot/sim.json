@@ -3618,6 +3618,37 @@
           "split": "evolve",
           "total": 4,
           "what": "Keep the per-sentence deliverable list for scope, and size and promote routes from explicit parts (numbered items, semicolons, also) exactly as before"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "paragraphs-separate-asks",
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "paragraphs-separate-asks",
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "7d8f2c34df6dd5a326466422beb802bac60f69bc73c3d7c24657214e3a806707",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Track where each paragraph starts and merge context sentences only within that paragraph"
         }
       ],
       "id": "P51",

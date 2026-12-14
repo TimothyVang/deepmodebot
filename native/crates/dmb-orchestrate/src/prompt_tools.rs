@@ -400,6 +400,7 @@ fn prose_asks(text: &str) -> Vec<String> {
         }
         let collapsed = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
         paragraph.clear();
+        let paragraph_start = asks.len();
         for sentence in split_sentences(&collapsed) {
             let bare = sentence
                 .trim_end_matches(['.', '!', '?'])
@@ -413,8 +414,9 @@ fn prose_asks(text: &str) -> Vec<String> {
                 .next()
                 .unwrap_or_default()
                 .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+            let continues_paragraph = asks.len() > paragraph_start;
             match asks.last_mut() {
-                Some(previous) if CONTEXT_SENTENCE_LEADS.contains(&lead) => {
+                Some(previous) if continues_paragraph && CONTEXT_SENTENCE_LEADS.contains(&lead) => {
                     previous.push(' ');
                     previous.push_str(&sentence);
                 }
