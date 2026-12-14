@@ -445,6 +445,11 @@ fn handle_shell_or_eval_tool(
     } else {
         input.get("code").and_then(Value::as_str).unwrap_or("")
     };
+    for root in std::iter::once(cwd).chain(state.gates.roots.iter().map(PathBuf::as_path)) {
+        if let Some(reason) = crate::common::target::verification_shell_deny_reason(root) {
+            return json!({ "block": true, "reason": reason });
+        }
+    }
     let normalized_cmd = if tool_name == "eval" {
         raw_cmd.replace(['`', '}', ']'], " ")
     } else {
@@ -630,6 +635,9 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         }
         let abs = absolute(target, &cwd);
         let resolved = real_path(&abs);
+        if let Some(reason) = crate::common::target::verification_write_deny_reason(&resolved) {
+            return json!({ "block": true, "reason": reason });
+        }
         if is_spec_rubric_path(target)
             || is_spec_rubric_path(&abs.to_string_lossy())
             || is_spec_rubric_path(&resolved.to_string_lossy())

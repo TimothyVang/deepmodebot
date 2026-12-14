@@ -32,7 +32,10 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 
 pub(super) fn fingerprint(root: &Path, wf: &Workflow) -> Result<String, String> {
     let source = cache::source_digest(root).ok_or("cannot snapshot CI source inputs (unreadable file or symlink)")?;
-    let mut payload = format!("full-ci-v1\0{}\0{source}\0{wf:?}\0", root.display()).into_bytes();
+    let mut payload = format!("full-ci-v2\0{}\0{source}\0{wf:?}\0", root.display()).into_bytes();
+    let build_identity = super::build_pool::receipt_identity(root)?;
+    payload.extend_from_slice(&(build_identity.len() as u64).to_le_bytes());
+    payload.extend_from_slice(build_identity.as_bytes());
     let inside = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--is-inside-work-tree"]).output()
         .map_err(|error| format!("cannot inspect Git state: {error}"))?;
     if inside.status.success() && inside.stdout.starts_with(b"true") {

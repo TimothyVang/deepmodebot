@@ -1,8 +1,5 @@
 name: Publish to npm
 
-# Every merge to main that carries a new version publishes it; machines running
-# `deepmodebot update` (hourly) pick it up. A merge without a version bump is skipped,
-# because npm never accepts the same version twice.
 on:
   push:
     branches: [main]
@@ -10,48 +7,107 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing (OIDC) and provenance; no stored token
 
 concurrency:
   group: publish-npm
   cancel-in-progress: false
 
 jobs:
-  publish:
-    runs-on: windows-latest
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - id: version
+        shell: bash
+        run: |
+          v=$(node -p "require('./package.json').version")
+          versions=$(npm view deepmodebot versions --json)
+          published=$(node -e 'const versions = JSON.parse(process.argv[1]); if (!Array.isArray(versions)) throw Error("invalid metadata"); process.stdout.write(versions.includes(process.argv[2]) ? "yes" : "no")' "$versions" "$v")
+          if [ "$published" = yes ]; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win32-x64
+            binary: dmb.exe
+          - os: ubuntu-latest
+            target: linux-x64
+            binary: dmb
+          - os: macos-15
+            target: darwin-arm64
+            binary: dmb
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install the static Linux toolchain
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build and check release binary
+        run: |
+          cargo test --manifest-path native/Cargo.toml --locked --workspace
+          target=()
+          output=native/target/release
+          if [ "${{ matrix.target }}" = linux-x64 ]; then
+            target=(--target x86_64-unknown-linux-musl)
+            output=native/target/x86_64-unknown-linux-musl/release
+          fi
+          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb "${target[@]}"
+          binary="$output/${{ matrix.binary }}"
+          test "$("$binary" --version | tr -d '\r')" = "$(node -p "require('./package.json').version" | tr -d '\r')"
+          "$binary" check --root .
+          mkdir -p "artifacts/${{ matrix.target }}"
+          cp "$binary" "artifacts/${{ matrix.target }}/${{ matrix.binary }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}/
+          if-no-files-found: error
 
-      - uses: actions/setup-node@v4
+  publish:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - name: Skip when this version is already on npm
-        id: version
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          path: artifacts
+      - name: Stage and verify binaries
         run: |
-          v=$(node -p "require('./package.json').version")
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          if npm view "deepmodebot@$v" version >/dev/null 2>&1; then
-            echo "deepmodebot@$v is already published; nothing to do."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Rust tests, release build, repo check, and npm tests
-        if: steps.version.outputs.publish == 'true'
-        run: |
-          cargo test --manifest-path native/Cargo.toml --locked --workspace
-          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb
-          ./native/target/release/dmb check --root .
-          npm test
-
+          node bin/prebuilt.mjs stage artifacts
+          node bin/prebuilt.mjs verify
+          chmod +x artifacts/linux-x64/dmb
+          DMB_BIN="$PWD/artifacts/linux-x64/dmb" npm test
       - name: Publish
-        if: steps.version.outputs.publish == 'true'
         run: npm publish --provenance --access public

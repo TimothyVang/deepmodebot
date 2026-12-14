@@ -24,6 +24,10 @@ pub struct RouteContext {
     pub signals: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_menu: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_intelligence: Option<Value>,
+    #[serde(default)]
+    pub reasoning_effort: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,6 +468,11 @@ fn build_dry_run_payload(
         "max_attempts": max_attempts,
         "stream": opts.stream && !opts.as_json,
         "prompt_chars": opts.prompt.chars().count(),
+        "effective_extra_args": crate::harness::apply_reasoning_effort(
+            selected_harness.as_deref().unwrap_or(""),
+            &opts.extra_args,
+            route.map(|r| r.reasoning_effort.as_str()).unwrap_or(""),
+        ),
         "route": route,
     }))
 }
@@ -518,6 +527,12 @@ fn emit_dry_run(plan: &Value, as_json: bool) -> ExitCode {
         let skills = json_str_list(r.get("skills"));
         let signals = json_str_list(r.get("signals"));
         println!("  route:        skills=[{}] signals=[{}]", skills.join(", "), signals.join(", "));
+        if let Some(intel) = r.get("workspace_intelligence").filter(|v| !v.is_null()) {
+            println!("  pre-edit risk: {}/100; effort: {}", intel["risk_score"],
+                r["reasoning_effort"].as_str().unwrap_or(""));
+            print!("{}", intel["context"].as_str().unwrap_or(""));
+        }
+        println!("  harness args: {}", plan["effective_extra_args"]);
     }
     ExitCode::SUCCESS
 }
@@ -735,6 +750,11 @@ async fn execute_cli_run(
             }
         };
     }
+    if let Some(intel) = route.as_ref().and_then(|r| r.workspace_intelligence.as_ref()) {
+        eprintln!("Pre-edit predicted risk: {}/100; reasoning effort: {}",
+            intel["risk_score"], route.as_ref().map(|r| r.reasoning_effort.as_str()).unwrap_or(""));
+        eprint!("{}", intel["context"].as_str().unwrap_or(""));
+    }
     let thread = match resolve_or_create_thread(&srv, &opts, &repo_dir).await {
         Ok(t) => t,
         Err(e) => {
@@ -752,7 +772,10 @@ async fn execute_cli_run(
         model: opts.model.clone(),
         sandbox_tier: opts.sandbox_tier.clone(),
         force_code_gates: opts.force_gates,
-        extra_args: opts.extra_args.clone(),
+        extra_args: crate::harness::route_reasoning_args(
+            &opts.extra_args,
+            route.as_ref().map(|r| r.reasoning_effort.as_str()).unwrap_or(""),
+        ),
         max_attempts: opts.max_attempts,
         timeout_seconds: 0,
         skip_checkpoint: false,
@@ -1870,6 +1893,7 @@ mod tests {
                     skills: vec!["secrets-and-auth".into()],
                     signals: vec!["security".into()],
                     compact_menu: None,
+                    ..Default::default()
                 };
                 let full = compose_prompt(&o.prompt, Some(&rc));
                 assert!(full.starts_with("[Deepmode Route]"));

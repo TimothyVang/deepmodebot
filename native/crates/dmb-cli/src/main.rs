@@ -986,19 +986,55 @@ fn stage_upgrade(stage: &Path, spec: &str, version: &str) -> Result<(PathBuf, Pa
         return Err("staged package is invalid or has an unexpected version".into());
     }
     runtime_fingerprint(&root)?;
-    let manifest = root.join("native").join("Cargo.toml");
-    let target = stage.join("native-target");
-    let build = run_cmd("cargo", &["build", "--release", "--locked", "--manifest-path",
-        &manifest.to_string_lossy(), "--target-dir", &target.to_string_lossy()]);
-    let binary = target.join("release").join(if cfg!(windows) { "dmb.exe" } else { "dmb" });
-    if build.code != 0 || !binary.is_file() {
-        return Err(format!("staged native build failed: {}", build.out.trim()));
-    }
+    let binary = release_binary(&root, stage, version)?;
     let probe = run_cmd(&binary.to_string_lossy(), &["--version"]);
     if probe.code != 0 || probe.stdout.trim() != version {
         return Err("staged binary reports an unexpected version".into());
     }
     Ok((root, binary))
+}
+
+fn release_binary(root: &Path, stage: &Path, version: &str) -> Result<PathBuf, String> {
+    let platform = match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => Some(("win32-x64", "dmb.exe")),
+        ("linux", "x86_64") => Some(("linux-x64", "dmb")),
+        ("macos", "aarch64") => Some(("darwin-arm64", "dmb")),
+        _ => None,
+    };
+    let binary = if let Some((target, name)) = platform {
+        let path = root.join("prebuilt").join(target).join(name);
+        let metadata = fs::read_to_string(root.join("prebuilt").join("manifest.json"))
+            .map_err(|e| format!("cannot read prebuilt manifest: {e}"))?;
+        let metadata: serde_json::Value = serde_json::from_str(&metadata)
+            .map_err(|e| format!("invalid prebuilt manifest: {e}"))?;
+        if metadata.get("version").and_then(|v| v.as_str()) != Some(version) {
+            return Err("prebuilt manifest version mismatch".into());
+        }
+        let expected = metadata.get("sha256").and_then(|v| v.get(target)).and_then(|v| v.as_str())
+            .ok_or("missing prebuilt digest")?;
+        if executable_fingerprint(&path)? != expected {
+            return Err("prebuilt integrity check failed".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&path).map_err(|e| e.to_string())?.permissions();
+            permissions.set_mode(permissions.mode() | 0o111);
+            fs::set_permissions(&path, permissions).map_err(|e| e.to_string())?;
+        }
+        path
+    } else {
+        let manifest = root.join("native").join("Cargo.toml");
+        let target = stage.join("native-target");
+        let build = run_cmd("cargo", &["build", "--release", "--locked", "--manifest-path",
+            &manifest.to_string_lossy(), "--target-dir", &target.to_string_lossy()]);
+        let binary = target.join("release").join(if cfg!(windows) { "dmb.exe" } else { "dmb" });
+        if build.code != 0 || !binary.is_file() {
+            return Err(format!("staged native build failed: {}", build.out.trim()));
+        }
+        binary
+    };
+    Ok(binary)
 }
 
 fn recover_upgrade() -> Result<(), String> {

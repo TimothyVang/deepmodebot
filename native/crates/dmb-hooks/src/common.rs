@@ -643,6 +643,9 @@ pub fn anti_tamper_write_deny_reason(
     abs_target: &Path,
     resolved_target: &Path,
 ) -> Option<String> {
+    if let Some(reason) = target::verification_write_deny_reason(resolved_target) {
+        return Some(reason);
+    }
     let abs_str = abs_target.to_string_lossy();
     let res_str = resolved_target.to_string_lossy();
     if is_spec_rubric_path(target) || is_spec_rubric_path(&abs_str) || is_spec_rubric_path(&res_str)
@@ -982,6 +985,16 @@ pub fn prune_old_files(folder: &Path, max_age_secs: u64) {
 // ============================================================================
 
 pub fn rule_deny_reason(cwd: &Path, paths: &[String], command: &str) -> Option<String> {
+    if !command.trim().is_empty() {
+        if let Some(reason) = target::verification_shell_deny_reason(cwd) {
+            return Some(format!("{reason} External shell/eval effects are unspecified, so use read tools while verification runs."));
+        }
+    }
+    for path in paths {
+        if let Some(reason) = target::verification_write_deny_reason(&cwd.join(path)) {
+            return Some(reason);
+        }
+    }
     match dmb_state::rules::guard_check(cwd, paths, command) {
         Ok(Some(reason)) => {
             dmb_state::rules::notify_blocked(&reason, &cwd.to_string_lossy());

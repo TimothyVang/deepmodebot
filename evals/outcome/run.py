@@ -126,8 +126,8 @@ def skill_snapshot(ref):
            for key in ("slug", "commandName")):
         raise ValueError("snapshot brand must name a safe plugin and command")
     plugin = f"plugins/{brand['slug']}"
-    archive = subprocess.run(["git", "archive", f"{sha}:{plugin}/skills"],
-                             cwd=ROOT, check=True, capture_output=True).stdout
+    archive = subprocess.run(["git", "archive", "--mtime=2000-01-01T00:00:00Z", f"{sha}:{plugin}/skills"],
+                             cwd=ROOT, check=True, capture_output=True, timeout=60).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         skills = sorted(m.name.split("/")[0] for m in tar.getmembers() if re.fullmatch(r"[^/]+/SKILL\.md", m.name))
     command = git("show", f"{sha}:{plugin}/commands/{brand['commandName']}.md", cwd=ROOT)

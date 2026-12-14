@@ -20,10 +20,10 @@ def evaluate(trials, alpha):
     outcomes = {}
     for plan, tasks, rows, _ in trials:
         settings = plan['settings']
-        retirement = settings.get('retire_skill')
-        if bool(retirement) != (settings['refs']['candidate'] == settings['refs']['baseline']):
+        variant = settings.get('retire_skill') or settings.get('compress_skill')
+        if bool(variant) != (settings['refs']['candidate'] == settings['refs']['baseline']):
             raise ValueError('unmatched skill ablation')
-        outcomes[settings['model']] = strategy.decision(tasks, rows, retirement, alpha / len(trials))
+        outcomes[settings['model']] = strategy.decision(tasks, rows, variant, alpha / len(trials))
     passed = all(outcome['eligible'] for outcome in outcomes.values())
     return {'selected': 'candidate' if passed else 'baseline', 'models': outcomes}
 
@@ -48,10 +48,13 @@ def active(name):
     if manifest['plan_only']:
         raise ValueError('a plan-only campaign is not dispatch authority')
     groups = schedule(name, manifest['models'], manifest['cycles'])
+    family = manifest.get('family_size', 1)
+    if type(family) is not int or family < 1:
+        raise ValueError('invalid campaign family')
     results = []
     for index, group in enumerate(groups):
         state = run.load(root / f'cycle-{index + 1}.json')
-        if (state['runs'] != group or state['alpha'] != .05 / len(groups)
+        if (state['runs'] != group or state['alpha'] != .05 / (len(groups) * family)
                 or state['schedule'] != pilot.digest(manifest)):
             raise ValueError('campaign changed after scheduling')
         results.append(state)
@@ -60,15 +63,17 @@ def active(name):
 
 def resolve(name):
     states = active(name)
-    choices = []
+    choices, groups, runs = [], [], []
     for state in states:
         trials = [strategy.verify_trial(run.trials_root(key)) for key in state['runs']]
         if ([pilot.digest(t[0]) for t in trials] != state['plans']
                 or evaluate(trials, state['alpha']) != state['decision']):
             raise ValueError('changed campaign evidence')
         choices.append(state['decision']['selected'])
+        groups.append(trials)
+        runs.extend(state['runs'])
     selected = 'candidate' if all(arm == 'candidate' for arm in choices) else 'baseline'
-    return selected, trials, states[-1]['runs']
+    return selected, groups, runs
 
 
 def run_campaign(args):
@@ -87,7 +92,9 @@ def run_campaign(args):
     config.model = args.model[0]
     pinned = run.freeze_settings(config)
     config.baseline, config.candidate = (pinned['refs'][arm] for arm in pilot.ARMS)
+    family = getattr(args, 'family_size', 1)
     manifest = {'models': args.model, 'cycles': args.cycles, 'seed': args.seed, 'settings': pinned,
+                'family_size': family,
                 'runs': groups, 'attempts': 180 * args.cycles * len(args.model), 'plan_only': args.plan_only}
     run.create(root / 'schedule.json', manifest)
     for index, group in enumerate(groups):
@@ -109,7 +116,7 @@ def run_campaign(args):
         for key in group:
             run.run_plan(SimpleNamespace(id=key, allow_model_runs=True, limit=180))
             trials.append(strategy.verify_trial(run.trials_root(key)))
-        alpha = .05 / args.cycles
+        alpha = .05 / (args.cycles * family)
         decision = evaluate(trials, alpha)
         run.create(root / f'cycle-{index + 1}.json', {'runs': group, 'plans': plans, 'alpha': alpha,
                                                       'schedule': pilot.digest(manifest), 'decision': decision})
@@ -128,7 +135,9 @@ def main():
     parser.add_argument('--image', default='node:24-slim')
     parser.add_argument('--baseline', required=True)
     parser.add_argument('--candidate', required=True)
-    parser.add_argument('--retire-skill')
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument('--retire-skill')
+    variants.add_argument('--compress-skill')
     parser.add_argument('--pool', type=Path, required=True)
     parser.add_argument('--history', type=Path, required=True)
     parser.add_argument('--exclude', type=Path, action='append', default=[])

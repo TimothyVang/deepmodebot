@@ -305,6 +305,9 @@ pub fn cmd_start(args: &[String]) -> ExitCode {
     let recall_query = title_opt.as_deref().or(slug_opt.as_deref()).unwrap_or("");
     let memory_val = dmb_state::memory::recall_memories(&root, recall_query, "", 600, 12, false)
         .unwrap_or_else(|e| json!({ "error": e, "items": [] }));
+    let intelligence = if recall_query.is_empty() { None } else {
+        dmb_state::workspace_map::build_task_intelligence(&root, recall_query, 4000, 2).ok()
+    };
 
     if has_flag(args, "json") {
         let payload = json!({
@@ -314,11 +317,17 @@ pub fn cmd_start(args: &[String]) -> ExitCode {
             "banner": board_res.banner,
             "board": board_res.board,
             "workspace_map": map_overview,
+            "workspace_intelligence": intelligence,
             "memory": memory_val,
         });
         println!("{}", dmb_core::json::to_pretty(&payload));
     } else {
         print_start_text(&root_s, &board_res.banner, map_overview.as_deref(), &memory_val);
+        if let Some(intel) = intelligence {
+            println!("\nPre-edit predicted risk: {}/100; effort: {}", intel["risk_score"],
+                intel["reasoning_effort"].as_str().unwrap_or("medium"));
+            print!("{}", intel["context"].as_str().unwrap_or(""));
+        }
     }
     ExitCode::SUCCESS
 }

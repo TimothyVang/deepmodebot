@@ -1268,6 +1268,13 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         None
     };
 
+    if matches!(kind, AgyToolKind::Shell | AgyToolKind::Eval | AgyToolKind::Workflow) {
+        for root in std::iter::once(&session_cwd).chain(session_roots.iter()) {
+            if let Some(reason) = crate::common::target::verification_shell_deny_reason(root) {
+                return json!({ "decision": "deny", "reason": reason });
+            }
+        }
+    }
     let rule_reason = match kind {
         AgyToolKind::Shell => rule_deny_reason(&rule_cwd, &[], get_cmd_arg(args)),
         AgyToolKind::Eval => eval_rule_deny_reason(&rule_cwd, get_eval_code(args)),

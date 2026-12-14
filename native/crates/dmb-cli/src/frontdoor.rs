@@ -195,6 +195,15 @@ pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
             }
         }
     }
+    let workspace_intelligence =
+        dmb_state::workspace_map::build_task_intelligence(repo_dir, prompt, 6000, 2).ok();
+    let reasoning_effort = workspace_intelligence.as_ref()
+        .and_then(|v| v["reasoning_effort"].as_str()).unwrap_or("medium").to_string();
+    if let Some(intel) = &workspace_intelligence {
+        lines.push(format!("Pre-edit predicted risk: {}/100 (static estimate).", intel["risk_score"]));
+        lines.push(intel["context"].as_str().unwrap_or("").to_string());
+        lines.push(format!("Intelligence coverage: {}", intel["coverage"]));
+    }
     lines.push("Enforce Deepmode verification gates before concluding.".to_string());
 
     RouteContext {
@@ -202,6 +211,8 @@ pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
         skills,
         signals,
         compact_menu,
+        workspace_intelligence,
+        reasoning_effort,
     }
 }
 

@@ -5,6 +5,25 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn verification_shell_deny_reason(cwd: &Path) -> Option<String> {
+    for root in cwd.ancestors() {
+        if let Some(reason) = dmb_state::spec_rubric::verification_write_fence(root, &root.join("verification-shell")) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+pub fn verification_write_deny_reason(target: &Path) -> Option<String> {
+    let start = if target.is_dir() { target } else { target.parent()? };
+    for root in start.ancestors() {
+        if let Some(reason) = dmb_state::spec_rubric::verification_write_fence(root, target) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TargetGates {
     #[serde(default)]
@@ -100,6 +119,51 @@ fn unavailable_target(root: &Path) -> Option<String> {
         Some(format!("Target {} is missing or its canonical identity changed; restore the authorized target before verification.", root.display()))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod efficiency_fence {
+    use super::*;
+    use std::fs::OpenOptions;
+
+    #[test]
+    fn efficiency_fence_blocks_all_sessions_and_releases_on_drop() {
+        let root = std::env::temp_dir().join(format!("dmb-fence-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join(".scratch/spec-rubric")).unwrap();
+        fs::write(root.join("source.rs"), "fn main() {}").unwrap();
+        let root = real_path(&root);
+        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(root.join(".scratch/spec-rubric/verification.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let target = root.join("source.rs");
+        assert!(verification_write_deny_reason(&target).is_some());
+        assert!(verification_write_deny_reason(&root).is_some());
+        assert!(verification_write_deny_reason(&root.join(".scratch")).is_some());
+        assert!(super::super::anti_tamper_write_deny_reason("source.rs", &target, &target).is_some());
+        assert!(super::super::rule_deny_reason(&root, &[], "git status").is_some());
+        assert!(super::super::rule_deny_reason(&root.join(".scratch"), &[], "git status").is_some());
+        assert!(verification_write_deny_reason(&root.join(".scratch/tmp/notes.txt")).is_none());
+        for session in ["", "unrelated-session"] {
+            let request = dmb_state::spec_rubric::HookCheckRequest {
+                root: root.clone(), event: "pre-write".into(), session: session.into(),
+                target: "source.rs".into(), ..Default::default()
+            };
+            assert!(dmb_state::spec_rubric::hook_check(&request).block);
+        }
+        drop(lock);
+        assert!(verification_write_deny_reason(&target).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn efficiency_fence_rejects_unavailable_lock_identity() {
+        let root = std::env::temp_dir().join(format!("dmb-fence-bad-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join(".scratch/spec-rubric/verification.lock")).unwrap();
+        let root = real_path(&root);
+        assert!(verification_write_deny_reason(&root.join("source.rs")).is_some());
+        assert!(verification_write_deny_reason(&root.join(".scratch/tmp/notes.txt")).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }
 

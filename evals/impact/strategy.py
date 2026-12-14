@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from evals.impact import pilot, run
+from evals.impact import pilot, portfolio, run, transfer
 
 
 def paired_sign(values):
@@ -81,6 +81,13 @@ def verify_trial(root):
     pilot.records_by_id(plan, records)
     if settings['mode'] != 'agent' or settings.get('public_controls') is not False:
         raise ValueError('controls cannot be promoted')
+    controls = verify_controls(root, plan, tasks)
+    for row in records:
+        verify_record(root, settings, row, controls)
+    return plan, tasks, records, notes
+
+
+def verify_controls(root, plan, tasks):
     sessions = sorted((root / 'preflight').glob('check-*/summary.json'))
     if not sessions:
         raise ValueError('no calibrated original and reference')
@@ -96,38 +103,41 @@ def verify_trial(root):
                                  (folder / 'verification.tap').read_bytes().decode()))
             if summary['tasks'][name] != {'status': 'passed', **run.control_verdict(case, *controls)}:
                 raise ValueError('changed controls')
-    for row in records:
-        folder = root / row['attempt']
-        answer, _, models, calls = run.outcome.read_run(folder)
-        if (not answer or models != [settings['model']] or row.get('models') != models
-                or run.outcome.outside_paths(calls, folder / 'project')
-                or run.friction(folder)['tokens'] != row.get('tokens')):
-            raise ValueError('unverified or drifted execution record')
-        tap = (folder / 'verification.tap').read_bytes().decode()
-        parsed = run.outcome.parse_tap(tap, 0)
-        expected = summary['tasks'][row['task']]['reference']
-        if (not parsed['valid'] or sorted(row['observed']) != sorted(expected)
-                or not all(r['executed'] for r in parsed['results'])
-                or row['verifier_exit'] != int(row['status'] != 'passed')
-                or all(r['ok'] for r in parsed['results']) != (row['status'] == 'passed')):
-            raise ValueError('inconclusive verifier cannot count as a baseline loss')
-    return plan, tasks, records, notes
+    return summary['tasks']
+
+
+def verify_record(root, settings, row, controls):
+    folder = root / row['attempt']
+    answer, _, models, calls = run.outcome.read_run(folder)
+    if settings.get('confidence_protocol') == 1 and row.get('confidence') != portfolio.confidence(answer):
+        raise ValueError('confidence changed after verification')
+    if (not answer or models != [settings['model']] or row.get('models') != models
+            or run.outcome.outside_paths(calls, folder / 'project')
+            or run.friction(folder)['tokens'] != row.get('tokens')):
+        raise ValueError('unverified or drifted execution record')
+    tap = (folder / 'verification.tap').read_bytes().decode()
+    parsed = run.outcome.parse_tap(tap, 0)
+    expected = controls[row['task']]['reference']
+    if (not parsed['valid'] or sorted(row['observed']) != sorted(expected)
+            or not all(r['executed'] for r in parsed['results'])
+            or row['verifier_exit'] != int(row['status'] != 'passed')
+            or all(r['ok'] for r in parsed['results']) != (row['status'] == 'passed')):
+        raise ValueError('inconclusive verifier cannot count as a baseline loss')
+
 
 
 def dispatch(args):
-    from evals.impact import campaign
-    arm, trials, runs = campaign.resolve(args.campaign)
-    ranks = leaderboard(trials, args.lane, arm)
-    selected = next((row['model'] for row in ranks if row['routable'] and row['model'] in args.allow_model), None)
-    if selected is None:
-        raise ValueError('no authorized model with verified results in this lane')
-    settings = trials[0][0]['settings']
+    selection, settings = portfolio.select(args.campaign, args.history_campaign, args.lane, args.allow_model)
+    selected, arm = selection['model'], selection['arm']
     if subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip() != settings['omp']:
         raise ValueError('omp version changed since comparison')
     if not args.dry_run:
         run.outcome.omp_oauth_credentials(selected)
     snapshot = run.outcome.skill_snapshot(settings['refs'][arm])
-    retired = settings.get('retire_skill') if arm == 'candidate' else None
+    if arm == 'candidate':
+        snapshot = run.variant(snapshot, settings)
+    retired = snapshot.get('retired')
+    lessons = transfer.recommend(args.lessons, args.lesson_lane, project=args.repo) if args.lessons else []
     work = run.RUNS / 'dispatch' / pilot.slug(args.id)
     work.mkdir(parents=True, exist_ok=False)
     flags = run.install_snapshot(work / 'skills', snapshot, retired)
@@ -135,14 +145,20 @@ def dispatch(args):
     flags += [f'--config={work / "runtime.yml"}', f'--max-time={settings["max_time"]}',
               f'--max-cost={settings["max_cost"]}']
     command = ['dmb', 'run', '--sandbox', 'worktree', '--repo', str(args.repo.resolve(strict=True)),
-               '--harness', 'omp', '--model', selected, '--force-gates', '--json',
+               '--harness', 'omp', '--model', selected, '--force-gates', '--max-attempts', '1', '--json',
                *(f'--extra-arg={flag}' for flag in flags)]
     if args.dry_run:
         command.append('--dry-run')
-    run.create(work / 'selection.json', {'lane': args.lane, 'model': selected, 'ref': snapshot['ref'],
-                                          'retired': retired, 'runs': runs, 'dry_run': args.dry_run})
-    return subprocess.call([*command, '--', snapshot['body'].replace('$ARGUMENTS', args.prompt)],
-                           env=run.outcome.child_env(work))
+    selection.update(retired=retired, dry_run=args.dry_run, lesson_count=len(lessons),
+                     delivery_profile='guarded-project', estimate_scope='isolated-impact-trials',
+                     max_attempts=1, accounting_cap=settings['max_cost'])
+    print('Routing uses isolated benchmark evidence. Delivery retains project rules and extensions; '
+          'its success probability is not measured by that benchmark.', file=sys.stderr)
+    run.create(work / 'selection.json', selection)
+    request = snapshot['body'].replace('$ARGUMENTS', args.prompt)
+    if lessons:
+        request += '\nValidated engineering lessons:\n' + '\n'.join(lessons)
+    return portfolio.capture_delivery([*command, '--', request], run.outcome.child_env(work), work, selection)
 
 
 def main():
@@ -152,10 +168,17 @@ def main():
     rank.add_argument('--run', action='append', required=True)
     rank.add_argument('--lane', choices=(*pilot.LANES, 'all'), default='all')
     rank.add_argument('--arm', choices=pilot.ARMS, required=True)
+    shadow = sub.add_parser('shadow', allow_abbrev=False, help='compare a policy with a recorded production decision without dispatch')
+    shadow.add_argument('--dispatch', required=True)
+    shadow.add_argument('--campaign', required=True)
+    shadow.add_argument('--allow-model', action='append', required=True)
     route = sub.add_parser('dispatch', allow_abbrev=False)
     route.add_argument('--lane', choices=pilot.LANES, required=True)
     route.add_argument('--allow-model', action='append', required=True)
     route.add_argument('--campaign', required=True)
+    route.add_argument('--history-campaign', action='append', default=[])
+    route.add_argument('--lessons', type=Path)
+    route.add_argument('--lesson-lane', choices=transfer.LANES, default='general')
     route.add_argument('--id', required=True)
     route.add_argument('--repo', type=Path, required=True)
     route.add_argument('--prompt', required=True)
@@ -166,6 +189,10 @@ def main():
     try:
         if args.command == 'dispatch':
             return dispatch(args)
+        if args.command == 'shadow':
+            work = run.RUNS / 'dispatch' / pilot.slug(args.dispatch)
+            print(json.dumps(portfolio.replay_dispatch(work, args.campaign, args.allow_model), indent=2))
+            return 0
         print(json.dumps(leaderboard([run.evidence(run.trials_root(name)) for name in args.run],
                                      args.lane, args.arm), indent=2, allow_nan=False))
         return 0

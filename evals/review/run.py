@@ -605,6 +605,11 @@ def main():
     r.add_argument("--out"); r.set_defaults(func=run)
     a = sub.add_parser("adjudicate"); a.add_argument("run"); a.add_argument("--out", required=True); a.set_defaults(func=adjudicate)
     s = sub.add_parser("score"); s.add_argument("run"); s.add_argument("adjudication"); s.set_defaults(func=score)
+    if __package__:
+        from .evidence import add_commands
+    else:
+        from evidence import add_commands
+    add_commands(sub)
     args = p.parse_args()
     try:
         return args.func(args)

@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod intelligence;
+pub use intelligence::build_task_intelligence;
+
 pub const SCHEMA_VERSION: i64 = 2;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_SIGNATURE_CHARS: usize = 120;
@@ -3721,6 +3724,7 @@ struct CliOpts {
     fast: bool,
     max_bytes: usize,
     limit: usize,
+    depth: usize,
     all_repos: bool,
     no_sync: bool,
     days: f64,
@@ -3732,6 +3736,7 @@ fn parse_cli_args(args: &[String]) -> Result<(String, CliOpts), String> {
     let mut opts = CliOpts {
         max_bytes: DEFAULT_OVERVIEW_BYTES,
         limit: 15,
+        depth: 2,
         days: DEFAULT_PRUNE_DAYS,
         format: "text".to_string(),
         ..Default::default()
@@ -3761,6 +3766,11 @@ fn parse_cli_args(args: &[String]) -> Result<(String, CliOpts), String> {
                     .parse::<usize>()
                     .map_err(|_| "invalid --max-bytes")?;
             }
+            "--depth" => {
+                i += 1;
+                opts.depth = args.get(i).ok_or("--depth requires a value")?
+                    .parse::<usize>().map_err(|_| "invalid --depth")?;
+            }
             "--limit" => {
                 i += 1;
                 opts.limit = args
@@ -3789,6 +3799,8 @@ fn parse_cli_args(args: &[String]) -> Result<(String, CliOpts), String> {
                     opts.db = Some(v.to_string());
                 } else if let Some(v) = other.strip_prefix("--max-bytes=") {
                     opts.max_bytes = v.parse::<usize>().map_err(|_| "invalid --max-bytes")?;
+                } else if let Some(v) = other.strip_prefix("--depth=") {
+                    opts.depth = v.parse::<usize>().map_err(|_| "invalid --depth")?;
                 } else if let Some(v) = other.strip_prefix("--limit=") {
                     opts.limit = v.parse::<usize>().map_err(|_| "invalid --limit")?;
                 } else if let Some(v) = other.strip_prefix("--days=") {
@@ -3802,6 +3814,7 @@ fn parse_cli_args(args: &[String]) -> Result<(String, CliOpts), String> {
                     return Err(format!("unknown flag: {other}"));
                 }
             }
+            other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
             pos => {
                 if subcmd.is_none() {
                     subcmd = Some(pos.to_string());
@@ -3821,6 +3834,21 @@ fn parse_cli_args(args: &[String]) -> Result<(String, CliOpts), String> {
 fn run_cli_inner(args: &[String]) -> Result<i32, String> {
     let (cmd, opts) = parse_cli_args(args)?;
     match cmd.as_str() {
+        "intel" => {
+            let task = opts.positionals.first().ok_or("intel requires <task> [path]")?;
+            if opts.positionals.len() > 2 { return Err("intel accepts <task> [path]".into()); }
+            let root = Path::new(opts.positionals.get(1).map(String::as_str).unwrap_or("."));
+            let intel = build_task_intelligence(root, task, opts.max_bytes, opts.depth)?;
+            if opts.as_json {
+                println!("{}", serde_json::to_string_pretty(&intel).map_err(|e| e.to_string())?);
+            } else {
+                println!("Predicted risk: {} / 100; reasoning effort: {}",
+                    intel["risk_score"], intel["reasoning_effort"].as_str().unwrap_or("medium"));
+                print!("{}", intel["context"].as_str().unwrap_or(""));
+                println!("Coverage: {}", intel["coverage"]);
+            }
+            Ok(0)
+        }
         "sync" | "build" => {
             let path = opts.positionals.first().map(String::as_str).unwrap_or(".");
             let repo_info = resolve_repo(Path::new(path))

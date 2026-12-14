@@ -17,6 +17,66 @@ use tokio::process::Command;
 
 pub const BILLING_API_KEY_VARS: &[&str] = dmb_core::env::STRIPPED_API_KEYS;
 
+const ROUTED_EFFORT: &str = "--dmb-routed-effort=";
+
+pub fn route_reasoning_args(extra_args: &[String], effort: &str) -> Vec<String> {
+    let mut args = extra_args.to_vec();
+    if matches!(effort, "low" | "medium" | "high") {
+        args.push(format!("{ROUTED_EFFORT}{effort}"));
+    }
+    args
+}
+
+pub fn apply_reasoning_effort(harness: &str, extra_args: &[String], effort: &str) -> Vec<String> {
+    let mut args: Vec<String> = extra_args.iter()
+        .filter(|a| !a.starts_with(ROUTED_EFFORT)).cloned().collect();
+    let explicit = args.iter().any(|a| {
+        matches!(a.as_str(), "--effort" | "--thinking" | "--reasoning-effort"
+            | "--external-thinking" | "--preset" | "--config" | "--settings" | "--profile")
+            || a.starts_with("--effort=") || a.starts_with("--thinking=")
+            || a.starts_with("--reasoning-effort=") || a.contains("model_reasoning_effort")
+            || ["--preset=", "--config=", "--settings=", "--profile="].iter().any(|p| a.starts_with(p))
+    });
+    if explicit || !matches!(effort, "low" | "medium" | "high") { return args; }
+    match harness {
+        "claude" if std::env::var_os("CLAUDE_CODE_EFFORT_LEVEL").is_none() => {
+            args.extend(["--effort".into(), effort.into()]);
+        }
+        "codex" => {
+            args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+        }
+        "omp" => { args.extend(["--thinking".into(), effort.into()]); }
+        _ => {}
+    }
+    args
+}
+
+#[cfg(test)]
+mod efficiency_intel {
+    use super::*;
+
+    #[test]
+    fn routed_effort_uses_selected_harness_and_preserves_explicit_values() {
+        let routed = route_reasoning_args(&[], "high");
+        let effort = routed[0].strip_prefix(ROUTED_EFFORT).unwrap();
+        assert_eq!(apply_reasoning_effort("codex", &routed, effort),
+            vec!["-c", "model_reasoning_effort=\"high\""]);
+        assert_eq!(apply_reasoning_effort("omp", &routed, effort), vec!["--thinking", "high"]);
+        assert!(apply_reasoning_effort("agy", &routed, effort).is_empty());
+        for explicit in [
+            vec!["--thinking=low".to_string()],
+            vec!["--effort".to_string(), "low".to_string()],
+            vec!["-c".to_string(), "model_reasoning_effort=\"low\"".to_string()],
+            vec!["--preset".to_string(), "careful".to_string()],
+            vec!["--external-thinking".to_string()],
+        ] {
+            let routed = route_reasoning_args(&explicit, "high");
+            assert_eq!(apply_reasoning_effort("codex", &routed, "high"), explicit);
+        }
+        assert!(route_reasoning_args(&[], "").is_empty());
+    }
+}
+
 fn quota_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -395,6 +455,8 @@ impl Manager {
     }
 
     fn build_cli_args(&self, req: &RunRequest) -> Result<(String, Vec<String>, bool), String> {
+        let effort = req.extra_args.iter().find_map(|a| a.strip_prefix(ROUTED_EFFORT)).unwrap_or("");
+        let extra_args = apply_reasoning_effort(&req.harness, &req.extra_args, effort);
         let mut args: Vec<String>;
         match req.harness.as_str() {
             "agy" => {
@@ -412,7 +474,7 @@ impl Manager {
                     args.push("--model".into());
                     args.push(req.model.clone());
                 }
-                args.extend(req.extra_args.clone());
+                args.extend(extra_args);
                 Ok(("agy".into(), args, true))
             }
             "claude" => {
@@ -432,7 +494,7 @@ impl Manager {
                     args.push("--model".into());
                     args.push(req.model.clone());
                 }
-                args.extend(req.extra_args.clone());
+                args.extend(extra_args);
                 Ok(("claude".into(), args, true))
             }
             "codex" => {
@@ -446,7 +508,7 @@ impl Manager {
                     args.push("--model".into());
                     args.push(req.model.clone());
                 }
-                args.extend(req.extra_args.clone());
+                args.extend(extra_args);
                 args.push("-".into());
                 Ok(("codex".into(), args, true))
             }
@@ -461,7 +523,7 @@ impl Manager {
                     args.push("--model".into());
                     args.push(req.model.clone());
                 }
-                args.extend(req.extra_args.clone());
+                args.extend(extra_args);
                 Ok(("omp".into(), args, true))
             }
             other => Err(format!("unsupported CLI harness \"{other}\"")),

@@ -154,11 +154,13 @@ Around the main line:
 
 ### All tools at once (npm, auto-updating)
 
-With Node.js 20+ (and Rust/Cargo if building `dmb` locally from source via `dmb build-native`), run:
+With Node.js 20+, run:
 
 ```bash
 npx deepmodebot@latest setup
 ```
+
+The npm release workflow packages native Windows x64, Linux x64 and Apple Silicon binaries with a SHA-256 manifest. A supported installation refuses a missing, changed or wrong-version executable. Source checkouts and other platforms require Rust/Cargo. Use `DMB_BIN` only to select an explicitly trusted executable.
 
 Setup installs the package globally, then installs the deepmodebot plugin into every tool it finds on `PATH` (Claude Code, omp, Codex, Google Antigravity) through that tool's own plugin commands. Each tool's marketplace points at the npm package folder, so all of them run one version. It also adds an hourly `deepmodebot update --quiet` (a hidden Windows scheduled task, or a cron line on macOS and Linux) that upgrades the package and re-syncs only the tools setup configured. An update counts as done only when the tool reports the new version (Antigravity: when its installed files match the package), so a copy blocked by a running app retries next hour instead of passing silently.
 
@@ -276,6 +278,13 @@ The examples use the bare `/deep`. With a plugin install, type `/deepmodebot:dee
 - It decides reversible details without asking. Ordinary local S/M edits stay uncommitted for review; publication-in-scope work handles commits, pushes, PRs, board cards, and merges after a panel pass. It asks once at the end only for hard stops (deploys, deletions, shared-history rewrites, outside messages, money, secrets), and lists every decision it made so you can reverse any.
 - It reuses the repo's verification tools or runs the real user path directly. A reusable `verify-<app>` skill is useful for repeated work, not a prerequisite for every local change.
 - Direct commands in omp and Claude Code: `/deepmodebot:deep`, `/deepmodebot:suggest`, `/deepmodebot:research`, `/deepmodebot:tournament`, `/deepmodebot:review-pr`, `/deepmodebot:land-pr`, `/deepmodebot:pr-thread`, `/deepmodebot:contribute`, `/deepmodebot:project-brief`. In Antigravity drop the prefix (`/deep`, `/tournament`, `/review-pr`, etc.). In Codex invoke them as `$deepmodebot:<name>`.
+
+### Verify efficiently
+
+- Run `dmb map intel "change src/parser.rs" . --max-bytes 6000 --depth 2 --json` to inspect callers, tests, ownership, constraints and risk. `dmb run --route --dry-run --json "change src/parser.rs"` previews the bounded context and effort before dispatch. Explicit effort settings take precedence.
+- `dmb spec reverify-all --root . --slug <board> --jobs 4 --execution-plan <plan.json> --json` shares repeated commands within one verification. The plan is an array of objects with the exact `command`, `effect` (`read-only` or `exclusive`), `depends_on` command strings and `resources` names. Declare only genuinely independent, read-only checks. Other commands are serialized. Active verification fences repository writes; a changed tree invalidates the run.
+- `dmb gate ci run --cached` reuses dependency identities where reliable filesystem change metadata is available. `--full` still checks content and runs all jobs. For trusted linked worktrees, set `DMB_CI_BUILD_WORKER` to an absolute sccache executable and run `dmb gate ci run --root <first> --build-worktree <second> --full`. The worker shuts down after the run; artifacts remain scoped to that repository and toolchain.
+- Use the checkout for [impact experiments](evals/impact/README.md) and [review evaluation](evals/review/README.md). These require an explicit operator decision before running models or trusted consumer programs.
 
 ### Approve the rules agents write
 

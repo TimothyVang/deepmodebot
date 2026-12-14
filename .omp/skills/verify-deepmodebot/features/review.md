@@ -32,6 +32,7 @@ For interrupted-review proof, retain a completed real response, interrupt before
 
 Use `dmb pr-agent preflight --model PROVIDER/MODEL --expected-sha256 HASH --json` to check the local sealed reviewer. An unknown model, untrusted auth override or stale binary must stop before dispatch. This does not prove remote service availability. `dmb github-app preflight --json` checks configured roles without posting a review. Only use `review-sealed` with explicit model authorization and bounded time and cost.
 
+Run `python -B -m unittest evals.review.test_evidence` and the sealed review CLI offline. Independently approve probe identity. Verify a changed dependency forces review, unrelated diagnostics are retained without head approval, and missing evidence, unresolved blockers and scope expansion cannot imply convergence.
 ## Gotchas
 
 Import resolution is bounded and incomplete; secret-looking paths are excluded, but path filters cannot prove ordinary source contains no secret. Existing diff handling has its own exposure boundary. Historical labeled fixes may be in model training. No vendor superiority claim follows without actual matched vendor runs and adjudication.
