@@ -2981,6 +2981,12 @@ fn test_prompt_upgrade_decodes_one_deliverable_per_prose_ask() {
     let (items, _) = deliverables("Add a dark mode toggle to settings. Thanks!");
     assert_eq!(items, vec!["Add a dark mode toggle to settings".to_string()]);
 
+    let (items, _) = deliverables("Set the label to \"Ready.\" Add retries.");
+    assert_eq!(items.len(), 2, "quoted sentence end: {items:?}");
+
+    let (items, _) = deliverables("Update component A. Add retries. Enable logs.");
+    assert_eq!(items.len(), 3, "single-letter sentence end: {items:?}");
+
     let (items, _) = deliverables("1. Fix auth. It crashes on login.\n2. Add retries.");
     assert_eq!(items.len(), 2, "numbered items must keep the author's granularity: {items:?}");
 }

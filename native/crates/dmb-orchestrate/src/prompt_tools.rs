@@ -327,6 +327,7 @@ const CONTEXT_SENTENCE_LEADS: &[&str] = &[
     "it", "its", "it's", "this", "that", "these", "those", "they", "which", "because", "since",
 ];
 const COURTESY_SENTENCES: &[&str] = &["thanks", "thank you", "thx", "ty", "please", "pls"];
+const CLOSING_QUOTES: &[char] = &['"', '\'', '\u{201d}', '\u{2019}', '\u{bb}'];
 
 fn ends_with_abbreviation(head: &str) -> bool {
     let word = head
@@ -336,7 +337,20 @@ fn ends_with_abbreviation(head: &str) -> bool {
         .trim_start_matches(|c: char| !c.is_alphanumeric())
         .to_ascii_lowercase();
     SENTENCE_ABBREVIATIONS.contains(&word.as_str())
-        || (word.chars().count() == 1 && word.chars().all(char::is_alphabetic))
+}
+
+fn sentence_end(
+    paragraph: &str,
+    start: usize,
+    (idx, ch): (usize, char),
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+) -> Option<usize> {
+    let mut end = idx + ch.len_utf8();
+    while let Some((quote_idx, quote)) = chars.next_if(|(_, c)| CLOSING_QUOTES.contains(c)) {
+        end = quote_idx + quote.len_utf8();
+    }
+    let boundary = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+    (boundary && !ends_with_abbreviation(&paragraph[start..idx])).then_some(end)
 }
 
 fn split_sentences(paragraph: &str) -> Vec<String> {
@@ -351,10 +365,9 @@ fn split_sentences(paragraph: &str) -> Vec<String> {
             '(' if !in_ticks => parens += 1,
             ')' if !in_ticks && parens > 0 => parens -= 1,
             '.' | '!' | '?' if !in_ticks && parens == 0 => {
-                let boundary = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
-                if boundary && !ends_with_abbreviation(&paragraph[start..idx]) {
-                    sentences.push(paragraph[start..=idx].trim().to_string());
-                    start = idx + ch.len_utf8();
+                if let Some(end) = sentence_end(paragraph, start, (idx, ch), &mut chars) {
+                    sentences.push(paragraph[start..end].trim().to_string());
+                    start = end;
                 }
             }
             _ => {}

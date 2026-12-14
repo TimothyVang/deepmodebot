@@ -3556,6 +3556,37 @@
           "split": "evolve",
           "total": 4,
           "what": "Split unnumbered prose one ask per sentence with context sentences merged; run reframe and confirm meaning-changing rewrites; add a swarm preflight; refresh suggested prompts"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "quoted-sentence-end-splits",
+            "single-letter-sentence-end-splits",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "quoted-sentence-end-splits",
+            "single-letter-sentence-end-splits",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "4dd8fa091ced2e7cce3e0bf241055be6f310c2e617ca589105f779f776f69d1f",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Consume closing quotes before the boundary check, keep only the abbreviation list, and move the boundary decision into sentence_end"
         }
       ],
       "id": "P51",
