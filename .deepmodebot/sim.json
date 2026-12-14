@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 48,
+  "next_id": 49,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3350,6 +3350,42 @@
       ],
       "id": "P47",
       "name": "Browser fuzz workers could not discover the documented repo-local Playwright dependency path.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "full-repository-suite",
+          "cause_key": "inspect_diff enumerated every untracked file except scratch and worktree roots instead of reusing the shared generated-directory policy",
+          "domain": "efficiency",
+          "files": [
+            "native/crates/dmb-orchestrate/src/self_grill.rs"
+          ],
+          "fixed": [
+            "routed-dry-run-bounded",
+            "generated-untracked-excluded",
+            "full-suite-green"
+          ],
+          "missed": [],
+          "passed": 3,
+          "policy": "omp/maven-gpt-5-6-sol",
+          "predicted": [
+            "routed-dry-run-bounded",
+            "generated-untracked-excluded",
+            "full-suite-green"
+          ],
+          "proposal_sha256": "6d8a9024c5b78e7462896f53ff04990834ba558d4e9814381c0d0aa3d830edd8",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Filter untracked diff candidates by SKIP_DIRS component, cover nested node_modules, ignore dependency trees, and serialize Cargo-backed Node test files"
+        }
+      ],
+      "id": "P48",
+      "name": "inspect_diff enumerated every untracked file except scratch and worktree roots instead of reusing the shared generated-directory policy",
       "opened_round": 1
     }
   ],
