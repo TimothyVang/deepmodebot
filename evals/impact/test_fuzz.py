@@ -1,11 +1,13 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -13,6 +15,24 @@ from evals.impact import fuzz
 
 
 class WorkflowFuzz(unittest.TestCase):
+    def test_worker_environment_prepends_repo_local_dependencies_and_preserves_pythonpath(self):
+        scratch = fuzz.ROOT / '.scratch' / 'tmp'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            dependency_path = root / '.scratch' / 'fuzz-python'
+            dependency_path.mkdir(parents=True)
+            folder = root / 'worker'
+            with patch.object(fuzz, 'ROOT', root), patch.dict(
+                    os.environ, {'PYTHONPATH': 'inherited-path'}, clear=True):
+                environment = fuzz._worker_environment(folder)
+        self.assertEqual(environment['PYTHONPATH'].split(os.pathsep),
+                         [str(dependency_path), 'inherited-path'])
+        self.assertEqual(environment['TMP'], str(folder))
+        self.assertEqual(environment['TEMP'], str(folder))
+        self.assertEqual(environment['TMPDIR'], str(folder))
+        self.assertEqual(environment['PYTHONDONTWRITEBYTECODE'], '1')
+
     def test_seed_reproduces_workflow_and_covers_mutations(self):
         plan = fuzz.generate(17, 120)
         self.assertEqual(plan, fuzz.generate(17, 120))

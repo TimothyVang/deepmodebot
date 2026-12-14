@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 47,
+  "next_id": 48,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3321,6 +3321,35 @@
       ],
       "id": "P46",
       "name": "Missing review revision bindings allow independently approved checks on unrelated commits",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Verification docs require Playwright but omit the pinned isolated installation and runtime auto-discovery contract.",
+          "domain": "deepmodebot-harness",
+          "files": [
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 107,
+          "policy": "omp",
+          "predicted": [],
+          "proposal_sha256": "0864524ec916d840d7ceb5b411b07376fde6fc02d766af3eb25f6b7a26582827",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 107,
+          "what": "Document the pinned repo-local Playwright install and automatic browser fuzz subprocess discovery so verification instructions match runtime behavior."
+        }
+      ],
+      "id": "P47",
+      "name": "Verification docs require Playwright but omit the pinned isolated installation and runtime auto-discovery contract.",
       "opened_round": 1
     }
   ],

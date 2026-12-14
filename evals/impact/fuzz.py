@@ -218,6 +218,17 @@ def validate_run(target, plan, opt_in, timeout, action_timeout, trust_desktop):
             raise ValueError('operator Tk source requires explicit --trust-desktop-entrypoint')
 
 
+def _worker_environment(folder):
+    environment = dict(os.environ, TMP=str(folder), TEMP=str(folder), TMPDIR=str(folder),
+                       PYTHONDONTWRITEBYTECODE='1')
+    local_packages = ROOT / '.scratch' / 'fuzz-python'
+    if local_packages.is_dir():
+        inherited = environment.get('PYTHONPATH')
+        environment['PYTHONPATH'] = (str(local_packages) if not inherited else
+                                     os.pathsep.join((str(local_packages), inherited)))
+    return environment
+
+
 @contextmanager
 def worker_directory(scratch):
     temp = tempfile.TemporaryDirectory(prefix='workflow-fuzz-', dir=scratch)
@@ -244,8 +255,7 @@ def run(target, plan, *, opt_in=False, timeout=30, action_timeout=2, trust_deskt
     with worker_directory(scratch) as folder:
         plan_path, journal_path = folder / 'plan.json', folder / 'journal.jsonl'
         plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf8')
-        environment = dict(os.environ, TMP=str(folder), TEMP=str(folder), TMPDIR=str(folder),
-                           PYTHONDONTWRITEBYTECODE='1')
+        environment = _worker_environment(folder)
         command = [sys.executable, str(Path(__file__).resolve()), '--worker', target,
                    str(plan_path), str(journal_path), str(max(1, int(action_timeout * 1000)))]
         with (folder / 'stderr.txt').open('w+', encoding='utf8') as errors:
@@ -312,9 +322,9 @@ Examples:
   python evals/impact/fuzz.py --target browser --subject .scratch/subject.json --steps 50 --seed 17 --allow-disposable-targets --output .scratch/failure.json
   python evals/impact/fuzz.py --target desktop --subject .scratch/tk-subject.json --steps 50 --allow-disposable-targets --trust-desktop-entrypoint
   python evals/impact/fuzz.py --target desktop --replay .scratch/failure.json --allow-disposable-targets --trust-desktop-entrypoint
-Python 3.10+ with Tk; browser additionally requires Playwright >=1.48 in the chosen interpreter.
-For a local-only install: py -3 -m pip install --target .scratch/fuzz-python playwright
-Then set PYTHONPATH to the absolute .scratch/fuzz-python directory before py -3 -B.
+Python 3.10+ with Tk; browser additionally requires the pinned Playwright dependency.
+For a local-only install: py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt
+Fuzz workers automatically discover and prepend .scratch/fuzz-python to PYTHONPATH while preserving inherited paths.
 No global dependency installation or browser download is required with installed Chrome/Edge.
 """
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter, epilog=(
@@ -329,7 +339,7 @@ No global dependency installation or browser download is required with installed
         'create_app() returning a withdrawn Tk root and requires --trust-desktop-entrypoint. '
         'Trusted Python runs with your process privileges, not a security sandbox. No URLs, CDP, profiles '
         'or real-user sessions. Use --subject-format for the complete JSON contract. '
-        'Python 3.10+ required; use the Python runtime containing Playwright and Tk. '
+        'Python 3.10+ with Tk required; repo-local .scratch/fuzz-python is auto-discovered. '
         'A replay accepts a saved report or schema-1 plan. Exit 0=pass, 1=failure/timeout, 2=invalid input.'))
     parser.add_argument('--subject-format', action='version', version=subject_format,
                         help='print the complete operator target contract and runtime setup')
