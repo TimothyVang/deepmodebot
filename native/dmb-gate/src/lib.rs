@@ -346,14 +346,12 @@ jobs:
         let go_syms = map::extract_symbols("go", "func (s *Srv) Handle() {}\ntype Config struct {}\n");
         assert_eq!(go_syms, vec!["Handle", "Config"]);
 
-        let root = std::path::Path::new("C:/repo");
-        assert!(guard::is_allowed_write(root, std::path::Path::new("C:/repo/src/a.rs"), &[]));
-        assert!(!guard::is_allowed_write(root, std::path::Path::new("C:/other/a.rs"), &[]));
-        assert!(guard::is_allowed_write(
-            root,
-            std::path::Path::new("C:/other/a.rs"),
-            &[std::path::PathBuf::from("C:/other")]
-        ));
+        let base = std::env::temp_dir();
+        let root = base.join("repo");
+        let other = base.join("other");
+        assert!(guard::is_allowed_write(&root, &root.join("src/a.rs"), &[]));
+        assert!(!guard::is_allowed_write(&root, &other.join("a.rs"), &[]));
+        assert!(guard::is_allowed_write(&root, &other.join("a.rs"), &[other.clone()]));
     }
 
     #[test]

@@ -237,5 +237,7 @@ pub(super) fn source_digest(root: &Path) -> Option<String> {
 }
 
 pub(super) fn reusable_hashes(root: &Path, wf: &Workflow, waves: &[Vec<String>]) -> BTreeMap<String, String> {
-    Snapshot::capture(root, wf).map_or_else(BTreeMap::new, |snapshot| snapshot.hashes(root, wf, waves))
+    // Key on the canonical root so every alias of one repository (symlink, 8.3 name) shares a cache.
+    let root = dmb_core::paths::real_path(root);
+    Snapshot::capture(&root, wf).map_or_else(BTreeMap::new, |snapshot| snapshot.hashes(&root, wf, waves))
 }

@@ -34,7 +34,43 @@ fn available_memory_mb() -> Option<u64> {
     Some(bounded.map_or(host, |limit| host.min(limit)))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn available_memory_mb() -> Option<u64> {
+    use std::os::raw::{c_int, c_uint};
+    use std::sync::OnceLock;
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct VmStatistics64 {
+        free_count: u32, active_count: u32, inactive_count: u32, wire_count: u32,
+        zero_fill_count: u64, reactivations: u64, pageins: u64, pageouts: u64, faults: u64,
+        cow_faults: u64, lookups: u64, hits: u64, purges: u64,
+        purgeable_count: u32, speculative_count: u32,
+        decompressions: u64, compressions: u64, swapins: u64, swapouts: u64,
+        compressor_page_count: u32, throttled_count: u32,
+        external_page_count: u32, internal_page_count: u32,
+        total_uncompressed_pages_in_compressor: u64,
+    }
+    unsafe extern "C" {
+        fn mach_host_self() -> c_uint;
+        fn host_page_size(host: c_uint, size: *mut usize) -> c_int;
+        fn host_statistics64(host: c_uint, flavor: c_int, info: *mut c_int, count: *mut c_uint) -> c_int;
+    }
+    const HOST_VM_INFO64: c_int = 4;
+    static HOST: OnceLock<c_uint> = OnceLock::new();
+    let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+    let mut page = 0usize;
+    if unsafe { host_page_size(host, &mut page) } != 0 || page == 0 { return None; }
+    let mut stats: VmStatistics64 = unsafe { std::mem::zeroed() };
+    let mut count = (std::mem::size_of::<VmStatistics64>() / std::mem::size_of::<c_int>()) as c_uint;
+    if unsafe { host_statistics64(host, HOST_VM_INFO64, (&mut stats as *mut VmStatistics64).cast(), &mut count) } != 0 {
+        return None;
+    }
+    // Same definition as psutil: free pages net of speculative ones, plus inactive (reclaimable) pages.
+    let pages = u64::from(stats.free_count.saturating_sub(stats.speculative_count)) + u64::from(stats.inactive_count);
+    Some(pages * page as u64 / (1024 * 1024))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn available_memory_mb() -> Option<u64> { None }
 
 pub(super) struct Adaptive {

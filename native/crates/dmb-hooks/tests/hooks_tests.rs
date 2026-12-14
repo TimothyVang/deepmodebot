@@ -86,8 +86,12 @@ struct TempDir {
 
 impl TempDir {
     fn new(name: &str) -> Self {
+        Self::new_in(&env::temp_dir(), name)
+    }
+
+    fn new_in(base: &Path, name: &str) -> Self {
         let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let p = env::temp_dir().join(format!(
+        let p = base.join(format!(
             "dmb-hooks-test-{name}-{}-{id}",
             std::process::id()
         ));
@@ -227,7 +231,15 @@ fn agy_call_for_holdout(op: &str, args: &[String]) -> (&'static str, Value) {
 #[test]
 fn holdout_guard_passes_every_case_in_json_and_matrix_across_all_harnesses() {
     let mut env = EnvScope::lock();
-    let mut tmp = TempDir::new("holdout-all");
+    // The fake HOME must sit outside Unix system temp roots (/tmp, /var/folders), where the
+    // temp-sweep heuristic legitimately fires, and outside this repository, where an active
+    // proof-verification fence applies. Windows derives its temp roots from HOME instead.
+    let base = if cfg!(windows) {
+        env::temp_dir()
+    } else {
+        PathBuf::from(env::var_os("HOME").expect("HOME is set")).join(".cache")
+    };
+    let mut tmp = TempDir::new_in(&base, "holdout-all");
     let proj = tmp.path().join("proj");
     make_git_repo(&proj, "main");
     let home = tmp.path().join("home");
@@ -418,7 +430,9 @@ fn holdout_guard_passes_every_case_in_json_and_matrix_across_all_harnesses() {
     // 1d. Case folding + Windows trailing dots/spaces + NTFS ADS + UNC / cygdrive
     let caseless_hit =
         common::holdout_command_hit("cat ~/.DEEPMODEBOT-HOLDOUT/repo/files/suite.py", &proj, false);
-    assert_eq!(caseless_hit.is_some(), dmb_core::paths::CASELESS);
+    // The inline store-name rule folds case on purpose, so a mis-cased mention is denied even on
+    // case-sensitive filesystems where that spelling would name a different directory.
+    assert_eq!(caseless_hit.as_deref(), Some(common::HOLDOUT_DIR));
     if cfg!(windows) {
         assert!(common::holdout_command_hit(
             "cat ~/.deepmodebot-holdout./repo/files/suite.py",

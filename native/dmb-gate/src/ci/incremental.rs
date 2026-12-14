@@ -80,7 +80,7 @@ impl Cache {
         let envelope = Envelope { checksum: sha256_hex(data.as_bytes()), data };
         let Ok(bytes) = serde_json::to_vec(&envelope) else { return; };
         let path = self.root.join(FILE);
-        if dmb_core::paths::real_path(&path) == path {
+        if dmb_core::paths::real_path(&path) == dmb_core::paths::real_path(&self.root).join(FILE) {
             let _ = dmb_core::paths::atomic_write_bytes(&path, &bytes);
         }
     }

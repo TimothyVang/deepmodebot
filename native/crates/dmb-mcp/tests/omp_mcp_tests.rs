@@ -1642,7 +1642,7 @@ fn test_live_interactive_streaming_flushes_before_eof() {
     let (_, body2) = second_str.split_once("\r\n\r\n").unwrap();
     let second_val: Value = serde_json::from_str(body2).unwrap();
     assert_eq!(second_val["id"], json!(2));
-    assert_eq!(second_val["result"]["isError"], json!(false));
+    assert_eq!(second_val["result"]["isError"], json!(false), "{second_val}");
 
     // Close stdin cleanly and confirm server exits
     drop(in_tx);
