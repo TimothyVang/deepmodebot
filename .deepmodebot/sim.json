@@ -3448,6 +3448,38 @@
           "split": "evolve",
           "total": 4,
           "what": "Revise P49: drop the persisted (size,mtime) digest cache (3/3 reviewers: agent-writable cache plus mtime forgery bypasses anti-tamper, and an unprimed cold scan still exceeds 10s); instead give only session-stop a 60s fail-closed budget and skip untracked nested-checkout directory rows, whose digest was already the constant nonfile"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "session-stop-latency",
+          "cause_key": "P49",
+          "domain": "efficiency",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts"
+          ],
+          "fixed": [
+            "stop-hook-within-budget",
+            "worktree-add-keeps-boards-fresh",
+            "anti-tamper-unchanged",
+            "plain-nested-repo-still-counts"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "stop-hook-within-budget",
+            "worktree-add-keeps-boards-fresh",
+            "anti-tamper-unchanged",
+            "plain-nested-repo-still-counts"
+          ],
+          "proposal_sha256": "648cfa5fd6c777f5d1a819d5fd180345ffc0c753d1abf103e2b907bdef4f5fae",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Revise P49 attempt 2 after review: skip only contained linked worktrees (.worktrees/<name>/ whose .git file points at a gitdir with commondir and HEAD) instead of any untracked dir containing .git, which let an agent hide a plain nested repo's appearance"
         }
       ],
       "id": "P49",

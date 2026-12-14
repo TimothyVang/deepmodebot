@@ -287,10 +287,28 @@ fn excluded_status_row(root: &Path, code: &str, norm: &str) -> bool {
     if norm == ".scratch" || norm.starts_with(".scratch/") || norm.contains("__pycache__") {
         return true;
     }
-    // git reports an untracked nested checkout (e.g. a containment-mandated `.worktrees/<branch>/`)
-    // as one directory row whose digest is the constant "nonfile": its contents never entered the
-    // fingerprint, only its presence did, and creating a worktree must not stale every board.
-    code == "??" && norm.ends_with('/') && root.join(norm).join(".git").exists()
+    code == "??" && is_contained_linked_worktree(root, norm)
+}
+
+/// Containment puts worktrees at `.worktrees/<name>/`, which the non-git walk already skips.
+/// git reports such a linked worktree as one untracked row whose digest is the constant "nonfile",
+/// so only its presence entered the fingerprint, and adding one staled every board on the root.
+/// Plain nested repositories, and anything outside `.worktrees/`, still count.
+fn is_contained_linked_worktree(root: &Path, norm: &str) -> bool {
+    let Some(name) = norm.strip_prefix(".worktrees/").and_then(|n| n.strip_suffix('/')) else {
+        return false;
+    };
+    if name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let dir = root.join(".worktrees").join(name);
+    let Ok(pointer) = fs::read_to_string(dir.join(".git")) else {
+        return false;
+    };
+    let Some(gitdir) = pointer.trim().strip_prefix("gitdir:").map(|p| dir.join(p.trim())) else {
+        return false;
+    };
+    gitdir.join("commondir").is_file() && gitdir.join("HEAD").is_file()
 }
 
 pub fn compute_tree_fingerprint(root: &Path) -> String {
@@ -3578,7 +3596,16 @@ mod tests {
         let with_stray = compute_tree_fingerprint(&root);
         assert_ne!(with_stray, before);
         fs::write(root.join(".worktrees").join("stray.txt"), "edited source!!").unwrap();
-        assert_ne!(compute_tree_fingerprint(&root), with_stray);
+        let edited = compute_tree_fingerprint(&root);
+        assert_ne!(edited, with_stray);
+
+        for nested in [root.join(".worktrees").join("plain"), root.join("src-nested")] {
+            fs::create_dir_all(&nested).unwrap();
+            assert_eq!(git(&nested, &["init", "-q"]).code, 0);
+            fs::write(nested.join("hidden.rs"), "fn hidden() {}").unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), edited, "plain nested repo at {} must count", nested.display());
+            fs::remove_dir_all(&nested).unwrap();
+        }
 
         assert_eq!(git(&root, &["worktree", "remove", "--force", wt.to_str().unwrap()]).code, 0);
         fs::remove_dir_all(&root).unwrap();
