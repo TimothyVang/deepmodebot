@@ -283,6 +283,34 @@ fn run_git_nolock(root: &Path, args: &[&str]) -> Option<(i32, String)> {
     ))
 }
 
+fn excluded_status_row(root: &Path, code: &str, norm: &str) -> bool {
+    if norm == ".scratch" || norm.starts_with(".scratch/") || norm.contains("__pycache__") {
+        return true;
+    }
+    code == "??" && is_contained_linked_worktree(root, norm)
+}
+
+/// Containment puts worktrees at `.worktrees/<name>/`, which the non-git walk already skips.
+/// git reports such a linked worktree as one untracked row whose digest is the constant "nonfile",
+/// so only its presence entered the fingerprint, and adding one staled every board on the root.
+/// Plain nested repositories, and anything outside `.worktrees/`, still count.
+fn is_contained_linked_worktree(root: &Path, norm: &str) -> bool {
+    let Some(name) = norm.strip_prefix(".worktrees/").and_then(|n| n.strip_suffix('/')) else {
+        return false;
+    };
+    if name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let dir = root.join(".worktrees").join(name);
+    let Ok(pointer) = fs::read_to_string(dir.join(".git")) else {
+        return false;
+    };
+    let Some(gitdir) = pointer.trim().strip_prefix("gitdir:").map(|p| dir.join(p.trim())) else {
+        return false;
+    };
+    gitdir.join("commondir").is_file() && gitdir.join("HEAD").is_file()
+}
+
 pub fn compute_tree_fingerprint(root: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("ROOT:{:?}\n", real_path(root)).as_bytes());
@@ -321,10 +349,7 @@ pub fn compute_tree_fingerprint(root: &Path) -> String {
                 while let Some(rest) = norm.strip_prefix("./") {
                     norm = rest.to_string();
                 }
-                if norm == ".scratch"
-                    || norm.starts_with(".scratch/")
-                    || norm.contains("__pycache__")
-                {
+                if excluded_status_row(root, code, &norm) {
                     continue;
                 }
                 let digest = file_digest(&root.join(&norm));
@@ -3549,6 +3574,42 @@ mod tests {
     use std::env;
     use dmb_core::crypto::random_hex;
     use dmb_core::git::git;
+
+    #[test]
+    fn tree_fingerprint_ignores_untracked_nested_checkouts_only() {
+        let root = real_path(&std::env::temp_dir().join(format!("dmb-fp-nested-{}", random_hex(6))));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(git(&root, &["init", "-q"]).code, 0);
+        assert_eq!(git(&root, &["config", "user.email", "t@example.com"]).code, 0);
+        assert_eq!(git(&root, &["config", "user.name", "t"]).code, 0);
+        fs::write(root.join("a.txt"), "alpha").unwrap();
+        assert_eq!(git(&root, &["add", "a.txt"]).code, 0);
+        assert_eq!(git(&root, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]).code, 0);
+        let before = compute_tree_fingerprint(&root);
+
+        let wt = root.join(".worktrees").join("feature");
+        assert_eq!(git(&root, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]).code, 0);
+        fs::write(wt.join("inside.txt"), "nested change").unwrap();
+        assert_eq!(compute_tree_fingerprint(&root), before);
+
+        fs::write(root.join(".worktrees").join("stray.txt"), "untracked source").unwrap();
+        let with_stray = compute_tree_fingerprint(&root);
+        assert_ne!(with_stray, before);
+        fs::write(root.join(".worktrees").join("stray.txt"), "edited source!!").unwrap();
+        let edited = compute_tree_fingerprint(&root);
+        assert_ne!(edited, with_stray);
+
+        for nested in [root.join(".worktrees").join("plain"), root.join("src-nested")] {
+            fs::create_dir_all(&nested).unwrap();
+            assert_eq!(git(&nested, &["init", "-q"]).code, 0);
+            fs::write(nested.join("hidden.rs"), "fn hidden() {}").unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), edited, "plain nested repo at {} must count", nested.display());
+            fs::remove_dir_all(&nested).unwrap();
+        }
+
+        assert_eq!(git(&root, &["worktree", "remove", "--force", wt.to_str().unwrap()]).code, 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     pub(super) fn mk_repo(prefix: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("dmb-spec-{prefix}-{}", random_hex(6)));
