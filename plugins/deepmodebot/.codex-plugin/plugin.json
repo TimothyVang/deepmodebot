@@ -34,9 +34,9 @@
     ],
     "websiteURL": "https://timothyvang.github.io/deepmodebot/",
     "defaultPrompt": [
-      "$deepmodebot:deepmodebot grill me on this plan, then write the spec and cut tickets",
-      "$deepmodebot:deepmodebot fix this bug and prove it on the running app",
-      "$deepmodebot:deepmodebot review this branch before opening a PR"
+      "$deepmodebot:deepmodebot rewrite my idea in expert terms, confirm it with me, then build it",
+      "$deepmodebot:deepmodebot build 3 rough prototypes of this and recommend one",
+      "$deepmodebot:deepmodebot fix this bug and prove it on the running app"
     ],
     "composerIcon": "./assets/logo.svg",
     "logo": "./assets/logo.svg",

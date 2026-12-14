@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 51,
+  "next_id": 52,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3518,6 +3518,48 @@
       ],
       "id": "P50",
       "name": "word_variants split every prefix:/path at the colon, so network URLs yielded //host/path variants that real_path canonicalized as Windows UNC paths, triggering SMB connection attempts of 20-45 seconds",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "Prompt upgrade decoded unnumbered prose as a single deliverable, executed domain rewrites without confirming them, and swarm fanned out without checking parallelizability or cost",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/prompt-upgrade.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json"
+          ],
+          "fixed": [
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item",
+            "abbreviations-intact",
+            "numbered-granularity-kept"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item",
+            "abbreviations-intact",
+            "numbered-granularity-kept"
+          ],
+          "proposal_sha256": "7d79e4c5238ce2ba5a45e17f1b61ea499d57bb6035edd565cbb6c47b14e066ae",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Split unnumbered prose one ask per sentence with context sentences merged; run reframe and confirm meaning-changing rewrites; add a swarm preflight; refresh suggested prompts"
+        }
+      ],
+      "id": "P51",
+      "name": "Prompt upgrade decoded unnumbered prose as a single deliverable, executed domain rewrites without confirming them, and swarm fanned out without checking parallelizability or cost",
       "opened_round": 1
     }
   ],

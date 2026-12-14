@@ -6,9 +6,9 @@
   "description": "Rigorous agent engineering mode (/deep) for Google Antigravity, omp, Claude Code, and Codex: routes tasks to playbooks, enforces Full-Scope Completion, SME-in-the-loop incremental sprints, model/rate-limit resilience, root containment, real-app proof, and verifier-gated PR review.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "/deep grill me on this plan, then write the spec and cut tickets",
-    "/deep fix this bug and prove it on the running app",
-    "/review-pr 42"
+    "/deep rewrite my idea in expert terms, confirm it with me, then build it",
+    "/deep build 3 rough prototypes of this and recommend one",
+    "/deep fix this bug and prove it on the running app"
   ],
   "author": {
     "name": "Timothy Vang",
