@@ -28,6 +28,19 @@ Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen 
 
 Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
 
+## Verified autonomy
+
+Install pinned Playwright locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`. Fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths.
+
+Then run `python -B -m unittest discover -s evals/impact` with Chrome/Edge, Tk and Docker available. Drive the live loopback dashboard on a partial control run at desktop and phone sizes: counts include unstarted work, observed costs are distinct from totals and controls cannot dispatch. Verify a private plan-only campaign refuses dispatch, a second lease rejects overlap, and a seeded browser and desktop replay reproduces the recorded invariant. Use only disposable local targets for regression intake, executable checks, deployment and rollback. Never count synthetic pairs as performance evidence.
+
+For native integration run the Rust `autonomy_` tests. Exercise `dmb gate ci run --cached` twice in a disposable DAG, then edit a parent input. Check that independent jobs remain cached but the child reruns. The merge hook requires a workflow and an unchanged successful `--full` run. Removing its pre-merge event or deleting the workflow cannot authorize publication. Invalid gate options must exit 2 without mutation. In Studio, start Arena without a server verifier and check that the prompt remains available and the error appears. With a trusted independent verifier configured via `DMB_ARENA_ACCEPTANCE_JSON`, only a verified winner at the unchanged base may merge.
+## Efficient delivery
+
+Check `dmb map intel` and `dmb run --route --dry-run --json` on a small repository with a reverse caller and CODEOWNERS. Compare a bounded read-only proof plan against sequential execution and verify the edit fence releases after cancellation. Repeat with an altered source, a changed installed dependency with restored mtime, and an invalid prebuilt digest. With a trusted sccache executable, run CI across two registered worktrees; check separate targets, a shared worker and shutdown.
+
+Exercise `python -B -m unittest evals.impact.test_portfolio evals.impact.test_scheduler evals.impact.test_transfer evals.impact.test_contracts evals.impact.test_skills`. Offline controls must not authorize model runs. Verify decisions cannot reuse tasks, retirement cannot break dependencies, and shadow results never stand in for delivery. Test portable packaged invocation separately from checkout fallback.
+
 ## Gotchas
 
 The corpus is small and known during development. Concurrent host/provider load prevents a reliable speed claim from one batch. `process_finished` does not itself mean the feature is correct. Publishing gates need their own PR-head evidence; local task success does not prove them.

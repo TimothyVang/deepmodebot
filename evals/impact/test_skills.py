@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import io
 import tarfile
@@ -90,9 +91,11 @@ class SkillOptimization(unittest.TestCase):
         snap = snapshot({'deepmodebot/SKILL.md': 'Core'})
         with self.assertRaisesRegex(ValueError, 'cannot be retired'):
             skills.validate_retirement(snap, 'deepmodebot')
-        with self.assertRaises(SystemExit) as error:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
             skills.main(['preview', '--ref', 'HEAD', '--ski', 'deepmodebot'])
         self.assertEqual(error.exception.code, 2)
+        self.assertIn('unrecognized arguments: --ski deepmodebot', stderr.getvalue())
 
     def test_bad_inventory_and_unknown_compression_are_rejected(self):
         snap = snapshot({'alpha/SKILL.md': 'alpha'})
