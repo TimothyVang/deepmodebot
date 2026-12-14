@@ -13,7 +13,9 @@ fn fence_path(root: &Path) -> PathBuf {
 
 fn open_fence(root: &Path, create: bool) -> Result<File, String> {
     let path = fence_path(root);
-    if real_path(&path) != path || fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+    // Compare against the canonical root so an aliased root (8.3 name) is not mistaken for a
+    // redirected lock file.
+    if real_path(&path) != fence_path(&real_path(root)) || fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("verification lock identity changed; restore the canonical lock path".into());
     }
     OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path).map_err(|e| e.to_string())

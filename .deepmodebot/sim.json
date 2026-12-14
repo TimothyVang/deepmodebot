@@ -3725,6 +3725,32 @@
           "split": "evolve",
           "total": 3,
           "what": "Add test.yml 3-OS PR CI; macOS host_statistics64 memory probe; connection-scoped BufReader in bench; canonical root for CI cache keys and dependency cache; platform-neutral guard and holdout fixtures"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "xplat-tests",
+          "cause_key": "P53",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs"
+          ],
+          "fixed": [
+            "windows runner suite green"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "windows runner suite green"
+          ],
+          "proposal_sha256": "48e02d127eb2aac0a73c2b1caee3d1c98c9d9e337642239f7745479c8092b66d",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Treat 8.3 short-name aliases as the same directory: canonical fallback in loop rel_inside_root, fence lock compared against the canonical root, memory test expects canonical db path"
         }
       ],
       "id": "P53",

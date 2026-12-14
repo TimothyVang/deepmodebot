@@ -326,7 +326,16 @@ fn normcase_key(s: &str) -> String {
 fn rel_inside_root(candidate: &Path, root: &Path) -> Option<String> {
     let abs_root = lex_clean(root);
     let abs_cand = lex_clean(candidate);
-    let rel = abs_cand.strip_prefix(&abs_root).ok()?;
+    // Fall back to canonical forms so aliases of one directory (8.3 short names, symlinked
+    // parents) still nest.
+    let canonical = (
+        dmb_core::paths::real_path(&abs_root),
+        dmb_core::paths::real_path(&abs_cand),
+    );
+    let rel = abs_cand
+        .strip_prefix(&abs_root)
+        .or_else(|_| canonical.1.strip_prefix(&canonical.0))
+        .ok()?;
     let rel_str = norm_slash(&rel.to_string_lossy());
     if rel_str.is_empty() || rel_str == "." || rel_str.starts_with("..") {
         return None;
