@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 51,
+  "next_id": 52,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3518,6 +3518,141 @@
       ],
       "id": "P50",
       "name": "word_variants split every prefix:/path at the colon, so network URLs yielded //host/path variants that real_path canonicalized as Windows UNC paths, triggering SMB connection attempts of 20-45 seconds",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "Prompt upgrade decoded unnumbered prose as a single deliverable, executed domain rewrites without confirming them, and swarm fanned out without checking parallelizability or cost",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/prompt-upgrade.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json"
+          ],
+          "fixed": [
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item",
+            "abbreviations-intact",
+            "numbered-granularity-kept"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item",
+            "abbreviations-intact",
+            "numbered-granularity-kept"
+          ],
+          "proposal_sha256": "7d79e4c5238ce2ba5a45e17f1b61ea499d57bb6035edd565cbb6c47b14e066ae",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Split unnumbered prose one ask per sentence with context sentences merged; run reframe and confirm meaning-changing rewrites; add a swarm preflight; refresh suggested prompts"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "quoted-sentence-end-splits",
+            "single-letter-sentence-end-splits",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "quoted-sentence-end-splits",
+            "single-letter-sentence-end-splits",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "4dd8fa091ced2e7cce3e0bf241055be6f310c2e617ca589105f779f776f69d1f",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Consume closing quotes before the boundary check, keep only the abbreviation list, and move the boundary decision into sentence_end"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "quoted-sentence-end-splits",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "quoted-sentence-end-splits",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "3a6e3934478a32cda98683ce63adf28b2d4df49cba9d628a879e804325eb29ba",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Keep the per-sentence deliverable list for scope, and size and promote routes from explicit parts (numbered items, semicolons, also) exactly as before"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "paragraphs-separate-asks",
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "paragraphs-separate-asks",
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "7d8f2c34df6dd5a326466422beb802bac60f69bc73c3d7c24657214e3a806707",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Track where each paragraph starts and merge context sentences only within that paragraph"
+        }
+      ],
+      "id": "P51",
+      "name": "Prompt upgrade decoded unnumbered prose as a single deliverable, executed domain rewrites without confirming them, and swarm fanned out without checking parallelizability or cost",
       "opened_round": 1
     }
   ],

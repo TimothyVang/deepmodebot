@@ -2946,3 +2946,56 @@ fn test_tournament_rejects_ipv4_mapped_and_reserved_ipv6_urls() {
     }
     assert!(tournament::validate_https_url("https://example.com/receipt").is_ok());
 }
+
+#[test]
+fn test_prompt_upgrade_decodes_one_deliverable_per_prose_ask() {
+    let deliverables = |prompt: &str| -> (Vec<String>, String) {
+        let up = prompt_tools::upgrade_prompt(prompt, None).expect("upgrade_prompt");
+        let items = up["decoded_deliverables"]
+            .as_array()
+            .expect("decoded_deliverables")
+            .iter()
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect();
+        (items, up["route"]["size"].as_str().unwrap_or_default().to_string())
+    };
+
+    let rage = "make me an unreal engine 5 game like hill climb racing but 3d, i look at it like driving in gta. when i accelerate i do a wheelie and when i brake i do a stoppie. hills are abrupt and frequent. you die only when you land on your head then respawn at the start. coins on the map and car upgrades. add side wobble so you can side roll but less aggressive than front and back. car more elevated like a monster truck. steeper hills, tire smoke, exhaust smoke, cool audio. fuel gets you to the next checkpoint with fuel tanks in between. mud that makes the car trip, water that slows it, different biomes. air time and backflips give points, double backflips. swarm it to sub agents, go crazy and fast.";
+    let (items, _) = deliverables(rage);
+    assert!(items.len() >= 12, "prose asks collapsed into {} item(s): {items:?}", items.len());
+    for detail in ["stoppie", "monster truck", "biomes", "double backflips", "respawn"] {
+        assert!(items.iter().any(|item| item.contains(detail)), "dropped {detail}: {items:?}");
+    }
+
+    let (items, size) = deliverables(
+        "Fix the login crash in src/auth.py. It happens when the token expires. This started after the 2.3.1 release.",
+    );
+    assert_eq!(items.len(), 1, "context sentences became asks: {items:?}");
+    assert!(items[0].contains("2.3.1 release"), "{items:?}");
+    assert_ne!(size, "L");
+
+    let (items, _) = deliverables("Use a cache, e.g. Redis 7.2, for sessions. Add retries with backoff.");
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items[0].contains("e.g. Redis 7.2"), "{items:?}");
+
+    let (items, _) = deliverables("Add a dark mode toggle to settings. Thanks!");
+    assert_eq!(items, vec!["Add a dark mode toggle to settings".to_string()]);
+
+    let (items, _) = deliverables("Set the label to \"Ready.\" Add retries.");
+    assert_eq!(items.len(), 2, "quoted sentence end: {items:?}");
+
+    let (items, _) = deliverables("Update component A. Add retries. Enable logs.");
+    assert_eq!(items.len(), 3, "single-letter sentence end: {items:?}");
+
+    let (items, _) = deliverables("Add authentication\n\nThis service needs retries");
+    assert_eq!(items.len(), 2, "paragraphs separate asks: {items:?}");
+
+    let (items, size) = deliverables(
+        "Fix the login crash. The crash happens when the token expires. Expected behavior is redirecting to sign-in.",
+    );
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_ne!(size, "L", "descriptive sentences must not escalate the route size");
+
+    let (items, _) = deliverables("1. Fix auth. It crashes on login.\n2. Add retries.");
+    assert_eq!(items.len(), 2, "numbered items must keep the author's granularity: {items:?}");
+}

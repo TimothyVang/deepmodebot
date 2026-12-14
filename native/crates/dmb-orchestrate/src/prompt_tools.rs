@@ -320,7 +320,123 @@ fn split_outside_code(text: &str) -> Vec<String> {
     chunks
 }
 
-fn extract_deliverables(raw_prompt: &str) -> Vec<String> {
+const SENTENCE_ABBREVIATIONS: &[&str] = &[
+    "e.g", "i.e", "eg", "ie", "etc", "vs", "cf", "approx", "fig", "no", "mr", "mrs", "ms", "dr", "st",
+];
+const CONTEXT_SENTENCE_LEADS: &[&str] = &[
+    "it", "its", "it's", "this", "that", "these", "those", "they", "which", "because", "since",
+];
+const COURTESY_SENTENCES: &[&str] = &["thanks", "thank you", "thx", "ty", "please", "pls"];
+const CLOSING_QUOTES: &[char] = &['"', '\'', '\u{201d}', '\u{2019}', '\u{bb}'];
+
+fn ends_with_abbreviation(head: &str) -> bool {
+    let word = head
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    SENTENCE_ABBREVIATIONS.contains(&word.as_str())
+}
+
+fn sentence_end(
+    paragraph: &str,
+    start: usize,
+    (idx, ch): (usize, char),
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+) -> Option<usize> {
+    let mut end = idx + ch.len_utf8();
+    while let Some((quote_idx, quote)) = chars.next_if(|(_, c)| CLOSING_QUOTES.contains(c)) {
+        end = quote_idx + quote.len_utf8();
+    }
+    let boundary = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+    (boundary && !ends_with_abbreviation(&paragraph[start..idx])).then_some(end)
+}
+
+fn split_sentences(paragraph: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let mut in_ticks = false;
+    let mut parens = 0usize;
+    let mut chars = paragraph.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '`' => in_ticks = !in_ticks,
+            '(' if !in_ticks => parens += 1,
+            ')' if !in_ticks && parens > 0 => parens -= 1,
+            '.' | '!' | '?' if !in_ticks && parens == 0 => {
+                if let Some(end) = sentence_end(paragraph, start, (idx, ch), &mut chars) {
+                    sentences.push(paragraph[start..end].trim().to_string());
+                    start = end;
+                }
+            }
+            _ => {}
+        }
+    }
+    let tail = paragraph[start..].trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+    sentences
+}
+
+/// One entry per ask in unnumbered prose: paragraphs and sentence ends separate asks,
+/// sentences that lean on the previous one (`It crashes…`, `This started…`) stay with it,
+/// and bare courtesies carry no scope.
+fn prose_asks(text: &str) -> Vec<String> {
+    let mut asks: Vec<String> = Vec::new();
+    let mut paragraph = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                paragraph.push(' ');
+            }
+            paragraph.push_str(line.trim());
+        }
+        let paragraph_ends = line.trim().is_empty() || lines.peek().is_none();
+        if !paragraph_ends || paragraph.is_empty() {
+            continue;
+        }
+        let collapsed = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+        paragraph.clear();
+        let paragraph_start = asks.len();
+        for sentence in split_sentences(&collapsed) {
+            let bare = sentence
+                .trim_end_matches(['.', '!', '?'])
+                .trim()
+                .to_ascii_lowercase();
+            if COURTESY_SENTENCES.contains(&bare.as_str()) {
+                continue;
+            }
+            let lead = bare
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+            let continues_paragraph = asks.len() > paragraph_start;
+            match asks.last_mut() {
+                Some(previous) if continues_paragraph && CONTEXT_SENTENCE_LEADS.contains(&lead) => {
+                    previous.push(' ');
+                    previous.push_str(&sentence);
+                }
+                _ => asks.push(sentence),
+            }
+        }
+    }
+    asks
+}
+
+fn prose_parts(text: &str, split_prose_sentences: bool) -> Vec<String> {
+    let asks = if split_prose_sentences {
+        prose_asks(text)
+    } else {
+        vec![text.split_whitespace().collect::<Vec<_>>().join(" ")]
+    };
+    asks.iter().flat_map(|ask| split_outside_code(ask)).collect()
+}
+
+fn extract_deliverables(raw_prompt: &str, split_prose_sentences: bool) -> Vec<String> {
     let text = raw_prompt.trim();
     if text.is_empty() {
         return Vec::new();
@@ -358,8 +474,7 @@ fn extract_deliverables(raw_prompt: &str) -> Vec<String> {
             raw_parts.extend(split_outside_code(&block));
         }
     } else {
-        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        raw_parts.extend(split_outside_code(&collapsed));
+        raw_parts.extend(prose_parts(text, split_prose_sentences));
     }
 
     let mut deduped: Vec<String> = Vec::new();
@@ -451,7 +566,8 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     }
 
     let mut route = classify_prompt(&cleaned, has_factory, empty_dir);
-    let raw_deliverables = extract_deliverables(raw_prompt);
+    let raw_deliverables = extract_deliverables(raw_prompt, true);
+    let routing_parts = extract_deliverables(raw_prompt, false).len();
     let hardcore_mode = !has_minimal_opt_out(&cleaned);
     let hardcore_system = is_hardcore_system(&cleaned);
     let is_sensitive = is_sensitive_prompt(&cleaned)
@@ -481,7 +597,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
         && route["mode"].as_str() == Some("bug-fix")
         && !r.defect_word.is_match(&cleaned)
     {
-        route["mode"] = json!(if deliverables.len() >= 2 {
+        route["mode"] = json!(if routing_parts >= 2 {
             "phased-build"
         } else {
             "feature"
@@ -499,9 +615,9 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
             _ => 0,
         };
         let mut floor_size = route["size"].as_str().unwrap_or("M").to_string();
-        if hardcore_mode && (hardcore_system || deliverables.len() >= 3) {
+        if hardcore_mode && (hardcore_system || routing_parts >= 3) {
             floor_size = "L".to_string();
-        } else if deliverables.len() >= 2 || is_sensitive {
+        } else if routing_parts >= 2 || is_sensitive {
             if rank(&floor_size) < 2 {
                 floor_size = "M".to_string();
             }
