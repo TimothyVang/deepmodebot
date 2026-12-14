@@ -3587,6 +3587,37 @@
           "split": "evolve",
           "total": 4,
           "what": "Consume closing quotes before the boundary check, keep only the abbreviation list, and move the boundary decision into sentence_end"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "prompt-upgrade-decoding",
+          "cause_key": "P51",
+          "domain": "deepmodebot-harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/prompt_tools.rs"
+          ],
+          "fixed": [
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "quoted-sentence-end-splits",
+            "context-report-single-item"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "descriptive-bug-report-not-size-l",
+            "rage-prompt-twelve-deliverables",
+            "quoted-sentence-end-splits",
+            "context-report-single-item"
+          ],
+          "proposal_sha256": "3a6e3934478a32cda98683ce63adf28b2d4df49cba9d628a879e804325eb29ba",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Keep the per-sentence deliverable list for scope, and size and promote routes from explicit parts (numbered items, semicolons, also) exactly as before"
         }
       ],
       "id": "P51",

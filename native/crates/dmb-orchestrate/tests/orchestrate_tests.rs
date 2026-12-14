@@ -2987,6 +2987,12 @@ fn test_prompt_upgrade_decodes_one_deliverable_per_prose_ask() {
     let (items, _) = deliverables("Update component A. Add retries. Enable logs.");
     assert_eq!(items.len(), 3, "single-letter sentence end: {items:?}");
 
+    let (items, size) = deliverables(
+        "Fix the login crash. The crash happens when the token expires. Expected behavior is redirecting to sign-in.",
+    );
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_ne!(size, "L", "descriptive sentences must not escalate the route size");
+
     let (items, _) = deliverables("1. Fix auth. It crashes on login.\n2. Add retries.");
     assert_eq!(items.len(), 2, "numbered items must keep the author's granularity: {items:?}");
 }

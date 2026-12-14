@@ -425,7 +425,16 @@ fn prose_asks(text: &str) -> Vec<String> {
     asks
 }
 
-fn extract_deliverables(raw_prompt: &str) -> Vec<String> {
+fn prose_parts(text: &str, split_prose_sentences: bool) -> Vec<String> {
+    let asks = if split_prose_sentences {
+        prose_asks(text)
+    } else {
+        vec![text.split_whitespace().collect::<Vec<_>>().join(" ")]
+    };
+    asks.iter().flat_map(|ask| split_outside_code(ask)).collect()
+}
+
+fn extract_deliverables(raw_prompt: &str, split_prose_sentences: bool) -> Vec<String> {
     let text = raw_prompt.trim();
     if text.is_empty() {
         return Vec::new();
@@ -463,9 +472,7 @@ fn extract_deliverables(raw_prompt: &str) -> Vec<String> {
             raw_parts.extend(split_outside_code(&block));
         }
     } else {
-        for ask in prose_asks(text) {
-            raw_parts.extend(split_outside_code(&ask));
-        }
+        raw_parts.extend(prose_parts(text, split_prose_sentences));
     }
 
     let mut deduped: Vec<String> = Vec::new();
@@ -557,7 +564,8 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     }
 
     let mut route = classify_prompt(&cleaned, has_factory, empty_dir);
-    let raw_deliverables = extract_deliverables(raw_prompt);
+    let raw_deliverables = extract_deliverables(raw_prompt, true);
+    let routing_parts = extract_deliverables(raw_prompt, false).len();
     let hardcore_mode = !has_minimal_opt_out(&cleaned);
     let hardcore_system = is_hardcore_system(&cleaned);
     let is_sensitive = is_sensitive_prompt(&cleaned)
@@ -587,7 +595,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
         && route["mode"].as_str() == Some("bug-fix")
         && !r.defect_word.is_match(&cleaned)
     {
-        route["mode"] = json!(if deliverables.len() >= 2 {
+        route["mode"] = json!(if routing_parts >= 2 {
             "phased-build"
         } else {
             "feature"
@@ -605,9 +613,9 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
             _ => 0,
         };
         let mut floor_size = route["size"].as_str().unwrap_or("M").to_string();
-        if hardcore_mode && (hardcore_system || deliverables.len() >= 3) {
+        if hardcore_mode && (hardcore_system || routing_parts >= 3) {
             floor_size = "L".to_string();
-        } else if deliverables.len() >= 2 || is_sensitive {
+        } else if routing_parts >= 2 || is_sensitive {
             if rank(&floor_size) < 2 {
                 floor_size = "M".to_string();
             }
