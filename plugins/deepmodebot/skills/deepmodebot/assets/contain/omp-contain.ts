@@ -5,6 +5,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
+// Stop content-hashes every untracked file for anti-tamper freshness; on a cold OS cache a single
+// fingerprint of a large untracked tree was measured at 15s, so it gets more than per-tool budgets.
+const HOOK_TIMEOUT_MS = 10_000;
+const STOP_HOOK_TIMEOUT_MS = 60_000;
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
@@ -67,7 +71,7 @@ function callRustHook(
 		const out = execFileSync(resolveDmbBin(), ["hook", "omp", kind], {
 			input: JSON.stringify(payload),
 			encoding: "utf8",
-			timeout: 10_000,
+			timeout: kind === "session-stop" ? STOP_HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS,
 			stdio: ["pipe", "pipe", "pipe"],
 			windowsHide: true,
 		}).trim();

@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 49,
+  "next_id": 50,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3386,6 +3386,72 @@
       ],
       "id": "P48",
       "name": "inspect_diff enumerated every untracked file except scratch and worktree roots instead of reusing the shared generated-directory policy",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "session-stop-latency",
+          "cause_key": "compute_tree_fingerprint re-read every untracked file's full content on each call and counted containment-mandated .worktrees checkouts as tree content, so session-stop exceeded its 10s budget on cold large roots and any new worktree staled every board",
+          "domain": "efficiency",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs"
+          ],
+          "fixed": [
+            "stop-hook-within-budget",
+            "fingerprint-unchanged-by-worktrees",
+            "fingerprint-equivalent"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "stop-hook-within-budget",
+            "fingerprint-unchanged-by-worktrees",
+            "fingerprint-equivalent"
+          ],
+          "proposal_sha256": "c44b5be9e8775bf6f32529b1ff9c9cd8c111700ae1fe246f32493725d689bb3b",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Reuse content digests while size and mtime are unchanged, never caching files inside a 2s racy window, persisted under .scratch/spec-rubric; exclude .worktrees rows in git mode to match the walk fallback"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "session-stop-latency",
+          "cause_key": "P49",
+          "domain": "efficiency",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts"
+          ],
+          "fixed": [
+            "stop-hook-within-budget",
+            "worktree-add-keeps-boards-fresh",
+            "anti-tamper-unchanged"
+          ],
+          "missed": [],
+          "passed": 4,
+          "policy": "omp/claude-opus-5-5",
+          "predicted": [
+            "stop-hook-within-budget",
+            "worktree-add-keeps-boards-fresh",
+            "anti-tamper-unchanged"
+          ],
+          "proposal_sha256": "92647859666a6d5f7a597b2bed6d4ff08bd5a75a13903084412bb9706b87d7da",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Revise P49: drop the persisted (size,mtime) digest cache (3/3 reviewers: agent-writable cache plus mtime forgery bypasses anti-tamper, and an unprimed cold scan still exceeds 10s); instead give only session-stop a 60s fail-closed budget and skip untracked nested-checkout directory rows, whose digest was already the constant nonfile"
+        }
+      ],
+      "id": "P49",
+      "name": "compute_tree_fingerprint re-read every untracked file's full content on each call and counted containment-mandated .worktrees checkouts as tree content, so session-stop exceeded its 10s budget on cold large roots and any new worktree staled every board",
       "opened_round": 1
     }
   ],
