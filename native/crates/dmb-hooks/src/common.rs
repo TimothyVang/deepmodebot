@@ -2185,6 +2185,22 @@ fn expand_braces(text: &str, cap: usize) -> Vec<String> {
     out
 }
 
+fn is_network_scheme_separator(word: &str, colon: usize) -> bool {
+    if !word[colon..].starts_with(":/") || !word[colon + 2..].starts_with('/') {
+        return false;
+    }
+    let scheme: Vec<char> = word[..colon]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    let scheme: String = scheme.into_iter().rev().collect();
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ws" | "wss" | "ftp"
+    )
+}
+
 fn word_variants(word: &str) -> Vec<String> {
     let mut out = vec![word.to_string()];
     for (idx, _) in word.match_indices('=') {
@@ -2192,7 +2208,10 @@ fn word_variants(word: &str) -> Vec<String> {
     }
     let bytes = word.as_bytes();
     for i in 0..bytes.len().saturating_sub(1) {
-        if bytes[i] == b':' && matches!(bytes[i + 1], b'~' | b'$' | b'%' | b'/' | b'\\') {
+        if bytes[i] == b':'
+            && matches!(bytes[i + 1], b'~' | b'$' | b'%' | b'/' | b'\\')
+            && !is_network_scheme_separator(word, i)
+        {
             out.push(word[i + 1..].to_string());
         }
     }
@@ -3251,4 +3270,35 @@ pub fn holdout_tool_hit(tool_name: &str, input: &Value, cwd: &Path) -> Option<St
 
 pub fn expand_user_path(raw: &str) -> PathBuf {
     expand_home(raw.trim())
+}
+
+#[cfg(test)]
+mod network_url_variant_tests {
+    use super::*;
+
+    #[test]
+    fn network_url_schemes_never_become_unc_variants() {
+        for word in [
+            "https://github.com/org/repo/blob/main/a.md",
+            "HTTPS://Example.com/a",
+            "--url=https://github.com/org/repo",
+            "http://h.example/x",
+            "wss://h.example/x",
+            "ftp://h.example/x",
+        ] {
+            let variants = word_variants(word);
+            assert!(
+                variants.iter().all(|v| !v.starts_with("//")),
+                "network URL split into a UNC-style variant: {word} -> {variants:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_prefix_and_file_scheme_variants_are_kept() {
+        assert!(word_variants("--out:/tmp/x").contains(&"/tmp/x".to_string()));
+        assert!(word_variants("host:/etc/passwd").contains(&"/etc/passwd".to_string()));
+        assert!(word_variants("file:///C:/x").contains(&"///C:/x".to_string()));
+        assert!(word_variants("xhttps://h/x").contains(&"//h/x".to_string()));
+    }
 }
