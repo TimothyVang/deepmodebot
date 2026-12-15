@@ -1,6 +1,6 @@
 {
   "name": "deepmodebot",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "description": "Install and auto-update the pure-Rust deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
   "license": "MIT",
   "type": "module",
