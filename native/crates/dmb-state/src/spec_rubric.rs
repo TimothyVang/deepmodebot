@@ -26,6 +26,7 @@ pub const MAX_HASH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
 
 mod execution;
+pub use execution::verification_in_progress;
 use execution::{EvidenceCache, VerificationFence};
 
 /// A live OS lock, not a timestamp or receipt, controls the verification write fence.

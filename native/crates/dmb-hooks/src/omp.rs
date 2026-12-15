@@ -445,10 +445,9 @@ fn handle_shell_or_eval_tool(
     } else {
         input.get("code").and_then(Value::as_str).unwrap_or("")
     };
-    for root in std::iter::once(cwd).chain(state.gates.roots.iter().map(PathBuf::as_path)) {
-        if let Some(reason) = crate::common::target::verification_shell_deny_reason(root) {
-            return json!({ "block": true, "reason": reason });
-        }
+    let shell = (tool_name == "bash").then_some(raw_cmd);
+    if let Some(reason) = crate::common::target::session_shell_deny_reason(cwd, &state.gates.roots, shell) {
+        return json!({ "block": true, "reason": reason });
     }
     let normalized_cmd = if tool_name == "eval" {
         raw_cmd.replace(['`', '}', ']'], " ")

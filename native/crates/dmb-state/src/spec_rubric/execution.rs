@@ -30,6 +30,14 @@ impl VerificationFence {
     }
 }
 
+/// Only retry on a live holder. A missing, inaccessible or redirected lock
+/// must not keep an agent in a wait loop.
+pub fn verification_in_progress(root: &Path) -> bool {
+    open_fence(root, false).is_ok_and(|file| {
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    })
+}
+
 pub(super) fn fence_reason(root: &Path) -> Option<String> {
     let path = fence_path(root);
     if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {

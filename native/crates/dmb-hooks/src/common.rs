@@ -993,7 +993,7 @@ pub fn prune_old_files(folder: &Path, max_age_secs: u64) {
 
 pub fn rule_deny_reason(cwd: &Path, paths: &[String], command: &str) -> Option<String> {
     if !command.trim().is_empty() {
-        if let Some(reason) = target::verification_shell_deny_reason(cwd) {
+        if let Some(reason) = target::session_shell_deny_reason(cwd, &[], Some(command)) {
             return Some(format!("{reason} External shell/eval effects are unspecified, so use read tools while verification runs."));
         }
     }

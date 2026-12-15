@@ -1269,10 +1269,9 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     };
 
     if matches!(kind, AgyToolKind::Shell | AgyToolKind::Eval | AgyToolKind::Workflow) {
-        for root in std::iter::once(&session_cwd).chain(session_roots.iter()) {
-            if let Some(reason) = crate::common::target::verification_shell_deny_reason(root) {
-                return json!({ "decision": "deny", "reason": reason });
-            }
+        let shell = matches!(kind, AgyToolKind::Shell).then(|| get_cmd_arg(args));
+        if let Some(reason) = crate::common::target::session_shell_deny_reason(&session_cwd, &session_roots, shell) {
+            return json!({ "decision": "deny", "reason": reason });
         }
     }
     let rule_reason = match kind {

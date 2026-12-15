@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 57,
+  "next_id": 59,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3953,6 +3953,68 @@
       ],
       "id": "P56",
       "name": "Session edit history selects unrelated checkouts instead of the pinned merge head",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "The proof fence treats all shell reads as mutations even for literal git status commands",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/src/claude.rs",
+            "native/crates/dmb-hooks/src/agy.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 38,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "39b9b63a18049ed0631637eba2aa0b92def235ffd4cf5ca2834a15505e4528f6",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 38,
+          "what": "Let agents inspect status and files during verification without permitting writes"
+        }
+      ],
+      "id": "P57",
+      "name": "The proof fence treats all shell reads as mutations even for literal git status commands",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "An unchanged failure is treated as terminal even when the active verifier has not returned yet",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 2,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "87958905a74e7e5848ced2af1b0a5d78d211716abc35c5ffdb1cdbee0b538c37",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Keep agents working when verification is still running instead of pausing on repeated results"
+        }
+      ],
+      "id": "P58",
+      "name": "An unchanged failure is treated as terminal even when the active verifier has not returned yet",
       "opened_round": 1
     }
   ],
