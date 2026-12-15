@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 **Explicit-invocation gate:** Antigravity ignores frontmatter `disable-model-invocation: true`. Proceed with autonomous landing or `--admin` merge ONLY when the user explicitly invoked `/land-pr` or directly asked you to land/merge this PR on your own in their message. If loaded implicitly without that explicit user request, STOP and ask before any merge action.
 
+Once authorized, own the push, PR creation, check monitoring, recovery and merge through verification on the base branch. If the working tree is busy, follow pr-conversation step 7 in a separate verified worktree. Do not ask the user to execute the merge command.
+
 Read `skill://deepmodebot` (`../deepmodebot/SKILL.md`) and `skill://deepmodebot/references/techniques/pr-conversation.md` (`../deepmodebot/references/techniques/pr-conversation.md` from this folder, or `~/.gemini/config/plugins/deepmodebot/skills/deepmodebot/references/techniques/pr-conversation.md`) in full, and follow them to land the PR specified by the user.
 
 Once the explicit-invocation gate above is satisfied, `/land-pr` asks to merge on your own with no owner approval in the loop.

@@ -50,7 +50,12 @@ impl TargetGates {
     }
 
     pub fn ship(&self, fallback: &Path, sid: &str, enforced: bool, edited: bool, command: &str) -> Option<String> {
-        for root in self.targets(fallback) {
+        let roots = match pinned_merge_root(fallback, command) {
+            Ok(Some(root)) => vec![root],
+            Ok(None) => self.targets(fallback),
+            Err(reason) => return Some(reason),
+        };
+        for root in roots {
             if let Some(reason) = unavailable_target(&root) {
                 return Some(reason);
             }
@@ -97,6 +102,35 @@ impl TargetGates {
     fn targets(&self, fallback: &Path) -> Vec<PathBuf> {
         if self.roots.is_empty() { vec![real_path(fallback)] } else { self.roots.clone() }
     }
+}
+
+// Only narrow the scope for a single literal gh command. Shell composition,
+// substitutions and unpinned publishes still need the full session checks.
+fn pinned_merge_root(cwd: &Path, command: &str) -> Result<Option<PathBuf>, String> {
+    use dmb_core::git::git;
+    static PINNED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\Agh(?:\.exe)? +pr +merge +[1-9][0-9]* +(?:-R|--repo) +",
+            r"([a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+) +--(?:squash|merge|rebase) +",
+            r"--match-head-commit +([0-9a-fA-F]{40})\z"
+        )).expect("literal pinned merge pattern")
+    });
+    let Some(args) = PINNED.captures(command.trim_matches(' ')) else {
+        return Ok(None);
+    };
+    let root = real_path(cwd);
+    let head = git(&root, &["rev-parse", "--verify", "HEAD"]);
+    if head.code != 0 || !head.stdout.trim().eq_ignore_ascii_case(&args[2]) {
+        return Err(format!("Run this merge from the verified worktree with HEAD at {}. Set the tool cwd there and retry.", &args[2]));
+    }
+    let origin = git(&root, &["remote", "get-url", "origin"]);
+    let url = origin.stdout.trim().trim_end_matches('/');
+    let slug = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        .iter().find_map(|prefix| url.strip_prefix(prefix));
+    if origin.code != 0 || !slug.is_some_and(|s| s.strip_suffix(".git").unwrap_or(s).eq_ignore_ascii_case(&args[1])) {
+        return Err(format!("Merge target {} does not match this checkout's GitHub origin. Retry in its verified worktree.", &args[1]));
+    }
+    Ok(Some(root))
 }
 
 fn canonical_target_root(target: &Path, allowed: &[PathBuf]) -> Option<PathBuf> {
