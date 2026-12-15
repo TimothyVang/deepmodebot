@@ -103,3 +103,18 @@ Beyond those four, include only build and test commands and non-obvious conventi
 - Test generated validation against real data. For example, email regexes that reject `+` addressing. (DEV-LIFE)
 - Never paste customer PII, credentials, or connection strings into an AI tool. (DEV-LIFE)
 - The human's job moves to scoping requirements and edge cases up front and reviewing diffs hard. (DEV-LIFE, AI-ERA)
+
+## Multi-agent concurrency & semantic merge gates
+
+- MUST DO: Record each concurrent agent branch's read-set (files/symbols inspected or declared premises) and compare it at merge against the write-set landed on `main` since branch fork; if read-set overlaps landed write-set, hold the PR, add a live contract test against `main`, and rerun the agent on the updated base. (MULTI-FACTORY, 10:15)
+- NEVER DO: Treat a clean git merge plus mocked unit tests as proof of semantic compatibility across concurrent branches (write-skew: Branch A changes `total()` dollars->cents and updates existing callers; Branch B adds a new consumer assuming dollars with a faked unit test). (MULTI-FACTORY, 10:15)
+- MUST DO: Before writing code in a shared repo, acquire a lease-backed task claim (with crash timeout) and announce target paths on a shared intent board to catch overlaps pre-edit; on mid-run collision, `repair` the plan or `renegotiate` scope instead of destructive `retry` or blind `wait`. (MULTI-FACTORY, 07:05, 08:35)
+- MUST DO: Route agent changes by blast-radius tier — `low` (copy/docs/test-only) ships on green checks, `medium` (non-critical endpoints) canaries with auto-rollback, `high` (billing/state mutations) runs expanded verification + immutable holdout tests the agent cannot edit, `critical` (auth/payments) blocks on human approval. (MULTI-FACTORY, 18:45)
+
+```mermaid
+flowchart LR
+  B["Branch B read-set & premises"] --> M{"Overlaps landed main write-set?"}
+  A["Landed PR A write-set"] --> M
+  M -- "Yes (stale)" --> H["Hold B -> add contract test -> rerun on main"]
+  M -- "No" --> Q["Speculative merge queue -> CI -> ship/canary"]
+```

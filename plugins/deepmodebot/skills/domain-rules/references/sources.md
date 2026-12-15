@@ -106,3 +106,4 @@
 | WATERMARK | 2026-09-11 | [Claude Can Now Watermark Its Text. But How? (Explained Clearly)](https://youtu.be/vU3QK7kxvAc) |
 | WEBMCP | 2026-10-14 | [WebMCP Will Finally Make Sense After This Video](https://youtu.be/wwSeLs0daEc) |
 | X-DESIGN | 2026-10-11 | [X (Twitter) System Design Architecture Explained for Absolute Beginners](https://youtu.be/OnhaOGbLP-o) |
+| MULTI-FACTORY | 2026-12-14 | [Multiplayer Software Factories — Patrick Debois, Tessl](https://www.youtube.com/watch?v=jff02Et8VvA) |
