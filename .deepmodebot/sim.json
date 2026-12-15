@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 61,
+  "next_id": 62,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4078,6 +4078,36 @@
       ],
       "id": "P60",
       "name": "Short auth token missed full words and assigned a routine review budget to sensitive changes",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "The branch-delete rule blocked every git branch -D, so squash-merged branches (which git branch -d refuses) could only be cleaned by the user",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-hooks/src/git_guard.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard-patterns.txt",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/git-guardrails.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 4,
+          "policy": "git-guard",
+          "predicted": [],
+          "proposal_sha256": "ac139de954b39b27c603969dba14e745e103e7a39a1477ef619936c6bc2c243e",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Let the git guard allow force-deleting local branches whose changes are already on origin's default branch (ancestor or squash-merged identical content), blocking unmerged, missing, remote-tracking and shell-expanded names"
+        }
+      ],
+      "id": "P61",
+      "name": "The branch-delete rule blocked every git branch -D, so squash-merged branches (which git branch -d refuses) could only be cleaned by the user",
       "opened_round": 1
     }
   ],

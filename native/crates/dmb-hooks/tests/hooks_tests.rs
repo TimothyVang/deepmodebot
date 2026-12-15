@@ -1642,6 +1642,69 @@ fn worker_slice_fencing_design_contract_and_rust_only_no_python() {
 // ============================================================================
 
 #[test]
+fn git_guard_lets_merged_branches_be_force_deleted() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("git-guard-merged");
+    let repo = tmp.path().join("work");
+    make_git_repo(&repo, "main");
+    env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
+    let commit_file = |name: &str, body: &str| {
+        fs::write(repo.join(name), body).unwrap();
+        git(&repo, &["add", name]);
+        git(&repo, &["commit", "-q", "-m", name]);
+    };
+    git(&repo, &["branch", "ancestor"]);
+    git(&repo, &["switch", "-q", "-c", "squashed"]);
+    commit_file("a.txt", "one\n");
+    commit_file("a.txt", "two\n");
+    git(&repo, &["switch", "-q", "-c", "unmerged", "main"]);
+    commit_file("b.txt", "wip\n");
+    git(&repo, &["switch", "-q", "-c", "superseded", "main"]);
+    commit_file("c.txt", "first\n");
+    git(&repo, &["switch", "-q", "main"]);
+    // main squash-merges `squashed` and `superseded`, then changes c.txt again.
+    commit_file("a.txt", "two\n");
+    commit_file("c.txt", "first\n");
+    commit_file("c.txt", "second\n");
+
+    // Without origin refs nothing counts as merged.
+    assert!(check_git_command("git branch -D squashed", &repo).is_some());
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    for cmd in [
+        "git branch -D squashed",
+        "git branch -D ancestor squashed",
+        "git branch -d --force squashed",
+        "git branch -D -q squashed && git log -1",
+    ] {
+        assert!(check_git_command(cmd, &repo).is_none(), "merged, should ALLOW: {cmd}");
+    }
+    let repo_fwd = to_fwd(&repo);
+    let elsewhere = tmp.path();
+    assert!(check_git_command(&format!("git -C \"{repo_fwd}\" branch -D squashed"), elsewhere).is_none());
+    assert!(check_git_command(&format!("cd \"{repo_fwd}\" && git branch -D squashed"), elsewhere).is_none());
+
+    for cmd in [
+        "git branch -D unmerged",
+        "git branch -D squashed unmerged",
+        "git branch -D superseded",
+        "git branch -D missing",
+        "git branch -D main",
+        "git branch -D -r origin/main",
+        "git branch -D $B",
+        "git branch -D \"squa*\"",
+        "git branch -D squashed; git branch -D unmerged",
+    ] {
+        let reason = check_git_command(cmd, &repo);
+        assert!(reason.is_some(), "not provably merged, should BLOCK: {cmd}");
+    }
+    assert!(check_git_command("git branch -D unmerged", &repo)
+        .unwrap()
+        .contains("not provably merged"));
+    assert!(check_git_command("git branch -D squashed", elsewhere).is_some(), "outside the repo");
+}
+
+#[test]
 fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("git-guard");

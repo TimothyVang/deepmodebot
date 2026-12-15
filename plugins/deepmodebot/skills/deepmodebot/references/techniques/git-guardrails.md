@@ -7,7 +7,9 @@ Three files in `assets/git-guardrails/` do the work:
 - `git-guard.sh`: Claude Code `PreToolUse` hook for the Bash tool. Exit 2 blocks the call and returns the reason to the agent.
 - `git-guard.ts`: omp pre-tool hook. Blocks matching `bash` commands and `eval` cells.
 
-**Blocked by default:** `reset --hard`, `clean -f`, `checkout .` / `restore .` (including `--source <ref>` / `<ref> -- .` forms in current patterns), `stash clear` and `stash drop`, `worktree remove --force`, `branch -D`, `filter-branch`/`filter-repo`, `update-ref -d`, `reflog expire`, `gc --prune=now`, pushes with `--force`, `-f`, `+ref`, `--mirror`, `--delete`, `--prune` or `:ref`, pushes that name `main`, `master`, or `trunk` as the destination, and `push --all`.
+**Blocked by default:** `reset --hard`, `clean -f`, `checkout .` / `restore .` (including `--source <ref>` / `<ref> -- .` forms in current patterns), `stash clear` and `stash drop`, `worktree remove --force`, `branch -D` of a branch that is not merged, `filter-branch`/`filter-repo`, `update-ref -d`, `reflog expire`, `gc --prune=now`, pushes with `--force`, `-f`, `+ref`, `--mirror`, `--delete`, `--prune` or `:ref`, pushes that name `main`, `master`, or `trunk` as the destination, and `push --all`.
+
+**Merged branches stay deletable:** `git branch -D` (and `-d --force`) goes through when every named local branch exists and every change it made is already on `origin/HEAD`, `origin/main` or `origin/master`, whether merged normally or squash-merged with identical content. Run `git fetch` first so those refs are current. This is the `@unless-merged` line in the pattern file.
 
 **Blocked on the default branch:** while `main`, `master`, or `trunk` is checked out, a push that names no destination (`git push`, `git push origin`) or pushes `HEAD`. These are the `@branch` lines in the pattern file; the hooks check the branch in the command's working directory.
 
