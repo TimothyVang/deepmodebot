@@ -61,8 +61,17 @@ pub fn shipped_tree_mismatch(root: &Path) -> Option<String> {
     if git_head_sha(root).is_none() {
         return None;
     }
-    let mut names = git_lines(root, &["diff", "HEAD", "--name-only", "--no-renames", "--"]);
-    names.extend(git_lines(root, &["ls-files", "--others", "--exclude-standard"]));
+    let mut names = Vec::new();
+    for args in [
+        &["diff", "HEAD", "--name-only", "--no-renames", "--"][..],
+        &["ls-files", "--others", "--exclude-standard"][..],
+    ] {
+        let out = git(root, args);
+        if out.code != 0 {
+            return Some(format!("cannot compare the working tree with HEAD (git {}): {}", args.join(" "), out.stderr.trim()));
+        }
+        names.extend(out.stdout.lines().map(str::to_owned));
+    }
     let names: Vec<String> = names
         .into_iter()
         .filter(|n| n != ".scratch" && !n.starts_with(".scratch/") && !n.starts_with(".worktrees/"))

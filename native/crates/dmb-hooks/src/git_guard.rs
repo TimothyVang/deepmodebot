@@ -493,6 +493,27 @@ fn branch_rule_applies(
     branch.as_deref().is_some_and(|b| branch_re.is_match(b))
 }
 
+/// Text whose `cd`s decide where a git command runs: earlier lines plus this line up to the match.
+/// Earlier lines only count when every `cd` in them runs unconditionally; after `false && cd x`
+/// the directory is unknown, so the guard falls back to this line alone and the starting
+/// directory, as it did before lines were carried.
+fn command_context(earlier: &[String], head: &str) -> String {
+    let prior = without_subshells(&earlier.join("\n"));
+    let conditional = prior.lines().any(|line| {
+        grx().cd_re.find_iter(line).any(|m| {
+            let lead = &line[..m.start()];
+            let stmt = lead.rsplit(';').next().unwrap_or(lead);
+            stmt.contains("&&") || stmt.contains("||")
+        })
+    });
+    let own = without_subshells(head);
+    if conditional {
+        own
+    } else {
+        format!("{prior}\n{own}")
+    }
+}
+
 /// Drop every closed `( ... )` group (outside quotes): a `cd` inside a subshell or `$( ... )` does
 /// not change the directory of the commands after it. An unclosed `(` stays, because the git
 /// command being checked runs inside it.
@@ -535,6 +556,24 @@ fn block_reason(matched: &str) -> String {
     )
 }
 
+/// The first match of `rule` on `line` that applies. Every match is checked: a later `git push` on
+/// the same line can target another repository than the first.
+fn first_blocking_match<'a>(
+    rule: &Rule,
+    earlier: &[String],
+    line: &'a str,
+    base_cwd: &Path,
+    cache: &mut HashMap<EffectiveGitTarget, Option<String>>,
+) -> Option<&'a str> {
+    rule.command.find_iter(line).find_map(|hit| {
+        let applies = rule.branch.as_ref().is_none_or(|branch_re| {
+            let before = command_context(earlier, &line[..hit.start()]);
+            branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, cache)
+        });
+        applies.then_some(hit.as_str())
+    })
+}
+
 fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<String> {
     if command.is_empty() {
         return None;
@@ -548,16 +587,9 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
         let git_rule = rule.command.as_str().trim_start_matches("(?m)").starts_with("git(");
         let scan = if git_rule { &git_lines } else { &norm_lines };
         for (idx, line) in scan.iter().enumerate() {
-            let Some(hit) = rule.command.find(line) else {
-                continue;
-            };
-            if let Some(branch_re) = &rule.branch {
-                let before = without_subshells(&format!("{}\n{}", scan[..idx].join("\n"), &line[..hit.start()]));
-                if !branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, &mut branch_cache) {
-                    continue;
-                }
+            if let Some(matched) = first_blocking_match(rule, &scan[..idx], line, base_cwd, &mut branch_cache) {
+                return Some(block_reason(matched));
             }
-            return Some(block_reason(hit.as_str()));
         }
     }
     None

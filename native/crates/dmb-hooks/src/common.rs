@@ -1732,7 +1732,9 @@ pub(crate) fn blank_quoted_text_args(s: &str) -> String {
     let mut out = s.as_bytes().to_vec();
     for seg in segs {
         let Some((cmd, lead)) = segment_command(s, &seg) else { continue };
-        if !TEXT_ARG_COMMANDS.contains(&cmd.as_str()) {
+        let (Some(&(start, _)), Some(&(_, end))) = (seg.first(), seg.last()) else { continue };
+        // Text written to a file can be run later (`printf '...' > x.sh; sh x.sh`).
+        if !TEXT_ARG_COMMANDS.contains(&cmd.as_str()) || s[start..end].contains(['>', '<']) {
             continue;
         }
         for &(a, b) in &seg[lead + 1..] {
@@ -1766,11 +1768,19 @@ fn blank_listing_args(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
-/// `$(...)`, `${...}`, `$VAR` and backticks expand before the command runs (except inside single
-/// quotes), so a token holding one is never inert.
+/// `$(...)`, `${...}`, `$VAR` and backticks expand before the command runs everywhere except
+/// inside single quotes, so a word holding one outside them is never inert. Quote state is
+/// tracked across the word: `'a'$(cmd)'b'` still expands.
 fn has_substitution(tok: &str) -> bool {
-    let single_quoted = tok.len() >= 2 && tok.starts_with('\'') && tok.ends_with('\'');
-    !single_quoted && tok.contains(['$', '`'])
+    let mut in_single = false;
+    tok.chars().any(|ch| match ch {
+        '\'' => {
+            in_single = !in_single;
+            false
+        }
+        '$' | '`' => !in_single,
+        _ => false,
+    })
 }
 
 pub fn scrub_commit_messages(raw_cmd: &str) -> String {

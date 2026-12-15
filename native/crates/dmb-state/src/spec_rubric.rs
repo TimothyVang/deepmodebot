@@ -370,10 +370,7 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
         }
         let index_mode = entries.get(&path).and_then(|e| e.split(' ').next()).map(str::to_owned);
         match fs::symlink_metadata(root.join(&path)) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let target = fs::read_link(root.join(&path)).map(|t| t.to_string_lossy().into_owned());
-                entries.insert(path, format!("120000 link:{}", target.unwrap_or_default()));
-            }
+            Ok(meta) if meta.file_type().is_symlink() => dirty.push((path, "120000".to_string())),
             Ok(meta) if meta.is_file() => {
                 let mode = worktree_mode(&meta, index_mode.as_deref());
                 dirty.push((path, mode));
@@ -386,6 +383,25 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
             }
         }
     }
+    hash_dirty_entries(root, dirty, &mut entries)?;
+    // Clean/EOL filters can map different bytes to one blob (a CRLF-only edit leaves git status
+    // clean), so the on-disk size of every entry counts too. A commit never rewrites the working
+    // tree, so this stays stable across it.
+    for (path, entry) in entries.iter_mut() {
+        if let Ok(meta) = fs::symlink_metadata(root.join(path)) {
+            entry.push_str(&format!(" {}", meta.len()));
+        }
+    }
+    Some(entries)
+}
+
+/// Record each dirty path as `<mode> <blob id>`, batching through `--stdin-paths` except for names
+/// with line breaks, which that protocol cannot carry.
+fn hash_dirty_entries(
+    root: &Path,
+    dirty: Vec<(String, String)>,
+    entries: &mut BTreeMap<String, String>,
+) -> Option<()> {
     let (plain, odd): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|(p, _)| !p.contains(['\n', '\r']));
     if !plain.is_empty() {
         let paths: Vec<String> = plain.iter().map(|(p, _)| p.clone()).collect();
@@ -395,14 +411,16 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
         }
     }
     for (path, mode) in odd {
-        let digest = file_digest(&root.join(&path));
-        entries.insert(path, format!("{mode} raw:{digest}"));
+        let (0, blob) = run_git_nolock(root, &["hash-object", "--", &path])? else {
+            return None;
+        };
+        entries.insert(path, format!("{mode} {}", blob.trim()));
     }
-    Some(entries)
+    Some(())
 }
 
 /// `git hash-object --stdin-paths` applies the same clean/eol filters a commit would, so a dirty
-/// file hashes to exactly the blob id it has once committed.
+/// file (or symlink, hashed by its target) gets exactly the blob id it has once committed.
 fn hash_worktree_blobs(root: &Path, paths: &[String]) -> Option<Vec<String>> {
     let mut cmd = new_command("git");
     cmd.arg("-C")
@@ -3720,6 +3738,14 @@ mod tests {
             fs::write(root.join(odd), "two").unwrap();
             assert_ne!(compute_tree_fingerprint(&root), before, "edit to a quoted-name file");
         }
+
+        // A line-ending-only edit stales it even when git's filters would store the same blob.
+        assert_eq!(git(&root, &["config", "core.autocrlf", "true"]).code, 0);
+        let lf = compute_tree_fingerprint(&root);
+        fs::write(root.join("app.txt"), "VALUE=2\r\n").unwrap();
+        assert_ne!(compute_tree_fingerprint(&root), lf, "CRLF-only edit");
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        assert_eq!(git(&root, &["config", "--unset", "core.autocrlf"]).code, 0);
 
         // Staging scratch output (board databases, receipts) never changes the fingerprint.
         let clean = compute_tree_fingerprint(&root);

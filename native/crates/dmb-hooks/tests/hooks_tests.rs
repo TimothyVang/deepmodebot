@@ -1754,9 +1754,17 @@ fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
         "python3 -c \"__import__('o'+'s').__dict__['sys'+'tem']('git push -f origin feat')\"",
         "sed -i 's/x/git reset --hard/e' notes.md",
         "bash -c 'git push -f origin feat'",
+        "echo 'x'$(git push -f origin feat)'y'",
+        "printf 'git push -f origin feat' > ship.sh; sh ship.sh",
     ] {
         assert!(check_git_command(cmd, &feat_repo).is_some(), "still a command: {cmd}");
     }
+    // A conditional `cd` may not run, so later lines fall back to the starting directory.
+    let conditional = format!("false && cd \"{feat_fwd}\"\ngit push");
+    assert!(check_git_command(&conditional, &main_repo).is_some(), "{conditional}");
+    // Every push on a line is checked, not just the first.
+    let second = format!("cd \"{feat_fwd}\"\ngit push origin feat; cd \"{main_fwd}\" && git push");
+    assert!(check_git_command(&second, &main_repo).is_some(), "{second}");
     // A `cd` inside a subshell does not move the shell that runs the next line.
     let subshell = format!("(cd \"{feat_fwd}\")\ngit push");
     assert!(check_git_command(&subshell, &main_repo).is_some(), "{subshell}");
