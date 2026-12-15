@@ -22,8 +22,8 @@ git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +stash +(clear|drop)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +worktree +remove( +[^ ;&|]+)* +(-f|--force)
 
-# Deletes branches or rewrites history
-git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +branch( +[^ ;&|]+)* +(-[a-zA-Z]*D[a-zA-Z]*|-[a-zA-Z]*d[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*d[a-zA-Z]*|(--delete|-[a-zA-Z]*d[a-zA-Z]*)( +[^ ;&|]+)* +(--force|-[a-zA-Z]*f[a-zA-Z]*)|(--force|-[a-zA-Z]*f[a-zA-Z]*)( +[^ ;&|]+)* +(--delete|-[a-zA-Z]*d[a-zA-Z]*))( |;|&|\||\)|$)
+# Deletes branches or rewrites history. A force delete of local branches whose changes are all on origin's default branch stays allowed.
+@unless-merged git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +branch( +[^ ;&|]+)* +(-[a-zA-Z]*D[a-zA-Z]*|-[a-zA-Z]*d[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*d[a-zA-Z]*|(--delete|-[a-zA-Z]*d[a-zA-Z]*)( +[^ ;&|]+)* +(--force|-[a-zA-Z]*f[a-zA-Z]*)|(--force|-[a-zA-Z]*f[a-zA-Z]*)( +[^ ;&|]+)* +(--delete|-[a-zA-Z]*d[a-zA-Z]*))( |;|&|\||\)|$)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +(filter-branch|filter-repo)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +update-ref( +[^ ;&|]+)* +(-d|--delete)( |;|&|\||\)|$)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +reflog +expire
@@ -53,6 +53,8 @@ git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]
 struct Rule {
     command: Regex,
     branch: Option<Regex>,
+    /// `@unless-merged`: a `git branch` delete is allowed when every named local branch is merged.
+    unless_merged: bool,
 }
 
 struct GitGuardRegexes {
@@ -99,7 +101,15 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if let Some(caps) = grx().branch_rule.captures(trimmed) {
+        if let Some(rest) = trimmed.strip_prefix("@unless-merged ") {
+            let cmd_re = Regex::new(&format!("(?m){}", rest.trim_start()))
+                .map_err(|e| format!("invalid @unless-merged regex: {e}"))?;
+            rules.push(Rule {
+                command: cmd_re,
+                branch: None,
+                unless_merged: true,
+            });
+        } else if let Some(caps) = grx().branch_rule.captures(trimmed) {
             let branch_re = Regex::new(&format!("^({})$", &caps[1]))
                 .map_err(|e| format!("invalid @branch regex: {e}"))?;
             let cmd_re = Regex::new(&format!("(?m){}", &caps[2]))
@@ -107,6 +117,7 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             rules.push(Rule {
                 command: cmd_re,
                 branch: Some(branch_re),
+                unless_merged: false,
             });
         } else {
             let cmd_re = Regex::new(&format!("(?m){line}"))
@@ -114,6 +125,7 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             rules.push(Rule {
                 command: cmd_re,
                 branch: None,
+                unless_merged: false,
             });
         }
     }
@@ -246,6 +258,132 @@ fn resolve_branch_for_target(target: &EffectiveGitTarget, base_cwd: &Path) -> Op
             checked_out_branch(cwd, None).or_else(|| checked_out_branch(base_cwd, None))
         }
     }
+}
+
+fn git_in(target: &EffectiveGitTarget, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = new_command("git");
+    match target {
+        EffectiveGitTarget::UnresolvedVar => return None,
+        EffectiveGitTarget::GitDir { git_dir, cwd } => {
+            cmd.arg("--git-dir").arg(git_dir);
+            if cwd.is_dir() {
+                cmd.current_dir(cwd);
+            }
+        }
+        EffectiveGitTarget::WorkDir(cwd) => {
+            if !cwd.is_dir() {
+                return None;
+            }
+            cmd.current_dir(cwd);
+        }
+    }
+    cmd.args(args).output().ok()
+}
+
+fn git_stdout(target: &EffectiveGitTarget, args: &[&str]) -> Option<String> {
+    let out = git_in(target, args)?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn changed_paths(target: &EffectiveGitTarget, from: &str, to: &str) -> Option<Vec<String>> {
+    let out = git_in(target, &["diff", "--name-only", "--no-renames", "-z", from, to])?;
+    out.status.success().then(|| {
+        String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// Whether deleting `tip` loses nothing that `base` lacks: `tip` is in `base`'s history, or
+/// (a squash merge) no path the branch changed since it forked differs between the two.
+fn merged_into(target: &EffectiveGitTarget, tip: &str, base: &str) -> bool {
+    if git_in(target, &["merge-base", "--is-ancestor", tip, base]).is_some_and(|o| o.status.success()) {
+        return true;
+    }
+    let Some(fork) = git_stdout(target, &["merge-base", tip, base]).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let (Some(branch_changes), Some(differs)) =
+        (changed_paths(target, &fork, tip), changed_paths(target, base, tip))
+    else {
+        return false;
+    };
+    !branch_changes.iter().any(|p| differs.contains(p))
+}
+
+fn is_plain_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        && !matches!(name, "main" | "master" | "trunk" | "HEAD")
+}
+
+fn is_branch_delete_option(tok: &str) -> bool {
+    match tok.strip_prefix("--") {
+        Some(long) => matches!(long, "delete" | "force" | "quiet"),
+        None => tok.strip_prefix('-').is_some_and(|short| {
+            !short.is_empty() && short.chars().all(|c| matches!(c, 'd' | 'D' | 'f' | 'q'))
+        }),
+    }
+}
+
+/// The local branches a `git branch` delete names, or `None` when the command does anything else:
+/// remote-tracking (`-r`) deletes, other options, or names the shell would expand.
+fn branch_delete_names(from_match: &str) -> Option<Vec<&str>> {
+    let segment = from_match
+        .split(|c: char| matches!(c, ';' | '&' | '|' | ')' | '<' | '>'))
+        .next()
+        .unwrap_or_default();
+    let mut tokens = segment.split_whitespace().skip_while(|t| *t != "branch");
+    tokens.next()?;
+    let mut names = Vec::new();
+    for tok in tokens {
+        if tok.starts_with('-') {
+            is_branch_delete_option(tok).then_some(())?;
+        } else {
+            is_plain_branch_name(tok).then_some(())?;
+            names.push(tok);
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Commits of origin's default branch: `origin/HEAD`, `origin/main` and `origin/master`.
+fn default_branch_commits(target: &EffectiveGitTarget) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    for base in ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        let spec = format!("{base}^{{commit}}");
+        if let Some(sha) = git_stdout(target, &["rev-parse", "--verify", "-q", &spec]) {
+            if !sha.is_empty() && !bases.contains(&sha) {
+                bases.push(sha);
+            }
+        }
+    }
+    bases
+}
+
+/// A `git branch` delete whose every named local branch exists and is merged into origin's
+/// default branch. Anything else is not.
+fn deletes_only_merged_branches(before: &str, from_match: &str, matched: &str, base_cwd: &Path) -> bool {
+    let Some(names) = branch_delete_names(from_match) else {
+        return false;
+    };
+    let target = resolve_effective_git_target(before, matched, base_cwd);
+    let bases = default_branch_commits(&target);
+    !bases.is_empty() && names.iter().all(|name| {
+        let spec = format!("refs/heads/{name}^{{commit}}");
+        git_stdout(&target, &["rev-parse", "--verify", "-q", &spec])
+            .filter(|tip| !tip.is_empty())
+            .is_some_and(|tip| bases.iter().any(|base| merged_into(&target, &tip, base)))
+    })
 }
 
 fn is_cmd_delim_byte(b: u8) -> bool {
@@ -544,7 +682,15 @@ fn without_subshells(text: &str) -> String {
     out
 }
 
-fn block_reason(matched: &str) -> String {
+fn block_reason(rule: &Rule, matched: &str) -> String {
+    if rule.unless_merged {
+        return format!(
+            "Blocked by the git guard: \"{}\" deletes a branch that is not provably merged. \
+             Each named local branch must exist and have every change it made already on origin's default branch \
+             (origin/HEAD, origin/main or origin/master; run `git fetch` first). Delete unmerged branches yourself.",
+            matched.trim()
+        );
+    }
     let is_reward_hack = !grx().git_destructive_prefix.is_match(matched)
         && grx().reward_hack_hint.is_match(matched);
     if is_reward_hack {
@@ -570,10 +716,15 @@ fn first_blocking_match<'a>(
     cache: &mut HashMap<EffectiveGitTarget, Option<String>>,
 ) -> Option<&'a str> {
     rule.command.find_iter(line).find_map(|hit| {
-        let applies = rule.branch.as_ref().is_none_or(|branch_re| {
+        let applies = if rule.unless_merged {
             let before = command_context(earlier, &line[..hit.start()]);
-            branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, cache)
-        });
+            !deletes_only_merged_branches(&before, &line[hit.start()..], hit.as_str(), base_cwd)
+        } else {
+            rule.branch.as_ref().is_none_or(|branch_re| {
+                let before = command_context(earlier, &line[..hit.start()]);
+                branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, cache)
+            })
+        };
         applies.then_some(hit.as_str())
     })
 }
@@ -592,7 +743,7 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
         let scan = if git_rule { &git_lines } else { &norm_lines };
         for (idx, line) in scan.iter().enumerate() {
             if let Some(matched) = first_blocking_match(rule, &scan[..idx], line, base_cwd, &mut branch_cache) {
-                return Some(block_reason(matched));
+                return Some(block_reason(rule, matched));
             }
         }
     }
