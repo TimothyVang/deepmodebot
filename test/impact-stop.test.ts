@@ -29,6 +29,7 @@ test('ship commands get the long hook budget; ordinary tool calls keep the short
   expect(hookTimeoutMs('tool-call', bash('cd repo && gh pr merge 176 --squash'))).toBe(60_000);
   expect(hookTimeoutMs('tool-call', bash('git push -q 2>&1 | tail -n 2'))).toBe(60_000);
   expect(hookTimeoutMs('tool-call', { toolName: 'eval', input: { code: "sh('git commit -qm x')" } })).toBe(60_000);
+  expect(hookTimeoutMs('tool-call', bash('git \\\npush -q'))).toBe(60_000);
   expect(hookTimeoutMs('tool-call', bash('cargo test --workspace'))).toBe(10_000);
   expect(hookTimeoutMs('tool-call', { toolName: 'read', input: { path: 'a.rs' } })).toBe(10_000);
   expect(hookTimeoutMs('session-stop', {})).toBe(60_000);

@@ -104,5 +104,8 @@ pub fn require_full_for_merge(root: &Path) -> Result<(), String> {
         invalidate(&root)?;
         return Err(stale.into());
     }
-    Ok(())
+    match dmb_core::git::shipped_tree_mismatch(&root) {
+        Some(reason) => Err(format!("pre-merge full CI receipt does not cover HEAD: {reason}")),
+        None => Ok(()),
+    }
 }

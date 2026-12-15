@@ -706,26 +706,33 @@ pub fn check_pre_ship_verdict_for_cmd(
     if kind == ShipCommandKind::LocalCommit && paused {
         return None;
     }
-    if kind == ShipCommandKind::Publish
-        && paused
-        && spec_mode != SpecMode::Off
-        && (spec_enforced || has_session_board(root, session_id))
-    {
-        return Some(
-            "deepmodebot spec-rubric gate blocked push/PR while board is paused: \
-             local WIP/checkpoint commits are allowed while paused, but `git push` / `gh pr create` / `gh pr merge` \
-             require resuming (`dmb spec resume`) and verifying all specs to 100/100 fresh first."
-                .to_string(),
-        );
+    let board_gated = spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id));
+    if kind == ShipCommandKind::Publish && paused && board_gated {
+        return Some(PAUSED_PUBLISH_REASON.to_string());
     }
     if let Some(reason) = check_pre_ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo) {
         return Some(reason);
     }
     if kind == ShipCommandKind::Publish {
-        let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
-        if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
-            return dmb_gate::ci::require_full_for_merge(root).err();
+        return check_publish(root, board_gated, raw_cmd);
+    }
+    None
+}
+
+const PAUSED_PUBLISH_REASON: &str = "deepmodebot spec-rubric gate blocked push/PR while board is paused: \
+     local WIP/checkpoint commits are allowed while paused, but `git push` / `gh pr create` / `gh pr merge` \
+     require resuming (`dmb spec resume`) and verifying all specs to 100/100 fresh first.";
+
+/// Pushes and PRs must ship the tree the proofs ran on; merges also need the full-CI receipt.
+fn check_publish(root: &Path, board_gated: bool, raw_cmd: &str) -> Option<String> {
+    if board_gated {
+        if let Some(reason) = dmb_core::git::shipped_tree_mismatch(root) {
+            return Some(format!("deepmodebot spec-rubric gate blocked push/PR: {reason}"));
         }
+    }
+    let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
+    if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
+        return dmb_gate::ci::require_full_for_merge(root).err();
     }
     None
 }
@@ -1684,16 +1691,10 @@ fn collect_safe_commit_msg_spans(raw_cmd: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Commands whose quoted arguments are text, not shell: a `git commit` spelled inside a sed or
-/// perl substitution is data. Interpreters keep their code whenever it could spawn a process.
-const TEXT_ARG_COMMANDS: &[&str] = &[
-    "sed", "awk", "gawk", "perl", "python", "python3", "py", "node", "bun", "ruby", "jq", "grep", "rg",
-    "echo", "printf",
-];
-const SPAWN_HINTS: &[&str] = &[
-    "system", "exec", "spawn", "popen", "subprocess", "qx", "`", "$(", "os.", "child_process", "bun.$",
-    "shell",
-];
+/// Commands whose quoted arguments can only ever be text: a `git push` spelled inside an echo or
+/// grep pattern is data. Interpreters (perl, python, awk, sed's `e` command, ...) are left out on
+/// purpose: their code can run anything, and no substring check can prove it does not.
+const TEXT_ARG_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "jq"];
 /// Commands that only list or measure files, so naming a guarded path reads nothing and writes nothing.
 const LISTING_COMMANDS: &[&str] = &["ls", "dir", "stat", "du", "wc", "file"];
 
@@ -1739,7 +1740,7 @@ pub(crate) fn blank_quoted_text_args(s: &str) -> String {
             let quoted = tok.len() >= 2
                 && ((tok.starts_with('\'') && tok.ends_with('\''))
                     || (tok.starts_with('"') && tok.ends_with('"')));
-            if quoted && !SPAWN_HINTS.iter().any(|hint| tok.to_ascii_lowercase().contains(hint)) {
+            if quoted && !has_substitution(tok) {
                 blank_bytes(&mut out, a + 1, b - 1);
             }
         }
@@ -1757,10 +1758,19 @@ fn blank_listing_args(s: &str) -> String {
             continue;
         }
         for &(a, b) in &seg[lead + 1..] {
-            blank_bytes(&mut out, a, b);
+            if !has_substitution(&s[a..b]) {
+                blank_bytes(&mut out, a, b);
+            }
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// `$(...)`, `${...}`, `$VAR` and backticks expand before the command runs (except inside single
+/// quotes), so a token holding one is never inert.
+fn has_substitution(tok: &str) -> bool {
+    let single_quoted = tok.len() >= 2 && tok.starts_with('\'') && tok.ends_with('\'');
+    !single_quoted && tok.contains(['$', '`'])
 }
 
 pub fn scrub_commit_messages(raw_cmd: &str) -> String {

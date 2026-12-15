@@ -53,6 +53,31 @@ pub fn git_lines(root: &Path, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Proofs run on the working tree; a push or merge ships HEAD. They must agree on every file
+/// (tracked changes and untracked, non-ignored files), or a commit could carry contents no proof
+/// ever ran on. Repositories without a commit
+/// (or outside git) have nothing to compare and pass.
+pub fn shipped_tree_mismatch(root: &Path) -> Option<String> {
+    if git_head_sha(root).is_none() {
+        return None;
+    }
+    let mut names = git_lines(root, &["diff", "HEAD", "--name-only", "--no-renames", "--"]);
+    names.extend(git_lines(root, &["ls-files", "--others", "--exclude-standard"]));
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| n != ".scratch" && !n.starts_with(".scratch/") && !n.starts_with(".worktrees/"))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the working tree differs from HEAD ({}{}); the proofs cover the working tree, not what ships. \
+         Commit (or stash) these changes, then ship.",
+        names.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+        if names.len() > 5 { ", ..." } else { "" }
+    ))
+}
+
 pub fn git_head_sha(root: &Path) -> Option<String> {
     git_stdout(root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string())
 }

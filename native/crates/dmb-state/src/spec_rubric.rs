@@ -311,62 +311,92 @@ fn is_contained_linked_worktree(root: &Path, norm: &str) -> bool {
     gitdir.join("commondir").is_file() && gitdir.join("HEAD").is_file()
 }
 
-/// Every tracked or untracked path mapped to the blob id it would get if committed now.
-/// Only file contents count: `git add`, commits and branch switches that keep the same contents
-/// leave it unchanged, so proofs stay fresh across the commit that ships them.
+fn excluded_content_path(norm: &str) -> bool {
+    norm == ".scratch" || norm.starts_with(".scratch/") || norm.contains("__pycache__")
+}
+
+/// Mode a dirty path would be committed with: the executable bit where the OS has one, else the
+/// mode already in the index (Windows checkouts do not track it).
+fn worktree_mode(meta: &fs::Metadata, index_mode: Option<&str>) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = index_mode;
+        if meta.permissions().mode() & 0o111 != 0 { "100755" } else { "100644" }.to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        index_mode.unwrap_or("100644").to_string()
+    }
+}
+
+/// Every tracked or untracked path mapped to `<mode> <blob id>` as it would be committed now.
+/// Only file contents and modes count: `git add`, commits and branch switches that keep them
+/// leave it unchanged, so proofs stay fresh across the commit that ships them. Paths come from
+/// NUL-delimited git output, so names with quotes, tabs or newlines are never mangled.
 fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
-    let (0, idx_out) = run_git_nolock(root, &["-c", "core.quotePath=false", "ls-files", "-s"])? else {
+    let (0, idx_out) = run_git_nolock(root, &["ls-files", "-s", "-z"])? else {
         return None;
     };
-    let (0, st_out) = run_git_nolock(
-        root,
-        &["-c", "core.quotePath=false", "status", "--porcelain=v1", "-uall"],
-    )?
-    else {
+    let (0, st_out) = run_git_nolock(root, &["status", "--porcelain=v1", "-uall", "-z"])? else {
         return None;
     };
     let mut entries = BTreeMap::new();
-    for line in idx_out.lines() {
-        let Some((meta, path)) = line.trim_end_matches('\r').split_once('\t') else {
+    for record in idx_out.split('\0') {
+        let Some((meta, path)) = record.split_once('\t') else {
             continue;
         };
-        if let Some(blob) = meta.split_whitespace().nth(1) {
-            entries.insert(path.to_string(), blob.to_string());
+        let mut fields = meta.split_whitespace();
+        if let (Some(mode), Some(blob)) = (fields.next(), fields.next()) {
+            if !excluded_content_path(path) {
+                entries.insert(path.to_string(), format!("{mode} {blob}"));
+            }
         }
     }
     let mut dirty = Vec::new();
-    for row in st_out.lines().map(|l| l.trim_end_matches('\r')) {
-        if row.len() < 3 {
+    let mut records = st_out.split('\0');
+    while let Some(row) = records.next() {
+        if row.len() < 4 {
             continue;
         }
         let code = &row[..2];
-        let mut rel = row[3..].trim().to_string();
-        if let Some((_, rhs)) = rel.split_once(" -> ") {
-            rel = rhs.trim().to_string();
+        if code.contains('R') || code.contains('C') {
+            records.next(); // rename/copy source; the destination is `row`
         }
-        if rel.len() >= 2 && rel.starts_with('"') && rel.ends_with('"') {
-            rel = rel[1..rel.len() - 1].to_string();
-        }
-        let mut norm = rel.replace('\\', "/");
-        while let Some(rest) = norm.strip_prefix("./") {
-            norm = rest.to_string();
-        }
-        if excluded_status_row(root, code, &norm) {
+        let path = row[3..].to_string();
+        if excluded_status_row(root, code, &path) {
             continue;
         }
-        match fs::metadata(root.join(&norm)) {
-            Ok(meta) if meta.is_file() => dirty.push(norm),
+        let index_mode = entries.get(&path).and_then(|e| e.split(' ').next()).map(str::to_owned);
+        match fs::symlink_metadata(root.join(&path)) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::read_link(root.join(&path)).map(|t| t.to_string_lossy().into_owned());
+                entries.insert(path, format!("120000 link:{}", target.unwrap_or_default()));
+            }
+            Ok(meta) if meta.is_file() => {
+                let mode = worktree_mode(&meta, index_mode.as_deref());
+                dirty.push((path, mode));
+            }
             Ok(_) => {
-                entries.insert(norm, "nonfile".to_string());
+                entries.insert(path, "nonfile".to_string());
             }
             Err(_) => {
-                entries.remove(&norm);
+                entries.remove(&path);
             }
         }
     }
-    if !dirty.is_empty() {
-        let blobs = hash_worktree_blobs(root, &dirty)?;
-        entries.extend(dirty.into_iter().zip(blobs));
+    let (plain, odd): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|(p, _)| !p.contains(['\n', '\r']));
+    if !plain.is_empty() {
+        let paths: Vec<String> = plain.iter().map(|(p, _)| p.clone()).collect();
+        let blobs = hash_worktree_blobs(root, &paths)?;
+        for ((path, mode), blob) in plain.into_iter().zip(blobs) {
+            entries.insert(path, format!("{mode} {blob}"));
+        }
+    }
+    for (path, mode) in odd {
+        let digest = file_digest(&root.join(&path));
+        entries.insert(path, format!("{mode} raw:{digest}"));
     }
     Some(entries)
 }
@@ -3680,6 +3710,30 @@ mod tests {
         assert_eq!(compute_tree_fingerprint(&root), proved, "restoring the contents restores freshness");
         fs::remove_file(root.join("new.txt")).unwrap();
         assert_ne!(compute_tree_fingerprint(&root), proved, "a deleted file must stale it");
+
+        // Names git would quote in text output map to one entry, so editing them stales the board.
+        let odd = "we\"ird\\name.txt";
+        if fs::write(root.join(odd), "one").is_ok() {
+            assert_eq!(git(&root, &["add", "--", odd]).code, 0);
+            assert_eq!(git(&root, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "odd"]).code, 0);
+            let before = compute_tree_fingerprint(&root);
+            fs::write(root.join(odd), "two").unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), before, "edit to a quoted-name file");
+        }
+
+        // Staging scratch output (board databases, receipts) never changes the fingerprint.
+        let clean = compute_tree_fingerprint(&root);
+        fs::create_dir_all(root.join(".scratch")).unwrap();
+        fs::write(root.join(".scratch/board.db"), "x").unwrap();
+        assert_eq!(git(&root, &["add", "-f", ".scratch/board.db"]).code, 0);
+        assert_eq!(compute_tree_fingerprint(&root), clean, "staged scratch file");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.join("app.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), clean, "an executable-bit change must stale it");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

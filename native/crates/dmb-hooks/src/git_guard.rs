@@ -493,6 +493,32 @@ fn branch_rule_applies(
     branch.as_deref().is_some_and(|b| branch_re.is_match(b))
 }
 
+/// Drop every closed `( ... )` group (outside quotes): a `cd` inside a subshell or `$( ... )` does
+/// not change the directory of the commands after it. An unclosed `(` stays, because the git
+/// command being checked runs inside it.
+fn without_subshells(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut opens: Vec<usize> = Vec::new();
+    let mut quote: Option<char> = None;
+    for ch in text.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '(') => opens.push(out.len()),
+            (None, ')') => {
+                if let Some(start) = opens.pop() {
+                    out.truncate(start);
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn block_reason(matched: &str) -> String {
     let is_reward_hack = !grx().git_destructive_prefix.is_match(matched)
         && grx().reward_hack_hint.is_match(matched);
@@ -526,7 +552,7 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
                 continue;
             };
             if let Some(branch_re) = &rule.branch {
-                let before = format!("{}\n{}", scan[..idx].join("\n"), &line[..hit.start()]);
+                let before = without_subshells(&format!("{}\n{}", scan[..idx].join("\n"), &line[..hit.start()]));
                 if !branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, &mut branch_cache) {
                     continue;
                 }

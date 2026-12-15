@@ -20,7 +20,10 @@ export function hookTimeoutMs(kind: string, event: unknown): number {
 	const ev = event as { toolName?: unknown; input?: { command?: unknown; code?: unknown } };
 	if (ev.toolName !== "bash" && ev.toolName !== "eval") return HOOK_TIMEOUT_MS;
 	const text = ev.input?.command ?? ev.input?.code;
-	return typeof text === "string" && SHIP_COMMAND.test(text) ? SHIP_HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS;
+	if (typeof text !== "string") return HOOK_TIMEOUT_MS;
+	// Join line continuations (`\` in sh, a backtick in PowerShell) as the native classifier does.
+	const joined = text.replace(/[\\`]\r?\n/g, " ");
+	return SHIP_COMMAND.test(joined) ? SHIP_HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS;
 }
 
 function resolveDmbBin(): string {

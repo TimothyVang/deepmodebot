@@ -347,4 +347,14 @@ fn autonomy_ci_full_receipt_survives_commit_and_is_reused_until_content_changes(
     assert!(require_full_for_merge(&repo.0).is_err());
     assert_eq!(run(&args), ExitCode::SUCCESS);
     assert_eq!(runs(), 3);
+    assert!(require_full_for_merge(&repo.0).is_err(), "the edited input.txt is not in HEAD yet");
+
+    // A receipt for the working tree never authorizes a HEAD that holds other contents.
+    git(&["add", "input.txt"]);
+    git(&["commit", "-q", "-m", "input"]);
+    assert!(require_full_for_merge(&repo.0).is_ok());
+    fs::write(repo.0.join("input.txt"), "unproved").unwrap();
+    git(&["commit", "-q", "-am", "unproved"]);
+    fs::write(repo.0.join("input.txt"), "changed").unwrap();
+    assert!(require_full_for_merge(&repo.0).is_err(), "HEAD differs from the proved tree");
 }
