@@ -8,14 +8,14 @@ Use when: the user asks to babysit, get green, make merge-ready, address review 
    - `drive` (default; "babysit this", "get it green", "merge-ready"): loop to merge-ready.
    - `background`: triage without blocking, for a plan still executing.
    - `threads-only` ("address the review comments"): answer threads, touch nothing else.
-   - `check` ("check on X", "is it green"): one status pass, then report. Small or docs-only PRs get `check`, not `drive`.
+   - `check` ("check on X", "is it green"): one status pass, then report. Size alone never downgrades a delivery request.
    - Done when the mode is stated in the run's first message, before any `gh` call.
 2. Confirm nothing else is already babysitting this stack. One babysitter per stack. Done when no other live agent or job claims this stack.
 3. Find the frontier: the lowest unmerged PR. It is the only PR that matters until it merges. Read upstack threads and batch them; never fix upstack at the cost of restarting the frontier's checks. Caught upstack while the frontier is red → go back down.
    Done when the frontier PR number is named and the frozen bottom-to-top PR list is recorded.
 4. Read the forge state (GitHub CLI; never require Graphite):
    - `gh pr view <pr> --json state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,statusCheckRollup`
-   - `gh pr checks <pr> --required`; in `drive`, run `gh pr checks <pr> --watch` as a background shell job (`bash` with `timeout: 0` in omp, or background command/task/scheduler in other harnesses); re-read the PR and threads every time it returns.
+   - For pending checks in `drive` or `background`, start or reuse one read-only `dmb watch-pr <number> -R <owner/repo> --head <40-char-sha>` job in the harness. Request notification on exit and continue independent work. On exit refresh the PR and threads. If the head moved, discard stale results, recheck ownership and review the new head. For failures, compare `gh pr checks <pr> --required` with base requirements (pr-conversation step 7), separate optional failures and triage per step 10. Recover interrupted jobs after checking live state.
    - Threads: `gh api graphql` over `pullRequest.reviewThreads` (`id isResolved isOutdated comments{databaseId author body path line}`).
    - Review & security (not `check`): alongside the CI watch, run the **pr-review** technique (`references/techniques/pr-review.md`) in PR mode for the current `headRefOid` as a background subagent: steps 1-4 on the first head, then step 6 (Re-review) on each new head. When the repo opted in or the diff touches auth, permissions, parsing, or secrets, also run **security-audit** (`references/techniques/security-audit.md`, blocking = P0) on the merge head.
    - A review for an older SHA is stale: never triage it; after any push, the new head needs its own round before the PR counts as review-clean. `check` mode only reads the latest `<!-- deepmodebot:review -->` review; it never runs one.
@@ -37,7 +37,7 @@ Use when: the user asks to babysit, get green, make merge-ready, address review 
    Sole sanctioned creation: a fix whose owning PR already merged becomes a new PR on top of the remaining stack (never a rewrite of merged history); append it to the frozen stack list, drop the merged owner.
    Done when every PR's base is unchanged from the frozen list, apart from sanctioned follow-up PRs appended to it.
 10. Classify CI before any retrigger:
-    - Flake/infra → one fresh full run (`gh run rerun <run-id>`, not `--failed`/`--job`). One retry only; an identical second failure was never flake. Reclassify and read the child logs.
+    - For an evidenced flake or infrastructure failure, wait for workflow completion and retry failed jobs once (`gh run rerun <run-id> --failed`) when authorized. On repeat failure inspect the failing job logs and reclassify.
     - Failure in code the diff never touches → suspect a stale base; check `git merge-base --is-ancestor <trunk-sha> <head>` and handle it as step 6 instead of burning retries.
     - Only a failure in the diff's own code gets a commit.
     - Done when every failing required check is classified flake, stale base, or diff-caused, with its action taken.

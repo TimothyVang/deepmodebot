@@ -90,7 +90,7 @@ pub(super) fn receipt_identity(root: &Path) -> Result<String, String> {
     }
 }
 
-fn directory(parent: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn directory(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let path = parent.join(name);
     match fs::create_dir(&path) {
         Ok(()) => {},

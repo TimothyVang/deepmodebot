@@ -1103,6 +1103,7 @@ fn handle_agy_pre_invocation(
     let prev_state = mark_path.and_then(read_mark_state);
     let prev_active = prev_state.as_ref().is_some_and(|s| s.active);
     let read_only = arx().read_only_map.is_match(prompt_text);
+    let quiet = crate::common::quiet_context(read_only, spec_mode, prompt_text);
 
     if activated || spec_mode == SpecMode::Always || prev_active {
         let spec_enforced = spec_mode != SpecMode::Off && !read_only;
@@ -1133,7 +1134,7 @@ fn handle_agy_pre_invocation(
                 conv_id,
                 spec_mode,
                 activated,
-                read_only,
+                quiet,
                 spec_enforced,
                 mark_path,
                 &mut cur_state,
@@ -1147,7 +1148,7 @@ fn handle_agy_pre_invocation(
             &pre_roots[0],
             conv_id,
             spec_mode,
-            read_only,
+            quiet,
             mark_path,
             &mut inactive_state,
             &mut steps,

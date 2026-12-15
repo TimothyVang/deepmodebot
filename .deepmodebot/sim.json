@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 59,
+  "next_id": 60,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4015,6 +4015,41 @@
       ],
       "id": "P58",
       "name": "An unchanged failure is treated as terminal even when the active verifier has not returned yet",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Repeated full verification, verbose context, redundant reviewers and manual recovery burn time and usage",
+          "domain": "coding",
+          "files": [
+            "native/dmb-gate/src/ci/*",
+            "native/dmb-gate/src/ci.rs",
+            "native/crates/dmb-orchestrate/src/*",
+            "native/crates/dmb-hooks/src/*",
+            "native/crates/dmb-tools/src/github_app/*",
+            "native/crates/dmb-state/src/*",
+            "plugins/deepmodebot/skills/deepmodebot/*",
+            "native/crates/dmb-cli/src/*"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 31,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "d4c0f128ff28a06bc6d465d11db92228e98c643cd86922b83e3da009f9815eac",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 31,
+          "what": "Reuse equivalent checks, right-size agent work and recover authorized tasks without repeated polling"
+        }
+      ],
+      "id": "P59",
+      "name": "Repeated full verification, verbose context, redundant reviewers and manual recovery burn time and usage",
       "opened_round": 1
     }
   ],

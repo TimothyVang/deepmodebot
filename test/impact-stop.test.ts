@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test';
-import { hookTimeoutMs, stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
+import { hookContext, hookTimeoutMs, stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
+
+test('native hooks receive agent and task budget without unrelated session data', () => {
+  const task = { agent: {kind: 'sub'}, taskSize: 'S', quota_budget: {max_subagents_per_task: 0} };
+  const ctx = hookContext({...task, cwd: '/repo', sessionManager: {getSessionId: () => 's1'}, history: ['old']});
+  expect(ctx).toEqual({...task, cwd: '/repo', sessionId: 's1', sessionFile: ''});
+});
 
 test('unchanged proof pauses without claiming approval; a changed failure still requests recovery', () => {
   const notices: string[] = [];

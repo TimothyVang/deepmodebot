@@ -271,6 +271,35 @@ fn print_start_text(root_s: &str, banner: &str, map_overview: Option<&str>, memo
     }
 }
 
+struct StartContext {
+    budget: Value,
+    map_overview: Option<String>,
+    memory_val: Value,
+    intelligence: Option<Value>,
+}
+
+fn start_context(root: &Path, args: &[String]) -> StartContext {
+    let title_opt = opt_val(args, "title");
+    let slug_opt = opt_val(args, "slug");
+    let recall_query = title_opt.as_deref().or(slug_opt.as_deref()).unwrap_or("");
+    let budget = dmb_orchestrate::quota::auto_plan(root, recall_query);
+    let force_map = has_flag(args, "map");
+    let detailed = force_map || has_flag(args, "json") || budget["measured_size"] == "L";
+    let map_overview = if detailed && find_git_root(root).is_some() {
+        dmb_state::workspace_map::build_overview(root, true, true, !force_map)
+    } else {
+        None
+    };
+    let (tokens, items) = if detailed { (600, 12) } else { (200, 3) };
+    let memory_val = dmb_state::memory::recall_memories(root, recall_query, "", tokens, items, false)
+        .unwrap_or_else(|e| json!({ "error": e, "items": [] }));
+    let intelligence = if recall_query.is_empty() || !detailed { None } else {
+        dmb_state::workspace_map::build_task_intelligence(root, recall_query, 4000, 2).ok()
+    };
+
+    StartContext { budget, map_overview, memory_val, intelligence }
+}
+
 pub fn cmd_start(args: &[String]) -> ExitCode {
     if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
         println!(
@@ -293,26 +322,12 @@ pub fn cmd_start(args: &[String]) -> ExitCode {
         resume_board_for_start(&root, args)
     };
 
-    let force_map = has_flag(args, "map");
-    let map_overview = if find_git_root(&root).is_some() {
-        dmb_state::workspace_map::build_overview(&root, true, true, !force_map)
-    } else {
-        None
-    };
-
-    let title_opt = opt_val(args, "title");
-    let slug_opt = opt_val(args, "slug");
-    let recall_query = title_opt.as_deref().or(slug_opt.as_deref()).unwrap_or("");
-    let memory_val = dmb_state::memory::recall_memories(&root, recall_query, "", 600, 12, false)
-        .unwrap_or_else(|e| json!({ "error": e, "items": [] }));
-    let intelligence = if recall_query.is_empty() { None } else {
-        dmb_state::workspace_map::build_task_intelligence(&root, recall_query, 4000, 2).ok()
-    };
-
+    let StartContext { budget, map_overview, memory_val, intelligence } = start_context(&root, args);
     if has_flag(args, "json") {
         let payload = json!({
             "ok": true,
             "mode": board_res.mode,
+            "quota_budget": budget,
             "root": root_s,
             "banner": board_res.banner,
             "board": board_res.board,
@@ -322,6 +337,7 @@ pub fn cmd_start(args: &[String]) -> ExitCode {
         });
         println!("{}", dmb_core::json::to_pretty(&payload));
     } else {
+        println!("{}", crate::frontdoor::budget_hint(&budget));
         print_start_text(&root_s, &board_res.banner, map_overview.as_deref(), &memory_val);
         if let Some(intel) = intelligence {
             println!("\nPre-edit predicted risk: {}/100; effort: {}", intel["risk_score"],
@@ -493,6 +509,9 @@ fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<St
             root_s.to_string(),
         ],
     };
+    if spec_args[0] == "reverify-all" && !has_flag(args, "rerun") {
+        spec_args.push("--stale-only".into());
+    }
     for name in ["slug", "timeout"] {
         if let Some(val) = opt_val(args, name) {
             spec_args.push(format!("--{name}"));
@@ -508,7 +527,7 @@ fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<St
 pub fn cmd_prove(args: &[String]) -> ExitCode {
     if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
         println!(
-            "Usage: dmb prove [--root DIR] [--slug S] [--id S1] [--timeout N] [--base REF] [--staged] [--json]"
+            "Usage: dmb prove [--root DIR] [--slug S] [--id S1] [--rerun] [--timeout N] [--base REF] [--staged] [--json]"
         );
         return ExitCode::SUCCESS;
     }
@@ -745,5 +764,19 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod proof_selection {
+    use super::*;
+
+    #[test]
+    fn resume_only_stale_unless_explicitly_forced_or_targeted() {
+        let stale = "--stale-only".to_string();
+        assert!(build_prove_spec_args(".", &[], true).contains(&stale));
+        for args in [vec!["--rerun".into()], vec!["--id".into(), "S1".into()]] {
+            assert!(!build_prove_spec_args(".", &args, false).contains(&stale));
+        }
     }
 }

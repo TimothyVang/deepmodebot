@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 mod cache;
+mod shared;
 mod build_pool;
 mod options;
 mod scheduler;
@@ -1002,6 +1003,7 @@ fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>
     } else { None };
     let t0 = Instant::now();
     let cache_path = root.join(".scratch/dmb-ci-cache.kv");
+    let shared = if cached { shared::Session::open(&root, &wf, &waves) } else { None };
     let mut cache = if cached {
         load_cache(&cache_path)
     } else {
@@ -1009,7 +1011,8 @@ fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>
     };
 
     let cache_workflow = unfiltered_cache_workflow.as_ref().unwrap_or(&wf);
-    let hashes = if cached { cache::reusable_hashes(&root, cache_workflow, &waves) } else { BTreeMap::new() };
+    if let Some(session) = &shared { session.load(&mut cache); }
+    let hashes = if cached { cache::scoped_hashes(&root, cache_workflow, &waves, shared.as_ref()) } else { BTreeMap::new() };
     let results = scheduler::dispatch_with_pool(&root, &wf, &hashes, &cache, options, pool);
     let mut failed = results.iter().any(|result| result.status == "failed");
     if !failed {
@@ -1021,17 +1024,9 @@ fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>
         }
     }
     if cached {
-        let after = cache::reusable_hashes(&root, cache_workflow, &waves);
-        for result in &results {
-            cache.remove(&result.id);
-            if matches!(result.status, "passed" | "cached") {
-                if let Some(hash) = &result.hash {
-                    if after.get(&result.id) == Some(hash) {
-                        cache.insert(result.id.clone(), hash.clone());
-                    }
-                }
-            }
-        }
+        let after = cache::scoped_hashes(&root, cache_workflow, &waves, shared.as_ref());
+        cache::update(&mut cache, &results, &after);
+        if let Some(session) = shared { session.finish(&root, &cache); }
         save_cache(&cache_path, &cache);
     }
 

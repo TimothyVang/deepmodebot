@@ -35,6 +35,15 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "automate-me", "motion-graphics",
 ];
 
+fn size_rank(size: &str) -> usize {
+    match size {
+        "S" => 1,
+        "M" => 2,
+        "L" => 3,
+        _ => 0,
+    }
+}
+
 pub const DEFAULT_PANEL_SEATS: &[&str] = &[
     "claude-haiku-5-5-high",
     "gpt-6-luna",
@@ -1280,16 +1289,15 @@ pub fn verify_decision(
         .and_then(Value::as_bool)
         .unwrap_or(false)
         || (!prompt.is_empty() && rx().lean_quota.is_match(prompt));
-    let is_merge_gate = matches!(
-        primary.as_str(),
-        "shipping" | "opening-a-pr" | "pr-conversation" | "work-a-queue"
-    );
+    let is_merge_gate = crate::quota::is_merge_mode(&primary);
+    let diff_size = repo_facts["diff_size"].as_str().unwrap_or("none");
+    let quota_size = if size != "none" && size_rank(diff_size) > size_rank(&size) {
+        diff_size
+    } else {
+        &size
+    };
     let quota_budget = compute_quota_plan(
-        if matches!(size.as_str(), "S" | "M" | "L" | "none") {
-            &size
-        } else {
-            "M"
-        },
+        quota_size,
         &primary,
         repo_facts["diff_lines"].as_u64().unwrap_or(0) as usize,
         is_sensitive,
@@ -1297,20 +1305,8 @@ pub fn verify_decision(
         lean_quota,
         is_merge_gate,
     );
-    let panel_seats: Vec<&str> = if quota_budget["nested_anti_stacking"].as_bool().unwrap_or(false)
-        || lean_quota
-    {
-        Vec::new()
-    } else if size == "L"
-        || matches!(
-            primary.as_str(),
-            "tournament" | "arena" | "interrogate" | "security-audit" | "shipping"
-        )
-    {
-        DEFAULT_PANEL_SEATS.to_vec()
-    } else {
-        Vec::new()
-    };
+    let seats = quota_budget["panel_seats"].as_u64().unwrap_or(0) as usize;
+    let panel_seats = &DEFAULT_PANEL_SEATS[..seats.min(DEFAULT_PANEL_SEATS.len())];
 
     let locked_plan = if status == "APPROVED" {
         json!({
@@ -1589,12 +1585,6 @@ pub fn evaluate_reroute(
     let mut add_principles: BTreeSet<String> = BTreeSet::new();
     let mut recommended_mode = current_mode.to_string();
 
-    let size_rank = |s: &str| match s {
-        "S" => 1,
-        "M" => 2,
-        "L" => 3,
-        _ => 0,
-    };
     let diff_size = repo_facts["diff_size"].as_str().unwrap_or("none");
     if size_rank(diff_size) > size_rank(current_size) {
         triggers.push(format!(

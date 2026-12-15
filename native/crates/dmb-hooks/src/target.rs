@@ -31,7 +31,7 @@ fn print_range(value: &str) -> bool {
     range.split(',').count() <= 2 && range.split(',').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn inspection_only(command: &str) -> bool {
+pub(crate) fn inspection_only(command: &str) -> bool {
     command.split("&&").flat_map(|part| part.split([';', '|'])).all(|step| {
         step.bytes().all(|b| b.is_ascii_alphanumeric() || b" \t./_-,:".contains(&b)) && inspection_step(step)
     })

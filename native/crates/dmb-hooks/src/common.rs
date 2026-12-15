@@ -769,7 +769,7 @@ pub fn check_stop_verdict(
 }
 
 pub fn code_quality_directive() -> &'static str {
-    "deepmodebot Code Quality Backpressure (enforced on pre-ship & Stop — no blind hard caps):\n\
+    "deepmodebot Code Quality Backpressure (enforced on pre-ship & Stop â€” no blind hard caps):\n\
      1. After editing production functions, run `dmb gate quality diff --root .` (or `--functions <paths>`) to inspect cognitive/cyclomatic/nesting/NPath/erosion and record a fresh tree-bound receipt.\n\
      2. Newly added trivial pass-through forwarding wrappers are hard-blocked (never hill-climb numbers or fragment functions into wrappers).\n\
      3. Severe regressions or severe new outliers (cognitive >= 25 or nesting >= 5) block shipping & Stop until simplified OR justified via `dmb gate quality ack --root . --fn \"<file::name>\" --reason \"<concrete tradeoff>\"`."
@@ -887,7 +887,7 @@ pub fn record_thrash_signal(state: &mut ThrashState, signal: ThrashSignal<'_>) -
                 let preview: String = norm.chars().take(120).collect();
                 return Some(format!(
                     "deepmodebot Deepwork anti-thrash directive: identical shell command `{preview}` ran {} consecutive times without a code edit. \
-                     Stop re-running the same failing command — diagnose the root cause and record your pivot via: \
+                     Stop re-running the same failing command â€” diagnose the root cause and record your pivot via: \
                      dmb note --pivot \"<what failed and new hypothesis>\"",
                     state.same_shell_streak
                 ));
@@ -929,6 +929,23 @@ pub fn spec_rubric_mode(root: &Path) -> SpecMode {
     SpecMode::Session
 }
 
+// Prompt classification only affects context and delegation. First-write and
+// pre-ship checks are armed even if a question later turns into an edit.
+pub(crate) fn inspection_prompt(prompt: &str) -> bool {
+    let prompt = prompt.to_ascii_lowercase();
+    let mut words = prompt.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty());
+    matches!(words.next(), Some("what" | "why" | "how" | "where" | "when" | "which" |
+        "who" | "explain" | "describe" | "summarize" | "list" | "inspect" | "explore"))
+        && !words.any(|word| matches!(word,
+            "fix" | "edit" | "create" | "update" | "change" | "implement" | "rewrite" |
+            "remove" | "add" | "build" | "install" | "run" | "ship" | "commit" | "merge" |
+            "push" | "deploy" | "spawn" | "subagents" | "delegate" | "parallel"))
+}
+
+pub(crate) fn quiet_context(read_only: bool, mode: SpecMode, prompt: &str) -> bool {
+    read_only || (mode != SpecMode::Always && inspection_prompt(prompt))
+}
+
 pub fn spec_rubric_directive(session_id: &str, harness: HarnessKind) -> String {
     let sess_flag = if session_id.is_empty() {
         String::new()
@@ -940,29 +957,16 @@ pub fn spec_rubric_directive(session_id: &str, harness: HarnessKind) -> String {
     } else {
         format!("s-{}", session_id.chars().take(12).collect::<String>())
     };
-    match harness {
-        HarnessKind::Agy => format!(
-            "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock every deliverable via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
-             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (exact delta left to 100) and `--next`.\n\
-             3. Only `dmb spec verify` / `dmb prove` can promote a spec to 100 with real external proof; run `dmb spec reverify-all` after final edits so zero specs are stale or regressed.\n\
-             4. PreToolUse blocks repo edits before `init`, blocks tampering/shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and Stop blocks finishing while any spec < 100 unless paused."
-        ),
-        HarnessKind::Claude => format!(
-            "deepmodebot Spec-to-100 Rubric Gate (mandatory for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock deliverables via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
-             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` and `--next`.\n\
-             3. Only `dmb spec verify` / `dmb prove` reaches 100 with external proof; run `dmb spec reverify-all` after final edits.\n\
-             4. PreToolUse blocks edits before `init`, blocks shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and Stop blocks finishing while any spec < 100 unless paused."
-        ),
-        HarnessKind::Omp => format!(
-            "deepmodebot Spec-to-100 Rubric Gate (enforced by omp hooks for all write/build/fix tasks):\n\
-             1. Before editing repo files, lock every deliverable via: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" (or `dmb start`)\n\
-             2. WIP scores via `dmb spec update` are anchored (0/25/50/75/80 max) and MUST include `--gap` (what is left to reach 100) and `--next`.\n\
-             3. Only `dmb spec verify` / `dmb prove` reaches 100 with real external proof; run `dmb spec reverify-all` after final edits so zero specs are stale or regressed.\n\
-             4. tool_call blocks repo edits before `init`, blocks tampering/shipping under 100 (WIP/checkpoint commits and `dmb checkpoint --pause` stay allowed), and session_stop blocks finishing while any spec < 100 unless paused."
-        ),
-    }
+    let host = match harness {
+        HarnessKind::Agy => "Antigravity",
+        HarnessKind::Claude => "Claude",
+        HarnessKind::Omp => "omp",
+    };
+    format!(
+        "deepmodebot Spec-to-100 Rubric Gate ({host}). Before edits: dmb spec init --root . --slug {slug_hint}{sess_flag} --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\". \
+         WIP up to 80 requires --gap and --next. Prove each spec with dmb prove or dmb spec verify. \
+         Reverify stale proofs after edits. Shipping requires 100. WIP commits and dmb checkpoint --pause remain available."
+    )
 }
 
 pub fn prune_old_files(folder: &Path, max_age_secs: u64) {

@@ -23,10 +23,22 @@ fn open_fence(root: &Path, create: bool) -> Result<File, String> {
 
 impl VerificationFence {
     pub(super) fn acquire(root: &Path) -> Result<Self, String> {
+        Self::acquire_wait(root, Duration::ZERO)
+    }
+
+    fn acquire_wait(root: &Path, wait: Duration) -> Result<Self, String> {
         fs::create_dir_all(root.join(".scratch/spec-rubric")).map_err(|e| e.to_string())?;
         let file = open_fence(root, true)?;
-        file.try_lock().map_err(|e| format!("verification already active or lock unavailable: {e}"))?;
-        Ok(Self { _file: file })
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                    thread::sleep(Duration::from_millis(250).min(wait.saturating_sub(start.elapsed())));
+                }
+                Err(e) => return Err(format!("verification already active or lock unavailable: {e}")),
+            }
+        }
     }
 }
 
@@ -71,6 +83,19 @@ pub(super) struct Options {
     declarations: Vec<Declaration>,
 }
 
+fn bounded_option(flag: &str, value: &str, max: u64) -> Result<u64, String> {
+    value.parse().ok().filter(|n| (1..=max).contains(n))
+        .ok_or_else(|| format!("{flag} must be 1..={max}"))
+}
+
+fn read_execution_plan(path: &str, args: &[String]) -> Result<Vec<Declaration>, String> {
+    if has_flag(args, "--stale-only") {
+        return Err("an explicit execution plan requires the full dependency set; omit --stale-only".into());
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("read execution plan: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("invalid execution plan: {e}"))
+}
+
 impl Options {
     pub(super) fn parse(args: &[String]) -> Result<Self, String> {
         let mut jobs = 1;
@@ -79,31 +104,106 @@ impl Options {
         let mut i = 0;
         while i < args.len() {
             let flag = args[i].as_str();
-            if flag == "--json" { i += 1; continue; }
+            if matches!(flag, "--json" | "--stale-only") { i += 1; continue; }
             if !["--root", "--slug", "--session", "--jobs", "--timeout", "--execution-plan"].contains(&flag) {
                 return Err(format!("unknown reverify-all option {flag:?}"));
             }
             let value = args.get(i + 1).filter(|s| !s.starts_with("--") && !s.is_empty())
                 .ok_or_else(|| format!("{flag} requires a value"))?;
             match flag {
-                "--jobs" => {
-                    jobs = value.parse::<usize>().map_err(|_| "--jobs must be 1..=32")?;
-                    if !(1..=32).contains(&jobs) { return Err("--jobs must be 1..=32".into()); }
-                }
-                "--timeout" => {
-                    timeout = value.parse::<u64>().map_err(|_| "--timeout must be 1..=86400")?;
-                    if !(1..=86400).contains(&timeout) { return Err("--timeout must be 1..=86400".into()); }
-                }
-                "--execution-plan" => {
-                    let text = fs::read_to_string(value).map_err(|e| format!("read execution plan: {e}"))?;
-                    declarations = serde_json::from_str(&text).map_err(|e| format!("invalid execution plan: {e}"))?;
-                }
+                "--jobs" => jobs = bounded_option(flag, value, 32)? as usize,
+                "--timeout" => timeout = bounded_option(flag, value, 86400)?,
+                "--execution-plan" => declarations = read_execution_plan(value, args)?,
                 _ => {}
             }
             i += 2;
         }
         Ok(Self { jobs, timeout, declarations })
     }
+}
+
+/// A failed proof loses its receipt. Never infer authorization to run a new
+/// command from a low score, a manual update or a demoted invalid receipt.
+pub(super) fn executable_retry(row: &SpecRow) -> bool {
+    row.status == "open" && row.rounds > 0 && row.proof_receipt.is_empty()
+        && matches!(row.proof_kind.as_str(), "cmd" | "test")
+        && (row.gap_to_100.starts_with("proof command failed (exit ")
+            || row.gap_to_100.starts_with("subcheck "))
+}
+
+fn recovery_rows(conn: &Connection, rows: Vec<SpecRow>, state: &Value, requested_at: f64) -> Result<Vec<SpecRow>, String> {
+    if state["paused"] == true {
+        return Err("board paused; resume explicitly before recovering proofs".into());
+    }
+    if state["lock_ok"] != true || state["tampered_ids"] != json!([]) {
+        return Err("spec lock or receipt mismatch; inspect the board before recovery".into());
+    }
+    let mut selected = Vec::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        if state["specs"][index]["stale"] == true || (executable_retry(&row) && failed_before(conn, &row, requested_at)?) {
+            selected.push(row);
+        }
+    }
+    Ok(selected)
+}
+
+fn failed_before(conn: &Connection, row: &SpecRow, requested_at: f64) -> Result<bool, String> {
+    // Do not immediately duplicate a failure just returned by another verifier
+    // while we were waiting for its lock.
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE spec_id = ?1 AND action = 'verify-fail'
+         AND detail = ?2 AND created_at <= ?3 AND id = (SELECT MAX(id) FROM events WHERE spec_id = ?1))",
+        params![row.id, row.gap_to_100, requested_at], |r| r.get(0),
+    ).map_err(|e| e.to_string())
+}
+
+pub(super) fn reverify(root: &Path, slug: &str, args: &[String]) -> Result<i32, String> {
+    let options = Options::parse(args)?;
+    let recovery = has_flag(args, "--stale-only");
+    let started = Instant::now();
+    let requested_at = now_f64();
+    let wait = if recovery { Duration::from_secs(options.timeout) } else { Duration::ZERO };
+    let _fence = VerificationFence::acquire_wait(root, wait)?;
+    let waited = started.elapsed().as_millis();
+    let mut conn = connect(&db_path(root, slug)?)?;
+    // Run exactly the rows whose proof definitions were checked against the board lock.
+    let rows = fetch_all_specs(&conn)?;
+    let prior = recovery.then(|| evaluate_rows(root, slug, false, &conn, &rows)).transpose()?;
+    let (rows, tree) = match &prior {
+        Some(board) => (recovery_rows(&conn, rows, board, requested_at)?, board["current_tree_sha"].as_str().ok_or("missing tree")?.to_owned()),
+        None => (rows.into_iter().filter(|r| r.status == "verified").collect(), compute_tree_fingerprint(root)),
+    };
+    let plan = Plan::build(&rows, slug, &options)?;
+    let cache = plan.execute(root, options.timeout, options.jobs, &tree)?;
+    let proof = ProofContext { tree_sha: &tree, cache: Some(&cache) };
+    let (all_ok, results, state) = match prior {
+        Some(board) if rows.is_empty() => (true, Vec::new(), board),
+        _ => {
+            let (ok, results) = reverify_results(root, slug, &mut conn, &rows, options.timeout, &proof)?;
+            conn.execute("UPDATE boards SET updated_at = ?1 WHERE slug = ?2", params![now_f64(), slug])
+                .map_err(|e| e.to_string())?;
+            drop(conn);
+            (ok, results, sync_markdown(root, slug)?)
+        }
+    };
+    let passed = all_ok && state["passed"] == true;
+    let stats = json!({
+        "unique_commands": cache.len(), "requested_commands": plan.requested,
+        "jobs": options.jobs, "elapsed_ms": started.elapsed().as_millis(),
+        "stale_only": recovery, "wait_ms": waited,
+    });
+    if has_flag(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&json!({
+            "ok": passed, "reverified": results, "execution": stats, "board": state,
+        })).expect("serializable board"));
+    } else if recovery {
+        println!("{slug}: {}/{} fresh, {} rechecked, {} unique commands, {} ms",
+            state["verified_fresh"], state["total"], rows.len(), cache.len(), stats["elapsed_ms"]);
+        if !passed { println!("{}", format_gap_summary(&state)); }
+    } else {
+        println!("{}", render_markdown(&state));
+    }
+    Ok(if passed { 0 } else { 1 })
 }
 
 struct Task {
@@ -134,7 +234,7 @@ impl Plan {
         let mut indices = HashMap::<String, usize>::new();
         let mut requested = 0;
         for row in rows {
-            if !receipt_matches_row(slug, row) { continue; }
+            if !executable_retry(row) && !receipt_matches_row(slug, row) { continue; }
             let checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).map_err(|e| e.to_string())?;
             let commands = checks.iter().map(|c| (c.proof_cmd.as_str(), c.proof_kind == "test")).chain(
                 matches!(row.proof_kind.as_str(), "cmd" | "test").then_some((row.proof_cmd.as_str(), row.proof_kind == "test")));
@@ -312,6 +412,77 @@ mod efficiency_proof {
         assert_eq!(evidence.len(), 1);
         assert_eq!(run_evidence_cached(&root, "cmd", command, 5, Some(&evidence)).0, 0);
         assert_eq!(run_evidence_cached(&root, "test", command, 5, Some(&evidence)).0, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_only_waits_for_verification_and_checks_critic_artifacts_outside_tree() {
+        let root = super::super::tests::mk_repo("critic-recovery");
+        let repo = root.to_str().unwrap();
+        let init = [
+            "init", "--root", repo, "--slug", "board", "--title", "Review report",
+            "--spec", "S1|Independent review|critic:report.md",
+        ].map(String::from);
+        assert_eq!(run_cli_inner(&init).unwrap(), 0);
+        let report = root.join(".scratch/report.md");
+        fs::write(&report, "reviewed").unwrap();
+        let verify = [
+            "verify", "--root", repo, "--slug", "board", "--id", "S1",
+            "--artifact", ".scratch/report.md", "--critic-verdict", "approve",
+            "--critic-notes", "The report was reviewed and is complete.",
+        ].map(String::from);
+        assert_eq!(run_cli_inner(&verify).unwrap(), 0);
+        let recover = || run_cli_inner(&["reverify-all", "--stale-only", "--root", repo, "--slug", "board", "--timeout", "5"].map(String::from));
+        let fence = VerificationFence::acquire(&root).unwrap();
+        assert!(VerificationFence::acquire(&root).is_err());
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(fence);
+        });
+        assert_eq!(recover().unwrap(), 0);
+        release.join().unwrap();
+        fs::write(&report, "no longer approved").unwrap();
+        assert_eq!(recover().unwrap(), 1);
+        let db = connect(&db_path(&root, "board").unwrap()).unwrap();
+        let row = fetch_spec_row(&db, "S1").unwrap().unwrap();
+        assert_eq!(row.rounds, 2);
+        assert!(row.gap_to_100.contains("fresh critic approval required"));
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_only_recovers_failed_commands_and_skips_fresh_or_unattempted_proofs() {
+        let root = super::super::tests::mk_repo("proof-recovery");
+        let repo = root.to_str().unwrap();
+        let init = [
+            "init", "--root", repo, "--slug", "board", "--title", "Recover changed proofs",
+            "--spec", "S1|First deliverable|cmd:git rev-parse HEAD >> .scratch/runs.txt",
+            "--spec", "S2|Second deliverable|cmd:git grep -q VALUE=2 -- app.txt",
+            "--spec", "S3|Unattempted proof|cmd:git rev-parse HEAD >> .scratch/unrequested.txt",
+        ].map(String::from);
+        assert_eq!(run_cli_inner(&init).unwrap(), 0);
+        let verify = |id| run_cli_inner(&["verify", "--root", repo, "--slug", "board", "--id", id].map(String::from)).unwrap();
+        let recover = || run_cli_inner(&["reverify-all", "--stale-only", "--root", repo, "--slug", "board"].map(String::from));
+        let runs = || fs::read_to_string(root.join(".scratch/runs.txt")).unwrap().lines().count();
+        assert_eq!(verify("S1"), 0);
+        assert_eq!(verify("S2"), 1);
+        assert_eq!(recover().unwrap(), 1);
+        assert_eq!(runs(), 1);
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        assert_eq!(recover().unwrap(), 1, "S3 still needs its first explicit verification");
+        assert_eq!(runs(), 2);
+        assert!(!root.join(".scratch/unrequested.txt").exists());
+        assert_eq!(verify("S3"), 0);
+        assert_eq!(recover().unwrap(), 0);
+        assert_eq!(runs(), 2);
+        let db = connect(&db_path(&root, "board").unwrap()).unwrap();
+        let rows = fetch_all_specs(&db).unwrap();
+        assert_eq!(rows.iter().map(|row| row.rounds).collect::<Vec<_>>(), [2, 3, 1]);
+        db.execute("UPDATE specs SET proof_cmd = 'git rev-parse HEAD >> .scratch/tampered.txt' WHERE id='S1'", []).unwrap();
+        drop(db);
+        assert!(recover().is_err());
+        assert!(!root.join(".scratch/tampered.txt").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -522,6 +693,8 @@ mod efficiency_proof {
 
     #[test]
     fn efficiency_proof_rejects_invalid_options_and_mutated_tree() {
+        let incompatible = ["--execution-plan", "plan.json", "--stale-only"].map(String::from);
+        assert!(Options::parse(&incompatible).err().unwrap().contains("full dependency set"));
         for args in [vec!["--jobs","0"], vec!["--jobs"], vec!["--unknown"], vec!["--timeout","wat"]] {
             assert!(Options::parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
         }

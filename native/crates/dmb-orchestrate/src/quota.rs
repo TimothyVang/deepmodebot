@@ -26,7 +26,7 @@ const PY_BENIGN_FLAGS: &[&str] = &["-B", "-u", "-s", "-S", "-E", "-I", "-O", "-O
 const OUTER_HARNESS_ENV_KEYS: &[(&str, &[&str])] = &[
     ("teamwork", &["TEAMWORK_RUN_ID", "TEAMWORK_ROLE", "TEAMWORK_ORCHESTRATOR"]),
     ("swarm", &["SWARM_ID", "AGY_SWARM_MEMBER", "SWARM_WORKER"]),
-    ("subagent", &["DEEPMODEBOT_SUBAGENT_DEPTH", "AGY_PARENT_CONVERSATION_ID"]),
+    ("subagent", &["DEEPMODEBOT_SUBAGENT_DEPTH", "DEEPMODEBOT_WORKER_ID", "AGY_PARENT_CONVERSATION_ID"]),
 ];
 
 struct QuotaRegexes {
@@ -895,7 +895,7 @@ pub fn trace_findings(path: &Path, fmt: &str) -> Result<Value, String> {
 
 pub fn detect_outer_harness(root: Option<&Path>, explicit: &str) -> String {
     let choice = explicit.trim().to_ascii_lowercase();
-    if matches!(choice.as_str(), "none" | "teamwork" | "swarm" | "subagent") {
+    if matches!(choice.as_str(), "teamwork" | "swarm" | "subagent") {
         return choice;
     }
     for (kind, keys) in OUTER_HARNESS_ENV_KEYS {
@@ -923,19 +923,175 @@ pub fn detect_outer_harness(root: Option<&Path>, explicit: &str) -> String {
     "none".to_string()
 }
 
+pub(crate) fn is_merge_mode(mode: &str) -> bool {
+    matches!(mode, "shipping" | "opening-a-pr" | "pr-conversation" | "work-a-queue")
+}
+
+fn is_discovery_mode(mode: &str) -> bool {
+    matches!(mode, "question" | "read-only" | "exploration" | "discovery")
+        || (crate::autoroute::READ_ONLY_MODES.contains(&mode)
+            && !crate::autoroute::FLEXIBLE_SIZE_MODES.contains(&mode))
+}
+
+#[derive(Default)]
+struct ChangeSummary {
+    lines: usize,
+    files: usize,
+    sensitive: bool,
+    unknown_size: bool,
+}
+
+impl ChangeSummary {
+    fn observe(&mut self, name: &str, lines: Option<usize>) {
+        self.files += 1;
+        self.sensitive |= crate::self_grill::is_sensitive_path(name)
+            || name.starts_with(".deepmodebot/") || name.ends_with("SKILL.md");
+        self.unknown_size |= lines.is_none();
+        self.lines = self.lines.saturating_add(lines.unwrap_or(0));
+    }
+
+    fn size(&self, requested: &str) -> &'static str {
+        match requested {
+            _ if self.sensitive || self.lines > 250 || self.files > 8 => "L",
+            "L" => "L",
+            "M" => "M",
+            _ if self.unknown_size || self.lines > 30 || self.files > 2 => "M",
+            "S" => "S",
+            _ if self.lines > 0 || self.files > 0 => "S",
+            _ => "M",
+        }
+    }
+}
+
+// Planning only needs counts and paths. Do not hash the entire checkout or read
+// untracked files (including symlinks) to decide how many agents to budget.
+fn measure_changes(root: &Path, base: Option<&str>) -> Result<ChangeSummary, String> {
+    let mut diff = ChangeSummary::default();
+    if !is_git_root_or_worktree(root) && base.is_none() {
+        return Ok(diff);
+    }
+    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z"];
+    if let Some(reference) = base {
+        if reference.is_empty() || reference.starts_with('-') {
+            return Err("invalid --base".into());
+        }
+        args.push(reference);
+    } else if run_git(root, &["rev-parse", "--verify", "HEAD"]).code == 0 {
+        args.push("HEAD");
+    } else {
+        diff.unknown_size = true;
+        args.push("--cached");
+    }
+    args.push("--");
+    let tracked = run_git(root, &args);
+    let untracked = run_git(root, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    if tracked.code != 0 || untracked.code != 0 {
+        return Err("could not measure Git changes, check repository and --base".into());
+    }
+    for row in tracked.stdout.split_terminator('\0') {
+        let mut parts = row.splitn(3, '\t');
+        let added = parts.next().and_then(|n| n.parse::<usize>().ok());
+        let removed = parts.next().and_then(|n| n.parse::<usize>().ok());
+        let name = parts.next().ok_or("invalid Git numstat record")?;
+        diff.observe(name, added.zip(removed).map(|(a, b)| a.saturating_add(b)));
+    }
+    for name in untracked.stdout.split_terminator('\0') {
+        diff.observe(name, None);
+    }
+    Ok(diff)
+}
+
+#[derive(Default)]
+struct PlanOptions {
+    task: String,
+    mode: String,
+    size: String,
+    base: Option<String>,
+    lines: usize,
+    sensitive: bool,
+    outer: String,
+    lean: bool,
+    merge: bool,
+}
+
+impl PlanOptions {
+    fn task_size(&self, route: &Value) -> &str {
+        if !self.size.is_empty() || self.task.is_empty() {
+            return &self.size;
+        }
+        static QUESTION: OnceLock<Regex> = OnceLock::new();
+        let question = QUESTION.get_or_init(|| Regex::new(
+            r"(?i)^\s*(?:what|why|where|when|who|how (?:does|do|is|can)|explain|describe|read[- ]only|explore|list|investigate|summarize)\b"
+        ).expect("question pattern"));
+        if matches!(route["intent"].as_str(), Some("question" | "audit"))
+            || (route["intent"] != "execute" && question.is_match(&self.task))
+        {
+            return "none";
+        }
+        if crate::autoroute::is_hardcore_system(&self.task) || route["size"] == "L" {
+            return "L";
+        }
+        if crate::autoroute::has_minimal_opt_out(&self.task) || route["size"] == "S" {
+            return "S";
+        }
+        ""
+    }
+
+    fn plan(&self, root: &Path) -> Result<Value, String> {
+        let route = crate::tournament::classify_prompt(&self.task, false, false);
+        let requested = self.task_size(&route);
+        let merge = self.merge || is_merge_mode(&self.mode)
+            || is_merge_mode(route["mode"].as_str().unwrap_or_default());
+        let read_only = !merge && (requested == "none" || is_discovery_mode(&self.mode));
+        let base = self.base.clone().or_else(|| {
+            if merge { crate::self_grill::auto_merge_base(root) } else { None }
+        });
+        let mut diff = if read_only && base.is_none() {
+            ChangeSummary::default()
+        } else {
+            measure_changes(root, base.as_deref())?
+        };
+        diff.lines = diff.lines.max(self.lines);
+        diff.sensitive |= self.sensitive || crate::autoroute::is_sensitive_prompt(&self.task);
+        let size = if read_only { "none" } else { diff.size(requested) };
+        let outer = detect_outer_harness(Some(root), &self.outer);
+        let mut budget = compute_quota_plan(size, &self.mode, diff.lines, diff.sensitive, &outer, self.lean, merge);
+        budget["measured_size"] = json!(size);
+        budget["sensitive"] = json!(diff.sensitive);
+        budget["diff_lines"] = json!(diff.lines);
+        budget["diff_files"] = json!(diff.files);
+        Ok(budget)
+    }
+}
+
+pub fn auto_plan(root: &Path, task: &str) -> Value {
+    let opts = PlanOptions { task: task.to_owned(), ..Default::default() };
+    opts.plan(root).unwrap_or_else(|error| {
+        let outer = detect_outer_harness(Some(root), "auto");
+        let mut plan = compute_quota_plan("L", "feature", 0, true, &outer, false, false);
+        plan["measured_size"] = json!("L");
+        plan["sensitive"] = json!(true);
+        plan["warning"] = json!(error);
+        plan
+    })
+}
+
 pub fn compute_quota_plan(
     size: &str,
-    _mode: &str,
+    mode: &str,
     diff_lines: usize,
     is_sensitive: bool,
     outer_harness: &str,
     lean_mode: bool,
     is_merge_gate: bool,
 ) -> Value {
-    let norm_size = if matches!(size, "S" | "M" | "L" | "none") {
-        size
-    } else {
-        "M"
+    let read_only = !is_merge_gate && (size == "none" || is_discovery_mode(mode));
+    let norm_size = match size {
+        _ if read_only => "none",
+        _ if is_sensitive || diff_lines > 250 => "L",
+        "L" => "L",
+        "S" if diff_lines <= 30 && !is_merge_gate => "S",
+        _ => "M",
     };
     let nested = matches!(outer_harness, "teamwork" | "swarm" | "subagent");
     let subagent_models = json!({
@@ -943,7 +1099,7 @@ pub fn compute_quota_plan(
         "researcher": "flash",
         "comment-sicko": "flash",
         "mechanical": "flash",
-        "slice_worker": if matches!(norm_size, "S" | "M") || lean_mode { "flash" } else { "inherit" },
+        "slice_worker": if norm_size != "L" { "flash" } else { "inherit" },
         "reviewer": "flash",
         "security-reviewer": "flash",
         "panel_verifier": "flash",
@@ -973,9 +1129,9 @@ pub fn compute_quota_plan(
             "budget_mode": "inline-zero-spawn",
             "outer_harness": "none",
             "nested_anti_stacking": false,
-            "max_subagents_per_task": if norm_size == "S" { 0 } else { 1 },
+            "max_subagents_per_task": 0,
             "max_review_subagents": 0,
-            "panel_seats": if norm_size == "S" && is_merge_gate { 1 } else { 0 },
+            "panel_seats": 0,
             "max_review_rounds": 1,
             "max_parallel_worktrees": 1,
             "review_strategy": "author-inline-checklist",
@@ -985,7 +1141,7 @@ pub fn compute_quota_plan(
         });
     }
 
-    if lean_mode || (norm_size == "M" && !is_sensitive && diff_lines <= 500) {
+    if norm_size == "M" {
         return json!({
             "budget_mode": "lean-single-bundle",
             "outer_harness": "none",
@@ -998,7 +1154,7 @@ pub fn compute_quota_plan(
             "review_strategy": "single-prosecutor-bundle-all-4-lenses",
             "rereview_strategy": "delta-only-reuse-warm-reviewer",
             "subagent_models": subagent_models,
-            "rationale": "Pack 1 prosecutor-bundle.md and run at most 1 read-only reviewer covering all 4 lenses + Hotspot Sieve (replaces 4 separate cold-cache lens subagents + 3-seat mid-flight panels; ~85% lower token burn).",
+            "rationale": "Use one reviewer for all lenses and send only changed hunks for follow-up review.",
         });
     }
 
@@ -1544,56 +1700,37 @@ pub fn run_quota_cli(args: &[String]) -> ExitCode {
 
 fn cli_quota_plan(args: &[String]) -> ExitCode {
     let mut root: Option<PathBuf> = None;
-    let mut size = "M".to_string();
-    let mut mode = "feature".to_string();
-    let mut diff_lines = 0usize;
-    let mut sensitive = false;
-    let mut outer_harness = "auto".to_string();
-    let mut lean = false;
-    let mut merge_gate = false;
+    let mut opts = PlanOptions::default();
     let mut as_json = false;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--root" => match next_val(args, &mut i, "--root") {
-                Ok(v) => root = Some(PathBuf::from(v)),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--size" => match next_val(args, &mut i, "--size") {
-                Ok(v) => size = v.to_string(),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--mode" => match next_val(args, &mut i, "--mode") {
-                Ok(v) => mode = v.to_string(),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--diff-lines" => match next_val(args, &mut i, "--diff-lines").and_then(|v| v.parse().map_err(|_| "invalid --diff-lines".to_string())) {
-                Ok(v) => diff_lines = v,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--sensitive" => sensitive = true,
-            "--outer-harness" => match next_val(args, &mut i, "--outer-harness") {
-                Ok(v) => outer_harness = v.to_string(),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--lean" => lean = true,
-            "--merge-gate" => merge_gate = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--sensitive" => opts.sensitive = true,
+            "--lean" => opts.lean = true,
+            "--merge-gate" => opts.merge = true,
             "--json" => as_json = true,
+            "--root" | "--size" | "--mode" | "--task" | "--base" | "--outer-harness" | "--diff-lines" => {
+                let Ok(value) = next_val(args, &mut i, flag) else {
+                    eprintln!("quota plan: {flag} requires a value");
+                    return ExitCode::from(2);
+                };
+                match flag {
+                    "--root" => root = Some(PathBuf::from(value)),
+                    "--size" => opts.size = value.to_owned(),
+                    "--mode" => opts.mode = value.to_owned(),
+                    "--task" => opts.task = value.to_owned(),
+                    "--base" => opts.base = Some(value.to_owned()),
+                    "--outer-harness" => opts.outer = value.to_owned(),
+                    _ => match value.parse() {
+                        Ok(n) => opts.lines = n,
+                        Err(_) => {
+                            eprintln!("invalid --diff-lines");
+                            return ExitCode::from(2);
+                        }
+                    },
+                }
+            }
             other => {
                 eprintln!("quota plan: unknown arg {other:?}");
                 return ExitCode::from(2);
@@ -1601,8 +1738,14 @@ fn cli_quota_plan(args: &[String]) -> ExitCode {
         }
         i += 1;
     }
-    let outer = detect_outer_harness(root.as_deref(), &outer_harness);
-    let plan = compute_quota_plan(&size, &mode, diff_lines, sensitive, &outer, lean, merge_gate);
+    let root = root.as_deref().unwrap_or_else(|| Path::new("."));
+    let plan = match reject_unsafe_root(root).and_then(|r| opts.plan(&r)) {
+        Ok(plan) => plan,
+        Err(e) => {
+            eprintln!("quota plan: {e}");
+            return ExitCode::from(2);
+        }
+    };
     if as_json {
         println!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
     } else {
