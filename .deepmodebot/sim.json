@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 54,
+  "next_id": 55,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3755,6 +3755,43 @@
       ],
       "id": "P53",
       "name": "Cross-platform test suites never ran on PRs; publish-time cargo test failed on Linux/macOS/Windows from platform-specific assumptions (macOS memory probe missing, per-call BufReader dropping keep-alive bytes, non-canonical CI cache roots, Windows-only guard paths, holdout fixture under /tmp)",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Merge gates re-proved unchanged content and misread shell text: tree and CI fingerprints hashed HEAD, a full CI run never reused its own receipt, hook regexes treated quoted sed/perl text and prior-line cd as commands, proof and hook timeouts were too short, and spec/sim help was missing",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/git_guard.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/dmb-gate/src/ci.rs",
+            "native/dmb-gate/src/ci/options.rs",
+            "native/dmb-gate/src/ci/receipt.rs",
+            "native/dmb-gate/src/sim.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 4,
+          "policy": "deepmodebot-merge-gates",
+          "predicted": [],
+          "proposal_sha256": "d300eed1e664e9158191454513af183de0ffb1d72ea5fea821d334bcd48f7979",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Content-only spec and CI fingerprints, reuse of a matching full-CI receipt (--rerun to force), token-level blanking of text arguments for git/ship rules, multi-line cd tracking, listing-command allowance, @@:open edit headers, 60s ship-hook budget, 1800s proof default, spec/sim usage"
+        }
+      ],
+      "id": "P54",
+      "name": "Merge gates re-proved unchanged content and misread shell text: tree and CI fingerprints hashed HEAD, a full CI run never reused its own receipt, hook regexes treated quoted sed/perl text and prior-line cd as commands, proof and hook timeouts were too short, and spec/sim help was missing",
       "opened_round": 1
     }
   ],
