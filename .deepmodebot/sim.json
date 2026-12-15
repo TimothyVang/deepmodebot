@@ -3684,6 +3684,32 @@
           "split": "evolve",
           "total": 3,
           "what": "Release 0.11.3 so the npm package, plugin manifests, and native binary all carry the merged fixes"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "P52",
+          "domain": "release",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".omp-plugin/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.claude-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 1,
+          "policy": "deepmodebot-release",
+          "predicted": [],
+          "proposal_sha256": "12b60e5c5a52d0ba36d8af21ef5d5a03e93d4a1cc48f383c75edec9572e7eba7",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Release 0.11.4: bump plugin and marketplace manifest versions so installs and dmb update pick up the merged gate changes (#178)"
         }
       ],
       "id": "P52",
