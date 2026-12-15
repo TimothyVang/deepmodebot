@@ -1,6 +1,6 @@
 use crate::common::{
-    find_sub_floor_min_flag, is_windows_path_token, is_windows_path_value, scrub_commit_messages,
-    word_base,
+    blank_quoted_text_args, find_sub_floor_min_flag, is_windows_path_token, is_windows_path_value,
+    scrub_commit_messages, word_base,
 };
 use dmb_core::paths::lexically_normalize;
 use dmb_core::process::new_command;
@@ -71,13 +71,13 @@ fn grx() -> &'static GitGuardRegexes {
     RE.get_or_init(|| GitGuardRegexes {
         branch_rule: Regex::new(r"^@branch +([^ ]+) +(.+)$").expect("valid regex"),
         benign_search: Regex::new(r"^ *(grep|rg|echo|printf) +[^;&|<>()`$]*$").expect("valid regex"),
-        cd_re: Regex::new(r#"(?:^|[;&|(\s])cd +(?:(?:-L|-P) +)*("[^"]*"|'[^']*'|[^ ;&|)]+)"#)
+        cd_re: Regex::new(r#"(?:^|[;&|(\s])cd +(?:(?:-L|-P) +)*("[^"]*"|'[^']*'|[^\s;&|)]+)"#)
             .expect("valid regex"),
         git_c_re: Regex::new(r#" +-C +("[^"]*"|'[^']*'|[^ ;&|]+)"#).expect("valid regex"),
         git_dir_re: Regex::new(r#" +--git-dir(?:=| +)("[^"]*"|'[^']*'|[^ ;&|]+)"#)
             .expect("valid regex"),
         env_git_dir_re: Regex::new(
-            r#"(?:^|[;&|(\s])(?:export +)?GIT_DIR=("[^"]*"|'[^']*'|[^ ;&|)]+)"#,
+            r#"(?:^|[;&|(\s])(?:export +)?GIT_DIR=("[^"]*"|'[^']*'|[^\s;&|)]+)"#,
         )
         .expect("valid regex"),
         git_destructive_prefix: Regex::new(
@@ -158,12 +158,9 @@ fn resolve_path_against(base: &Path, target: &str) -> PathBuf {
     }
 }
 
-fn resolve_effective_git_target(
-    line: &str,
-    match_start: usize,
-    match_text: &str,
-    base_cwd: &Path,
-) -> EffectiveGitTarget {
+/// `before` holds every earlier line of the command plus this line up to the match, so a `cd`
+/// on its own line applies to git commands on later lines, as it does in the shell.
+fn resolve_effective_git_target(before: &str, match_text: &str, base_cwd: &Path) -> EffectiveGitTarget {
     let mut cwd = if base_cwd.is_absolute() {
         lexically_normalize(base_cwd)
     } else {
@@ -171,7 +168,6 @@ fn resolve_effective_git_target(
         lexically_normalize(&cur.join(base_cwd))
     };
     let mut git_dir: Option<PathBuf> = None;
-    let before = &line[..match_start];
     for caps in grx().cd_re.captures_iter(before) {
         let target = unquote(&caps[1]);
         if has_unexpanded_var(target) {
@@ -449,74 +445,95 @@ fn normalize_git_guard_line(line: &str) -> String {
     out
 }
 
-fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<String> {
-    if command.is_empty() {
-        return None;
-    }
+/// Normalized command lines, twice: as written, and with text arguments (sed/perl/echo strings)
+/// blanked. Git rules read the blanked form; ledger and threshold rules do not, because an
+/// interpreter can edit those files without spawning anything.
+fn guard_lines(command: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let normalized = command
         .replace("\\\r\n", " ")
         .replace("\\\n", " ")
         .replace("`\r\n", " ")
         .replace("`\n", " ")
         .replace('\t', " ");
-    let lines: Vec<String> = normalized
-        .lines()
-        .map(|raw| raw.trim_end_matches('\r').to_string())
-        .collect();
-
-    let mut norm_lines: Vec<String> = Vec::with_capacity(lines.len());
-    for raw_line in &lines {
+    let mut norm_lines = Vec::new();
+    let mut git_lines = Vec::new();
+    for raw_line in normalized.lines().map(|raw| raw.trim_end_matches('\r')) {
         let scrubbed = scrub_commit_messages(raw_line);
         if grx().benign_search.is_match(&scrubbed) {
             continue;
         }
         let line = normalize_git_guard_line(&scrubbed);
         if let Some(min_hit) = find_sub_floor_min_flag(&line) {
-            return Some(format!(
+            return Err(format!(
                 "Blocked by anti-reward-hacking guard: \"{min_hit}\" sets a quality threshold below its metric floor."
             ));
         }
         norm_lines.push(line);
+        git_lines.push(normalize_git_guard_line(&blank_quoted_text_args(&scrubbed)));
     }
+    Ok((norm_lines, git_lines))
+}
 
-    let mut branch_cache: HashMap<EffectiveGitTarget, Option<String>> = HashMap::new();
+/// Whether a branch-scoped rule applies: the repository the command runs in (after every earlier
+/// `cd`, `-C` or `GIT_DIR`) must have a matching branch checked out.
+fn branch_rule_applies(
+    branch_re: &Regex,
+    before: &str,
+    matched: &str,
+    base_cwd: &Path,
+    cache: &mut HashMap<EffectiveGitTarget, Option<String>>,
+) -> bool {
+    let target = resolve_effective_git_target(before, matched, base_cwd);
+    if target == EffectiveGitTarget::UnresolvedVar {
+        return true;
+    }
+    let branch = cache
+        .entry(target.clone())
+        .or_insert_with(|| resolve_branch_for_target(&target, base_cwd));
+    branch.as_deref().is_some_and(|b| branch_re.is_match(b))
+}
+
+fn block_reason(matched: &str) -> String {
+    let is_reward_hack = !grx().git_destructive_prefix.is_match(matched)
+        && grx().reward_hack_hint.is_match(matched);
+    if is_reward_hack {
+        return format!(
+            "Blocked by anti-reward-hacking guard: \"{}\" weakens a test/fidelity gate, skips verification, or tampers with provenance ledgers.",
+            matched.trim()
+        );
+    }
+    format!(
+        "Blocked by the git guard: \"{matched}\" can destroy work or rewrite shared history. \
+         Use a safe form instead (git stash, a new branch, git push --force-with-lease to your own feature branch, \
+         a PR for the default branch), or ask the user to run it themselves."
+    )
+}
+
+fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<String> {
+    if command.is_empty() {
+        return None;
+    }
+    let (norm_lines, git_lines) = match guard_lines(command) {
+        Ok(lines) => lines,
+        Err(reason) => return Some(reason),
+    };
+    let mut branch_cache = HashMap::new();
     for rule in rules {
-        for line in &norm_lines {
+        let git_rule = rule.command.as_str().trim_start_matches("(?m)").starts_with("git(");
+        let scan = if git_rule { &git_lines } else { &norm_lines };
+        for (idx, line) in scan.iter().enumerate() {
             let Some(hit) = rule.command.find(line) else {
                 continue;
             };
-            if let Some(ref branch_re) = rule.branch {
-                let target =
-                    resolve_effective_git_target(line, hit.start(), hit.as_str(), base_cwd);
-                if target != EffectiveGitTarget::UnresolvedVar {
-                    let branch = branch_cache
-                        .entry(target.clone())
-                        .or_insert_with(|| resolve_branch_for_target(&target, base_cwd));
-                    let Some(ref b) = branch else {
-                        continue;
-                    };
-                    if !branch_re.is_match(b) {
-                        continue;
-                    }
+            if let Some(branch_re) = &rule.branch {
+                let before = format!("{}\n{}", scan[..idx].join("\n"), &line[..hit.start()]);
+                if !branch_rule_applies(branch_re, &before, hit.as_str(), base_cwd, &mut branch_cache) {
+                    continue;
                 }
             }
-            let matched = hit.as_str();
-            let is_reward_hack = !grx().git_destructive_prefix.is_match(matched)
-                && grx().reward_hack_hint.is_match(matched);
-            if is_reward_hack {
-                return Some(format!(
-                    "Blocked by anti-reward-hacking guard: \"{}\" weakens a test/fidelity gate, skips verification, or tampers with provenance ledgers.",
-                    matched.trim()
-                ));
-            }
-            return Some(format!(
-                "Blocked by the git guard: \"{matched}\" can destroy work or rewrite shared history. \
-                 Use a safe form instead (git stash, a new branch, git push --force-with-lease to your own feature branch, \
-                 a PR for the default branch), or ask the user to run it themselves."
-            ));
+            return Some(block_reason(hit.as_str()));
         }
     }
-
     None
 }
 

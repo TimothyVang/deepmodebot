@@ -1517,7 +1517,21 @@ pub fn store_status(root: &Path) -> Result<serde_json::Value, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    const USAGE: &str = "dmb gate sim [check|init|read|propose|record|transfer|status] [--root DIR] [OPTIONS]";
+    const USAGE: &str = "dmb gate sim [check|init|read|propose|record|transfer|status] [--root DIR] [OPTIONS]
+
+  check     [--staged] [--base REF] [--files F...] [--advisory] [--json]
+  init      [--force]
+  read      [--role ROLE] [--format prompt|markdown|json]   (required before propose)
+  propose   --files F... --what TEXT(15+ chars) --domain D --policy P
+            [--problem ID | --root-cause TEXT] [--predicted ID...] [--benchmark B]
+            [--round N] [--sample S] [--proposal-id ID]
+  record    --proposal-id ID [--accepted | --no-accepted] [--fixed ID...] [--missed ID...]
+            [--passed N --total N] [--check-cmd CMD]
+  transfer  --from SIM.json [--to DEST] [--into NAME] [--domain D] [--policy P] [--mode MODE]
+  status    [--json]
+
+Flow for a harness change: read, propose (new problem: --root-cause; repeat: --problem), apply the
+change, then record the outcome; check passes once every harness file has an accepted attempt.";
     if args.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
         println!("Usage: {USAGE}");
         return ExitCode::SUCCESS;

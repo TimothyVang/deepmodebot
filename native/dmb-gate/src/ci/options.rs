@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-pub(super) const HELP: &str = "Usage: dmb gate ci [run|validate|plan] [OPTIONS]\n\n  --root PATH          Repository containing .deepmodebot/ci.yml\n  --jobs ID[,ID...]     Select jobs and their transitive prerequisites\n  --cached             Reuse successful, dependency-aware input snapshots\n  --full               Run every job without reading or writing the cache\n  --parallelism N      Maximum concurrent jobs (also capped by available CPUs)\n  --memory-mb N        Maximum aggregate job memory budget in MiB\n  --job-memory-mb N    Reserved memory per job, default 512 MiB\n  --json               Emit a JSON result\n  -h, --help           Print this help\n\nDispatch is dependency-ready, CPU/memory bounded and throughput-adaptive.\nCache snapshots include undeclared repository files, workflow, environment and\nresolved executable bytes. Missing inputs, unreadable files, symlinks or unknown\ncommands disable reuse. --full cannot be combined with --cached or --jobs.\nA successful unchanged --full writes .scratch/dmb-ci-full.json. Merge requires a workflow and a fresh full receipt.\nLocal node_modules and virtualenv contents are verification inputs.";
+pub(super) const HELP: &str = "Usage: dmb gate ci [run|validate|plan] [OPTIONS]\n\n  --root PATH          Repository containing .deepmodebot/ci.yml\n  --jobs ID[,ID...]     Select jobs and their transitive prerequisites\n  --cached             Reuse successful, dependency-aware input snapshots\n  --full               Run every job without reading or writing the cache; a passing\n                       full run for the same file contents is reused instead\n  --rerun              With --full, run again even when a matching receipt exists\n  --parallelism N      Maximum concurrent jobs (also capped by available CPUs)\n  --memory-mb N        Maximum aggregate job memory budget in MiB\n  --job-memory-mb N    Reserved memory per job, default 512 MiB\n  --json               Emit a JSON result\n  -h, --help           Print this help\n\nDispatch is dependency-ready, CPU/memory bounded and throughput-adaptive.\nCache snapshots include undeclared repository files, workflow, environment and\nresolved executable bytes. Missing inputs, unreadable files, symlinks or unknown\ncommands disable reuse. --full cannot be combined with --cached or --jobs.\nA successful unchanged --full writes .scratch/dmb-ci-full.json. Merge requires a workflow and a fresh full receipt.\nLocal node_modules and virtualenv contents are verification inputs.";
 pub(super) const BUILD_HELP: &str = "\nBuild worker (opt-in): DMB_CI_BUILD_WORKER=<absolute sccache executable>.\n  --build-worktree PATH  Run one additional registered Git worktree using the\n                        same scoped compiler server; requires identical toolchain.\nCompiler artifacts are shared only through the Git common directory. Cargo\ntargets are isolated per worktree. The server stops when CI exits (120s idle\nfallback); no global configuration is changed. With --json, each worktree\nemits a separate JSON line. Full CI still executes every job.\n";
 #[derive(Clone)]
 pub(super) struct Options {
@@ -9,6 +9,7 @@ pub(super) struct Options {
     pub action: String,
     pub cached: bool,
     pub full: bool,
+    pub rerun: bool,
     pub json: bool,
     pub jobs: HashSet<String>,
     pub parallelism: usize,
@@ -19,7 +20,7 @@ pub(super) struct Options {
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Option<Self>, String> {
-        let mut out = Self { root: ".".into(), action: "run".into(), cached: false, full: false,
+        let mut out = Self { root: ".".into(), action: "run".into(), cached: false, full: false, rerun: false,
             json: false, jobs: HashSet::new(), parallelism: usize::MAX,
             memory_mb: None, job_memory_mb: 512, build_worktree: None };
         let mut seen = HashSet::new();
@@ -40,6 +41,7 @@ impl Options {
             "run" | "validate" | "plan" => self.action = arg.into(),
             "--cached" => self.cached = true,
             "--full" => self.full = true,
+            "--rerun" => self.rerun = true,
             "--json" => self.json = true,
             "--root" => self.root = required_value(arg, args)?.into(),
             "--build-worktree" => self.build_worktree = Some(required_value(arg, args)?.into()),
@@ -56,6 +58,9 @@ impl Options {
     fn validate(&self) -> Result<(), String> {
         if self.build_worktree.is_some() && self.action != "run" {
             return Err("--build-worktree applies only to run".into());
+        }
+        if self.rerun && !self.full {
+            return Err("--rerun applies only with --full".into());
         }
         if self.full && (self.cached || !self.jobs.is_empty()) {
             return Err("--full cannot be combined with --cached or --jobs".into());

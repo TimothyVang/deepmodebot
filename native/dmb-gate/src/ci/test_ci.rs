@@ -270,7 +270,9 @@ fn autonomy_ci_real_temp_workflow_full_and_filtered_run_execute_dependencies() {
     let mut full = base;
     full.push("--full".into());
     assert_eq!(run(&full), ExitCode::SUCCESS);
-    assert_eq!(run(&full), ExitCode::SUCCESS);
+    let mut rerun = full.clone();
+    rerun.push("--rerun".into());
+    assert_eq!(run(&rerun), ExitCode::SUCCESS);
     assert_eq!(fs::read_to_string(repo.0.join(".scratch/child.txt")).unwrap().lines().count(), 3);
     assert!(repo.0.join(".scratch/unrelated.txt").is_file());
     assert_eq!(fs::read_to_string(cache_path).unwrap(), "sentinel=untouched\n");
@@ -310,4 +312,39 @@ fn autonomy_ci_failed_branch_blocks_only_descendants_and_memory_refuses_dispatch
     let results = scheduler::dispatch(&repo.0, &wf, &BTreeMap::new(), &BTreeMap::new(), &opts);
     assert!(results.iter().all(|result| result.status == "failed"));
     assert!(!repo.0.join(".scratch/independent.txt").exists());
+}
+
+#[test]
+fn autonomy_ci_full_receipt_survives_commit_and_is_reused_until_content_changes() {
+    let repo = fixture("autonomy-ci-reuse");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git").arg("-C").arg(&repo.0)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(repo.0.join(".gitignore"), ".scratch/\n").unwrap();
+    fs::write(repo.0.join(".deepmodebot/ci.yml"),
+        "on: [pre-merge]\njobs:\n  unit:\n    steps:\n      - run: echo ran>> .scratch/runs.txt\n").unwrap();
+    let runs = || fs::read_to_string(repo.0.join(".scratch/runs.txt")).unwrap_or_default().lines().count();
+    let args = vec!["run".into(), "--root".into(), repo.0.to_string_lossy().into_owned(), "--full".into()];
+    assert_eq!(run(&args), ExitCode::SUCCESS);
+    assert_eq!(runs(), 1);
+
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "ship"]);
+    assert!(require_full_for_merge(&repo.0).is_ok(), "committing the tested contents must keep the receipt");
+    assert_eq!(run(&args), ExitCode::SUCCESS);
+    assert_eq!(runs(), 1, "an unchanged tree reuses the passing full run");
+
+    let mut rerun = args.clone();
+    rerun.push("--rerun".into());
+    assert_eq!(run(&rerun), ExitCode::SUCCESS);
+    assert_eq!(runs(), 2);
+
+    fs::write(repo.0.join("input.txt"), "changed").unwrap();
+    assert!(require_full_for_merge(&repo.0).is_err());
+    assert_eq!(run(&args), ExitCode::SUCCESS);
+    assert_eq!(runs(), 3);
 }

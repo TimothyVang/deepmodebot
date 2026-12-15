@@ -1730,6 +1730,29 @@ fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
     assert!(check_git_command(&format!("cd \"{main_fwd}\" && git push"), &feat_repo).is_some());
     assert!(check_git_command("git push", &feat_repo).is_none());
 
+    // A `cd` on an earlier line governs later lines, as it does in the shell.
+    let feat_fwd = to_fwd(&feat_repo);
+    let multi_line = format!("cd \"{feat_fwd}\" && git add -A\ngit log -1\ngit push -q 2>&1 | tail -n 2");
+    assert!(check_git_command(&multi_line, &main_repo).is_none(), "{multi_line}");
+    let back_to_main = format!("cd \"{feat_fwd}\"\ncd \"{main_fwd}\"\ngit push");
+    assert!(check_git_command(&back_to_main, &feat_repo).is_some(), "{back_to_main}");
+
+    // Git commands spelled inside sed/perl/echo text are data; piped into a shell they run.
+    for cmd in [
+        "perl -0pi -e 's|old|git push --force origin feat|' script.sh",
+        "sed -i 's/x/git reset --hard/' notes.md",
+        "echo 'git push -f origin feat'",
+    ] {
+        assert!(check_git_command(cmd, &feat_repo).is_none(), "data, not a command: {cmd}");
+    }
+    for cmd in [
+        "echo 'git push -f origin feat' | sh",
+        "perl -e 'system(\"git push -f origin feat\")'",
+        "bash -c 'git push -f origin feat'",
+    ] {
+        assert!(check_git_command(cmd, &feat_repo).is_some(), "still a command: {cmd}");
+    }
+
     // Custom pattern file missing fails closed
     env.set(
         "DEEPMODEBOT_GIT_GUARD_PATTERNS",
@@ -3348,4 +3371,21 @@ fn wave3_agy_mcp_bare_names_workflow_script_path_and_inactive_anti_tamper() {
         handle_claude_json("enforce", None, &claude_multi.to_string()).denied,
         "Claude MultiEdit adding Remotion imports must be blocked without STORYBOARD.md"
     );
+}
+
+#[test]
+fn hook_parsing_treats_text_arguments_as_data() {
+    let perl_edit = "perl -0pi -e 's|init|git -c commit.gpgsign=false commit -qm snapshot|' ci.sh";
+    assert!(!common::is_ship_command(perl_edit), "{perl_edit}");
+    assert!(!common::is_ship_command("sed -i 's/merge/gh pr merge 5/' notes.md"));
+    assert!(common::is_ship_command("git commit -qm 'real change'"));
+
+    assert!(common::find_shell_reward_hack("ls .scratch/spec-rubric/*.db").is_none());
+    assert!(common::find_shell_reward_hack("du -sh .scratch/spec-rubric/board.db").is_none());
+    assert!(common::find_shell_reward_hack("ls x > .scratch/spec-rubric/board.db").is_some());
+    assert!(common::find_shell_reward_hack("ls; sqlite3 .scratch/spec-rubric/board.db 'DELETE FROM specs'").is_some());
+
+    let block_edit = "@@:open src/lib.rs\n@@:find\nold\n@@:rep\nnew\n\\@@:open not/a/header.rs\n@@:open \"docs/a b.md\"\n@@:find\nx\n@@:rep\ny\n";
+    assert_eq!(common::extract_omp_edit_targets(block_edit, true), vec!["src/lib.rs", "docs/a b.md"]);
+    assert!(common::extract_omp_edit_targets("@@:openx/y.rs\n", true).is_empty());
 }
