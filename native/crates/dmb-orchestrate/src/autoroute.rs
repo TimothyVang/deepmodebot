@@ -35,6 +35,15 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "automate-me", "motion-graphics",
 ];
 
+fn size_rank(size: &str) -> usize {
+    match size {
+        "S" => 1,
+        "M" => 2,
+        "L" => 3,
+        _ => 0,
+    }
+}
+
 pub const DEFAULT_PANEL_SEATS: &[&str] = &[
     "claude-haiku-5-5-high",
     "gpt-6-luna",
@@ -64,7 +73,7 @@ fn rx() -> &'static AutorouteRegexes {
     static RE: OnceLock<AutorouteRegexes> = OnceLock::new();
     RE.get_or_init(|| AutorouteRegexes {
         sensitive: Regex::new(
-            r"(?i)(?:^|[^A-Za-z0-9_])(?:\.env\b|\.github/workflows\b)|\b(?:auth|oauth|jwt|session|token|tokens|secret|secrets|password|passwords|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|trust\s+boundary|sanitiz\w*|parser)\b",
+            r"(?i)(?:^|[^A-Za-z0-9_])(?:\.env\b|\.github/workflows\b)|\b(?:auth|authentication|authori[sz]ation|oauth|jwt|session|token|tokens|secret|secrets|password|passwords|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|trust\s+boundary|sanitiz\w*|parser)\b",
         ).expect("valid regex"),
         minimal_opt_out: Regex::new(
             r"(?i)\b(?:minimal\s+(?:fix|patch|change|diff|mvp)|quick\s+(?:spike|hack|fix|typo)|throwaway\s+(?:prototype|spike)|just\s+a\s+typo|one[- ]line\s+(?:fix|tweak)|tiny\s+(?:fix|tweak)|no\s+hardcore|skip\s+hardcore)\b",
@@ -130,7 +139,7 @@ fn rx() -> &'static AutorouteRegexes {
         reference_skills: vec![
             ("skill://frontend-ui", Regex::new(r"(?i)\b(?:react|next\.?js|astro|vite|svelte|vue|css|scss|tailwind|shadcn|ui|ux|a2ui|vibe[- ]coded|ai\s+studio|sidebar|modal|animation|animations|gsap|lenis|webgl|three\.?js|remotion|hyperframes|figma|pixel|a11y|accessibility|dashboard|layout|chat\s+ui|website|web\s+site|web\s+app|landing\s+page|homepage|home\s+page|portfolio|hero\s+section|marketing\s+site|brand\s+site|frontend|front[- ]end|awwwards|redesign|typography)\b").expect("valid regex")),
             ("skill://motion-graphics", Regex::new(r"(?i)\b(?:motion\s+graphics?|motion\s+design|promo\s+video|launch\s+video|product\s+video|explainer\s+video|animated\s+short|title\s+sequence|kinetic\s+typography\s+video|remotion|hyperframes|video[- ]shotcraft|shotcraft|lemo[- ]opuscar|pixelfx|pixel\s+art\s+vfx|sprite\s+sheet\s+animation|claudeanimationbase|p5\.brush|hand[- ]painted\s+cartoon|react[- ]three[- ]rapier|react[- ]postprocessing|librosa|beat[- ]sync(?:ed|ing)?|cut\s+on\s+the\s+beat|blender\s+mcp|3d\s+animation|render\s+mp4)\b").expect("valid regex")),
-            ("skill://secrets-and-auth", Regex::new(r"(?i)(?:^|[^A-Za-z0-9_])\.env\b|\b(?:auth|oauth|jwt|login|password|secret|secrets|credential|credentials|mfa|sso|api\s+key|rbac|session\s+token)\b").expect("valid regex")),
+            ("skill://secrets-and-auth", Regex::new(r"(?i)(?:^|[^A-Za-z0-9_])\.env\b|\b(?:auth|authentication|authori[sz]ation|oauth|jwt|login|password|secret|secrets|credential|credentials|mfa|sso|api\s+key|rbac|session\s+token)\b").expect("valid regex")),
             ("skill://software-architecture", Regex::new(r"(?i)\b(?:postgres|sqlite|mysql|database|schema|migration|monorepo|queue|redis|kafka|microservice|api\s+design|data\s+model|domain\s+model|orm|prisma|drizzle|sqlalchemy|pgx|asyncpg|npgsql|foreign\s+key|n\+1|pagination|cursor|connection\s+pool|outbox|timeout|backpressure|ontolog(?:y|ies|ical)|shacl|pyshacl|rdf|owl\s*2?|linkml|knowledge\s+graph|semantic\s+layer|object\s+types?|link\s+types?|action\s+types?|action\s+gate|graphrag|palantir[- ]style|fabric\s+iq)\b").expect("valid regex")),
             ("skill://cloud-devsecops", Regex::new(r"(?i)\b(?:docker|kubernetes|k8s|terraform|iac|aws|gcp|azure|iam|s3|bucket|ci/cd|github\s+actions|container|helm)\b").expect("valid regex")),
             ("skill://agent-harnesses", Regex::new(r"(?i)\b(?:omp|claude\s+code|codex|antigravity|mcp|acp|a2a|ag[- ]ui|a2ui|webmcp|subagent|subagents|teamwork|weekly\s+usage|quota|hooks\.json|skill\.md)\b").expect("valid regex")),
@@ -1280,16 +1289,15 @@ pub fn verify_decision(
         .and_then(Value::as_bool)
         .unwrap_or(false)
         || (!prompt.is_empty() && rx().lean_quota.is_match(prompt));
-    let is_merge_gate = matches!(
-        primary.as_str(),
-        "shipping" | "opening-a-pr" | "pr-conversation" | "work-a-queue"
-    );
+    let is_merge_gate = crate::quota::is_merge_mode(&primary);
+    let diff_size = repo_facts["diff_size"].as_str().unwrap_or("none");
+    let quota_size = if size != "none" && size_rank(diff_size) > size_rank(&size) {
+        diff_size
+    } else {
+        &size
+    };
     let quota_budget = compute_quota_plan(
-        if matches!(size.as_str(), "S" | "M" | "L" | "none") {
-            &size
-        } else {
-            "M"
-        },
+        quota_size,
         &primary,
         repo_facts["diff_lines"].as_u64().unwrap_or(0) as usize,
         is_sensitive,
@@ -1297,20 +1305,8 @@ pub fn verify_decision(
         lean_quota,
         is_merge_gate,
     );
-    let panel_seats: Vec<&str> = if quota_budget["nested_anti_stacking"].as_bool().unwrap_or(false)
-        || lean_quota
-    {
-        Vec::new()
-    } else if size == "L"
-        || matches!(
-            primary.as_str(),
-            "tournament" | "arena" | "interrogate" | "security-audit" | "shipping"
-        )
-    {
-        DEFAULT_PANEL_SEATS.to_vec()
-    } else {
-        Vec::new()
-    };
+    let seats = quota_budget["panel_seats"].as_u64().unwrap_or(0) as usize;
+    let panel_seats = &DEFAULT_PANEL_SEATS[..seats.min(DEFAULT_PANEL_SEATS.len())];
 
     let locked_plan = if status == "APPROVED" {
         json!({
@@ -1589,12 +1585,6 @@ pub fn evaluate_reroute(
     let mut add_principles: BTreeSet<String> = BTreeSet::new();
     let mut recommended_mode = current_mode.to_string();
 
-    let size_rank = |s: &str| match s {
-        "S" => 1,
-        "M" => 2,
-        "L" => 3,
-        _ => 0,
-    };
     let diff_size = repo_facts["diff_size"].as_str().unwrap_or("none");
     if size_rank(diff_size) > size_rank(current_size) {
         triggers.push(format!(

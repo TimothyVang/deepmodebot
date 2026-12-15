@@ -358,3 +358,50 @@ fn autonomy_ci_full_receipt_survives_commit_and_is_reused_until_content_changes(
     fs::write(repo.0.join("input.txt"), "changed").unwrap();
     assert!(require_full_for_merge(&repo.0).is_err(), "HEAD differs from the proved tree");
 }
+
+#[test]
+fn autonomy_ci_shared_test_runs_once_and_never_counts_as_full() {
+    let repo = fixture("ci-shared");
+    let root = &repo.0;
+    fs::write(root.join(".gitattributes"), "* -text\n").unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git").arg("-C").arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(root.join(".gitignore"), ".scratch/\n").unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"),
+        "jobs:\n  test:\n    inputs:\n      - input.txt\n    steps:\n      - run: python -m unittest test_probe\n").unwrap();
+    fs::write(root.join("test_probe.py"), r#"import unittest
+from pathlib import Path
+class Probe(unittest.TestCase):
+    def test_input(self):
+        with Path('.scratch/runs').open('a') as out:
+            out.write('x')
+        self.assertEqual(Path('input.txt').read_text(), 'first')
+"#).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "initial"]);
+    git(&["worktree", "add", "-q", "--detach", ".scratch/peer", "HEAD"]);
+    let peer = root.join(".scratch/peer");
+    fs::create_dir_all(peer.join(".scratch")).unwrap();
+    let invoke = |path: &Path, flag: &str| run(&["run".into(), "--root".into(),
+        path.to_string_lossy().into_owned(), flag.into()]);
+    let runs = |path: &Path| fs::read(path.join(".scratch/runs")).unwrap_or_default().len();
+    thread::scope(|scope| {
+        let other = scope.spawn(|| invoke(&peer, "--cached"));
+        assert_eq!(invoke(root, "--cached"), ExitCode::SUCCESS);
+        assert_eq!(other.join().unwrap(), ExitCode::SUCCESS);
+    });
+    assert_eq!(runs(root) + runs(&peer), 1);
+    assert!(require_full_for_merge(root).is_err());
+    assert!(require_full_for_merge(&peer).is_err());
+    assert_eq!(invoke(root, "--full"), ExitCode::SUCCESS);
+    assert_eq!(runs(root) + runs(&peer), 2);
+    fs::write(peer.join("input.txt"), "changed").unwrap();
+    assert_eq!(invoke(&peer, "--cached"), ExitCode::from(1));
+    assert_eq!(invoke(&peer, "--cached"), ExitCode::from(1));
+    assert_eq!(runs(root) + runs(&peer), 4);
+}

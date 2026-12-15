@@ -1823,6 +1823,56 @@ fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
 }
 
 #[test]
+fn omp_lean_turns_defer_context_but_preserve_write_guards() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-lean-turns");
+    let root = tmp.path().join("proj");
+    make_git_repo(&root, "main");
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+    let ctx = json!({"cwd": root, "sessionId": "lean-turn", "agent": {"kind":"main"}});
+    let hook = |kind, event: Value| handle_omp_json(kind, &json!({"ctx":ctx,"event":event}).to_string());
+    assert_eq!(hook("before-agent-start", json!({"prompt":"How does the CLI work?"})), json!({}));
+    assert_eq!(hook("tool-call", json!({"toolName":"bash","input":{"command":"git status --short"}})), json!({}));
+    assert_eq!(hook("session-stop", json!({})), json!({}));
+    assert_eq!(hook("before-subagent-spawn", json!({"agent":"explore"}))["block"], true);
+    assert_eq!(hook("tool-call", json!({"toolName":"task","input":{"context":"explore"}}))["block"], true);
+    // A question cannot turn off the first-write gate.
+    let edit = json!({"toolName":"write","input":{"path":"app.txt","content":"changed"}});
+    assert_eq!(hook("tool-call", edit)["block"], true);
+    let start = hook("before-agent-start", json!({"prompt":"Explain the bug and fix the parser"}));
+    let text = start["message"]["content"].as_str().unwrap();
+    assert!(text.contains("dmb spec init") && text.len() < 450);
+    assert_eq!(hook("before-subagent-spawn", json!({"agent":"task"})), json!({}));
+    assert_eq!(hook("before-agent-start", json!({"prompt":"Implement the fix"})), json!({}));
+}
+
+#[test]
+fn omp_lean_spawn_honors_parent_and_task_budget_in_both_hooks() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-lean-spawn");
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
+    let blocked = |ctx: Value| {
+        for (kind, event) in [
+            ("before-subagent-spawn", json!({"agent":"reviewer"})),
+            ("tool-call", json!({"toolName":"task","input":{"context":"Audit"}})),
+        ] {
+            let result = handle_omp_json(kind, &json!({"ctx":ctx,"event":event}).to_string());
+            assert_eq!(result["block"], true, "{kind} {ctx}");
+        }
+    };
+    blocked(json!({"agent":{"kind":"sub"}}));
+    blocked(json!({"quota_budget":{"max_subagents_per_task":0}}));
+    blocked(json!({"taskSize":"S"}));
+    let high_risk = json!({"ctx":{"taskSize":"S","quota_budget":{"max_subagents_per_task":3}},
+                           "event":{"agent":"reviewer","modelRole":"reviewer"}});
+    assert_eq!(handle_omp_json("before-subagent-spawn", &high_risk.to_string()), json!({}));
+    env.set("DEEPMODEBOT_WORKER_ID", "worker-1");
+    blocked(json!({"agent":{"kind":"main"}}));
+    env.set("ALLOW_NESTED_SUBAGENTS", "1");
+    assert_eq!(handle_omp_json("before-subagent-spawn", &high_risk.to_string()), json!({}));
+}
+
+#[test]
 fn omp_subagent_spawn_and_task_context_injection() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("omp-spawn");
@@ -2879,6 +2929,10 @@ fn auto_resume_banner_injects_once_per_session_across_agy_claude_and_omp() {
         "workspacePaths": [proj.to_string_lossy()],
         "lastUserInput": "let us continue"
     });
+    let mut question = agy_pre.clone();
+    question["lastUserInput"] = json!("How does this agent work?");
+    let (answer, _) = handle_agy_json(&question.to_string(), false);
+    assert!(!answer.to_string().contains("feat-resume"));
     let (agy_out1, _) = handle_agy_json(&agy_pre.to_string(), false);
     let agy_resume_step = agy_out1["injectSteps"]
         .as_array()
@@ -2909,6 +2963,10 @@ fn auto_resume_banner_injects_once_per_session_across_agy_claude_and_omp() {
         "session_id": claude_sid,
         "cwd": proj.to_string_lossy()
     });
+    let mut question = claude_act.clone();
+    question["prompt"] = json!("How does this agent work?");
+    let answer = handle_claude_json("activate", Some(&cdata), &question.to_string());
+    assert!(!answer.stdout.unwrap_or_default().contains("feat-resume"));
     let claude_out1 = handle_claude_json("activate", Some(&cdata), &claude_act.to_string());
     let c_stdout = claude_out1.stdout.expect("claude resume additionalContext");
     assert!(c_stdout.contains("feat-resume"), "missing slug: {c_stdout}");

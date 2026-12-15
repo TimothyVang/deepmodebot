@@ -1,5 +1,6 @@
 mod autoupdate;
 mod clients;
+mod concise;
 mod deepwork;
 mod frontdoor;
 mod state;
@@ -20,6 +21,8 @@ fn print_help() {
         "deepmodebot {} (pure Rust multi-call binary `dmb` / `deepmode`) — install, enforce, and run deepmodebot with minimal RAM.\n\n\
          Usage: dmb <command> [args...]   (or: deepmode \"<prompt>\" | deepmode <command>)\n\n\
            run            Run a guarded durable turn via agy/claude/codex/omp/direct (streaming, --route, --sandbox, --dry-run)\n\
+           watch-pr       Wait for checks on a pinned GitHub PR and report once\n\
+           compact        Summarize a log from stdin, keeping failures and the final lines\n\
            status         Cockpit status: harnesses, Studio daemon, active/recent threads, and gate verdicts\n\
            attach         Inspect, follow live (-f), or send a follow-up prompt to a durable thread\n\
            threads        List, inspect (show), or delete local durable threads and worktrees\n\
@@ -1450,7 +1453,7 @@ fn dispatch_deepmode_frontdoor(args: &[String]) -> Option<ExitCode> {
             Some(ExitCode::SUCCESS)
         }
         frontdoor::FrontdoorAction::RunShorthand(run_args) => Some(
-            dmb_studio::cli_runner::run_with_route(&run_args, Some(&frontdoor::build_autoroute_context)),
+            frontdoor::run_task(&run_args),
         ),
         frontdoor::FrontdoorAction::UnknownSingleToken(tok) => {
             eprintln!(
@@ -1512,6 +1515,8 @@ fn main() -> ExitCode {
         "start" | "note" | "prove" | "checkpoint" | "resume" | "research" => {
             dispatch_deepwork(first, rest).unwrap_or(ExitCode::from(2))
         }
+        "watch-pr" => concise::watch_pr(rest),
+        "compact" => concise::compact(rest),
         "setup" => cmd_setup(rest),
         "init" => cmd_init(rest),
         "gate" => cmd_gate(rest),
@@ -1538,7 +1543,7 @@ fn main() -> ExitCode {
         "hook" => dmb_hooks::run_cli(rest),
         "mcp" => cmd_mcp(rest),
         "net" => dmb_net::run_cli(rest),
-        "run" => dmb_studio::cli_runner::run_with_route(rest, Some(&frontdoor::build_autoroute_context)),
+        "run" => frontdoor::run_task(rest),
         "attach" => dmb_studio::cli_runner::cmd_attach(rest, Some(&frontdoor::build_autoroute_context)),
         "studio" | "serve" | "providers" | "harnesses" | "status" | "threads" | "cancel"
         | "autostart" | "env" => dmb_studio::run_cli(&args),

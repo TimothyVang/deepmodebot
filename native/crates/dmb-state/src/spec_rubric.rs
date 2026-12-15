@@ -26,6 +26,7 @@ pub const MAX_HASH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
 
 mod execution;
+pub use execution::verification_in_progress;
 use execution::{EvidenceCache, VerificationFence};
 
 /// A live OS lock, not a timestamp or receipt, controls the verification write fence.
@@ -1418,8 +1419,104 @@ pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Va
     if !db.is_file() {
         return Err(format!("spec board {slug:?} does not exist"));
     }
-    let current_tree = compute_tree_fingerprint(root);
     let conn = connect(&db)?;
+    let rows = fetch_all_specs(&conn)?;
+    evaluate_rows(root, slug, allow_blocked, &conn, &rows)
+}
+
+#[derive(PartialEq)]
+enum ProofStatus { Fresh, Stale, Tampered, Blocked, Open }
+
+fn proof_status(root: &Path, slug: &str, row: &SpecRow, tree: &str) -> ProofStatus {
+    if row.status != "verified" && row.score != 100 {
+        if row.status != "blocked" {
+            return ProofStatus::Open;
+        }
+        if row.block_evidence.trim().is_empty() || row.block_unblock.trim().is_empty() {
+            return ProofStatus::Tampered;
+        }
+        return ProofStatus::Blocked;
+    }
+    if !receipt_matches_row(slug, row) {
+        return ProofStatus::Tampered;
+    }
+    if matches!(row.proof_kind.as_str(), "artifact" | "critic") {
+        let receipt: Value = serde_json::from_str(&row.proof_receipt).unwrap_or_default();
+        let target = receipt["artifact"].as_str().unwrap_or_default();
+        let digest = receipt["artifact_sha256"].as_str().unwrap_or_default();
+        if !valid_artifact_target(root, row, target) || digest.is_empty() {
+            return ProofStatus::Tampered;
+        }
+        if !ensure_contained(root, target).is_ok_and(|path| path.is_file() && file_digest(&path) == digest) {
+            return ProofStatus::Stale;
+        }
+    }
+    if row.verified_tree_sha == tree { ProofStatus::Fresh } else { ProofStatus::Stale }
+}
+
+fn spec_report(r: &SpecRow, slug: &str, status: ProofStatus) -> (i64, Value) {
+    let subchecks: Value = serde_json::from_str(&r.subchecks_json).unwrap_or_else(|_| json!([]));
+    let stale = status == ProofStatus::Stale;
+    let tampered = status == ProofStatus::Tampered;
+    let (effective_score, gap_to_100) = match status {
+        ProofStatus::Tampered => (0, "TAMPERED: receipt/lock mismatch; re-verify cleanly"),
+        ProofStatus::Stale => (80, "STALE: repo files changed after last verify; run reverify-all"),
+        _ => (r.score, r.gap_to_100.as_str()),
+    };
+    let next_action = if stale {
+        format!("Run dmb spec reverify-all --root . --slug {slug} --stale-only")
+    } else {
+        r.next_action.clone()
+    };
+
+    (effective_score, json!({
+        "id": r.id,
+        "title": r.title,
+        "proof_kind": r.proof_kind,
+        "proof_cmd": r.proof_cmd,
+        "score": r.score,
+        "effective_score": effective_score,
+        "status": r.status,
+        "stale": stale,
+        "tampered": tampered,
+        "rounds": r.rounds,
+        "gap_to_100": gap_to_100,
+        "next_action": next_action,
+        "block_evidence": r.block_evidence,
+        "block_unblock": r.block_unblock,
+        "subchecks": subchecks,
+        "verified_tree_sha": r.verified_tree_sha,
+    }))
+}
+
+fn board_reasons(total: usize, lock_ok: bool, tampered_ids: &[String], stale_ids: &[String], open_ids: &[String]) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if total == 0 {
+        reasons.push("board has zero specs".to_string());
+    }
+    if !lock_ok {
+        reasons.push("spec lock hash mismatch (specs were altered outside CLI)".to_string());
+    }
+    if !tampered_ids.is_empty() {
+        reasons.push(format!(
+            "tampered/unbacked 100 receipts on: {}",
+            tampered_ids.join(", ")
+        ));
+    }
+    if !stale_ids.is_empty() {
+        reasons.push(format!(
+            "stale specs after repo edits (run reverify-all): {}",
+            stale_ids.join(", ")
+        ));
+    }
+    if !open_ids.is_empty() {
+        reasons.push(format!("specs below 100: {}", open_ids.join(", ")));
+    }
+    reasons
+}
+
+fn evaluate_rows(root: &Path, slug: &str, allow_blocked: bool, conn: &Connection, rows: &[SpecRow]) -> Result<Value, String> {
+    let current_tree = compute_tree_fingerprint(root);
     let (session_id, title, size, spec_lock, max_rounds, paused, pause_reason, paused_at): (
         String,
         String,
@@ -1448,9 +1545,7 @@ pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Va
             },
         )
         .map_err(|_| format!("corrupt spec board {slug:?}: missing boards row"))?;
-    let rows = fetch_all_specs(&conn)?;
-    let notes = fetch_recent_notes(&conn, 10);
-    drop(conn);
+    let notes = fetch_recent_notes(conn, 10);
 
     let lock_pairs: Vec<(String, String, String)> = rows
         .iter()
@@ -1472,126 +1567,27 @@ pub fn evaluate_board(root: &Path, slug: &str, allow_blocked: bool) -> Result<Va
     let mut score_sum = 0i64;
 
     for r in rows {
-        let subchecks: Value = serde_json::from_str(&r.subchecks_json).unwrap_or_else(|_| json!([]));
-        let mut stale = false;
-        let mut tampered = false;
-
-        if r.status == "verified" || r.score == 100 {
-            if !receipt_matches_row(slug, &r) {
-                tampered = true;
-                tampered_ids.push(r.id.clone());
-            } else if r.proof_kind == "artifact" {
-                let rcpt_val: Value =
-                    serde_json::from_str(&r.proof_receipt).unwrap_or_else(|_| json!({}));
-                let rcpt_art = rcpt_val
-                    .get("artifact")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let rcpt_sha = rcpt_val
-                    .get("artifact_sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let expected_art = normalize_rel_target(root, &r.proof_cmd);
-                if rcpt_art != expected_art || rcpt_sha.is_empty() {
-                    tampered = true;
-                    tampered_ids.push(r.id.clone());
-                } else {
-                    let cur_art_sha = ensure_contained(root, &r.proof_cmd)
-                        .ok()
-                        .map(|p| file_digest(&p))
-                        .unwrap_or_else(|| "missing".to_string());
-                    if r.verified_tree_sha != current_tree || cur_art_sha != rcpt_sha {
-                        stale = true;
-                        stale_ids.push(r.id.clone());
-                    } else {
-                        verified_fresh += 1;
-                    }
-                }
-            } else if r.verified_tree_sha != current_tree {
-                stale = true;
-                stale_ids.push(r.id.clone());
-            } else {
-                verified_fresh += 1;
-            }
-        } else if r.status == "blocked" {
-            if r.block_evidence.trim().is_empty() || r.block_unblock.trim().is_empty() {
-                tampered = true;
-                tampered_ids.push(r.id.clone());
-            } else {
+        let status = proof_status(root, slug, r, &current_tree);
+        match status {
+            ProofStatus::Fresh => verified_fresh += 1,
+            ProofStatus::Stale => stale_ids.push(r.id.clone()),
+            ProofStatus::Tampered => tampered_ids.push(r.id.clone()),
+            ProofStatus::Open => open_ids.push(r.id.clone()),
+            ProofStatus::Blocked => {
                 blocked_ids.push(r.id.clone());
                 if !allow_blocked {
                     open_ids.push(r.id.clone());
                 }
             }
-        } else {
-            open_ids.push(r.id.clone());
         }
 
-        let effective_score = if tampered {
-            0
-        } else if stale {
-            80
-        } else {
-            r.score
-        };
-        score_sum += effective_score;
-
-        let gap_to_100 = if tampered {
-            "TAMPERED: receipt/lock mismatch; re-verify cleanly".to_string()
-        } else if stale {
-            "STALE: repo files changed after last verify; run reverify-all".to_string()
-        } else {
-            r.gap_to_100.clone()
-        };
-        let next_action = if stale {
-            format!("Run dmb spec reverify-all --root . --slug {slug}")
-        } else {
-            r.next_action.clone()
-        };
-
-        specs_out.push(json!({
-            "id": r.id,
-            "title": r.title,
-            "proof_kind": r.proof_kind,
-            "proof_cmd": r.proof_cmd,
-            "score": r.score,
-            "effective_score": effective_score,
-            "status": r.status,
-            "stale": stale,
-            "tampered": tampered,
-            "rounds": r.rounds,
-            "gap_to_100": gap_to_100,
-            "next_action": next_action,
-            "block_evidence": r.block_evidence,
-            "block_unblock": r.block_unblock,
-            "subchecks": subchecks,
-            "verified_tree_sha": r.verified_tree_sha,
-        }));
+        let (score, report) = spec_report(r, slug, status);
+        score_sum += score;
+        specs_out.push(report);
     }
 
     let total = specs_out.len();
-    let mut reasons = Vec::new();
-    if total == 0 {
-        reasons.push("board has zero specs".to_string());
-    }
-    if !lock_ok {
-        reasons.push("spec lock hash mismatch (specs were altered outside CLI)".to_string());
-    }
-    if !tampered_ids.is_empty() {
-        reasons.push(format!(
-            "tampered/unbacked 100 receipts on: {}",
-            tampered_ids.join(", ")
-        ));
-    }
-    if !stale_ids.is_empty() {
-        reasons.push(format!(
-            "stale specs after repo edits (run reverify-all): {}",
-            stale_ids.join(", ")
-        ));
-    }
-    if !open_ids.is_empty() {
-        reasons.push(format!("specs below 100: {}", open_ids.join(", ")));
-    }
+    let reasons = board_reasons(total, lock_ok, &tampered_ids, &stale_ids, &open_ids);
     let passed = total > 0
         && lock_ok
         && tampered_ids.is_empty()
@@ -1764,7 +1760,7 @@ fn format_gap_summary(state: &Value) -> String {
         .map(|a| !a.is_empty())
         .unwrap_or(false);
     if stale_ids {
-        lines.push(format!("Run: dmb spec reverify-all --root . --slug {slug}"));
+        lines.push(format!("Run: dmb spec reverify-all --root . --slug {slug} --stale-only"));
     } else if let Some(first) = state
         .get("open_ids")
         .and_then(Value::as_array)
@@ -1910,6 +1906,10 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
         }
     }
 }
+fn valid_artifact_target(root: &Path, row: &SpecRow, target: &str) -> bool {
+    !target.is_empty() && (row.proof_kind == "critic" || target == normalize_rel_target(root, &row.proof_cmd))
+}
+
 fn receipt_matches_row(slug: &str, row: &SpecRow) -> bool {
     row.score == 100 && row.status == "verified" && !row.proof_receipt.is_empty()
         && row.receipt_sha256 == receipt_digest(slug, &row.id, &row.proof_kind, &row.proof_cmd,
@@ -2930,7 +2930,7 @@ fn attach_cli_subchecks(specs: &mut [SpecInput], args: &[String]) -> Result<(), 
 }
 
 fn reverify_cached(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow, timeout: u64, proof: &ProofContext<'_>) -> Result<(bool, Value), String> {
-    if !receipt_matches_row(slug, row) {
+    if !execution::executable_retry(row) && !receipt_matches_row(slug, row) {
         let mut checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).map_err(|e| e.to_string())?;
         for check in &mut checks { check.passed = false; }
         return demote_proof(conn, slug, row, &checks, "receipt tampered; fresh verification required");
@@ -2981,7 +2981,7 @@ Subcommands:
   update        --id <S1> [--score <0-100>] [--gap <text>] [--next <text>] [--artifact <path>]
   verify        --id <S1> [--timeout <seconds, default 1800>] [--artifact <path>]
                 [--critic-verdict <v>] [--critic-notes <text>]
-  reverify-all  [--timeout <seconds, default 1800>] [--jobs <1..32>] [--execution-plan <file>]
+  reverify-all  [--stale-only] [--timeout <seconds, default 1800>] [--jobs <1..32>] [--execution-plan <file>]
                 (dmb spec reverify-all --help for details)
   block         --id <S1> --evidence <text> [--unblock]
   status        [--allow-blocked] [--json]
@@ -3418,7 +3418,8 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
         }
         "reverify-all" => {
             if rest == ["--help"] || rest == ["-h"] {
-                println!("Usage: dmb spec reverify-all --root <repo> [--slug <board> | --session <id>] [--timeout <seconds>] [--jobs <1..32>] [--execution-plan <json-file>] [--json]\n\
+                println!("Usage: dmb spec reverify-all --root <repo> [--stale-only] [--slug <board> | --session <id>] [--timeout <seconds>] [--jobs <1..32>] [--execution-plan <json-file>] [--json]\n\
+Use --stale-only to wait for a live verifier, skip fresh receipts and retry failed command proofs. Omit it to force a full pass on previously verified proofs. An explicit execution plan requires a full pass.\n\
 Default: one worker, exclusive effects. Exact command text is reused only within this stable-tree run; spec/subcheck/test/critic decisions and receipts remain independent.\n\
 Execution plan: JSON array of {{\"command\":\"<locked proof>\",\"effect\":\"read-only\",\"resources\":[\"<exclusive resource>\"],\"depends_on\":[\"<locked proof>\"]}}. Unspecified effects are exclusive ordering barriers. Dependencies must exist and be acyclic.\n\
 Measure: compare warm --jobs 1 and --jobs N runs using the same explicit safe plan and --json. execution.elapsed_ms reports end-to-end revalidation time; requested_commands / unique_commands reports execution deduplication on passing runs. Compare unchanged board verdicts and individual receipts, not time alone.");
@@ -3431,46 +3432,7 @@ Measure: compare warm --jobs 1 and --jobs N runs using the same explicit safe pl
                 flag_val(rest, "--session").as_deref(),
             )
             .ok_or("spec board not found; pass --slug or run init first")?;
-            let options = execution::Options::parse(rest)?;
-            let _fence = VerificationFence::acquire(&root)?;
-            let mut conn = connect(&db_path(&root, &slug)?)?;
-            let rows: Vec<SpecRow> = fetch_all_specs(&conn)?
-                .into_iter()
-                .filter(|r| r.status == "verified")
-                .collect();
-            let started = Instant::now();
-            let tree = compute_tree_fingerprint(&root);
-            let plan = execution::Plan::build(&rows, &slug, &options)?;
-            let cache = plan.execute(&root, options.timeout, options.jobs, &tree)?;
-            let proof = ProofContext { tree_sha: &tree, cache: Some(&cache) };
-            let (all_ok, results) = reverify_results(&root, &slug, &mut conn, &rows, options.timeout, &proof)?;
-            let execution_stats = json!({
-                "unique_commands": cache.len(), "requested_commands": plan.requested,
-                "jobs": options.jobs, "elapsed_ms": started.elapsed().as_millis(),
-            });
-            conn.execute(
-                "UPDATE boards SET updated_at = ?1 WHERE slug = ?2",
-                params![now_f64(), slug],
-            )
-            .map_err(|e| e.to_string())?;
-            drop(conn);
-            let state = sync_markdown(&root, &slug)?;
-            let passed = all_ok && state.get("passed").and_then(Value::as_bool).unwrap_or(false);
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "ok": passed,
-                        "reverified": results,
-                        "execution": execution_stats,
-                        "board": state,
-                    }))
-                    .expect("checked invariant")
-                );
-            } else {
-                println!("{}", render_markdown(&state));
-            }
-            Ok(if passed { 0 } else { 1 })
+            execution::reverify(&root, &slug, rest)
         }
         "status" => {
             let root = check_root(Path::new(&root_arg))?;

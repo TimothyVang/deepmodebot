@@ -505,6 +505,73 @@ fn test_prompt_tools_clarify_upgrade_and_suggest() {
 // ============================================================================
 
 #[test]
+fn quota_uses_task_and_git_changes_without_downgrading_risk() {
+    let tmp = TempDir::new("quota-auto");
+    let root = tmp.path();
+    git_init_with_commit(root, &[("README.md", "# Demo\n")]);
+    for term in ["authentication", "authorization", "authorisation"] {
+        let plan = quota::auto_plan(root, &format!("Merge PR #123 changing {term}"));
+        assert_eq!(plan["sensitive"], true);
+        assert_eq!(plan["panel_seats"], 3);
+        assert!(self_grill::is_sensitive_path(&format!("src/{term}.rs")));
+    }
+    let question = quota::auto_plan(root, "Why is this slow?");
+    assert_eq!(question["measured_size"], "none");
+    assert_eq!(question["max_subagents_per_task"], 0);
+
+    fs::write(root.join("README.md"), "# Demo!\n").unwrap();
+    let small = quota::auto_plan(root, "Fix a typo");
+    assert_eq!(small["measured_size"], "S");
+    assert_eq!(small["max_subagents_per_task"], 0);
+    fs::write(root.join("README.md"), "extra\n".repeat(45)).unwrap();
+    let medium = quota::auto_plan(root, "Fix a typo");
+    assert_eq!(medium["measured_size"], "M");
+    assert_eq!(medium["diff_lines"], 46);
+    fs::write(root.join("SKILL.md"), "new\n").unwrap();
+    let risky = quota::auto_plan(root, "Fix a typo");
+    assert_eq!(risky["measured_size"], "L");
+    assert_eq!(risky["sensitive"], true);
+    let path = root.to_string_lossy();
+    for (base, code) in [("HEAD", ExitCode::SUCCESS), ("--help", ExitCode::from(2))] {
+        assert_eq!(run_cli(&args(&[
+            "quota", "plan", "--root", &path, "--task", "Fix a typo", "--base", base, "--json"
+        ])), code);
+    }
+}
+
+#[test]
+fn quota_measures_committed_branch_changes_for_shipping() {
+    let tmp = TempDir::new("quota-branch");
+    let root = tmp.path();
+    git_init_with_commit(root, &[("auth.rs", "// before\n")]);
+    assert_eq!(cli::run_git(root, &["branch", "-M", "main"]).code, 0);
+    assert_eq!(cli::run_git(root, &["checkout", "-b", "work"]).code, 0);
+    fs::write(root.join("auth.rs"), "// after\n").unwrap();
+    assert_eq!(cli::run_git(root, &["commit", "-am", "fix"]).code, 0);
+    let plan = quota::auto_plan(root, "Merge PR #123");
+    assert_eq!(plan["measured_size"], "L");
+    assert_eq!(plan["diff_files"], 1);
+    assert_eq!(plan["sensitive"], true);
+}
+
+#[test]
+fn quota_limits_merge_panels_and_nested_reviewers() {
+    let plan = |size, risk, outer| quota::compute_quota_plan(size, "build", 5, risk, outer, true, true);
+    let small = plan("S", false, "none");
+    assert_eq!(small["panel_seats"], 1);
+    assert_eq!(small["max_subagents_per_task"], 1);
+    assert_eq!(plan("S", false, "subagent")["max_subagents_per_task"], 0);
+    let inline = quota::compute_quota_plan("S", "build", 5, false, "none", true, false);
+    assert_eq!(inline["max_subagents_per_task"], 0);
+    assert_eq!(inline["panel_seats"], 0);
+    let ordinary = plan("M", false, "none");
+    assert_eq!(ordinary["max_review_subagents"], 1);
+    assert_eq!(ordinary["rereview_strategy"], "delta-only-reuse-warm-reviewer");
+    assert_eq!(plan("S", true, "none")["panel_seats"], 3);
+    assert_eq!(plan("L", true, "subagent")["max_subagents_per_task"], 0);
+}
+
+#[test]
 fn test_quota_guard_and_trace_audit_all_formats() {
     let tmp = TempDir::new("quota");
     git_init_with_commit(tmp.path(), &[("README.md", "# Quota Test\n")]);

@@ -39,7 +39,7 @@ Treat every non-trivial failure as an experiment, not a guessing game:
 Context windows compact and sessions move across harnesses (`agy` <-> `claude` <-> `codex` <-> `omp`). Never keep critical working state only in chat history:
 
 - Persist every active hypothesis, refuted dead end, architectural choice, and verified receipt into `.scratch/` via `dmb note` and `dmb prove`.
-- Before pausing, switching harnesses, or handing off a long session, run `dmb checkpoint --root . --slug <slug> --pause --reason "<exact resume point>"`.
+- Record the branch, PR, head SHA, pending job and next proof via `dmb note --root . --slug <slug> --probe "<entry>"`, then save with `dmb checkpoint --root . --slug <slug>`. Add `--pause --reason "<blocker>"` only when work must actually pause. Resume automatically after transient failures or context changes.
 - On any fresh session, restart, or post-compaction wakeup, run `dmb resume --root .` first to recover the exact 10-line state (verified `X/Y`, active spec gaps, live hypotheses, last failing proof) with zero duplicated boards or repeated dead ends.
 
 ### 4. Evidence-first proof cadence
@@ -47,7 +47,8 @@ Context windows compact and sessions move across harnesses (`agy` <-> `claude` <
 - **Prove one thin vertical seam before scaling:** before authoring a broad multi-file subsystem, land one complete end-to-end seam (input -> core logic -> real boundary -> observed output) and verify it live. Fix broken joints, coordinates, contracts, or types at the seam before replicating across files.
 - **Atomic verify after every unit:** run `dmb prove --root . --slug <slug> --id <S#>` as soon as a spec unit is ready rather than deferring verification to the end.
 - **Real runtime proof over scalar metrics:** unit tests prove isolated invariants; always pair them with real CLI, API, database, or rendered UI execution (`dmb e2e rehearsal` for visual UI surfaces; deterministic golden traces for headless targets).
-- **Final regression lock:** after the final edit, run `dmb spec reverify-all --root . --slug <slug>` (or `dmb prove --root . --slug <slug>`), `dmb gate quality verdict --root . --require-receipt`, `dmb gate ci run --cached` when `.deepmodebot/ci.yml` exists, and `dmb self-grill` on M/L or sensitive diffs.
+- **Final regression lock.** Run `dmb prove --root . --slug <slug>` to refresh stale proofs. Use `--rerun` for an explicit fresh run. If another verifier owns the lock, wait for its result before retrying. Run `dmb gate quality verdict --root . --require-receipt`, `dmb gate ci run --cached` where configured, and self-grill for M/L or sensitive changes. The merge worktree still needs its own valid full-CI receipt.
+- **Bounded output.** Save raw output and exit status under `.scratch/`. On success report the command, status and result. On failure feed the saved log to `dmb compact` on stdin, then inspect the relevant source, changed lines and nearby diagnostics. Keep the full log for ambiguous failures. Never use the summary command's exit code as the test result.
 
 ## Pause-safe WIP discipline
 

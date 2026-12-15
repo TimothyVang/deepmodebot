@@ -72,17 +72,23 @@ function parseHookVerdict(
 	return Object.keys(obj).length > 0 ? obj : undefined;
 }
 
+export function hookContext(ctx: Record<string, unknown>) {
+	return {
+		cwd: ctx?.cwd ?? process.cwd(),
+		agent: ctx?.agent,
+		...resolveSessionId(ctx),
+		quota_budget: ctx?.quota_budget,
+		taskSize: ctx?.taskSize,
+	};
+}
+
 function callRustHook(
 	kind: string,
 	event: unknown,
 	ctx: Record<string, unknown>,
 	failClosed = false,
 ): Record<string, unknown> | undefined {
-	const { sessionId, sessionFile } = resolveSessionId(ctx);
-	const payload = {
-		event: event ?? {},
-		ctx: { cwd: ctx?.cwd ?? process.cwd(), agent: ctx?.agent, sessionId, sessionFile },
-	};
+	const payload = { event: event ?? {}, ctx: hookContext(ctx) };
 	try {
 		const out = execFileSync(resolveDmbBin(), ["hook", "omp", kind], {
 			input: JSON.stringify(payload),

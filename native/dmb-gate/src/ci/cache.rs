@@ -5,6 +5,7 @@ mod incremental;
 
 pub(super) struct Snapshot {
     digest: String,
+    portable: String,
     files: BTreeMap<String, String>,
 }
 
@@ -121,8 +122,7 @@ fn shared_config(rel: &str) -> bool {
 
 impl Snapshot {
     pub fn capture(root: &Path, wf: &Workflow) -> Option<Self> {
-        let mut payload = b"ci-selective-v4".to_vec();
-        frame(&mut payload, root.to_str()?.as_bytes());
+        let mut payload = b"ci-selective-v5".to_vec();
         frame(&mut payload, std::env::consts::OS.as_bytes());
         frame(&mut payload, std::env::consts::ARCH.as_bytes());
         let mut env = std::env::vars_os().collect::<Vec<_>>();
@@ -138,17 +138,22 @@ impl Snapshot {
         let mut cache = incremental::Cache::load(root);
         collect_inputs(root, root, wf, &mut files, &mut cache)?;
         cache.save();
+        // Across worktrees require the entire observed input set, including other jobs' inputs.
+        let mut portable = sha256_hex(&payload).into_bytes();
+        frame(&mut payload, root.to_str()?.as_bytes());
         for (rel, identity) in &files {
+            frame(&mut portable, rel.as_bytes());
+            frame(&mut portable, identity.as_bytes());
             let declared = wf.jobs.values().any(|job| job.inputs.iter().any(|pattern| glob_match(pattern, rel)));
             if shared_config(rel) || !declared {
                 frame(&mut payload, rel.as_bytes());
                 frame(&mut payload, identity.as_bytes());
             }
         }
-        Some(Self { digest: sha256_hex(&payload), files })
+        Some(Self { digest: sha256_hex(&payload), portable: sha256_hex(&portable), files })
     }
 
-    pub fn hashes(&self, root: &Path, wf: &Workflow, waves: &[Vec<String>]) -> BTreeMap<String, String> {
+    fn hashes(&self, root: &Path, wf: &Workflow, waves: &[Vec<String>], shared: Option<&shared::Session>) -> BTreeMap<String, String> {
         let mut hashes = BTreeMap::new();
         for id in waves.iter().flatten() {
             let job = &wf.jobs[id];
@@ -158,6 +163,10 @@ impl Snapshot {
             }) { continue; }
             let Some(tools) = tool_signature(root, job) else { continue; };
             let mut payload = self.digest.as_bytes().to_vec();
+            if let Some(session) = shared.filter(|s| s.jobs.contains(id)) {
+                payload = self.portable.as_bytes().to_vec();
+                frame(&mut payload, session.head.as_bytes());
+            }
             frame(&mut payload, id.as_bytes());
             frame(&mut payload, tools.as_bytes());
             frame(&mut payload, format!("{job:?};soft={}", wf.allow_soft_fail).as_bytes());
@@ -223,7 +232,8 @@ fn tool_signature(root: &Path, job: &Job) -> Option<String> {
         for token in step.run.split_whitespace() {
             let token = token.trim_matches(['\'', '"', '(', ')', ';']);
             if let Some(path) = resolve_tool(root, token) {
-                tools.insert(path.clone(), file_identity(&path)?);
+                let key = path.strip_prefix(root).unwrap_or(&path);
+                tools.insert(key.to_owned(), file_identity(&path)?);
             }
         }
     }
@@ -236,8 +246,23 @@ pub(super) fn source_digest(root: &Path) -> Option<String> {
     Some(sha256_hex(&payload))
 }
 
+#[cfg(test)]
 pub(super) fn reusable_hashes(root: &Path, wf: &Workflow, waves: &[Vec<String>]) -> BTreeMap<String, String> {
+    scoped_hashes(root, wf, waves, None)
+}
+
+pub(super) fn scoped_hashes(root: &Path, wf: &Workflow, waves: &[Vec<String>], shared: Option<&shared::Session>) -> BTreeMap<String, String> {
     // Key on the canonical root so every alias of one repository (symlink, 8.3 name) shares a cache.
     let root = dmb_core::paths::real_path(root);
-    Snapshot::capture(&root, wf).map_or_else(BTreeMap::new, |snapshot| snapshot.hashes(&root, wf, waves))
+    Snapshot::capture(&root, wf).map_or_else(BTreeMap::new, |snapshot| snapshot.hashes(&root, wf, waves, shared))
+}
+
+pub(super) fn update(cache: &mut BTreeMap<String, String>, results: &[JobResult], after: &BTreeMap<String, String>) {
+    for result in results {
+        cache.remove(&result.id);
+        if !matches!(result.status, "passed" | "cached") { continue; }
+        if let Some(hash) = result.hash.as_ref().filter(|hash| after.get(&result.id) == Some(hash)) {
+            cache.insert(result.id.clone(), hash.clone());
+        }
+    }
 }

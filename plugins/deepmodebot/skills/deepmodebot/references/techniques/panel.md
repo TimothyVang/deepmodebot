@@ -1,7 +1,7 @@
 # panel
 
-**Use when:** deciding whether a task is done, and before every merge. The panel is the verdict: three skeptical verifiers judge the work independently, and the task is done when at least two of them agree, each with evidence you have checked.
-Every publication uses exactly three reviewers, including size S changes. All three valid responses are required; an unavailable reviewer cannot be outvoted.
+**Use when** a workflow requires the full panel. For a session PR, first select the verification level in step 6 of `pr-conversation.md`. Routine changes use one independent verifier. Prose-only changes follow the documentation exception there. Sensitive or uncertain changes, unattended merges and stricter workflows such as `run-a-goal.md` require the full panel.
+A full panel needs exactly three independent responses and at least two evidence-backed passes. An unavailable reviewer cannot be outvoted.
 A local S fix lands on no branch, so it needs no panel (`references/playbooks/opening-a-pr.md`, Size S lane).
 
 1. **Freeze the subject.** The task's acceptance criteria (from its issue or card), the exact head SHA, the diff, and the repro/check commands. The author's evidence, receipt, reasoning and confidence stay out of the verifier brief. A new push after this point means a new panel.

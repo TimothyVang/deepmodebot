@@ -20,6 +20,8 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "start",
     "note",
     "prove",
+    "compact",
+    "watch-pr",
     "checkpoint",
     "resume",
     "research",
@@ -152,7 +154,48 @@ pub fn resolve_deepmode_frontdoor(args: &[String]) -> FrontdoorAction {
     FrontdoorAction::UnknownSingleToken(first.clone())
 }
 
+// Default to a small scheduling hint. Explicit routing retains the full
+// workspace intelligence packet and --no-route passes the prompt through.
+pub fn run_task(args: &[String]) -> std::process::ExitCode {
+    if args.iter().take_while(|arg| *arg != "--").any(|arg| matches!(arg.as_str(), "--route" | "--no-route")) {
+        return dmb_studio::cli_runner::run_with_route(args, Some(&build_autoroute_context));
+    }
+    let mut routed = vec!["--route".to_string()];
+    routed.extend_from_slice(args);
+    dmb_studio::cli_runner::run_with_route(&routed, Some(&budget_context))
+}
+
+fn budget_context(prompt: &str, repo: &Path) -> RouteContext {
+    let plan = dmb_orchestrate::quota::auto_plan(repo, prompt);
+    RouteContext {
+        prompt_prefix: budget_hint(&plan),
+        ..RouteContext::default()
+    }
+}
+
+pub fn budget_hint(plan: &serde_json::Value) -> String {
+    format!("Task budget {}: at most {} subagents, {} reviewers, {} review rounds. {}.",
+        plan["budget_mode"].as_str().unwrap_or("inline"),
+        plan["max_subagents_per_task"], plan["max_review_subagents"], plan["max_review_rounds"],
+        plan["rereview_strategy"].as_str().unwrap_or("Review only changes"))
+}
+
+fn append_menu(lines: &mut Vec<String>, menu: &serde_json::Value) {
+    for (key, field, limit, label) in [
+        ("tier1_core_playbooks", "mode", 10, "Core playbooks"),
+        ("tier2_matched_signals", "mode", 8, "Matched signals/techniques"),
+    ] {
+        let names: Vec<_> = menu[key].as_array().into_iter().flatten()
+            .filter_map(|m| m[field].as_str()).take(limit).collect();
+        if !names.is_empty() {
+            lines.push(format!("{label}: {}", names.join(", ")));
+        }
+    }
+}
+
 pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
+    let budget = dmb_orchestrate::quota::auto_plan(repo_dir, prompt);
+    let read_only = budget["measured_size"] == "none";
     let catalog = dmb_orchestrate::autoroute::discover_live_catalog(Some(repo_dir));
     let skills = dmb_orchestrate::autoroute::detect_expected_reference_skills(
         prompt,
@@ -160,10 +203,11 @@ pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
     );
     let signals = dmb_orchestrate::autoroute::detect_specialized_signals(prompt);
     let compact_menu =
-        dmb_orchestrate::autoroute::build_compact_menu_packet(prompt, Some(repo_dir)).ok();
+        (!read_only).then(|| dmb_orchestrate::autoroute::build_compact_menu_packet(prompt, Some(repo_dir)).ok()).flatten();
 
     let mut lines: Vec<String> = Vec::new();
     lines.push("[Deepmode Route Context]".to_string());
+    lines.push(budget_hint(&budget));
     if !skills.is_empty() {
         lines.push(format!(
             "Matched reference skills: {}",
@@ -174,29 +218,12 @@ pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
         lines.push(format!("Detected task signals: {}", signals.join(", ")));
     }
     if let Some(ref menu) = compact_menu {
-        if let Some(modes) = menu.get("tier1_core_playbooks").and_then(|v| v.as_array()) {
-            let names: Vec<&str> = modes
-                .iter()
-                .filter_map(|m| m.get("mode").and_then(|v| v.as_str()))
-                .take(10)
-                .collect();
-            if !names.is_empty() {
-                lines.push(format!("Core playbooks: {}", names.join(", ")));
-            }
-        }
-        if let Some(matched) = menu.get("tier2_matched_signals").and_then(|v| v.as_array()) {
-            let names: Vec<&str> = matched
-                .iter()
-                .filter_map(|m| m.get("mode").and_then(|v| v.as_str()))
-                .take(8)
-                .collect();
-            if !names.is_empty() {
-                lines.push(format!("Matched signals/techniques: {}", names.join(", ")));
-            }
-        }
+        append_menu(&mut lines, menu);
     }
-    let workspace_intelligence =
-        dmb_state::workspace_map::build_task_intelligence(repo_dir, prompt, 6000, 2).ok();
+    let context_limit = if budget["measured_size"] == "L" { 6000 } else { 1400 };
+    let workspace_intelligence = if read_only { None } else {
+        dmb_state::workspace_map::build_task_intelligence(repo_dir, prompt, context_limit, 2).ok()
+    };
     let reasoning_effort = workspace_intelligence.as_ref()
         .and_then(|v| v["reasoning_effort"].as_str()).unwrap_or("medium").to_string();
     if let Some(intel) = &workspace_intelligence {
@@ -204,7 +231,9 @@ pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
         lines.push(intel["context"].as_str().unwrap_or("").to_string());
         lines.push(format!("Intelligence coverage: {}", intel["coverage"]));
     }
-    lines.push("Enforce Deepmode verification gates before concluding.".to_string());
+    if !read_only {
+        lines.push("Reuse fresh proofs. Verify changed work before concluding.".to_string());
+    }
 
     RouteContext {
         prompt_prefix: lines.join("\n"),

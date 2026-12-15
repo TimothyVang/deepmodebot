@@ -37,6 +37,10 @@ struct OmpSessionState {
     #[serde(default)]
     resume_injected: bool,
     #[serde(default)]
+    inspection_turn: bool,
+    #[serde(default)]
+    inline_only: bool,
+    #[serde(default)]
     thrash: ThrashState,
     #[serde(default)]
     gates: crate::common::target::TargetGates,
@@ -127,6 +131,54 @@ fn is_subagent(ctx: &Value) -> bool {
         .and_then(|a| a.get("kind"))
         .and_then(Value::as_str)
         == Some("sub")
+}
+
+impl OmpSessionState {
+    fn can_inspect(&self, root: &Path, sid: &str, mode: SpecMode) -> bool {
+        mode != SpecMode::Always && !self.has_edited_repo && self.gates.roots.is_empty()
+            && !has_session_board(root, sid)
+    }
+
+    fn begin_turn(&mut self, ev: &Value, ctx: &Value, root: &Path, sid: &str) {
+        self.thrash = ThrashState::default();
+        let inspection = crate::common::inspection_prompt(ev["prompt"].as_str().unwrap_or_default());
+        self.inline_only = inline_budget(ev, ctx).unwrap_or(inspection);
+        let mode = spec_rubric_mode(root);
+        self.inspection_turn = inspection && (!self.spec_turn_armed || self.inspection_turn)
+            && self.can_inspect(root, sid, mode);
+        self.spec_turn_armed = mode != SpecMode::Off;
+    }
+
+    fn observe_tool(&mut self, tool: &str, input: &Value, sid: &str) {
+        if !self.inspection_turn || matches!(tool, "read" | "grep" | "find" | "ls") {
+            return;
+        }
+        if tool == "bash" && input["command"].as_str().is_some_and(crate::common::target::inspection_only) {
+            return;
+        }
+        self.inspection_turn = false;
+        write_session_state(sid, self);
+    }
+}
+
+fn inline_budget(ev: &Value, ctx: &Value) -> Option<bool> {
+    let sources = [ctx, ev];
+    if let Some(limit) = sources.iter().find_map(|s| s["quota_budget"]["max_subagents_per_task"].as_u64()) {
+        return Some(limit == 0);
+    }
+    sources.iter().find_map(|s| s["taskSize"].as_str()).map(|size| matches!(size, "S" | "XS"))
+}
+
+fn spawn_block(ev: &Value, ctx: &Value, inline_only: bool, context: &str) -> Option<Value> {
+    if allow_nested_subagents(context) {
+        return None;
+    }
+    if is_subagent(ctx) || is_nested_env(false) || env::var("DEEPMODEBOT_WORKER_ID").is_ok_and(|v| !v.is_empty()) {
+        return Some(json!({"block": true, "reason": OMP_NESTED_REASON}));
+    }
+    inline_budget(ev, ctx).unwrap_or(inline_only).then(|| json!({
+        "block": true, "reason": "The task budget calls for inline work. Use the available tools directly."
+    }))
 }
 
 fn resolve_omp_session_id(ev: &Value, ctx: &Value, payload: &Value) -> String {
@@ -334,12 +386,11 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
     let sid = resolve_omp_session_id(ev, ctx, payload);
     prune_old_files(&omp_guard_data_dir().join("sessions"), MARK_MAX_AGE_SECS);
     let mut state = read_session_state(&sid, payload.get("state"));
-    state.thrash = ThrashState::default();
-    if spec_rubric_mode(root) == SpecMode::Off {
+    state.begin_turn(ev, ctx, root, &sid);
+    if !state.spec_turn_armed || state.inspection_turn {
         write_session_state(&sid, &state);
         return json!({});
     }
-    state.spec_turn_armed = true;
 
     if has_session_board(root, &sid) {
         let st = spec_hook_check(root, "stop", &sid, "", state.has_edited_repo, false, true);
@@ -392,16 +443,11 @@ fn build_omp_start_messages(root: &Path, sid: &str, state: &mut OmpSessionState)
     })
 }
 
-fn handle_before_subagent_spawn(ev: &Value) -> Value {
-    if is_nested_env(false)
-        && env::var("ALLOW_NESTED_SUBAGENTS")
-            .map(|v| v != "1")
-            .unwrap_or(true)
-    {
-        return json!({
-            "block": true,
-            "reason": OMP_NESTED_REASON,
-        });
+fn handle_before_subagent_spawn(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    let state = read_session_state(&sid, payload.get("state"));
+    if let Some(block) = spawn_block(ev, ctx, state.inline_only, "") {
+        return block;
     }
     let model_role = ev
         .get("modelRole")
@@ -445,10 +491,9 @@ fn handle_shell_or_eval_tool(
     } else {
         input.get("code").and_then(Value::as_str).unwrap_or("")
     };
-    for root in std::iter::once(cwd).chain(state.gates.roots.iter().map(PathBuf::as_path)) {
-        if let Some(reason) = crate::common::target::verification_shell_deny_reason(root) {
-            return json!({ "block": true, "reason": reason });
-        }
+    let shell = (tool_name == "bash").then_some(raw_cmd);
+    if let Some(reason) = crate::common::target::session_shell_deny_reason(cwd, &state.gates.roots, shell) {
+        return json!({ "block": true, "reason": reason });
     }
     let normalized_cmd = if tool_name == "eval" {
         raw_cmd.replace(['`', '}', ']'], " ")
@@ -528,17 +573,15 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         .get("input")
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
+    state.observe_tool(tool_name, input, &sid);
 
     if tool_name == "task" {
         let context = input
             .get("context")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if is_nested_env(false) && !allow_nested_subagents(context) {
-            return json!({
-                "block": true,
-                "reason": OMP_NESTED_REASON,
-            });
+        if let Some(block) = spawn_block(ev, ctx, state.inline_only, context) {
+            return block;
         }
         if context.contains("worker.md") {
             return json!({});
@@ -722,6 +765,9 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     let root = &roots[0];
     let sid = resolve_omp_session_id(ev, ctx, payload);
     let mut state = read_session_state(&sid, payload.get("state"));
+    if state.inspection_turn && state.can_inspect(root, &sid, spec_rubric_mode(root)) {
+        return json!({});
+    }
     let active = state.spec_turn_armed || state.has_edited_repo;
     let verdict = state.gates.stop(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
     write_session_state(&sid, &state);
@@ -739,7 +785,7 @@ pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
     match event_kind {
         "session-start" | "session_start" => handle_session_start(ev, ctx, payload),
         "before-agent-start" | "before_agent_start" => handle_before_agent_start(ev, ctx, payload),
-        "before-subagent-spawn" | "before_subagent_spawn" => handle_before_subagent_spawn(ev),
+        "before-subagent-spawn" | "before_subagent_spawn" => handle_before_subagent_spawn(ev, ctx, payload),
         "tool-call" | "tool_call" => handle_tool_call(ev, ctx, payload),
         "session-stop" | "session_stop" => handle_session_stop(ev, ctx, payload),
         _ => json!({}),

@@ -293,10 +293,8 @@ fn handle_claude_bash(
     mark_state: Option<&ClaudeMarkState>,
 ) -> ClaudeOutput {
     if let Some(state) = mark_state {
-        for target in &state.gates.roots {
-            if let Some(reason) = crate::common::target::verification_shell_deny_reason(target) {
-                return ClaudeOutput::deny(&reason);
-            }
+        if let Some(reason) = crate::common::target::session_shell_deny_reason(root, &state.gates.roots, Some(cmd_str)) {
+            return ClaudeOutput::deny(&reason);
         }
     }
     if has_worker {
@@ -400,7 +398,10 @@ fn collect_activate_context(
     next: &mut ClaudeMarkState,
 ) -> Vec<String> {
     let mut ctx_parts: Vec<String> = Vec::new();
-    if spec_mode != SpecMode::Off && !read_only && !next.resume_injected {
+    if read_only {
+        return ctx_parts;
+    }
+    if spec_mode != SpecMode::Off && !next.resume_injected {
         if let Some(resume_msg) = unfinished_board_resume_message(root, sid) {
             next.resume_injected = true;
             ctx_parts.push(resume_msg);
@@ -428,11 +429,12 @@ fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
     let sid = session_id(event);
     let activated = crx().activate.is_match(prompt);
     let read_only = crx().read_only_cmd.is_match(prompt);
+    let quiet = crate::common::quiet_context(read_only, spec_mode, prompt);
     let prev_opt = read_mark_state(mp);
     let prev_active = prev_opt.as_ref().is_some_and(|s| s.active);
 
     if !activated && spec_mode != SpecMode::Always && !prev_active {
-        return try_inactive_resume_context(mp, root, &sid, spec_mode, read_only, prev_opt);
+        return try_inactive_resume_context(mp, root, &sid, spec_mode, quiet, prev_opt);
     }
     prepare_mark_dir(mp);
     let prev = prev_opt.unwrap_or_default();
@@ -451,7 +453,7 @@ fn handle_activate(event: &Value, mark: Option<&Path>) -> ClaudeOutput {
         &sid,
         spec_mode,
         activated,
-        read_only,
+        quiet,
         spec_enforced,
         &mut next,
     );

@@ -5,7 +5,46 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn verification_shell_deny_reason(cwd: &Path) -> Option<String> {
+// This only exempts literal reads from the live proof lock. Normal path,
+// holdout, git and owner-rule checks still run on the original command.
+fn inspection_step(step: &str) -> bool {
+    let words: Vec<_> = step.split_ascii_whitespace().collect();
+    let (args, flags): (&[&str], &[&str]) = match words.as_slice() {
+        ["sleep", seconds] => return seconds.parse::<u8>().is_ok_and(|n| (1..=60).contains(&n)),
+        ["pwd" | "Get-Location"] | ["git", "rev-parse", "HEAD" | "--show-toplevel"] => return true,
+        ["git", "status", args @ ..] => (args, &["-s", "-sb", "--short", "--branch", "--porcelain"]),
+        ["git", "diff", args @ ..] => (args, &["--stat", "--shortstat", "--name-only", "--name-status",
+            "--cached", "--staged", "--check", "--numstat", "--no-ext-diff", "--no-textconv"]),
+        ["git", "ls-files", args @ ..] => (args, &["--modified", "--others", "--exclude-standard"]),
+        ["ls" | "dir" | "Get-ChildItem", args @ ..] => (args, &["-a", "-l", "-la", "-al", "-Force", "-Name"]),
+        ["cat" | "Get-Content", args @ ..] => (args, &["-n", "-Raw", "-Tail", "-TotalCount", "-LiteralPath"]),
+        ["head" | "tail", args @ ..] => (args, &["-n"]),
+        ["grep" | "rg", args @ ..] => (args, &["-n", "-i", "-c", "-l", "-F", "--files", "--fixed-strings"]),
+        ["sed", "-n", range, args @ ..] if print_range(range) => (args, &[]),
+        _ => return false,
+    };
+    args.iter().all(|arg| !arg.starts_with('-') || *arg == "--" || flags.contains(arg))
+}
+
+fn print_range(value: &str) -> bool {
+    let Some(range) = value.strip_suffix('p') else { return false };
+    range.split(',').count() <= 2 && range.split(',').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn inspection_only(command: &str) -> bool {
+    command.split("&&").flat_map(|part| part.split([';', '|'])).all(|step| {
+        step.bytes().all(|b| b.is_ascii_alphanumeric() || b" \t./_-,:".contains(&b)) && inspection_step(step)
+    })
+}
+
+pub fn session_shell_deny_reason(cwd: &Path, roots: &[PathBuf], command: Option<&str>) -> Option<String> {
+    if command.is_some_and(inspection_only) {
+        return None;
+    }
+    std::iter::once(cwd).chain(roots.iter().map(PathBuf::as_path)).find_map(verification_shell_deny_reason)
+}
+
+fn verification_shell_deny_reason(cwd: &Path) -> Option<String> {
     for root in cwd.ancestors() {
         if let Some(reason) = dmb_state::spec_rubric::verification_write_fence(root, &root.join("verification-shell")) {
             return Some(reason);
@@ -82,9 +121,15 @@ impl TargetGates {
             inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(&root));
             receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
             receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
-            if let Some(reason) = check_stop_verdict(&root, sid, mode, enforced || mode == SpecMode::Always, edited, active) {
-                failures.push(format!("Target {}: {reason}", root.display()));
+            let Some(reason) = check_stop_verdict(&root, sid, mode, enforced || mode == SpecMode::Always, edited, active) else { continue };
+            if dmb_state::spec_rubric::verification_in_progress(&root) {
+                self.failure.clear();
+                return Some((format!(
+                    "Verification is still running in {}. Work independently or wait with sleep 30, then check again. Do not start a second verifier. Shipping still requires a passing result.",
+                    root.display()
+                ), false));
             }
+            failures.push(format!("Target {}: {reason}", root.display()));
         }
         if failures.is_empty() {
             self.failure.clear();
@@ -161,6 +206,39 @@ mod efficiency_fence {
     use super::*;
     use std::fs::OpenOptions;
 
+    fn check_pending_verification(root: &Path) {
+        assert!(inspection_only("sleep 30"));
+        assert!(!inspection_only("sleep 30; git push"));
+        assert!(!inspection_only("sleep 999"));
+        let mut gates = TargetGates::default();
+        for _ in 0..2 {
+            let (reason, pause) = gates.stop(root, "waiting", true, true, true).unwrap();
+            assert!(!pause && reason.contains("still running"), "{reason}");
+        }
+    }
+
+    fn check_shell_inspection(root: &Path) {
+        assert!(session_shell_deny_reason(root, &[], None).is_some());
+        for cwd in [root, &root.join(".scratch")] {
+            for command in [
+                "git status --short data | head; git diff --stat data | tail -n 5",
+                "git diff --cached --name-only", "git rev-parse HEAD", "ls -la",
+                "sed -n 118,135p src/file.rs; git diff --stat -- src/file.rs",
+                "cat source.rs | grep -n main", "Get-Content source.rs", "pwd && git status -sb",
+            ] {
+                assert_eq!(super::super::rule_deny_reason(cwd, &[], command), None, "{command}");
+            }
+            for command in [
+                "git push", "git status; git commit", "git diff --output=file",
+                "git status > out", "cat file | sh", "ls $(touch out)", "ls \u{60}touch out\u{60}",
+                "git status\nrm file", "sed -n 1w file", "rg --pre=cmd text", "git status & calc",
+                "git -c core.pager=cmd diff", "git status || git push", "cat data | tee out",
+            ] {
+                assert!(super::super::rule_deny_reason(cwd, &[], command).is_some(), "{command}");
+            }
+        }
+    }
+
     #[test]
     fn efficiency_fence_blocks_all_sessions_and_releases_on_drop() {
         let root = std::env::temp_dir().join(format!("dmb-fence-{}", dmb_core::crypto::random_hex(6)));
@@ -172,11 +250,15 @@ mod efficiency_fence {
         lock.try_lock().unwrap();
         let target = root.join("source.rs");
         assert!(verification_write_deny_reason(&target).is_some());
+        assert!(dmb_state::spec_rubric::verification_in_progress(&root));
+        check_pending_verification(&root);
         assert!(verification_write_deny_reason(&root).is_some());
         assert!(verification_write_deny_reason(&root.join(".scratch")).is_some());
         assert!(super::super::anti_tamper_write_deny_reason("source.rs", &target, &target).is_some());
-        assert!(super::super::rule_deny_reason(&root, &[], "git status").is_some());
-        assert!(super::super::rule_deny_reason(&root.join(".scratch"), &[], "git status").is_some());
+        assert!(super::super::rule_deny_reason(&root, &[], "git status").is_none());
+        assert!(super::super::rule_deny_reason(&root.join(".scratch"), &[], "git status").is_none());
+        assert!(super::super::rule_deny_reason(&root, &[], "git add .").is_some());
+        check_shell_inspection(&root);
         assert!(verification_write_deny_reason(&root.join(".scratch/tmp/notes.txt")).is_none());
         for session in ["", "unrelated-session"] {
             let request = dmb_state::spec_rubric::HookCheckRequest {
@@ -186,6 +268,7 @@ mod efficiency_fence {
             assert!(dmb_state::spec_rubric::hook_check(&request).block);
         }
         drop(lock);
+        assert!(!dmb_state::spec_rubric::verification_in_progress(&root));
         assert!(verification_write_deny_reason(&target).is_none());
         fs::remove_dir_all(root).unwrap();
     }
@@ -196,6 +279,7 @@ mod efficiency_fence {
         fs::create_dir_all(root.join(".scratch/spec-rubric/verification.lock")).unwrap();
         let root = real_path(&root);
         assert!(verification_write_deny_reason(&root.join("source.rs")).is_some());
+        assert!(!dmb_state::spec_rubric::verification_in_progress(&root));
         assert!(verification_write_deny_reason(&root.join(".scratch/tmp/notes.txt")).is_none());
         fs::remove_dir_all(root).unwrap();
     }

@@ -6,9 +6,9 @@ You own what lands: verify each PR independently, land only the verified run fro
 ## Steps
 
 1. Name the scope (which PRs). Use `gh`; never require Graphite. Done when the PR numbers are listed bottom to top.
-2. Verify each PR with the **panel** technique (`references/techniques/panel.md`) at its head: three skeptical verifiers that did not write the code run the change the way a user would (the repo's `verify-<app>` skill in `.omp/skills/`, `.claude/skills/`, or `.agents/skills/` first, else omp `eval` `browser`, Playwright/CDP, or bash), parent against head.
-   The PR is `PASS` when at least two agree with evidence you checked; post the panel line on the PR (`gh pr comment <pr> --body-file <file>`).
-   Green CI and an approving bot review are not verdicts: neither runs the change as a user would. An author's self-check doesn't count.
+2. Verify each authorized PR at its current head using **pr-conversation** step 6 (`references/techniques/pr-conversation.md`). Here "panel" means the selected verification level. Honor stricter base requirements.
+   Prose-only docs can qualify for independent review alone plus required checks. Routine code needs one independent verifier. High-risk, uncertain, unattended or bypass cases need all three independent responses and two evidence-backed passes.
+   Verifiers run the change as users would, comparing parent and head. Prefer the repo's `verify-<app>` skill. Check the evidence and post the verdict with `gh pr comment <pr> --body-file <file>`.
    - Review & security: run the **pr-review** technique (`references/techniques/pr-review.md`) in PR mode on the exact head being landed, plus **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
      The verdict counts only once that round is on that head (never triage a stale SHA) with no P0/P1 open and every P2 fixed or dismissed with a recorded reason.
      It is evidence beside the verdict, not a substitute: a clean review waives no live proof.
@@ -24,7 +24,7 @@ You own what lands: verify each PR independently, land only the verified run fro
    - Review isn't carried by patch-id: any head change after the verdict, including step 8's restack, needs a pr-review re-review on the new head (technique step 6) before the PR counts as review-clean.
    - Done when every new head has a panel verdict and a review round at that SHA.
 5. Land bottom-up, one PR at a time. First `gh pr merge <child> --disable-auto` on every PR stacked above it that has auto-merge armed (`gh pr view <child> --json autoMergeRequest`), so none can land on its old head when its base moves.
-   Then `gh pr merge <pr> --match-head-commit <panel SHA>` with the repo's merge method (`--squash`, `--merge`, or `--rebase`) on the run's lowest unmerged PR. A PR whose base is still its parent's branch merges into that branch, not trunk.
+   Apply **pr-conversation** step 7 in a clean checkout at the verified SHA. For the lowest unmerged PR run `gh pr merge <pr> -R <owner/repo> --squash --match-head-commit <sha>` standalone. Substitute `--merge` or `--rebase` if repo policy requires it. A PR based on its parent lands on that branch.
    After each landing on trunk, run the checks there; red → open a revert PR at once.
    Done when the merge command returned and the trunk checks are green, or a revert PR is open.
 6. Read each PR back: `gh pr view <pr> --json state,mergedAt,baseRefName`. A merge command can report success when a merge queue only queued it, and requested auto-merge is not a merge. Landed = `MERGED` with trunk as base.
