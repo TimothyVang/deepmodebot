@@ -865,7 +865,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     for root in std::iter::once(options.root.as_path()).chain(additional) {
-        if options.full {
+        if options.full && options.rerun {
             if let Err(error) = receipt::invalidate(root) {
                 eprintln!("dmb-gate ci: {error}");
                 return ExitCode::FAILURE;
@@ -899,6 +899,26 @@ pub fn run(args: &[String]) -> ExitCode {
         if second != ExitCode::SUCCESS { result = second; }
     }
     result
+}
+
+/// A full run reuses a receipt that already covers this exact tree (unless `--rerun`); otherwise the
+/// old receipt is dropped before any job runs, so a failed run can never leave one behind.
+fn reuse_or_reset_full_receipt(options: &options::Options, root: &Path, wf: &Workflow) -> Option<ExitCode> {
+    if !options.full {
+        return None;
+    }
+    if !options.rerun && receipt::is_current(root, wf) {
+        if options.json {
+            println!("{{\"ok\":true,\"reused\":true}}");
+        } else {
+            println!("full CI already passed for this exact tree; reusing its receipt (--rerun to run again)");
+        }
+        return Some(ExitCode::SUCCESS);
+    }
+    receipt::invalidate(root).err().map(|error| {
+        eprintln!("dmb-gate ci: {error}");
+        ExitCode::FAILURE
+    })
 }
 
 fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>) -> ExitCode {
@@ -967,6 +987,9 @@ fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>
             return ExitCode::SUCCESS;
         }
         _ => {}
+    }
+    if let Some(code) = reuse_or_reset_full_receipt(options, &root, &wf) {
+        return code;
     }
     let full_before = if options.full {
         match receipt::fingerprint(&root, &wf) {

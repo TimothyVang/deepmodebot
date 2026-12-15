@@ -21,32 +21,18 @@ pub(super) fn invalidate(root: &Path) -> Result<(), String> {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git").arg("-C").arg(root).args(args).output()
-        .map_err(|error| format!("cannot inspect Git state: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("cannot inspect Git state: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    Ok(output.stdout)
-}
-
 pub(super) fn fingerprint(root: &Path, wf: &Workflow) -> Result<String, String> {
     let source = cache::source_digest(root).ok_or("cannot snapshot CI source inputs (unreadable file or symlink)")?;
-    let mut payload = format!("full-ci-v2\0{}\0{source}\0{wf:?}\0", root.display()).into_bytes();
+    let mut payload = format!("full-ci-v3\0{}\0{source}\0{wf:?}\0", root.display()).into_bytes();
     let build_identity = super::build_pool::receipt_identity(root)?;
     payload.extend_from_slice(&(build_identity.len() as u64).to_le_bytes());
     payload.extend_from_slice(build_identity.as_bytes());
     let inside = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--is-inside-work-tree"]).output()
         .map_err(|error| format!("cannot inspect Git state: {error}"))?;
+    // The source digest already covers every file's content, so HEAD and the index stay out:
+    // committing the tree that passed keeps the receipt valid for merge.
     if inside.status.success() && inside.stdout.starts_with(b"true") {
-        let head = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "HEAD"]).output()
-            .map_err(|error| format!("cannot inspect Git HEAD: {error}"))?;
-        if head.status.success() { payload.extend_from_slice(&head.stdout); }
-        else { payload.extend_from_slice(b"unborn"); }
-        for args in [vec!["diff", "--binary", "--no-ext-diff", "--no-textconv"],
-            vec!["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv"]] {
-            payload.extend_from_slice(sha256_hex(&git(root, &args)?).as_bytes());
-        }
+        payload.extend_from_slice(b"git");
     } else {
         if root.join(".git").exists() { return Err("cannot inspect repository Git state".into()); }
         payload.extend_from_slice(b"not-git");
@@ -92,6 +78,15 @@ pub(super) fn record(root: &Path, wf: &Workflow, before: &str) -> Result<(), Str
     fs::write(path, bytes).map_err(|error| format!("cannot persist full CI receipt: {error}"))
 }
 
+/// True when a successful full run already covers exactly this tree, tools and workflow.
+pub(super) fn is_current(root: &Path, wf: &Workflow) -> bool {
+    let Ok(bytes) = fs::read(root.join(FILE)) else { return false };
+    let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else { return false };
+    receipt.version == 1 && receipt.success && receipt.mode == "full"
+        && receipt.root == root.to_string_lossy()
+        && fingerprint(root, wf).is_ok_and(|digest| digest == receipt.fingerprint)
+}
+
 pub fn require_full_for_merge(root: &Path) -> Result<(), String> {
     let root = dmb_core::paths::real_path(root);
     let file = root.join(".deepmodebot/ci.yml");
@@ -109,5 +104,8 @@ pub fn require_full_for_merge(root: &Path) -> Result<(), String> {
         invalidate(&root)?;
         return Err(stale.into());
     }
-    Ok(())
+    match dmb_core::git::shipped_tree_mismatch(&root) {
+        Some(reason) => Err(format!("pre-merge full CI receipt does not cover HEAD: {reason}")),
+        None => Ok(()),
+    }
 }

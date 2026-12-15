@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -311,49 +311,92 @@ fn is_contained_linked_worktree(root: &Path, norm: &str) -> bool {
     gitdir.join("commondir").is_file() && gitdir.join("HEAD").is_file()
 }
 
+fn excluded_content_path(norm: &str) -> bool {
+    norm == ".scratch" || norm.starts_with(".scratch/") || norm.contains("__pycache__")
+}
+
+/// Mode a dirty path would be committed with: the executable bit where the OS has one, else the
+/// mode already in the index (Windows checkouts do not track it).
+fn worktree_mode(meta: &fs::Metadata, index_mode: Option<&str>) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = index_mode;
+        if meta.permissions().mode() & 0o111 != 0 { "100755" } else { "100644" }.to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        index_mode.unwrap_or("100644").to_string()
+    }
+}
+
+/// Every tracked or untracked path mapped to `<mode> <sha256 of its bytes on disk>`.
+/// Committing, staging and branch switches never rewrite the working tree, so they leave this
+/// unchanged and proofs stay fresh across the commit that ships them; any byte change (including
+/// one git's clean/EOL filters would hide) or mode change stales it. Paths come from
+/// NUL-delimited git output, so names with quotes, tabs or newlines are never mangled.
+fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
+    let (0, idx_out) = run_git_nolock(root, &["ls-files", "-s", "-z"])? else {
+        return None;
+    };
+    let (0, st_out) = run_git_nolock(root, &["status", "--porcelain=v1", "-uall", "-z"])? else {
+        return None;
+    };
+    let mut modes: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for record in idx_out.split('\0') {
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        if !excluded_content_path(path) {
+            modes.insert(path.to_string(), meta.split_whitespace().next().map(str::to_owned));
+        }
+    }
+    let mut records = st_out.split('\0');
+    while let Some(row) = records.next() {
+        if row.len() < 4 {
+            continue;
+        }
+        let code = &row[..2];
+        if code.contains('R') || code.contains('C') {
+            records.next(); // rename/copy source; the destination is `row`
+        }
+        let path = &row[3..];
+        if !excluded_status_row(root, code, path) {
+            modes.entry(path.to_string()).or_insert(None);
+        }
+    }
+    Some(
+        modes
+            .into_iter()
+            .filter_map(|(path, index_mode)| {
+                let entry = disk_entry(&root.join(&path), index_mode.as_deref())?;
+                Some((path, entry))
+            })
+            .collect(),
+    )
+}
+
+/// `<mode> <digest>` for what is on disk now; `None` once the path is gone.
+fn disk_entry(path: &Path, index_mode: Option<&str>) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(path).ok()?;
+        return Some(format!("120000 {}", sha256_hex(target.to_string_lossy().as_bytes())));
+    }
+    if !meta.is_file() {
+        return Some("nonfile".to_string());
+    }
+    Some(format!("{} {}", worktree_mode(&meta, index_mode), file_digest(path)))
+}
+
 pub fn compute_tree_fingerprint(root: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("ROOT:{:?}\n", real_path(root)).as_bytes());
     if root.join(".git").exists() {
-        if let Some((_, head_out)) = run_git_nolock(root, &["rev-parse", "HEAD"]) {
-            hasher.update(format!("HEAD:{}\n", head_out.trim()).as_bytes());
-        }
-        if let Some((0, idx_out)) =
-            run_git_nolock(root, &["-c", "core.quotePath=false", "ls-files", "-s"])
-        {
-            hasher.update(format!("INDEX:{}\n", sha256_hex(idx_out.as_bytes())).as_bytes());
-        }
-        if let Some((0, st_out)) = run_git_nolock(
-            root,
-            &["-c", "core.quotePath=false", "status", "--porcelain=v1", "-uall"],
-        ) {
-            let mut rows: Vec<String> = st_out
-                .lines()
-                .map(|l| l.trim_end_matches('\r').to_string())
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            rows.sort();
-            for row in rows {
-                if row.len() < 3 {
-                    continue;
-                }
-                let code = &row[..2];
-                let mut rel = row[3..].trim().to_string();
-                if let Some((_, rhs)) = rel.split_once(" -> ") {
-                    rel = rhs.trim().to_string();
-                }
-                if rel.len() >= 2 && rel.starts_with('"') && rel.ends_with('"') {
-                    rel = rel[1..rel.len() - 1].to_string();
-                }
-                let mut norm = rel.replace('\\', "/");
-                while let Some(rest) = norm.strip_prefix("./") {
-                    norm = rest.to_string();
-                }
-                if excluded_status_row(root, code, &norm) {
-                    continue;
-                }
-                let digest = file_digest(&root.join(&norm));
-                hasher.update(format!("{code}:{norm}:{digest}\n").as_bytes());
+        if let Some(entries) = git_content_entries(root) {
+            for (path, blob) in entries {
+                hasher.update(format!("F:{path}:{blob}\n").as_bytes());
             }
             return hex::encode(hasher.finalize());
         }
@@ -2926,11 +2969,47 @@ fn reverify_results(
     Ok((all_ok, results))
 }
 
+/// A full workspace test suite takes minutes; a shorter default failed real proofs as timeouts.
+pub(crate) const DEFAULT_PROOF_TIMEOUT_SECS: u64 = 1800;
+
+const SPEC_USAGE: &str = "Usage: dmb spec <subcommand> --root <repo> [--slug <board> | --session <id>] [options]
+
+Subcommands:
+  init          --slug <s> --title <t> [--size S|M|L|XL] [--max-rounds <n>] [--session <id>]
+                [--spec <json> ... | --specs-json <file> | --stdin] [--confirm-reset]
+  add-spec      --spec <json>
+  update        --id <S1> [--score <0-100>] [--gap <text>] [--next <text>] [--artifact <path>]
+  verify        --id <S1> [--timeout <seconds, default 1800>] [--artifact <path>]
+                [--critic-verdict <v>] [--critic-notes <text>]
+  reverify-all  [--timeout <seconds, default 1800>] [--jobs <1..32>] [--execution-plan <file>]
+                (dmb spec reverify-all --help for details)
+  block         --id <S1> --evidence <text> [--unblock]
+  status        [--allow-blocked] [--json]
+  verdict       [--allow-blocked] [--json]
+  pause         --reason <text>
+  resume
+  attach        --session <id> --slug <s>
+  note          --text <text> [--kind <k>] [--id <S1>]
+  hook-check    --event <e> [--target <path>] [--command <cmd>] [--dirty] [--require-board] [--strict-session]
+
+Freshness: a proof stays fresh while file contents are unchanged. Commits, `git add` and branch
+switches that keep the same contents do not stale a board; any content change does.";
+
+/// `reverify-all --help` prints its own, longer usage.
+fn wants_spec_usage(cmd: &str, rest: &[String]) -> bool {
+    matches!(cmd, "--help" | "-h" | "help")
+        || (cmd != "reverify-all" && rest.iter().any(|x| x == "--help" || x == "-h"))
+}
+
 fn run_cli_inner(args: &[String]) -> Result<i32, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        return Err("usage: dmb spec <init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check> ...".to_string());
+        return Err(SPEC_USAGE.to_string());
     };
     let rest = &args[1..];
+    if wants_spec_usage(cmd, rest) {
+        println!("{SPEC_USAGE}");
+        return Ok(0);
+    }
     let root_arg = flag_val(rest, "--root").unwrap_or_else(|| ".".to_string());
     let as_json = has_flag(rest, "--json");
 
@@ -3249,7 +3328,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             let sid = flag_val(rest, "--id").ok_or("--id is required")?;
             let timeout = flag_val(rest, "--timeout")
                 .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(120);
+                .unwrap_or(DEFAULT_PROOF_TIMEOUT_SECS);
             let artifact = flag_val(rest, "--artifact");
             let critic_verdict = flag_val(rest, "--critic-verdict");
             let critic_notes = flag_val(rest, "--critic-notes");
@@ -3574,6 +3653,66 @@ mod tests {
     use std::env;
     use dmb_core::crypto::random_hex;
     use dmb_core::git::git;
+
+    #[test]
+    fn tree_fingerprint_tracks_contents_not_commits() {
+        let root = mk_repo("fp-content");
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        fs::write(root.join("new.txt"), "fresh file\n").unwrap();
+        let proved = compute_tree_fingerprint(&root);
+
+        assert_eq!(git(&root, &["add", "-A"]).code, 0);
+        assert_eq!(compute_tree_fingerprint(&root), proved, "staging must not stale a proof");
+        assert_eq!(git(&root, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "ship"]).code, 0);
+        assert_eq!(compute_tree_fingerprint(&root), proved, "committing the proved contents must not stale it");
+        assert_eq!(git(&root, &["switch", "-q", "-c", "feature"]).code, 0);
+        assert_eq!(compute_tree_fingerprint(&root), proved, "a branch switch with equal contents must not stale it");
+
+        fs::write(root.join("app.txt"), "VALUE=3\n").unwrap();
+        let edited = compute_tree_fingerprint(&root);
+        assert_ne!(edited, proved);
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        assert_eq!(compute_tree_fingerprint(&root), proved, "restoring the contents restores freshness");
+        fs::remove_file(root.join("new.txt")).unwrap();
+        assert_ne!(compute_tree_fingerprint(&root), proved, "a deleted file must stale it");
+
+        // Names git would quote in text output map to one entry, so editing them stales the board.
+        let odd = "we\"ird\\name.txt";
+        if fs::write(root.join(odd), "one").is_ok() {
+            assert_eq!(git(&root, &["add", "--", odd]).code, 0);
+            assert_eq!(git(&root, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "odd"]).code, 0);
+            let before = compute_tree_fingerprint(&root);
+            fs::write(root.join(odd), "two").unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), before, "edit to a quoted-name file");
+        }
+
+        // A line-ending-only edit stales it even when git's filters would store the same blob.
+        assert_eq!(git(&root, &["config", "core.autocrlf", "true"]).code, 0);
+        let lf = compute_tree_fingerprint(&root);
+        fs::write(root.join("app.txt"), "VALUE=2\r\n").unwrap();
+        assert_ne!(compute_tree_fingerprint(&root), lf, "CRLF-only edit");
+        fs::write(root.join("app.txt"), "a\r\nb\n").unwrap();
+        let mixed = compute_tree_fingerprint(&root);
+        fs::write(root.join("app.txt"), "a\nb\r\n").unwrap();
+        assert_ne!(compute_tree_fingerprint(&root), mixed, "same-size line-ending swap");
+        fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
+        assert_eq!(git(&root, &["config", "--unset", "core.autocrlf"]).code, 0);
+
+        // Staging scratch output (board databases, receipts) never changes the fingerprint.
+        let clean = compute_tree_fingerprint(&root);
+        fs::create_dir_all(root.join(".scratch")).unwrap();
+        fs::write(root.join(".scratch/board.db"), "x").unwrap();
+        assert_eq!(git(&root, &["add", "-f", ".scratch/board.db"]).code, 0);
+        assert_eq!(compute_tree_fingerprint(&root), clean, "staged scratch file");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.join("app.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+            assert_ne!(compute_tree_fingerprint(&root), clean, "an executable-bit change must stale it");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn tree_fingerprint_ignores_untracked_nested_checkouts_only() {

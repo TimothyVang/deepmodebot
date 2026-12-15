@@ -66,7 +66,7 @@ pub(super) struct Options {
 impl Options {
     pub(super) fn parse(args: &[String]) -> Result<Self, String> {
         let mut jobs = 1;
-        let mut timeout = 120;
+        let mut timeout = super::DEFAULT_PROOF_TIMEOUT_SECS;
         let mut declarations = Vec::new();
         let mut i = 0;
         while i < args.len() {

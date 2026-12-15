@@ -706,26 +706,33 @@ pub fn check_pre_ship_verdict_for_cmd(
     if kind == ShipCommandKind::LocalCommit && paused {
         return None;
     }
-    if kind == ShipCommandKind::Publish
-        && paused
-        && spec_mode != SpecMode::Off
-        && (spec_enforced || has_session_board(root, session_id))
-    {
-        return Some(
-            "deepmodebot spec-rubric gate blocked push/PR while board is paused: \
-             local WIP/checkpoint commits are allowed while paused, but `git push` / `gh pr create` / `gh pr merge` \
-             require resuming (`dmb spec resume`) and verifying all specs to 100/100 fresh first."
-                .to_string(),
-        );
+    let board_gated = spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id));
+    if kind == ShipCommandKind::Publish && paused && board_gated {
+        return Some(PAUSED_PUBLISH_REASON.to_string());
     }
     if let Some(reason) = check_pre_ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo) {
         return Some(reason);
     }
     if kind == ShipCommandKind::Publish {
-        let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
-        if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
-            return dmb_gate::ci::require_full_for_merge(root).err();
+        return check_publish(root, board_gated, raw_cmd);
+    }
+    None
+}
+
+const PAUSED_PUBLISH_REASON: &str = "deepmodebot spec-rubric gate blocked push/PR while board is paused: \
+     local WIP/checkpoint commits are allowed while paused, but `git push` / `gh pr create` / `gh pr merge` \
+     require resuming (`dmb spec resume`) and verifying all specs to 100/100 fresh first.";
+
+/// Pushes and PRs must ship the tree the proofs ran on; merges also need the full-CI receipt.
+fn check_publish(root: &Path, board_gated: bool, raw_cmd: &str) -> Option<String> {
+    if board_gated {
+        if let Some(reason) = dmb_core::git::shipped_tree_mismatch(root) {
+            return Some(format!("deepmodebot spec-rubric gate blocked push/PR: {reason}"));
         }
+    }
+    let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
+    if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
+        return dmb_gate::ci::require_full_for_merge(root).err();
     }
     None
 }
@@ -1684,6 +1691,104 @@ fn collect_safe_commit_msg_spans(raw_cmd: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// Commands whose quoted arguments can only ever be text: a `git push` spelled inside an echo or
+/// grep pattern is data. Interpreters (perl, python, awk, sed's `e` command, rg's `--pre`) are left out on
+/// purpose: their code can run anything, and no substring check can prove it does not.
+const TEXT_ARG_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "jq"];
+/// Commands that only list or measure files, so naming a guarded path reads nothing and writes nothing.
+const LISTING_COMMANDS: &[&str] = &["ls", "dir", "stat", "du", "wc", "file"];
+
+fn blank_bytes(out: &mut [u8], a: usize, b: usize) {
+    for byte in &mut out[a..b] {
+        if *byte != b'\n' && *byte != b'\r' {
+            *byte = b' ';
+        }
+    }
+}
+
+fn segment_command(s: &str, seg: &[(usize, usize)]) -> Option<(String, usize)> {
+    let words: Vec<String> = seg.iter().map(|&(a, b)| s[a..b].to_string()).collect();
+    let lead = lead_index(&words);
+    let &(a, b) = seg.get(lead)?;
+    Some((word_base(s[a..b].trim_matches(['"', '\''])), lead))
+}
+
+/// Blank the contents of quoted text arguments (see `TEXT_ARG_COMMANDS`), keeping byte offsets
+/// and line breaks so callers can still pair the result with the raw command line by line.
+pub(crate) fn blank_quoted_text_args(s: &str) -> String {
+    let segs = tokenize_shell_spans(s);
+    // Text piped into a shell (`echo '<cmd>' | sh`) runs, so nothing is blanked once a shell reads stdin.
+    let feeds_shell = s.contains('|')
+        && segs.iter().filter_map(|seg| segment_command(s, seg)).any(|(cmd, _)| {
+            matches!(
+                cmd.as_str(),
+                "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" | "pwsh" | "powershell" | "cmd" | "xargs"
+                    | "eval" | "source" | "." | "parallel"
+            )
+        });
+    if feeds_shell {
+        return s.to_string();
+    }
+    let mut out = s.as_bytes().to_vec();
+    for seg in segs {
+        let Some((cmd, lead)) = segment_command(s, &seg) else { continue };
+        let (Some(&(start, _)), Some(&(_, end))) = (seg.first(), seg.last()) else { continue };
+        // Text written to a file can be run later (`printf '...' > x.sh; sh x.sh`).
+        if !TEXT_ARG_COMMANDS.contains(&cmd.as_str()) || s[start..end].contains(['>', '<']) {
+            continue;
+        }
+        for &(a, b) in &seg[lead + 1..] {
+            let tok = &s[a..b];
+            let quoted = tok.len() >= 2
+                && ((tok.starts_with('\'') && tok.ends_with('\''))
+                    || (tok.starts_with('"') && tok.ends_with('"')));
+            if quoted && !has_substitution(tok) {
+                blank_bytes(&mut out, a + 1, b - 1);
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Blank every argument of a listing command (`ls`, `stat`, ...) unless the segment redirects output.
+fn blank_listing_args(s: &str) -> String {
+    let mut out = s.as_bytes().to_vec();
+    for seg in tokenize_shell_spans(s) {
+        let Some((cmd, lead)) = segment_command(s, &seg) else { continue };
+        let (Some(&(start, _)), Some(&(_, end))) = (seg.first(), seg.last()) else { continue };
+        if !LISTING_COMMANDS.contains(&cmd.as_str()) || s[start..end].contains(['>', '<']) {
+            continue;
+        }
+        for &(a, b) in &seg[lead + 1..] {
+            if !has_substitution(&s[a..b]) {
+                blank_bytes(&mut out, a, b);
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// `$(...)`, `${...}`, `$VAR` and backticks expand before the command runs everywhere except
+/// inside single quotes, so a word holding one outside them is never inert. Quote state is
+/// tracked across the word: `'a'$(cmd)'b'` still expands.
+fn has_substitution(tok: &str) -> bool {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for ch in tok.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '$' | '`' if !single => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn scrub_commit_messages(raw_cmd: &str) -> String {
     let spans = collect_safe_commit_msg_spans(raw_cmd);
     let mut out = String::with_capacity(raw_cmd.len());
@@ -1879,7 +1984,7 @@ fn find_shell_reward_hack_in_line(line: &str) -> Option<String> {
 }
 
 pub fn find_shell_reward_hack(raw_cmd: &str) -> Option<String> {
-    let cleaned = scrub_commit_messages(raw_cmd);
+    let cleaned = blank_listing_args(&scrub_commit_messages(raw_cmd));
     let joined = cleaned.replace("\\\r\n", " ").replace("\\\n", " ");
     for raw_line in joined.lines() {
         let line = raw_line.trim();
@@ -1919,7 +2024,7 @@ fn line_has_non_wip_commit(raw_line: &str) -> bool {
 
 pub fn classify_ship_command(raw_cmd: &str) -> ShipCommandKind {
     let raw_joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
-    let cleaned = scrub_commit_messages(&raw_joined);
+    let cleaned = blank_quoted_text_args(&scrub_commit_messages(&raw_joined));
     let mut saw_local_commit = false;
 
     for (raw_line, clean_line) in raw_joined.lines().zip(cleaned.lines()) {
@@ -3151,11 +3256,25 @@ fn parse_mv_destination(rest: &str) -> Option<String> {
         .map(String::from)
 }
 
+fn block_header_path(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("@@:open")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let path = unquote_outer(rest.trim()).trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
 /// Parse `[PATH#TAG]` file headers and `MV <DEST>` rename targets (including quoted paths)
-/// from an `omp` hashline `edit` payload string, ignoring `+`-prefixed body lines.
+/// from an `omp` hashline `edit` payload string, ignoring `+`-prefixed body lines. The newer
+/// block format names its file with a column-zero `@@:open <PATH>` header; body rows that
+/// spell a header literally are escaped with a leading backslash, so they never match here.
 fn parse_omp_edit_line(line: &str, allow_mv: bool) -> Option<(String, bool)> {
     if line.starts_with('+') {
         return None;
+    }
+    if line.starts_with("@@:open") {
+        return block_header_path(line).map(|path| (path, true));
     }
     let trimmed = line.trim();
     if trimmed.is_empty() {

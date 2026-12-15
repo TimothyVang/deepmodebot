@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
+import { hookTimeoutMs, stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
 
 test('unchanged proof pauses without claiming approval; a changed failure still requests recovery', () => {
   const notices: string[] = [];
@@ -22,4 +22,15 @@ test('a failed native transport is not silently treated as a verified run', () =
   const response = stopDecision({ block: true, reason: 'native timeout' }, m => notices.push(m));
   expect(response).toEqual({ continue: false });
   expect(notices[0]).toContain('native timeout');
+});
+
+test('ship commands get the long hook budget; ordinary tool calls keep the short one', () => {
+  const bash = (command: string) => ({ toolName: 'bash', input: { command } });
+  expect(hookTimeoutMs('tool-call', bash('cd repo && gh pr merge 176 --squash'))).toBe(60_000);
+  expect(hookTimeoutMs('tool-call', bash('git push -q 2>&1 | tail -n 2'))).toBe(60_000);
+  expect(hookTimeoutMs('tool-call', { toolName: 'eval', input: { code: "sh('git commit -qm x')" } })).toBe(60_000);
+  expect(hookTimeoutMs('tool-call', bash('git \\\npush -q'))).toBe(60_000);
+  expect(hookTimeoutMs('tool-call', bash('cargo test --workspace'))).toBe(10_000);
+  expect(hookTimeoutMs('tool-call', { toolName: 'read', input: { path: 'a.rs' } })).toBe(10_000);
+  expect(hookTimeoutMs('session-stop', {})).toBe(60_000);
 });
