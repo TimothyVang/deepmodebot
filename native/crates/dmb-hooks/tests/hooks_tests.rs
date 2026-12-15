@@ -1756,10 +1756,14 @@ fn git_guard_matches_all_blocked_allowed_and_branch_cases() {
         "bash -c 'git push -f origin feat'",
         "echo 'x'$(git push -f origin feat)'y'",
         "printf 'git push -f origin feat' > ship.sh; sh ship.sh",
+        "echo \"it's $(git push -f origin feat)\"",
+        "echo \"'$(git push -f origin feat)'\"",
     ] {
         assert!(check_git_command(cmd, &feat_repo).is_some(), "still a command: {cmd}");
     }
     // A conditional `cd` may not run, so later lines fall back to the starting directory.
+    let missing = format!("cd \"{feat_fwd}/does-not-exist\"\ngit push");
+    assert!(check_git_command(&missing, &main_repo).is_some(), "{missing}");
     let conditional = format!("false && cd \"{feat_fwd}\"\ngit push");
     assert!(check_git_command(&conditional, &main_repo).is_some(), "{conditional}");
     // Every push on a line is checked, not just the first.
@@ -3393,6 +3397,11 @@ fn wave3_agy_mcp_bare_names_workflow_script_path_and_inactive_anti_tamper() {
 fn hook_parsing_treats_text_arguments_as_data() {
     assert!(!common::is_ship_command("echo 'ran: git commit -qm snapshot'"));
     assert!(!common::is_ship_command("grep -rn 'gh pr merge' docs/"));
+    assert_eq!(
+        common::is_ship_command("rg --pre 'gh pr merge 5' x"),
+        common::is_ship_command("cat --pre 'gh pr merge 5' x"),
+        "rg arguments are classified like any other command's (its --pre runs a program)"
+    );
     assert!(common::is_ship_command("git commit -qm 'real change'"));
     assert!(common::is_ship_command("perl -0pi -e 's|init|git -c commit.gpgsign=false commit -qm x|' ci.sh"));
     assert!(common::find_shell_reward_hack("ls .scratch/spec-rubric/*.db").is_none());

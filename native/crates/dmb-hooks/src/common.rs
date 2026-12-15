@@ -1692,9 +1692,9 @@ fn collect_safe_commit_msg_spans(raw_cmd: &str) -> Vec<(usize, usize)> {
 }
 
 /// Commands whose quoted arguments can only ever be text: a `git push` spelled inside an echo or
-/// grep pattern is data. Interpreters (perl, python, awk, sed's `e` command, ...) are left out on
+/// grep pattern is data. Interpreters (perl, python, awk, sed's `e` command, rg's `--pre`) are left out on
 /// purpose: their code can run anything, and no substring check can prove it does not.
-const TEXT_ARG_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "jq"];
+const TEXT_ARG_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "jq"];
 /// Commands that only list or measure files, so naming a guarded path reads nothing and writes nothing.
 const LISTING_COMMANDS: &[&str] = &["ls", "dir", "stat", "du", "wc", "file"];
 
@@ -1772,15 +1772,21 @@ fn blank_listing_args(s: &str) -> String {
 /// inside single quotes, so a word holding one outside them is never inert. Quote state is
 /// tracked across the word: `'a'$(cmd)'b'` still expands.
 fn has_substitution(tok: &str) -> bool {
-    let mut in_single = false;
-    tok.chars().any(|ch| match ch {
-        '\'' => {
-            in_single = !in_single;
-            false
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for ch in tok.chars() {
+        if escaped {
+            escaped = false;
+            continue;
         }
-        '$' | '`' => !in_single,
-        _ => false,
-    })
+        match ch {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '$' | '`' if !single => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn scrub_commit_messages(raw_cmd: &str) -> String {

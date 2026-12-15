@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::{mpsc, LazyLock, OnceLock};
@@ -331,9 +331,10 @@ fn worktree_mode(meta: &fs::Metadata, index_mode: Option<&str>) -> String {
     }
 }
 
-/// Every tracked or untracked path mapped to `<mode> <blob id>` as it would be committed now.
-/// Only file contents and modes count: `git add`, commits and branch switches that keep them
-/// leave it unchanged, so proofs stay fresh across the commit that ships them. Paths come from
+/// Every tracked or untracked path mapped to `<mode> <sha256 of its bytes on disk>`.
+/// Committing, staging and branch switches never rewrite the working tree, so they leave this
+/// unchanged and proofs stay fresh across the commit that ships them; any byte change (including
+/// one git's clean/EOL filters would hide) or mode change stales it. Paths come from
 /// NUL-delimited git output, so names with quotes, tabs or newlines are never mangled.
 fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
     let (0, idx_out) = run_git_nolock(root, &["ls-files", "-s", "-z"])? else {
@@ -342,19 +343,15 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
     let (0, st_out) = run_git_nolock(root, &["status", "--porcelain=v1", "-uall", "-z"])? else {
         return None;
     };
-    let mut entries = BTreeMap::new();
+    let mut modes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for record in idx_out.split('\0') {
         let Some((meta, path)) = record.split_once('\t') else {
             continue;
         };
-        let mut fields = meta.split_whitespace();
-        if let (Some(mode), Some(blob)) = (fields.next(), fields.next()) {
-            if !excluded_content_path(path) {
-                entries.insert(path.to_string(), format!("{mode} {blob}"));
-            }
+        if !excluded_content_path(path) {
+            modes.insert(path.to_string(), meta.split_whitespace().next().map(str::to_owned));
         }
     }
-    let mut dirty = Vec::new();
     let mut records = st_out.split('\0');
     while let Some(row) = records.next() {
         if row.len() < 4 {
@@ -364,83 +361,33 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
         if code.contains('R') || code.contains('C') {
             records.next(); // rename/copy source; the destination is `row`
         }
-        let path = row[3..].to_string();
-        if excluded_status_row(root, code, &path) {
-            continue;
-        }
-        let index_mode = entries.get(&path).and_then(|e| e.split(' ').next()).map(str::to_owned);
-        match fs::symlink_metadata(root.join(&path)) {
-            Ok(meta) if meta.file_type().is_symlink() => dirty.push((path, "120000".to_string())),
-            Ok(meta) if meta.is_file() => {
-                let mode = worktree_mode(&meta, index_mode.as_deref());
-                dirty.push((path, mode));
-            }
-            Ok(_) => {
-                entries.insert(path, "nonfile".to_string());
-            }
-            Err(_) => {
-                entries.remove(&path);
-            }
+        let path = &row[3..];
+        if !excluded_status_row(root, code, path) {
+            modes.entry(path.to_string()).or_insert(None);
         }
     }
-    hash_dirty_entries(root, dirty, &mut entries)?;
-    // Clean/EOL filters can map different bytes to one blob (a CRLF-only edit leaves git status
-    // clean), so the on-disk size of every entry counts too. A commit never rewrites the working
-    // tree, so this stays stable across it.
-    for (path, entry) in entries.iter_mut() {
-        if let Ok(meta) = fs::symlink_metadata(root.join(path)) {
-            entry.push_str(&format!(" {}", meta.len()));
-        }
-    }
-    Some(entries)
+    Some(
+        modes
+            .into_iter()
+            .filter_map(|(path, index_mode)| {
+                let entry = disk_entry(&root.join(&path), index_mode.as_deref())?;
+                Some((path, entry))
+            })
+            .collect(),
+    )
 }
 
-/// Record each dirty path as `<mode> <blob id>`, batching through `--stdin-paths` except for names
-/// with line breaks, which that protocol cannot carry.
-fn hash_dirty_entries(
-    root: &Path,
-    dirty: Vec<(String, String)>,
-    entries: &mut BTreeMap<String, String>,
-) -> Option<()> {
-    let (plain, odd): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|(p, _)| !p.contains(['\n', '\r']));
-    if !plain.is_empty() {
-        let paths: Vec<String> = plain.iter().map(|(p, _)| p.clone()).collect();
-        let blobs = hash_worktree_blobs(root, &paths)?;
-        for ((path, mode), blob) in plain.into_iter().zip(blobs) {
-            entries.insert(path, format!("{mode} {blob}"));
-        }
+/// `<mode> <digest>` for what is on disk now; `None` once the path is gone.
+fn disk_entry(path: &Path, index_mode: Option<&str>) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(path).ok()?;
+        return Some(format!("120000 {}", sha256_hex(target.to_string_lossy().as_bytes())));
     }
-    for (path, mode) in odd {
-        let (0, blob) = run_git_nolock(root, &["hash-object", "--", &path])? else {
-            return None;
-        };
-        entries.insert(path, format!("{mode} {}", blob.trim()));
+    if !meta.is_file() {
+        return Some("nonfile".to_string());
     }
-    Some(())
-}
-
-/// `git hash-object --stdin-paths` applies the same clean/eol filters a commit would, so a dirty
-/// file (or symlink, hashed by its target) gets exactly the blob id it has once committed.
-fn hash_worktree_blobs(root: &Path, paths: &[String]) -> Option<Vec<String>> {
-    let mut cmd = new_command("git");
-    cmd.arg("-C")
-        .arg(root)
-        .args(["hash-object", "--stdin-paths"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let input = paths.join("\n") + "\n";
-    let writer = thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output().ok()?;
-    writer.join().ok()?.ok()?;
-    let blobs: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| l.trim().to_string())
-        .collect();
-    (out.status.success() && blobs.len() == paths.len()).then_some(blobs)
+    Some(format!("{} {}", worktree_mode(&meta, index_mode), file_digest(path)))
 }
 
 pub fn compute_tree_fingerprint(root: &Path) -> String {
@@ -3744,6 +3691,10 @@ mod tests {
         let lf = compute_tree_fingerprint(&root);
         fs::write(root.join("app.txt"), "VALUE=2\r\n").unwrap();
         assert_ne!(compute_tree_fingerprint(&root), lf, "CRLF-only edit");
+        fs::write(root.join("app.txt"), "a\r\nb\n").unwrap();
+        let mixed = compute_tree_fingerprint(&root);
+        fs::write(root.join("app.txt"), "a\nb\r\n").unwrap();
+        assert_ne!(compute_tree_fingerprint(&root), mixed, "same-size line-ending swap");
         fs::write(root.join("app.txt"), "VALUE=2\n").unwrap();
         assert_eq!(git(&root, &["config", "--unset", "core.autocrlf"]).code, 0);
 

@@ -484,8 +484,12 @@ fn branch_rule_applies(
     cache: &mut HashMap<EffectiveGitTarget, Option<String>>,
 ) -> bool {
     let target = resolve_effective_git_target(before, matched, base_cwd);
-    if target == EffectiveGitTarget::UnresolvedVar {
-        return true;
+    // An unknown variable, or a `cd` into a directory that does not exist (the shell stays where
+    // it was), leaves the real repository unknown: the rule applies.
+    match &target {
+        EffectiveGitTarget::UnresolvedVar => return true,
+        EffectiveGitTarget::WorkDir(dir) if !dir.is_dir() => return true,
+        _ => {}
     }
     let branch = cache
         .entry(target.clone())

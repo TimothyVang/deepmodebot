@@ -3838,6 +3838,29 @@
           "split": "evolve",
           "total": 4,
           "what": "Round-3 review fixes: worktree sizes in the fingerprint (CRLF-only edits), symlinks and newline paths hashed as git blobs, quote-aware substitution check, no blanking of redirected text, git failures fail closed in the ship check, every match per line and conditional cd fallback in the git guard"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "P54",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/git_guard.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 4,
+          "policy": "deepmodebot-merge-gates",
+          "predicted": [],
+          "proposal_sha256": "2fff94c2b05bfe2d51a8dbd66e54ac353af795b2116069db6543a21917e3c2e9",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 4,
+          "what": "Round-4 review fixes: fingerprint hashes raw on-disk bytes plus mode for every entry (no clean-filter blind spots), quote/escape-aware substitution scan, rg no longer treated as pure text, cd into a missing directory fails closed"
         }
       ],
       "id": "P54",
