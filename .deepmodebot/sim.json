@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 62,
+  "next_id": 63,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4108,6 +4108,39 @@
       ],
       "id": "P61",
       "name": "The branch-delete rule blocked every git branch -D, so squash-merged branches (which git branch -d refuses) could only be cleaned by the user",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Ship #183 (merged-branch delete in the git guard) to npm so installs pick it up",
+          "domain": "coding",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".omp-plugin/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.claude-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 2,
+          "policy": "release",
+          "predicted": [],
+          "proposal_sha256": "be570ac7d432bf0682b23061686fa57ddcc0fd8b91ec3fc0f2372259881f583f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Release 0.11.5: bump plugin manifests, package and crate versions"
+        }
+      ],
+      "id": "P62",
+      "name": "Ship #183 (merged-branch delete in the git guard) to npm so installs pick it up",
       "opened_round": 1
     }
   ],
