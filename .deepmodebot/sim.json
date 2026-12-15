@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 60,
+  "next_id": 61,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4050,6 +4050,34 @@
       ],
       "id": "P59",
       "name": "Repeated full verification, verbose context, redundant reviewers and manual recovery burn time and usage",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Short auth token missed full words and assigned a routine review budget to sensitive changes",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-orchestrate/src/*"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 7,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "3b4e02115eda50acde7df1fb1841a5d4e64e0eef20abda1abf5b3d77b16e5aa0",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 7,
+          "what": "Recognize full authentication and authorization terms in task and file risk checks"
+        }
+      ],
+      "id": "P60",
+      "name": "Short auth token missed full words and assigned a routine review budget to sensitive changes",
       "opened_round": 1
     }
   ],

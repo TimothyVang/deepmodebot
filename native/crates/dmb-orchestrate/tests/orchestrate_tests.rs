@@ -509,6 +509,12 @@ fn quota_uses_task_and_git_changes_without_downgrading_risk() {
     let tmp = TempDir::new("quota-auto");
     let root = tmp.path();
     git_init_with_commit(root, &[("README.md", "# Demo\n")]);
+    for term in ["authentication", "authorization", "authorisation"] {
+        let plan = quota::auto_plan(root, &format!("Merge PR #123 changing {term}"));
+        assert_eq!(plan["sensitive"], true);
+        assert_eq!(plan["panel_seats"], 3);
+        assert!(self_grill::is_sensitive_path(&format!("src/{term}.rs")));
+    }
     let question = quota::auto_plan(root, "Why is this slow?");
     assert_eq!(question["measured_size"], "none");
     assert_eq!(question["max_subagents_per_task"], 0);

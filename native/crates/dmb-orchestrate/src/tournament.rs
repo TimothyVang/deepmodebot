@@ -264,7 +264,7 @@ fn rx() -> &'static TournamentRegexes {
             r"(?i)^\s*(?:please\s+)?(?:start|build|create|make)\s+(?:me\s+)?(?:a|an)\s+(?:[\w-]+\s+){0,3}?(?:app|tool|cli|service|site)\b",
         ).expect("valid regex"),
         sensitive_prompt: Regex::new(
-            r"(?i)\b(?:auth|oauth|jwt|session|token|secret|secrets|password|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|\.github/workflows|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|\.env|trust\s+boundary|sanitiz|parser)\b",
+            r"(?i)\b(?:auth|authentication|authori[sz]ation|oauth|jwt|session|token|secret|secrets|password|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|\.github/workflows|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|\.env|trust\s+boundary|sanitiz|parser)\b",
         ).expect("valid regex"),
         small_fix: Regex::new(
             r"(?i)\b(?:typo|one[- ]line|two[- ]line|single[- ]line|quick\s+fix|spelling|readme\.md|says\s+`[^`]+`\.\s*it\s+should\s+be)\b",

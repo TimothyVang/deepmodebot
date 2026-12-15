@@ -91,7 +91,7 @@ fn rx() -> &'static GrillRegexes {
 
         GrillRegexes {
             sensitive_path: Regex::new(
-                r"(?i)(?:^|/)(?:\.github/workflows/|hooks\.json$|mcp_config\.json$|AGENTS\.md$|CLAUDE\.md$|migrations?/|contain/)|(?:^|[/.])\.env(?:\.|$)|(?:^|[/._-])(?:auth|oauth|jwt|password|passwords|login|sso|mfa|session|token|tokens|secret|secrets|credential|credentials|cred|rbac|acl|permission|permissions|policy|security|guard|sanitize|sanitizer|crypto|signature|billing|stripe|payment|payments)(?:$|[/._-])",
+                r"(?i)(?:^|/)(?:\.github/workflows/|hooks\.json$|mcp_config\.json$|AGENTS\.md$|CLAUDE\.md$|migrations?/|contain/)|(?:^|[/.])\.env(?:\.|$)|(?:^|[/._-])(?:auth|authentication|authori[sz]ation|oauth|jwt|password|passwords|login|sso|mfa|session|token|tokens|secret|secrets|credential|credentials|cred|rbac|acl|permission|permissions|policy|security|guard|sanitize|sanitizer|crypto|signature|billing|stripe|payment|payments)(?:$|[/._-])",
             ).expect("valid regex"),
             test_path: Regex::new(
                 r"(?i)(?:^|/)(?:tests?/|spec/|__tests__/|evals/)|(?:^|/)(?:test_[^/]+|[^/]+(?:_test|\.test|\.spec)\.[^/]+)$",
