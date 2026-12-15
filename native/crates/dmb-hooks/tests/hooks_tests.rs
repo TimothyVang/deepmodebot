@@ -51,6 +51,14 @@ impl EnvScope {
         scope
     }
 
+    fn isolate_rules(&mut self, dir: &Path) {
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        self.set("HOME", home.to_string_lossy());
+        self.set("USERPROFILE", home.to_string_lossy());
+        self.set("DEEPMODEBOT_NOTIFY_SINK", dir.join("notify.jsonl").to_string_lossy());
+    }
+
     fn save_once(&mut self, key: &str) {
         if !self.saved.iter().any(|(k, _)| k == key) {
             self.saved.push((key.to_string(), env::var(key).ok()));
@@ -144,6 +152,39 @@ fn make_git_repo(path: &Path, branch: &str) {
     fs::create_dir_all(path).unwrap();
     git(path, &["init", "-q", "-b", branch]);
     git(path, &["commit", "-q", "--allow-empty", "-m", "init"]);
+}
+
+#[test]
+fn pinned_merge_checks_the_verified_worktree_and_keeps_other_ship_gates() {
+    let _env = EnvScope::lock();
+    let tmp = TempDir::new("merge-routing");
+    let root = tmp.path().join("verified");
+    make_git_repo(&root, "main");
+    git(&root, &["remote", "add", "origin", "https://github.com/owner/repo.git"]);
+    fs::create_dir(root.join(".deepmodebot")).unwrap();
+    fs::create_dir(root.join(".scratch")).unwrap();
+    fs::write(root.join(".gitignore"), ".scratch/\n").unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"),
+        "on: [pre-merge]\njobs:\n  smoke:\n    steps:\n      - run: echo ok\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "workflow"]);
+    let head = dmb_core::git::git(&root, &["rev-parse", "HEAD"]).stdout;
+    let cmd = format!("gh pr merge 178 -R owner/repo --squash --match-head-commit {}", head.trim());
+    let mut gates = common::target::TargetGates::default();
+    gates.roots.push(tmp.path().join("unrelated"));
+    let check = |command: &str| gates.ship(&root, "merge", false, false, command).unwrap();
+    assert!(check(&cmd).contains("--full"), "verified checkout must still require CI");
+    let args = ["run".into(), "--root".into(), root.to_string_lossy().into_owned(), "--full".into()];
+    assert_eq!(dmb_gate::ci::run(&args), std::process::ExitCode::SUCCESS);
+    assert_eq!(gates.ship(&root, "merge", false, false, &cmd), None);
+    fs::write(root.join("unverified.rs"), "fn changed() {}").unwrap();
+    assert!(dmb_gate::ci::require_full_for_merge(&root).is_err());
+    assert!(gates.ship(&root, "merge", false, false, &cmd).is_some());
+    assert!(check(&cmd.replace("owner/repo", "other/repo")).contains("origin"));
+    assert!(check(&cmd.replace(head.trim(), &"0".repeat(40))).contains("HEAD"));
+    for other in ["git push", "gh pr merge 178", &format!("{cmd} && git push"), &format!("{cmd}\ngit push")] {
+        assert!(check(other).contains("unrelated"), "{other}");
+    }
 }
 
 #[test]
@@ -1268,9 +1309,7 @@ fn rule_ledger_blocks_in_inactive_sessions_and_notifies_across_all_harnesses() {
     fs::write(home.join(".claude/settings.json"), "{}\n").unwrap();
 
     env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
-    env.set("HOME", home.to_string_lossy());
-    env.set("USERPROFILE", home.to_string_lossy());
-    env.set("DEEPMODEBOT_NOTIFY_SINK", tmp.path().join("notify.jsonl").to_string_lossy());
+    env.isolate_rules(tmp.path());
     env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
     env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
     env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
@@ -2054,8 +2093,7 @@ fn omp_hashline_edit_fail_closed_and_eval_rule_ledger() {
     git(&proj, &["commit", "-q", "-m", "add rules"]);
 
     env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
-    env.set("HOME", home.to_string_lossy());
-    env.set("USERPROFILE", home.to_string_lossy());
+    env.isolate_rules(tmp.path());
     env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
     env.set("OMP_GUARD_DATA_DIR", tmp.path().join("omp-data").to_string_lossy());
 
@@ -2148,8 +2186,7 @@ fn antigravity_read_file_workflow_swarm_and_mcp_coverage() {
     git(&proj, &["commit", "-q", "-m", "init policy"]);
 
     env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
-    env.set("HOME", home.to_string_lossy());
-    env.set("USERPROFILE", home.to_string_lossy());
+    env.isolate_rules(tmp.path());
     env.set("PLUGIN_DATA", tmp.path().join("agy-data").to_string_lossy());
     env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
 
@@ -3064,6 +3101,7 @@ fn motion_graphics_storyboard_guard_enforces_skill_across_harnesses() {
 fn wave3_eval_utf8_multiline_commit_posix_escapes_and_holdout_budget() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("wave3-common");
+    env.isolate_rules(tmp.path());
     let proj = tmp.path().join("proj");
     make_git_repo(&proj, "main");
     env.set("GIT_CEILING_DIRECTORIES", tmp.path().to_string_lossy());
@@ -3078,6 +3116,11 @@ fn wave3_eval_utf8_multiline_commit_posix_escapes_and_holdout_budget() {
         common::eval_rule_deny_reason(&proj, utf8_rule_hit).is_some(),
         "UTF-8 prefix before sh(...) must not panic and must still trigger rule check"
     );
+
+    let home = tmp.path().join("home/.deepmodebot");
+    assert!(home.join("rules/repos.json").is_file());
+    assert!(home.join("rules-watch.log").is_file());
+    assert!(fs::read_to_string(tmp.path().join("notify.jsonl")).unwrap().contains("AGENTS.md"));
 
     // Issue 2: multi-line single-quoted git tag/commit must not desync classify_ship_command
     let multiline_tag_then_commit =

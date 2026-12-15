@@ -31,7 +31,7 @@ Roles come from `~/.config/deepmodebot/bot.json`. Each is `{"agent": "<acpx agen
 |---|---|---|---|
 | author | `author` | persistent, per PR | conflict merges, fixes, a reply to every finding |
 | reviewer | `reviewer` | persistent, per PR, read-only | findings |
-| verifier 1 to 3 | `verifiers` (exactly three entries) | fresh independent context and detached worktree each | one valid evidence-backed vote each, all three required at the same head |
+| verifier 1 to 3 | `verifiers` (exactly three entries) | fresh independent context and detached worktree each | use the number of seats selected in step 6 at the same head |
 | panel | none (the coordinator) | none | the tally and the head it covers |
 | coordinator | none | none | the kickoff, status, the merge note |
 
@@ -87,9 +87,11 @@ acpx --cwd <dir> --approve-all [--model <id>] --timeout <s> --format quiet <agen
    Done when every finding id has a posted response, `fixed` with a SHA or `dismissed` with a reason.
 5. **Re-review.** The reviewer's session gets the author's reply and the new head, and reviews again. Repeat steps 3 to 5 until no P0 or P1 is open and every P2 is answered. Not converged after `maxRounds` (default 3) → post the open findings as coordinator and report the PR as blocked.
    Done when the latest review at the current head has no open P0 or P1 and every P2 answered, or the blocked comment is posted.
-6. **Panel.** Run the **panel** (`references/techniques/panel.md`) at the final head: three verifier agents, each in its own detached worktree at that SHA, run the change and return `{"vote":"PASS|FAIL","evidence":"..."}`. Collect all three votes before posting any, so none sees another's verdict.
-   Post each vote verbatim as `verifier N`, then the tally as `panel`. Require all three valid responses and at least two PASS votes, for every PR size. Missing, malformed or unavailable responses block the round; no reduced denominator or replacement reviewer shopping. Not a pass → step 4 with the findings.
-   Done when every vote and the tally are posted for one head SHA and session-mode detached verifier worktrees are removed.
+6. **Panel.** In session mode, choose the verification level before collecting votes. Use the actual base-to-head diff and the base branch's requirements. Record the level and reason on the PR.
+   - For prose-only documentation outside agent instructions, executable examples, policy and configuration, use the independent review from step 5 and the required checks. Record "docs, no additional verifier".
+   - For a routine change, one independent verifier must run the change in a detached worktree and return PASS with reproducible evidence.
+   - For security, permissions, infrastructure, release, CI, agent instructions, merge tooling, uncertain scope, or any review bypass, run the full **panel** ('references/techniques/panel.md'). Collect three independent valid responses before posting any. Require two evidence-backed PASS votes. Unattended mode and stricter repository requirements retain the full panel.
+   - Post the evidence and tally for the exact head. Never reduce the selected level after a failure or missing response. Resolve blocking findings before retrying.
 7. **Merge** on a pass, after every gate below holds at that exact head:
    - **Same head.** The head SHA has not changed since the panel.
    - **Required checks.** List the base branch's required contexts: `gh api repos/<owner>/<repo>/branches/<base>/protection --jq '.required_status_checks.contexts // []'` plus active rulesets, `gh api repos/<owner>/<repo>/rules/branches/<base> --jq '[.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context]'`.
@@ -102,7 +104,8 @@ acpx --cwd <dir> --approve-all [--model <id>] --timeout <s> --format quiet <agen
    - **Local gate (session mode).** When `.deepmodebot.json` sets no `"check"` and the repo documents a local gate (`AGENTS.md`, `CONTRIBUTING.md`, a check script), run it at that SHA in session mode and merge only on its pass line. (When `dmb github-app` coordinates with no `"check"`, it relies on the panel's verifier agents instead.)
    - **Up to date.** `--admin` also skips an up-to-date rule, so the gate would test a head that isn't what merges. When the branch is behind its base (`gh api repos/<owner>/<repo>/compare/<base>...<sha> --jq .behind_by` is above 0; `mergeStateStatus` says `BEHIND` only under an up-to-date rule), first pass the authorship gate (Gates) on the current commits, then merge the base in locally and push. Never rebase someone else's commits: a rebase rewrites them as yours. Not `gh pr update-branch` either. The new head needs a fresh panel.
 
-   Then `gh pr merge <N> -R <owner/repo> --squash --match-head-commit <sha>`. When the repo disallows squash, use `--merge`. Never delete the branch. Add `--admin` only when the one blocker left is a required approving review: the PR's author can't give it, and these bots act for the author.
+   For an authorized delivery, push the branch, open the PR, monitor checks, fix failures and perform the merge yourself. Never hand the user a routine merge command. A dirty shared checkout is recoverable. Use a clean detached worktree at the reviewed head, set the shell tool's cwd to that worktree, and run the required local proofs there. Run `dmb gate ci run --full` there to create or reuse the receipt. Reconfirm the remote head before merging. If it moved, review the new head. Keep unrelated worktrees intact.
+   Run this as a standalone command in that same cwd: `gh pr merge <N> -R <owner/repo> --squash --match-head-commit <sha>`. When the repo disallows squash, use `--merge`. Never delete the branch. Add `--admin` only when the one blocker left is a required approving review: the PR's author can't give it, and these bots act for the author.
    Post the merge note as coordinator: the head, the panel tally, the checks and gate line, and whether the panel replaced a required review. Read it back.
    Done when `gh pr view <N> -R <owner/repo> --json state` is `MERGED`.
 8. **After merge,** run the trunk check on the merge commit. With a repo check set, run that command in a clean checkout of the merge commit. With none set, a verifier agent runs the repo's documented checks there. Red → open a revert PR and run this technique on it.
@@ -132,4 +135,4 @@ Read `.deepmodebot.json` fresh from the base branch (`git fetch origin <base>`, 
 
 ## Output
 
-The PR thread is the record. Report `conversation: <merged|blocked> at <short sha>, <rounds> rounds, panel <k>/3, admin <yes|no>`, then the PR URL.
+The PR thread is the record. Report `conversation: <merged|blocked> at <short sha>, <rounds> rounds, verification <level and tally>, admin <yes|no>`, then the PR URL.

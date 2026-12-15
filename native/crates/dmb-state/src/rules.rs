@@ -5065,6 +5065,9 @@ mod tests {
     #[test]
     fn guard_blocks_subshell_failed_cd_and_windows_cmd_powershell_writers() {
         let repo = mk_repo("hardened-guard");
+        let home = repo.join(".scratch/home");
+        fs::create_dir_all(&home).unwrap();
+        let _guard = TestHomeGuard::new(home.clone(), Some(home.join("sink.jsonl")));
         init_ledger(&repo, true).unwrap();
         for cmd in [
             "(cd /tmp); rm AGENTS.md",
@@ -5153,6 +5156,9 @@ mod tests {
     #[test]
     fn heredoc_delimiters_unexpanded_globs_and_memory_write_tokens_est() {
         let repo = mk_repo("heredoc-glob-mem");
+        let home = repo.join(".scratch/home");
+        fs::create_dir_all(&home).unwrap();
+        let _guard = TestHomeGuard::new(home.clone(), Some(home.join("sink.jsonl")));
         init_ledger(&repo, true).unwrap();
 
         for cmd in [

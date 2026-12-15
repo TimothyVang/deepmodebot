@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 55,
+  "next_id": 57,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -3865,6 +3865,68 @@
       ],
       "id": "P54",
       "name": "Merge gates re-proved unchanged content and misread shell text: tree and CI fingerprints hashed HEAD, a full CI run never reused its own receipt, hook regexes treated quoted sed/perl text and prior-line cd as commands, proof and hook timeouts were too short, and spec/sim help was missing",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Rule tests initialize owner ledgers without redirecting user state and notifications",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "native/crates/dmb-state/src/rules.rs",
+            "native/crates/dmb-state/tests/cli_integration.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 3,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "42af274ef234dea49978b81add082bea27bc8e2534bf15013be6f44b5fb4c328",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 3,
+          "what": "Isolate rule registration and desktop alerts inside disposable test homes"
+        }
+      ],
+      "id": "P55",
+      "name": "Rule tests initialize owner ledgers without redirecting user state and notifications",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Session edit history selects unrelated checkouts instead of the pinned merge head",
+          "domain": "coding",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/pr-conversation.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md",
+            "plugins/deepmodebot/skills/land-pr/SKILL.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 1,
+          "policy": "codex",
+          "predicted": [],
+          "proposal_sha256": "7de65eef9b1885620ec14c04cab718de9a49dc5a517c392885a0ec02af436515",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Bind pinned PR merge to verified checkout and keep authorized merge work with the agent"
+        }
+      ],
+      "id": "P56",
+      "name": "Session edit history selects unrelated checkouts instead of the pinned merge head",
       "opened_round": 1
     }
   ],
