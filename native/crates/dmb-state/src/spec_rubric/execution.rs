@@ -434,10 +434,11 @@ impl Plan {
                 handles.into_iter().map(|(index, handle)| handle.join().map(|output| (index, output)).map_err(|_| "proof execution worker panicked".to_string())).collect::<Result<Vec<_>, _>>()
             })?;
             if compute_tree_fingerprint(root) != tree { return Err("tree changed during proof execution; evidence discarded".into()); }
-            for (index, output) in results {
-                if deadline.is_some() && output.0 == 124 {
+            for (index, result) in results {
+                if deadline.is_some() && result.timed_out {
                     return Err(STOP_RECOVERY_TIMEOUT.into());
                 }
+                let output = result.evidence;
                 captured_bytes += output.1.len();
                 if captured_bytes > 128 * 1024 * 1024 {
                     return Err("proof output cache exceeded 128 MiB; reduce captured proof output".into());

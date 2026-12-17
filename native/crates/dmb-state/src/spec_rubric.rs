@@ -1800,7 +1800,12 @@ fn drain_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
     out
 }
 
-fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32, String) {
+struct ProofProcessResult {
+    evidence: (i32, String),
+    timed_out: bool,
+}
+
+fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> ProofProcessResult {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -1827,7 +1832,7 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
     }
 
     let Ok(mut child) = cmd.spawn() else {
-        return (127, "failed to spawn proof command".to_string());
+        return ProofProcessResult { evidence: (127, "failed to spawn proof command".into()), timed_out: false };
     };
     let job = JobGuard::new_kill_on_close().ok();
     if let Some(ref j) = job {
@@ -1871,7 +1876,7 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
                 let stdout = String::from_utf8_lossy(&out_bytes);
                 let stderr = String::from_utf8_lossy(&err_bytes);
                 let combined = format!("{stdout}\n{stderr}").trim().to_string();
-                return (status.code().unwrap_or(1), combined);
+                return ProofProcessResult { evidence: (status.code().unwrap_or(1), combined), timed_out: false };
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -1889,7 +1894,7 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
                     if let Some((rx, _handle)) = err_pipe {
                         let _ = rx.recv_timeout(wait_cap);
                     }
-                    return (124, format!("timed out after {timeout_secs}s"));
+                    return ProofProcessResult { evidence: (124, format!("timed out after {timeout_secs}s")), timed_out: true };
                 }
                 thread::sleep(Duration::from_millis(25));
             }
@@ -1901,7 +1906,7 @@ fn run_shell_with_timeout(cmd_str: &str, cwd: &Path, timeout_secs: u64) -> (i32,
                 dmb_core::process::kill_process_tree(pid);
                 let _ = child.kill();
                 let _ = child.wait();
-                return (1, e.to_string());
+                return ProofProcessResult { evidence: (1, e.to_string()), timed_out: false };
             }
         }
     }
@@ -1975,7 +1980,7 @@ fn run_evidence_cached<'a>(root: &Path, kind: &str, command: &str, timeout: u64,
             None => return (1, "proof absent from bounded execution plan".into()),
         },
         None => {
-            let (rc, output) = run_shell_with_timeout(command, root, timeout);
+            let (rc, output) = run_shell_with_timeout(command, root, timeout).evidence;
             (rc, std::borrow::Cow::Owned(output))
         }
     };
@@ -4134,7 +4139,7 @@ mod tests {
         let cmd = "powershell -NoProfile -Command \"$s='A'*200000; [Console]::Out.Write($s); [Console]::Error.Write('B'*200000)\"";
         #[cfg(not(windows))]
         let cmd = "sh -c 'head -c 200000 /dev/zero | tr \"\\0\" A; head -c 200000 /dev/zero | tr \"\\0\" B >&2'";
-        let (rc, combined) = run_shell_with_timeout(cmd, &root, 20);
+        let (rc, combined) = run_shell_with_timeout(cmd, &root, 20).evidence;
         assert_eq!(rc, 0, "pipe drain failed: {combined}");
         assert!(combined.len() >= 200_000, "unexpected output len: {}", combined.len());
         let _ = fs::remove_dir_all(&root);

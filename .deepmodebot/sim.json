@@ -4637,6 +4637,33 @@
           "split": "evolve",
           "total": 1,
           "what": "Recover exact session-bound setup boards even when OMP has no active-turn flags. Evaluate recovery before collecting stop-repeat fingerprints, so unrelated input hashing does not consume its time budget."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "P69",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs"
+          ],
+          "fixed": [
+            "real-exit-124-blocks-once"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "real-exit-124-blocks-once"
+          ],
+          "proposal_sha256": "d89cb742464cc96d40b11f64b2f39a592d5802944d8b315a5d846bc4b386434c",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Distinguish proof process exit codes from the hook-imposed deadline so a real exit 124 is recorded as an ordinary blocking proof failure."
         }
       ],
       "id": "P69",

@@ -174,7 +174,7 @@ fn omp_stop_auto_refresh_recovers_only_stale_locked_proofs() {
         owned.extend(["--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "task".into()]);
         dmb_state::spec_rubric::run_cli(&owned)
     };
-    assert_eq!(cli(&["init", "--session", sid, "--title", "Refresh", "--spec", "S1|Ready remains present|cmd:git grep -q ready -- app.txt"]), std::process::ExitCode::SUCCESS);
+    assert_eq!(cli(&["init", "--session", sid, "--title", "Refresh", "--spec", "S1|Ready remains present|cmd:git grep -q ready -- app.txt || exit 124"]), std::process::ExitCode::SUCCESS);
     assert_eq!(cli(&["verify", "--id", "S1"]), std::process::ExitCode::SUCCESS);
     let stop = |id: &str| handle_omp_json("session-stop", &json!({
         "ctx": {"cwd": root, "sessionId": id}, "state": {"hasEditedRepo": true}
@@ -190,7 +190,7 @@ fn omp_stop_auto_refresh_recovers_only_stale_locked_proofs() {
     let failed = stop(sid);
     assert_eq!(failed["decision"], "block");
     assert_eq!(failed["pause"], false);
-    assert!(failed["reason"].as_str().unwrap().contains("proof command failed"), "{failed}");
+    assert!(failed["reason"].as_str().unwrap().contains("proof command failed (exit 124)"), "{failed}");
     assert_eq!(board()["specs"][0]["rounds"], 3);
     assert_eq!(stop(sid)["pause"], true);
     assert_eq!(board()["specs"][0]["rounds"], 3, "do not rerun an unchanged failure");
