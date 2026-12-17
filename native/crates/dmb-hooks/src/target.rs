@@ -89,7 +89,7 @@ impl TargetGates {
     }
 
     pub fn ship(&self, fallback: &Path, sid: &str, enforced: bool, edited: bool, command: &str) -> Option<String> {
-        let roots = match pinned_merge_root(fallback, command) {
+        let roots = match pinned_ship_root(fallback, sid, command) {
             Ok(Some(root)) => vec![root],
             Ok(None) => self.targets(fallback),
             Err(reason) => return Some(reason),
@@ -149,8 +149,13 @@ impl TargetGates {
     }
 }
 
-// Only narrow the scope for a single literal gh command. Shell composition,
-// substitutions and unpinned publishes still need the full session checks.
+fn pinned_ship_root(cwd: &Path, sid: &str, command: &str) -> Result<Option<PathBuf>, String> {
+    if command.trim_start().starts_with("git ") {
+        return crate::requested_push::pinned_worktree(cwd, sid, command);
+    }
+    pinned_merge_root(cwd, command)
+}
+
 fn pinned_merge_root(cwd: &Path, command: &str) -> Result<Option<PathBuf>, String> {
     use dmb_core::git::git;
     static PINNED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
