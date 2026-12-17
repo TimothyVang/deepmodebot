@@ -31,7 +31,7 @@ impl RequestedPush {
             r"\A(?i:(?:/deep +)?(?:please +)?(?:commit +(?:and|&) +)?",
             r"(?:push(?: +(?:everything|all(?: +changes)?|it|the changes|my changes|completed assets))?|sync +(?:completed assets|everything|all changes))",
             r"(?: +to +(?:origin/|origin +)?(?P<branch>main|master|trunk)| +to +(?:github|origin))?(?: +now)?[.!]?)\z"
-        )).unwrap());
+        )).expect("valid explicit push request pattern"));
         let request = REQUEST.captures(prompt.trim())?;
         let branch = match request.name("branch") {
             Some(dest) => dest.as_str().to_ascii_lowercase(),
@@ -56,7 +56,7 @@ impl RequestedPush {
         static PUSH: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
             r"\A(?:cd +([a-zA-Z0-9_./:-]+) +&& +git|git(?: +-C +([a-zA-Z0-9_./:-]+))?)",
             r" +push +origin +(HEAD|[0-9a-fA-F]{7,64}):refs/heads/([a-zA-Z0-9_./-]+)\z"
-        )).unwrap());
+        )).expect("valid single-ref push command pattern"));
         let args = PUSH.captures(command.trim_matches(' '))?;
         let path = args.get(1).or_else(|| args.get(2))
             .map_or_else(|| cwd.to_path_buf(), |m| cwd.join(m.as_str()));

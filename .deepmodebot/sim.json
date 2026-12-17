@@ -4192,6 +4192,27 @@
           "split": "evolve",
           "total": 13,
           "what": "Keep default branch authorization at the rule level and avoid nested matching checks in the per-line loop"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "P63",
+          "domain": "delivery",
+          "files": [
+            "native/crates/dmb-hooks/src/requested_push.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 1,
+          "policy": "hooks",
+          "predicted": [],
+          "proposal_sha256": "8a2cf1fe145329ca50e837cd06e8caa0e2e0d7bfa61d85292b2f99f09c15f27f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Diagnose invalid static push request and command patterns by name rather than unwrapping regex compilation"
         }
       ],
       "id": "P63",
