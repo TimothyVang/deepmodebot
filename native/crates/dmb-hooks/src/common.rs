@@ -702,6 +702,18 @@ pub fn check_pre_ship_verdict_for_cmd(
     if kind == ShipCommandKind::None {
         return None;
     }
+    dmb_state::spec_rubric::full_content_hash(|| ship_verdict(root, session_id, spec_mode, spec_enforced, edited_repo, raw_cmd, kind))
+}
+
+fn ship_verdict(
+    root: &Path,
+    session_id: &str,
+    spec_mode: SpecMode,
+    spec_enforced: bool,
+    edited_repo: bool,
+    raw_cmd: &str,
+    kind: ShipCommandKind,
+) -> Option<String> {
     let paused = dmb_state::spec_rubric::is_board_paused(root, session_id);
     if kind == ShipCommandKind::LocalCommit && paused {
         return None;

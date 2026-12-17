@@ -109,20 +109,14 @@ impl TargetGates {
     pub fn stop(&mut self, fallback: &Path, sid: &str, enforced: bool, edited: bool, active: bool) -> Option<(String, bool)> {
         let roots = self.targets(fallback);
         let mut failures = Vec::new();
-        let mut inputs = String::new();
-        for root in roots {
-            if let Some(reason) = unavailable_target(&root) {
+        for root in &roots {
+            if let Some(reason) = unavailable_target(root) {
                 failures.push(reason);
-                inputs.push_str(&norm_compare_key(&root));
                 continue;
             }
-            let mode = spec_rubric_mode(&root);
-            inputs.push_str(&norm_compare_key(&root));
-            inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(&root));
-            receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
-            receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
-            let Some(reason) = check_stop_verdict(&root, sid, mode, enforced || mode == SpecMode::Always, edited, active) else { continue };
-            if dmb_state::spec_rubric::verification_in_progress(&root) {
+            let mode = spec_rubric_mode(root);
+            let Some(reason) = check_stop_verdict(root, sid, mode, enforced || mode == SpecMode::Always, edited, active) else { continue };
+            if dmb_state::spec_rubric::verification_in_progress(root) {
                 self.failure.clear();
                 return Some((format!(
                     "Verification is still running in {}. Work independently or wait with sleep 30, then check again. Do not start a second verifier. Shipping still requires a passing result.",
@@ -135,6 +129,7 @@ impl TargetGates {
             self.failure.clear();
             return None;
         }
+        let mut inputs = failure_inputs(&roots, sid);
         let reason = failures.join("\n");
         inputs.push_str(&reason);
         let fingerprint = sha256_hex(inputs.as_bytes());
@@ -147,6 +142,21 @@ impl TargetGates {
     fn targets(&self, fallback: &Path) -> Vec<PathBuf> {
         if self.roots.is_empty() { vec![real_path(fallback)] } else { self.roots.clone() }
     }
+}
+
+/// Tree and receipt state that tells a repeated stop failure from a new one; only failing stops need it.
+fn failure_inputs(roots: &[PathBuf], sid: &str) -> String {
+    let mut inputs = String::new();
+    for root in roots {
+        inputs.push_str(&norm_compare_key(root));
+        if unavailable_target(root).is_some() {
+            continue;
+        }
+        inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(root));
+        receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
+        receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
+    }
+    inputs
 }
 
 fn pinned_ship_root(cwd: &Path, sid: &str, command: &str) -> Result<Option<PathBuf>, String> {

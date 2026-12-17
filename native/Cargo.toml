@@ -64,3 +64,7 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Tree fingerprints hash whole repositories; size-optimized SHA-256 is markedly slower.
+[profile.release.package.sha2]
+opt-level = 3

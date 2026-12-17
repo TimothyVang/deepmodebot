@@ -25,7 +25,9 @@ pub const DEFAULT_MAX_ROUNDS: i64 = 3;
 pub const MAX_HASH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
 
+mod digest_cache;
 mod execution;
+pub use digest_cache::{enable as enable_digest_cache, full_content_hash};
 pub use execution::verification_in_progress;
 use execution::{EvidenceCache, VerificationFence};
 
@@ -367,28 +369,7 @@ fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
             modes.entry(path.to_string()).or_insert(None);
         }
     }
-    Some(
-        modes
-            .into_iter()
-            .filter_map(|(path, index_mode)| {
-                let entry = disk_entry(&root.join(&path), index_mode.as_deref())?;
-                Some((path, entry))
-            })
-            .collect(),
-    )
-}
-
-/// `<mode> <digest>` for what is on disk now; `None` once the path is gone.
-fn disk_entry(path: &Path, index_mode: Option<&str>) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(path).ok()?;
-        return Some(format!("120000 {}", sha256_hex(target.to_string_lossy().as_bytes())));
-    }
-    if !meta.is_file() {
-        return Some("nonfile".to_string());
-    }
-    Some(format!("{} {}", worktree_mode(&meta, index_mode), file_digest(path)))
+    Some(digest_cache::content_entries(root, modes))
 }
 
 pub fn compute_tree_fingerprint(root: &Path) -> String {
@@ -3742,6 +3723,45 @@ mod tests {
         }
 
         assert_eq!(git(&root, &["worktree", "remove", "--force", wt.to_str().unwrap()]).code, 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tree_fingerprint_digest_cache_matches_full_hash() {
+        let root = mk_repo("fp-cache");
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let settle = |name: &str, body: &str| {
+            fs::write(root.join(name), body).unwrap();
+            fs::File::options().write(true).open(root.join(name)).unwrap().set_modified(old).unwrap();
+        };
+        settle("app.txt", "VALUE=1\n");
+        settle("big.txt", "aaaa");
+        let full = compute_tree_fingerprint(&root);
+
+        enable_digest_cache();
+        assert_eq!(compute_tree_fingerprint(&root), full, "first cached run must match a full hash");
+        let cache = root.join(".scratch/spec-rubric/digest-cache.tsv");
+        let recorded = fs::read_to_string(&cache).unwrap();
+        assert!(recorded.contains("\tapp.txt") && recorded.contains("\tbig.txt"), "settled files are recorded");
+        assert_eq!(compute_tree_fingerprint(&root), full, "cache hits must match a full hash");
+
+        fs::write(root.join("big.txt"), "bbbb").unwrap();
+        let edited = compute_tree_fingerprint(&root);
+        assert_ne!(edited, full, "a same-size edit that moves mtime stales the fingerprint");
+        assert_eq!(edited, full_content_hash(|| compute_tree_fingerprint(&root)));
+
+        // A rewrite that restores size and mtime can fool a stat key; ship checks hash every byte.
+        settle("big.txt", "aaaa");
+        assert_eq!(compute_tree_fingerprint(&root), full);
+        fs::write(root.join("big.txt"), "cccc").unwrap();
+        fs::File::options().write(true).open(root.join("big.txt")).unwrap().set_modified(old).unwrap();
+        let strict = full_content_hash(|| compute_tree_fingerprint(&root));
+        assert_ne!(strict, full, "a full hash sees content behind a restored stat");
+        settle("big.txt", "aaaa");
+        assert_eq!(full_content_hash(|| compute_tree_fingerprint(&root)), full);
+
+        fs::write(&cache, "dmb-digest-cache-v1\nbogus\tdeadbeef\tapp.txt\n").unwrap();
+        assert_eq!(compute_tree_fingerprint(&root), full, "entries with a stale stat key are ignored");
         fs::remove_dir_all(&root).unwrap();
     }
 

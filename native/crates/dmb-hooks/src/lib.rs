@@ -33,6 +33,8 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     };
     let rest = &slice[1..];
+    // Hooks run every turn; ship checks still hash every byte (`check_pre_ship_verdict_for_cmd`).
+    dmb_state::spec_rubric::enable_digest_cache();
     match sub {
         "-h" | "--help" | "help" => {
             print_help();
