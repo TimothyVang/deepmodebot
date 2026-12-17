@@ -28,6 +28,10 @@ Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen 
 
 Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
 
+## Requested pushes in omp
+
+Use a disposable local bare origin. Leave unrelated files dirty in the session checkout and verify the intended commit in a clean detached worktree under `.scratch` with the same session ID. Ask “Sync completed assets to master” or “push everything” on `master`. Run `git -C .scratch/ship push origin HEAD:refs/heads/master` as a single command. Both hooks must allow it. Compare the remote ref with the verified HEAD and check the unrelated files stayed untouched. A dirty or unverified shipping checkout, a different origin or destination, force flags, or a later turn without a push request must not inherit that permission.
+
 ## Verified autonomy
 
 Install pinned Playwright locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`. Fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths.

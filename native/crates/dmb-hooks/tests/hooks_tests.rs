@@ -155,6 +155,68 @@ fn make_git_repo(path: &Path, branch: &str) {
 }
 
 #[test]
+fn requested_push_uses_only_the_verified_shipping_checkout() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("requested-push");
+    env.isolate_rules(tmp.path());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("sessions").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+    let root = tmp.path().join("project");
+    let ship = root.join(".scratch/ship");
+    make_git_repo(&root, "master");
+    git(&root, &["remote", "add", "origin", "https://github.com/example/project.git"]);
+    fs::write(root.join("asset.txt"), "ready\n").unwrap();
+    git(&root, &["add", "asset.txt"]);
+    git(&root, &["commit", "-qm", "asset"]);
+    git(&root, &["worktree", "add", "--detach", ".scratch/ship", "HEAD"]);
+    fs::write(root.join("asset.txt"), "work in progress\n").unwrap();
+    let ctx = json!({"cwd": root, "sessionId": "shipping"});
+    let turn = |prompt: &str| handle_omp_json("before-agent-start", &json!({
+        "ctx": ctx, "event": {"prompt": prompt}
+    }).to_string());
+    let check = |command: &str| handle_omp_json("tool-call", &json!({
+        "ctx": ctx, "event": {"toolName": "bash", "input": {"command": command}}
+    }).to_string());
+    let cmd = "git -C .scratch/ship push origin HEAD:refs/heads/master";
+    let start = turn("Sync completed assets to master");
+    assert_eq!(start["message"]["customType"], "deepmodebot-requested-push");
+    assert_eq!(check(cmd)["block"], true);
+    let spec = |args: &[&str]| {
+        let mut argv = vec![args[0].to_owned(), "--root".into(), ship.to_string_lossy().into_owned(),
+                            "--session".into(), "shipping".into(), "--slug".into(), "ship".into()];
+        argv.extend(args[1..].iter().map(|s| s.to_string()));
+        assert_eq!(dmb_state::spec_rubric::run_cli(&argv), std::process::ExitCode::SUCCESS);
+    };
+    spec(&["init", "--title", "Publish asset", "--spec", "S1|Asset ready|cmd:git grep -q ready -- asset.txt"]);
+    assert_eq!(check(cmd)["block"], true);
+    spec(&["verify", "--id", "S1"]);
+    for valid in [cmd, "cd .scratch/ship && git push origin HEAD:refs/heads/master"] {
+        let verdict = check(valid);
+        assert_ne!(verdict["block"], true, "{verdict}");
+    }
+    for invalid in [
+        cmd.replace("master", "main"), cmd.replace("HEAD", "0000000"),
+        format!("{cmd} && git push"), cmd.replace(" -C .scratch/ship", ""),
+    ] {
+        assert_eq!(check(&invalid)["block"], true, "{invalid}");
+    }
+    fs::write(ship.join("unverified.txt"), "not proved").unwrap();
+    assert_eq!(check(cmd)["block"], true);
+    fs::remove_file(ship.join("unverified.txt")).unwrap();
+    git(&root, &["remote", "set-url", "--push", "origin", "https://github.com/example/other.git"]);
+    assert_eq!(check(cmd)["block"], true);
+    git(&root, &["remote", "set-url", "--push", "origin", "https://github.com/example/project.git"]);
+    for prompt in ["don't push", "how do I push everything?", "explain this:\npush everything"] {
+        turn(prompt);
+        assert_eq!(check(cmd)["block"], true, "{prompt}");
+    }
+    turn("push everything");
+    assert_ne!(check(cmd)["block"], true);
+    dmb_state::spec_rubric::pause_board(&ship, Some("ship"), Some("shipping"), "not ready").unwrap();
+    assert!(check(cmd)["reason"].as_str().unwrap().contains("paused"));
+}
+
+#[test]
 fn pinned_merge_checks_the_verified_worktree_and_keeps_other_ship_gates() {
     let _env = EnvScope::lock();
     let tmp = TempDir::new("merge-routing");

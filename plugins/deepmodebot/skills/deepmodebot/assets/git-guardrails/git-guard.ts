@@ -1,5 +1,6 @@
 // Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Rust `dmb hook git`.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,9 +20,20 @@ function resolveDmbBin(): string {
 export default function (api: {
 	on(
 		event: string,
-		handler: (ev: { toolName: string; input?: Record<string, unknown> }, ctx?: { cwd?: string }) => Promise<unknown>,
+		handler: (ev: { toolName?: string; prompt?: string; reason?: string; input?: Record<string, unknown> }, ctx?: {
+			cwd?: string;
+			agent?: { kind?: string };
+			sessionManager?: { getSessionId?(): string; getSessionFile?(): string };
+		}) => Promise<unknown>,
 	): void;
 }): void {
+	let promptHash: string | undefined;
+	api.on("before_agent_start", async (ev, ctx) => {
+		promptHash = ev.reason !== "revive" && ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
+			? createHash("sha256").update(ev.prompt).digest("hex")
+			: undefined;
+	});
+	api.on("session_stop", async () => { promptHash = undefined; });
 	api.on("tool_call", async (ev, ctx) => {
 		if (ev.toolName !== "bash" && ev.toolName !== "eval") return undefined;
 		const cmd = String(ev.input?.command ?? ev.input?.code ?? "");
@@ -40,6 +52,14 @@ export default function (api: {
 				input: JSON.stringify({
 					tool_input: { command: cmd, ...(inputCwd ? { cwd: effectiveCwd } : {}) },
 					cwd: effectiveCwd,
+					ompContext: {
+						toolName: ev.toolName,
+						agent: ctx?.agent,
+						sessionId: ctx?.sessionManager?.getSessionId?.()?.trim() ||
+							(ctx?.sessionManager?.getSessionFile?.()?.trim() ? "" : process.env.OMP_SESSION_ID?.trim() || `omp-pid-${process.pid}`),
+						sessionFile: ctx?.sessionManager?.getSessionFile?.(),
+						promptHash,
+					},
 				}),
 				encoding: "utf8",
 				timeout: 5_000,

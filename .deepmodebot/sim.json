@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 63,
+  "next_id": 65,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4141,6 +4141,90 @@
       ],
       "id": "P62",
       "name": "Ship #183 (merged-branch delete in the git guard) to npm so installs pick it up",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "Captured dirty roots block a verified checkout and the independent git adapter cannot see requested branch authorization.",
+          "domain": "git-guard",
+          "files": [
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/src/git_guard.rs",
+            "native/crates/dmb-hooks/src/requested_push.rs",
+            "native/crates/dmb-hooks/src/lib.rs",
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 5,
+          "policy": "hooks",
+          "predicted": [],
+          "proposal_sha256": "d163cfb14945db3453d78420e5bfe3b9d356c0244a6e71366d992192f77838db",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Scope explicitly requested non-forced pushes to one origin branch and verified clean checkout in this OMP turn"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "P63",
+          "domain": "delivery",
+          "files": [
+            "native/crates/dmb-hooks/src/git_guard.rs"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 13,
+          "policy": "hooks",
+          "predicted": [],
+          "proposal_sha256": "4e16aad6e7736f0270155b2081a0dcffaa4b91f5bc9920c9e560d3ddc1d37905",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 13,
+          "what": "Keep default branch authorization at the rule level and avoid nested matching checks in the per-line loop"
+        }
+      ],
+      "id": "P63",
+      "name": "Captured dirty roots block a verified checkout and the independent git adapter cannot see requested branch authorization.",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "No coverage of requested publication through both native and OMP guard surfaces",
+          "domain": "delivery",
+          "files": [
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "test/requested-push.test.ts"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 8,
+          "policy": "hooks",
+          "predicted": [],
+          "proposal_sha256": "fedb84486e78989049b88a618952a8a09cfbe470855943f85611b8e0d7f506bd",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 8,
+          "what": "Exercise both live OMP adapters and the remote ref with scoped and revoked user authorization"
+        }
+      ],
+      "id": "P64",
+      "name": "No coverage of requested publication through both native and OMP guard surfaces",
       "opened_round": 1
     }
   ],

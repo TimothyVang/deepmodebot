@@ -3,6 +3,7 @@ pub mod claude;
 pub mod common;
 pub mod git_guard;
 pub mod omp;
+mod requested_push;
 
 pub use agy::{handle_agy_event, handle_agy_json};
 pub use claude::{handle_claude_event, handle_claude_json, ClaudeOutput};

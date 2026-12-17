@@ -37,7 +37,7 @@ git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +[^ ;&|]+)* +["']?:[^ ;&|]+
 
 # Pushes straight to the default branch
-git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +[^ ;&|]+)* +["']?([^ ;&|'"]*:)?(refs/heads/)?(main|master|trunk)["']?( |;|&|\||\)|$)
+@unless-requested git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +[^ ;&|]+)* +["']?([^ ;&|'"]*:)?(refs/heads/)?(main|master|trunk)["']?( |;|&|\||\)|$)
 git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +[^ ;&|]+)* +--all( |;|&|\||\)|$)
 @branch (main|master|trunk) git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +-[^ ]+)*( +[^- ;&|)][^ ;&|)]*)?( +-[^ ]+)* *(;|&|\||\)|$)
 @branch (main|master|trunk) git( +(-[cC]|--git-dir|--work-tree|--namespace) +("[^"]*"|'[^']*'|[^ "'-])("[^"]*"|'[^']*'|[^ "'])*| +-("[^"]*"|'[^']*'|[^ "';&|])+)* +push( +[^ ;&|]+)* +["']?(HEAD|@)["']?( |;|&|\||\)|$)
@@ -55,6 +55,7 @@ struct Rule {
     branch: Option<Regex>,
     /// `@unless-merged`: a `git branch` delete is allowed when every named local branch is merged.
     unless_merged: bool,
+    unless_requested: bool,
 }
 
 struct GitGuardRegexes {
@@ -108,6 +109,7 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 command: cmd_re,
                 branch: None,
                 unless_merged: true,
+                unless_requested: false,
             });
         } else if let Some(caps) = grx().branch_rule.captures(trimmed) {
             let branch_re = Regex::new(&format!("^({})$", &caps[1]))
@@ -118,14 +120,18 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
                 command: cmd_re,
                 branch: Some(branch_re),
                 unless_merged: false,
+                unless_requested: false,
             });
         } else {
+            let requested = trimmed.strip_prefix("@unless-requested ");
+            let line = requested.unwrap_or(line);
             let cmd_re = Regex::new(&format!("(?m){line}"))
                 .map_err(|e| format!("invalid git-guard regex: {e}"))?;
             rules.push(Rule {
                 command: cmd_re,
                 branch: None,
                 unless_merged: false,
+                unless_requested: requested.is_some(),
             });
         }
     }
@@ -729,7 +735,7 @@ fn first_blocking_match<'a>(
     })
 }
 
-fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<String> {
+fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule], payload: &Value) -> Option<String> {
     if command.is_empty() {
         return None;
     }
@@ -741,11 +747,13 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
     for rule in rules {
         let git_rule = rule.command.as_str().trim_start_matches("(?m)").starts_with("git(");
         let scan = if git_rule { &git_lines } else { &norm_lines };
-        for (idx, line) in scan.iter().enumerate() {
-            if let Some(matched) = first_blocking_match(rule, &scan[..idx], line, base_cwd, &mut branch_cache) {
-                return Some(block_reason(rule, matched));
-            }
+        let Some(matched) = scan.iter().enumerate().find_map(|(idx, line)| {
+            first_blocking_match(rule, &scan[..idx], line, base_cwd, &mut branch_cache)
+        }) else { continue };
+        if rule.unless_requested && crate::omp::requested_git_push(payload, base_cwd, command) {
+            continue;
         }
+        return Some(block_reason(rule, matched));
     }
     None
 }
@@ -753,27 +761,22 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule]) -> Option<St
 /// Checks whether a shell command should be blocked by the git guardrails / metric floor rules.
 /// Returns `Some(reason)` if blocked, `None` if allowed.
 pub fn check_git_command(command: &str, base_cwd: &Path) -> Option<String> {
-    if let Ok(override_path) = env::var("DEEPMODEBOT_GIT_GUARD_PATTERNS") {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            match fs::read_to_string(trimmed) {
-                Ok(text) => match parse_rules(&text) {
-                    Ok(custom_rules) => return check_with_rules(command, base_cwd, &custom_rules),
-                    Err(e) => {
-                        return Some(format!(
-                            "git guard: invalid pattern file {trimmed} ({e}); blocking until it is restored."
-                        ));
-                    }
-                },
-                Err(_) => {
-                    return Some(format!(
-                        "git guard: cannot read {trimmed}; blocking until it is restored."
-                    ));
-                }
-            }
-        }
+    check_git_event(command, base_cwd, &Value::Null)
+}
+
+fn check_git_event(command: &str, base_cwd: &Path, payload: &Value) -> Option<String> {
+    let override_path = env::var("DEEPMODEBOT_GIT_GUARD_PATTERNS").unwrap_or_default();
+    let path = override_path.trim();
+    if path.is_empty() {
+        return check_with_rules(command, base_cwd, default_rules(), payload);
     }
-    check_with_rules(command, base_cwd, default_rules())
+    let Ok(text) = fs::read_to_string(path) else {
+        return Some(format!("git guard: cannot read {path}; blocking until it is restored."));
+    };
+    match parse_rules(&text) {
+        Ok(rules) => check_with_rules(command, base_cwd, &rules, &Value::Null),
+        Err(e) => Some(format!("git guard: invalid pattern file {path} ({e}); blocking until it is restored.")),
+    }
 }
 
 fn extract_command_and_cwd(val: &Value, default_cwd: &Path) -> (Option<String>, PathBuf) {
@@ -909,6 +912,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
     let default_cwd = cwd_arg
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+    let mut payload = Value::Null;
     let (command, eff_cwd) = if let Some(cmd) = cmd_arg {
         (Some(cmd), default_cwd)
     } else {
@@ -918,15 +922,14 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         if trimmed.is_empty() {
             (None, default_cwd)
         } else if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            extract_command_and_cwd(&val, &default_cwd)
+            payload = val;
+            extract_command_and_cwd(&payload, &default_cwd)
         } else {
             (Some(raw), default_cwd)
         }
     };
 
-    let blocked = command
-        .as_deref()
-        .and_then(|c| check_git_command(c, &eff_cwd));
+    let blocked = command.as_deref().and_then(|cmd| check_git_event(cmd, &eff_cwd, &payload));
 
     if as_json {
         if let Some(reason) = blocked {

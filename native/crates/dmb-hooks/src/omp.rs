@@ -13,6 +13,7 @@ use crate::common::{
     OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP, SPEC_ANTI_TAMPER_REASON,
     WORKER_SLICE_ANTI_TAMPER_REASON,
 };
+use crate::requested_push::RequestedPush;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,8 @@ struct OmpSessionState {
     thrash: ThrashState,
     #[serde(default)]
     gates: crate::common::target::TargetGates,
+    #[serde(default)]
+    requested_push: Option<RequestedPush>,
 }
 
 fn omp_guard_data_dir() -> PathBuf {
@@ -141,7 +144,9 @@ impl OmpSessionState {
 
     fn begin_turn(&mut self, ev: &Value, ctx: &Value, root: &Path, sid: &str) {
         self.thrash = ThrashState::default();
-        let inspection = crate::common::inspection_prompt(ev["prompt"].as_str().unwrap_or_default());
+        let prompt = ev["prompt"].as_str().unwrap_or_default();
+        self.requested_push = RequestedPush::from_prompt(root, prompt);
+        let inspection = crate::common::inspection_prompt(prompt);
         self.inline_only = inline_budget(ev, ctx).unwrap_or(inspection);
         let mode = spec_rubric_mode(root);
         self.inspection_turn = inspection && (!self.spec_turn_armed || self.inspection_turn)
@@ -387,6 +392,14 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
     prune_old_files(&omp_guard_data_dir().join("sessions"), MARK_MAX_AGE_SECS);
     let mut state = read_session_state(&sid, payload.get("state"));
     state.begin_turn(ev, ctx, root, &sid);
+    if let Some(request) = &state.requested_push {
+        write_session_state(&sid, &state);
+        return json!({"message": {
+            "customType": "deepmodebot-requested-push",
+            "content": request.directive(&sid),
+            "display": false
+        }});
+    }
     if !state.spec_turn_armed || state.inspection_turn {
         write_session_state(&sid, &state);
         return json!({});
@@ -479,6 +492,19 @@ fn handle_before_subagent_spawn(ev: &Value, ctx: &Value, payload: &Value) -> Val
     json!({})
 }
 
+pub(crate) fn requested_git_push(payload: &Value, cwd: &Path, command: &str) -> bool {
+    let Some(ctx) = payload.get("ompContext") else { return false };
+    let Some(hash) = ctx["promptHash"].as_str() else { return false };
+    if is_subagent(ctx) || ctx["toolName"] != "bash" {
+        return false;
+    }
+    let sid = resolve_omp_session_id(ctx, ctx, payload);
+    let state = read_session_state(&sid, None);
+    state.requested_push.is_some_and(|request| {
+        request.prompt_hash == hash && matches!(request.checkout(cwd, command), Some(Ok(_)))
+    })
+}
+
 fn handle_shell_or_eval_tool(
     tool_name: &str,
     input: &Value,
@@ -525,9 +551,14 @@ fn handle_shell_or_eval_tool(
         let ship_root = &ship_roots[0];
         let spec_mode = spec_rubric_mode(ship_root);
         let enforced = state.spec_turn_armed || spec_mode == SpecMode::Always;
-        if let Some(reason) = state.gates.ship(
-            ship_root, sid, enforced, state.has_edited_repo, &normalized_cmd,
-        ) {
+        let requested = shell.and_then(|cmd| state.requested_push.as_ref()?.checkout(&run_dir, cmd));
+        let denial = match requested {
+            Some(Ok(root)) => RequestedPush::check(&root, sid, raw_cmd)
+                .map(|reason| format!("Target {}: {reason}", root.display())),
+            Some(Err(reason)) => Some(reason),
+            None => state.gates.ship(ship_root, sid, enforced, state.has_edited_repo, &normalized_cmd),
+        };
+        if let Some(reason) = denial {
             return json!({ "block": true, "reason": reason });
         }
     }
@@ -599,6 +630,9 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     }
 
     if tool_name == "bash" || tool_name == "eval" {
+        if is_subagent(ctx) {
+            state.requested_push = None;
+        }
         return handle_shell_or_eval_tool(tool_name, input, &cwd, &sid, &mut state);
     }
 
@@ -768,6 +802,7 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     if state.inspection_turn && state.can_inspect(root, &sid, spec_rubric_mode(root)) {
         return json!({});
     }
+    state.requested_push = None;
     let active = state.spec_turn_armed || state.has_edited_repo;
     let verdict = state.gates.stop(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
     write_session_state(&sid, &state);
