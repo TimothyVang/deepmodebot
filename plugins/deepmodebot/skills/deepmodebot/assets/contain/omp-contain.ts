@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
+const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
+const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
 // Stop content-hashes every untracked file for anti-tamper freshness; on a cold OS cache a single
 // fingerprint of a large untracked tree was measured at 15s, so it gets more than per-tool budgets.
 const HOOK_TIMEOUT_MS = 10_000;
@@ -174,6 +176,8 @@ export default function (api: {
 		const result = await callRustHook("session-stop", ev, ctx, true);
 		if (!result) ui?.setStatus?.("deepmodebot-pause", undefined);
 		return stopDecision(result, (message) => {
+			const { sessionId, sessionFile } = resolveSessionId(ctx);
+			(shared[PUSH_REVOCATIONS] ??= new Set()).add(sessionId || sessionFile);
 			ui?.setStatus?.("deepmodebot-pause", "Paused: verification incomplete");
 			if (ctx.hasUI && ui?.notify) ui.notify(message, "warning");
 			else console.error(message);

@@ -166,17 +166,21 @@ impl DeliveryTarget {
     fn check_runs(&self, response: &Value, merge_sha: &str) -> Result<u64, String> {
         let runs = response.get("workflow_runs").and_then(Value::as_array).ok_or("delivery: invalid workflow response")?;
         if runs.len() >= 100 { return Err("delivery: workflow run list is incomplete or ambiguous".into()); }
-        let matching: Vec<&Value> = runs.iter().filter(|run| {
+        let workflow_path = format!(".github/workflows/{}", self.workflow);
+        let matching = runs.iter().filter(|run| {
             run.get("event").and_then(Value::as_str) == Some("push")
                 && run.get("head_branch").and_then(Value::as_str) == Some(self.base.as_str())
                 && run.get("head_sha").and_then(Value::as_str) == Some(merge_sha)
-                && run.get("path").and_then(Value::as_str) == Some(format!(".github/workflows/{}", self.workflow).as_str())
-        }).collect();
-        if matching.iter().any(|r| r.get("id").and_then(Value::as_u64).is_none()) {
-            return Err("delivery: invalid workflow run identity".into());
+                && run.get("path").and_then(Value::as_str) == Some(workflow_path.as_str())
+        });
+        let mut by_id = BTreeMap::new();
+        for run in matching {
+            let id = run.get("id").and_then(Value::as_u64).filter(|id| *id > 0).ok_or("delivery: invalid workflow run identity")?;
+            if by_id.insert(id, run).is_some() {
+                return Err("delivery: duplicate workflow run identity".into());
+            }
         }
-        let run = matching.into_iter().max_by_key(|r| r.get("id").and_then(Value::as_u64).unwrap_or(0)).ok_or("delivery: wait for the post-merge push workflow")?;
-        let run_id = run.get("id").and_then(Value::as_u64).ok_or("delivery: invalid workflow run identity")?;
+        let (run_id, run) = by_id.pop_last().ok_or("delivery: wait for the post-merge push workflow")?;
         if run.get("status").and_then(Value::as_str) != Some("completed") {
             return Err(format!("delivery: post-merge workflow run {run_id} is pending"));
         }
@@ -265,6 +269,14 @@ mod tests {
             let mut r = run(); r["id"] = json!(11); r["status"] = json!(status); r["conclusion"] = json!(conclusion);
             assert!(t.check_runs(&json!({"workflow_runs": [run(), r]}), MERGE).is_err());
         }
+    }
+
+    #[test]
+    fn rejects_conflicting_rows_for_one_workflow_run() {
+        let mut failed = run();
+        failed["conclusion"] = json!("failure");
+        let error = target().check_runs(&json!({"workflow_runs": [failed, run()]}), MERGE).unwrap_err();
+        assert_eq!(error, "delivery: duplicate workflow run identity");
     }
 
     #[test]

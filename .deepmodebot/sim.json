@@ -4305,6 +4305,32 @@
           "split": "evolve",
           "total": 1,
           "what": "Await the subprocess asynchronously while preserving native guard authority, limits, and ordered session updates."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-hook-latency",
+          "cause_key": "P65",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+            "test/requested-push.test.ts"
+          ],
+          "fixed": [
+            "git-guard-input-responsive"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "git-guard-input-responsive"
+          ],
+          "proposal_sha256": "31453dce2eeaafe9db0f144b407f4d38ef299eec16d39ed3fef905502d326a4e",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Make the Git adapter await its native command asynchronously too, preserving its five-second deadline, payload and fail-closed verdicts."
         }
       ],
       "id": "P65",
@@ -4426,6 +4452,33 @@
           "split": "evolve",
           "total": 1,
           "what": "Keep the Git adapter turn token through stop evaluation; the native grant is authoritative at settle or pause, and new user prompts replace the token."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-pr-goal",
+          "cause_key": "P67",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+            "test/requested-push.test.ts"
+          ],
+          "fixed": [
+            "stop-transport-revokes-grant"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "stop-transport-revokes-grant"
+          ],
+          "proposal_sha256": "245b5e09eab8da6fe5c7d3c74b6330f7c588d0c53ebebc61c2ba5c1d644aa8ea",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Revoke local Git authority when the native stop transport cannot write a terminal verdict; keep the revocation session-scoped until a new ordinary prompt."
         }
       ],
       "id": "P67",
@@ -4490,6 +4543,31 @@
           "split": "evolve",
           "total": 1,
           "what": "Register the isolated forge evaluator and keep remote delivery evaluation separate from existing local gate sequencing."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-pr-goal",
+          "cause_key": "P68",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/loop_delivery.rs"
+          ],
+          "fixed": [
+            "conflicting-workflow-rejected"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "conflicting-workflow-rejected"
+          ],
+          "proposal_sha256": "94c4a01401dd51f97d5f052b10f36c77348e4b9fe2c6075bae45aef57a1cb3f0",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Reject ambiguous duplicate Workflow run identities so a conflicting status row cannot satisfy the exact-merge completion predicate."
         }
       ],
       "id": "P68",
