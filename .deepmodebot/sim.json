@@ -4664,6 +4664,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Distinguish proof process exit codes from the hook-imposed deadline so a real exit 124 is recorded as an ordinary blocking proof failure."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "P69",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/target.rs"
+          ],
+          "fixed": [
+            "unchanged-timeout-does-not-rerun"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "unchanged-timeout-does-not-rerun"
+          ],
+          "proposal_sha256": "a8200f664227efcdc143e28c13b49653528ca435f2ff38da6e8d4c15d66eda6d",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Remember attempted automatic refreshes when the proof deadline expires so an unchanged stop never restarts the same slow proof."
         }
       ],
       "id": "P69",

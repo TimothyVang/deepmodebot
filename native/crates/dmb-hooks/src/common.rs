@@ -737,6 +737,31 @@ fn check_publish(root: &Path, board_gated: bool, raw_cmd: &str) -> Option<String
     None
 }
 
+pub struct StopRecovery<'a> {
+    pub deadline: Instant,
+    pub deferred: &'a mut Option<String>,
+}
+
+impl StopRecovery<'_> {
+    fn unchanged(&mut self, root: &Path, check: &HookCheckResult) -> bool {
+        let Some(prior) = self.deferred.take() else { return false };
+        let same = prior == stop_recovery_key(root, check);
+        *self.deferred = same.then_some(prior);
+        same
+    }
+
+    fn defer(&mut self, root: &Path, check: &HookCheckResult) {
+        if !dmb_state::spec_rubric::verification_in_progress(root) {
+            *self.deferred = Some(stop_recovery_key(root, check));
+        }
+    }
+}
+
+fn stop_recovery_key(root: &Path, check: &HookCheckResult) -> String {
+    let tree = dmb_state::spec_rubric::compute_tree_fingerprint(root);
+    dmb_core::crypto::sha256_hex(format!("{tree}\n{}", check.reason).as_bytes())
+}
+
 pub fn check_stop_verdict(
     root: &Path,
     session_id: &str,
@@ -744,13 +769,13 @@ pub fn check_stop_verdict(
     spec_enforced: bool,
     edited_repo: bool,
     active: bool,
-    recovery_deadline: Option<Instant>,
+    recovery: Option<StopRecovery<'_>>,
 ) -> Option<String> {
     if dmb_state::spec_rubric::is_board_paused(root, session_id) {
         return None;
     }
     if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
-        let res = stop_spec_check(root, session_id, edited_repo, spec_enforced, recovery_deadline);
+        let res = stop_spec_check(root, session_id, edited_repo, spec_enforced, recovery);
         if res.block {
             let reason = if res.reason.is_empty() {
                 "Spec-to-100 board incomplete".to_string()
@@ -769,11 +794,18 @@ pub fn check_stop_verdict(
     None
 }
 
-fn stop_spec_check(root: &Path, sid: &str, edited: bool, enforced: bool, deadline: Option<Instant>) -> HookCheckResult {
+fn stop_spec_check(root: &Path, sid: &str, edited: bool, enforced: bool, recovery: Option<StopRecovery<'_>>) -> HookCheckResult {
     let check = || spec_hook_check(root, "stop", sid, "", edited, enforced, true);
     let original = check();
-    let Some(deadline) = deadline.filter(|_| original.block && original.slug.is_some()) else { return original };
-    match dmb_state::spec_rubric::refresh_stale_stop_proofs(root, sid, deadline) {
+    let Some(mut recovery) = recovery else { return original };
+    if !original.block || original.slug.is_none() {
+        *recovery.deferred = None;
+        return original;
+    }
+    if recovery.unchanged(root, &original) {
+        return deferred_stop_check(original);
+    }
+    match dmb_state::spec_rubric::refresh_stale_stop_proofs(root, sid, recovery.deadline) {
         Ok(Some(passed)) => {
             if passed && code_quality_enabled(root) {
                 let quality = dmb_gate::code_quality::diff_repo(root, None, false, &[], false);
@@ -783,11 +815,15 @@ fn stop_spec_check(root: &Path, sid: &str, edited: bool, enforced: bool, deadlin
         }
         Ok(None) => original,
         Err(_) => {
-            let mut blocked = original;
-            blocked.reason.push_str("\nAutomatic stale-proof refresh did not finish. Run the locked proofs with the normal recovery command before attempting to stop again.");
-            blocked
+            recovery.defer(root, &original);
+            deferred_stop_check(original)
         }
     }
+}
+
+fn deferred_stop_check(mut result: HookCheckResult) -> HookCheckResult {
+    result.reason.push_str("\nAutomatic stale-proof refresh did not finish. Run the locked proofs with the normal recovery command before attempting to stop again.");
+    result
 }
 
 pub fn code_quality_directive() -> &'static str {
