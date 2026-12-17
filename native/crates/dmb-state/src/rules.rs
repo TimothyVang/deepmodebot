@@ -2249,6 +2249,29 @@ pub fn ledger_enabled(root: &Path) -> bool {
     found
 }
 
+/// A Windows UNC path (`\\host\share`, `//host/share`) on another machine. Every filesystem probe
+/// of one waits on an SMB connection to that host (21s for github.com, which tokens like the tail
+/// of `https://github.com/x` produce), so the guard skips them: guarded rule files live in local
+/// repos or on the share holding `cwd`. This machine's own names stay checked.
+fn remote_unc(cwd: &Path, raw: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let path = raw.replace('\\', "/");
+    let Some(host) = path.strip_prefix("//").and_then(|rest| rest.split('/').next()) else {
+        return false;
+    };
+    let local = ["", ".", "?", "localhost", "127.0.0.1", "[::1]"];
+    if local.iter().any(|l| host.eq_ignore_ascii_case(l))
+        || env::var("COMPUTERNAME").is_ok_and(|name| host.eq_ignore_ascii_case(&name))
+    {
+        return false;
+    }
+    let cwd = cwd.to_string_lossy().replace('\\', "/");
+    let cwd_host = cwd.strip_prefix("//?/UNC/").or_else(|| cwd.strip_prefix("//")).and_then(|rest| rest.split('/').next());
+    !cwd_host.is_some_and(|h| h.eq_ignore_ascii_case(host))
+}
+
 fn owning_root(full: &Path) -> Option<PathBuf> {
     let home_key = norm_compare_key(&user_home());
     let mut cur = if full.is_dir() {
@@ -2309,7 +2332,7 @@ fn rel_between(full: &Path, root: &Path) -> Option<String> {
 
 fn locations(cwd: &Path, raw: &str, removes: bool) -> Vec<(PathBuf, String)> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || remote_unc(cwd, trimmed) {
         return Vec::new();
     }
     let p = expand_tilde(trimmed);
@@ -2502,6 +2525,9 @@ fn is_guarded_glob_target(cwd: &Path, token: &str, removes: bool) -> bool {
 }
 
 fn token_reason(cwd: &Path, token: &str, removes: bool, expand: bool) -> Option<String> {
+    if remote_unc(cwd, token.trim()) {
+        return None;
+    }
     if let Some(r) = literal_reason(cwd, token, removes) {
         return Some(r);
     }
@@ -5150,6 +5176,31 @@ mod tests {
         fs::write(&db, b"not a sqlite database").unwrap();
         assert!(memory_rules(&repo).is_err());
 
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn remote_unc_paths_are_skipped_but_local_ones_and_rule_writes_are_checked() {
+        let local = Path::new(r"C:\repo");
+        if cfg!(windows) {
+            assert!(remote_unc(local, "//github.com/o/r"));
+            assert!(remote_unc(local, r"\\fileserver\share\AGENTS.md"));
+            assert!(!remote_unc(Path::new(r"\\fileserver\share\repo"), r"\\FILESERVER\share\repo\AGENTS.md"));
+            assert!(!remote_unc(Path::new(r"\\?\UNC\fileserver\share\repo"), "//fileserver/share/repo/AGENTS.md"));
+            for same_machine in [r"\\localhost\c$\repo\AGENTS.md", r"\\127.0.0.1\c$\x", r"\\?\C:\repo\AGENTS.md", r"\\.\C:\x"] {
+                assert!(!remote_unc(local, same_machine), "{same_machine}");
+            }
+        }
+        assert!(!remote_unc(local, "src/AGENTS.md"));
+        assert!(!remote_unc(local, r"C:\repo\AGENTS.md"));
+
+        let repo = mk_repo("code-url-words");
+        let home = repo.join(".scratch/home");
+        fs::create_dir_all(&home).unwrap();
+        let _guard = TestHomeGuard::new(home.clone(), Some(home.join("sink.jsonl")));
+        init_ledger(&repo, true).unwrap();
+        let cmd = "python <<'EOF'\nopen('AGENTS.md', 'w').write('x')  # https://example.com/docs\nEOF";
+        assert!(guard_check(&repo, &[], cmd).unwrap().is_some(), "a rule write next to a URL is still blocked");
         let _ = fs::remove_dir_all(&repo);
     }
 
