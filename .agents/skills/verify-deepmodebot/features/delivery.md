@@ -32,6 +32,8 @@ Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty
 
 Use a disposable local bare origin. Leave unrelated files dirty in the session checkout and verify the intended commit in a clean detached worktree under `.scratch` with the same session ID. Ask “Sync completed assets to master” or “push everything” on `master`. Run `git -C .scratch/ship push origin HEAD:refs/heads/master` as a single command. Both hooks must allow it. Compare the remote ref with the verified HEAD and check the unrelated files stayed untouched. A dirty or unverified shipping checkout, a different origin or destination, force flags, or a later turn without a push request must not inherit that permission.
 
+For an ordinary review branch, pause the parent board and verify a registered `.worktrees/topic` checkout on `review/topic` in the same session. `git -C .worktrees/topic push origin <full-HEAD-sha>:refs/heads/review/topic` and its `--dry-run` form must check that checkout, not the parent. Change the branch, SHA or shipping files and confirm rejection. The parent must remain paused.
+
 ## Verified autonomy
 
 Install pinned Playwright locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`. Fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths.

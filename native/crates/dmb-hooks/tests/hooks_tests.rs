@@ -217,6 +217,59 @@ fn requested_push_uses_only_the_verified_shipping_checkout() {
 }
 
 #[test]
+fn pinned_worktree_push_checks_the_review_board_not_the_paused_parent() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("review-routing");
+    env.isolate_rules(tmp.path());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("guard").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+    let parent = tmp.path().join("repo");
+    let ship = parent.join(".worktrees/gate-fixes");
+    make_git_repo(&parent, "feat/cockpit");
+    git(&parent, &["remote", "add", "origin", "https://github.com/example/project.git"]);
+    git(&parent, &["worktree", "add", "-qb", "review/gate-fixes", ".worktrees/gate-fixes"]);
+    let head = dmb_core::git::git_head_sha(&ship).unwrap();
+    let spec = |dir: &Path, args: &[&str]| {
+        let mut argv = vec![args[0].to_owned(), "--root".into(), dir.to_string_lossy().into_owned(),
+                            "--session".into(), "review".into(), "--slug".into(), "publish".into()];
+        argv.extend(args[1..].iter().map(|s| s.to_string()));
+        assert_eq!(dmb_state::spec_rubric::run_cli(&argv), std::process::ExitCode::SUCCESS);
+    };
+    let proof = format!("S1|Committed review head|cmd:git cat-file commit {head}");
+    let init = ["init", "--title", "Review", "--spec", &proof];
+    spec(&parent, &init);
+    dmb_state::spec_rubric::pause_board(&parent, Some("publish"), Some("review"), "other work").unwrap();
+    fs::write(parent.join("draft.txt"), "other session").unwrap();
+    let ctx = json!({"cwd": parent, "sessionId": "review"});
+    handle_omp_json("before-agent-start", &json!({
+        "ctx": ctx, "event": {"prompt": "installed, push all three commits now"}
+    }).to_string());
+    let check = |command: &str| handle_omp_json("tool-call", &json!({
+        "ctx": ctx, "event": {"toolName": "bash", "input": {"command": command}}
+    }).to_string());
+    let cmd = format!("git -C .worktrees/gate-fixes push origin {head}:refs/heads/review/gate-fixes");
+    assert!(check(&cmd)["reason"].as_str().unwrap().contains("verification board"));
+    spec(&ship, &init);
+    assert_eq!(check(&cmd)["block"], true);
+    spec(&ship, &["verify", "--id", "S1"]);
+    for valid in [cmd.clone(), cmd.replace("push origin", "push --dry-run origin")] {
+        let verdict = check(&valid);
+        assert_ne!(verdict["block"], true, "{verdict}");
+    }
+    for invalid in [
+        cmd.replace(&head, &"0".repeat(40)), cmd.replace("review/gate-fixes", "review/other"),
+        cmd.replace(".worktrees/gate-fixes", ".worktrees/foreign"), cmd.replace(&head, "HEAD"),
+        cmd.replace("review/gate-fixes", "main"), cmd.replace("origin", "other"),
+        cmd.replace("push origin", "push --force origin"), format!("{cmd} && git push"),
+    ] {
+        assert_eq!(check(&invalid)["block"], true, "{invalid}");
+    }
+    fs::write(ship.join("unverified.txt"), "changed").unwrap();
+    assert_eq!(check(&cmd)["block"], true);
+    assert!(dmb_state::spec_rubric::is_board_paused(&parent, "review"));
+}
+
+#[test]
 fn pinned_merge_checks_the_verified_worktree_and_keeps_other_ship_gates() {
     let _env = EnvScope::lock();
     let tmp = TempDir::new("merge-routing");

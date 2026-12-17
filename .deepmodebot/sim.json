@@ -4213,6 +4213,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Diagnose invalid static push request and command patterns by name rather than unwrapping regex compilation"
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "",
+          "cause_key": "P63",
+          "domain": "delivery",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/requested_push.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "test/requested-push.test.ts",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [],
+          "missed": [],
+          "passed": 5,
+          "policy": "hooks",
+          "predicted": [],
+          "proposal_sha256": "ac13698f9245ef05745fdab31984a87e77261566269b73c2d446c85957e16ad9",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 5,
+          "what": "Route pinned single branch pushes by actual registered checkout with same origin, branch and exact HEAD independent of natural language defaults"
         }
       ],
       "id": "P63",

@@ -1,7 +1,7 @@
 use crate::common::{check_pre_ship_verdict_for_cmd, spec_rubric_mode, SpecMode};
 use dmb_core::crypto::sha256_hex;
-use dmb_core::git::{git, git_branch, git_head_sha, git_stdout, shipped_tree_mismatch};
-use dmb_core::paths::{inside, real_path};
+use dmb_core::git::{git, git_branch, git_head_sha, git_stdout, git_worktrees, shipped_tree_mismatch};
+use dmb_core::paths::{inside, norm_compare_key, real_path};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -23,6 +23,47 @@ fn origin_id(root: &Path) -> Option<String> {
         return None;
     }
     Some(sha256_hex(url.as_bytes()))
+}
+
+pub(crate) fn pinned_worktree(cwd: &Path, sid: &str, command: &str) -> Result<Option<PathBuf>, String> {
+    static PINNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+        r"\Agit +-C +(\.worktrees/[a-zA-Z0-9_][a-zA-Z0-9_.-]*) +push +(?:--dry-run +)?origin +",
+        r"([0-9a-f]{40}|[0-9a-f]{64}):refs/heads/([a-zA-Z0-9_][a-zA-Z0-9_./-]*)\z"
+    )).expect("valid pinned worktree refspec"));
+    let Some(args) = PINNED.captures(command.trim_matches(' ')) else { return Ok(None) };
+    let branch = &args[3];
+    if matches!(branch, "main" | "master" | "trunk") {
+        return Ok(None);
+    }
+    let root = real_path(&cwd.join(&args[1]));
+    let registered = git_worktrees(cwd).into_iter().any(|wt| {
+        !wt.detached && wt.head == args[2] && wt.branch == branch
+            && norm_compare_key(&wt.path) == norm_compare_key(&root)
+    });
+    if !registered || root.parent() != Some(real_path(cwd).join(".worktrees").as_path()) {
+        return Err("Push requires a registered worktree with matching HEAD and branch.".into());
+    }
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let parent = git_stdout(cwd, &common).ok_or("Cannot resolve the parent Git repository.")?;
+    let origin = origin_id(cwd).ok_or("Cannot resolve one origin push URL for the parent.")?;
+    if git_stdout(&root, &common).as_ref() != Some(&parent) || origin_id(&root) != Some(origin) {
+        return Err("Shipping worktree must share the parent Git repository and origin.".into());
+    }
+    if spec_rubric_mode(&root) == SpecMode::Off || !crate::common::has_session_board(&root, sid) {
+        return Err(format!("Push requires this session's verification board in {}.", root.display()));
+    }
+    check_single_ref_config(&root)?;
+    Ok(Some(root))
+}
+
+fn check_single_ref_config(root: &Path) -> Result<(), String> {
+    let config = git(root, &["config", "--get-regexp", r"^(remote\.origin\.mirror|push\.followtags|push\.recursesubmodules)$"]);
+    if config.code != 1 && (config.code != 0 || config.stdout.lines().any(|s| {
+        !matches!(s.split_once(' ').map(|(_, v)| v.trim()), Some("false" | "no" | "off" | "0"))
+    })) {
+        return Err("Cannot guarantee a single branch push with this Git configuration.".into());
+    }
+    Ok(())
 }
 
 impl RequestedPush {
@@ -74,12 +115,7 @@ impl RequestedPush {
         if source != "HEAD" && git_stdout(&root, &["rev-parse", "--verify", source]).as_deref().map(str::trim) != Some(&head) {
             return Err("Push source must resolve to the verified checkout's HEAD.".into());
         }
-        let config = git(&root, &["config", "--get-regexp", r"^(remote\.origin\.mirror|push\.followtags|push\.recursesubmodules)$"]);
-        if config.code != 1 && (config.code != 0 || config.stdout.lines().any(|s| {
-            !matches!(s.split_once(' ').map(|(_, v)| v.trim()), Some("false" | "no" | "off" | "0"))
-        })) {
-            return Err("Cannot guarantee a single branch push with this Git configuration.".into());
-        }
+        check_single_ref_config(&root)?;
         Ok(root)
     }
 
