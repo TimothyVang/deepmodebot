@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 65,
+  "next_id": 69,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4274,6 +4274,200 @@
       ],
       "id": "P64",
       "name": "No coverage of requested publication through both native and OMP guard surfaces",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-hook-latency",
+          "cause_key": "OMP synchronous child-process hooks freeze terminal input while Rust computes its verdict",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+            "test/impact-stop.test.ts",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "async-omp-verdict"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "async-omp-verdict"
+          ],
+          "proposal_sha256": "51894b2b60f4fa248846ecdfd6516c410728bb8fe504b54c8cbf3ad89b2e455c",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Await the subprocess asynchronously while preserving native guard authority, limits, and ordered session updates."
+        }
+      ],
+      "id": "P65",
+      "name": "OMP synchronous child-process hooks freeze terminal input while Rust computes its verdict",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-hook-latency",
+          "cause_key": "OMP advisory board resume runs a synchronous full-tree proof freshness scan before the first model request",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-hooks/src/omp.rs"
+          ],
+          "fixed": [
+            "omp-first-turn-no-fingerprint",
+            "resume-hint-no-freshness-claim"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "omp-first-turn-no-fingerprint",
+            "resume-hint-no-freshness-claim"
+          ],
+          "proposal_sha256": "22181b8872e6684090f00e12b4e271dce51bcf55c1fd44bf98dc4a7ab880d04e",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Read saved board metadata for the advisory OMP resume hint; leave explicit proof verdicts and all enforcement on the existing full evaluator."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-hook-latency",
+          "cause_key": "P66",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/omp.rs"
+          ],
+          "fixed": [
+            "omp-resume-quality"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "omp-resume-quality"
+          ],
+          "proposal_sha256": "716b48b1091a077e0f25a6141e59d2a0d2e8daf2858e961f616798a501a742f2",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Separate the optional advisory resume text from one-shot session message assembly; keep the freshness disclaimer and avoid repository hashing."
+        }
+      ],
+      "id": "P66",
+      "name": "OMP advisory board resume runs a synchronous full-tree proof freshness scan before the first model request",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-persistent-delivery",
+          "cause_key": "OMP clears its target-bound requested push grant on a nonterminal stop refusal, so the automatic recovery continuation cannot complete the original delivery",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "stop-recovery-keeps-exact-grant"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "stop-recovery-keeps-exact-grant"
+          ],
+          "proposal_sha256": "2503d61cf41734423059a70f866442654dc214feb7af1752b99d4b006c1e35fa",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Keep the original verified-worktree grant only while the stop verdict is an automatic recovery continuation, revoking it at real settle or deliberate pause."
+        }
+      ],
+      "id": "P67",
+      "name": "OMP clears its target-bound requested push grant on a nonterminal stop refusal, so the automatic recovery continuation cannot complete the original delivery",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-pr-goal",
+          "cause_key": "Deepmode goal runner settles on local green without checking whether authorized pull request delivery and trunk verification finished",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/loop_delivery.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+            ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md"
+          ],
+          "fixed": [
+            "no-local-only-success",
+            "pinned-pr-and-trunk-workflow"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "no-local-only-success",
+            "pinned-pr-and-trunk-workflow"
+          ],
+          "proposal_sha256": "d79df7e0c1fdf75a8fc0a8a1cad827d8fb1ed0db11cbad03c82515df57e309e1",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Add a fixed GitHub delivery target to the goal runner and evaluate the exact merged head and trunk workflow after local acceptance, with explicit work steps and no implicit merge grant."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-pr-goal",
+          "cause_key": "P68",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/lib.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs"
+          ],
+          "fixed": [
+            "delivery-gate-composes"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "delivery-gate-composes"
+          ],
+          "proposal_sha256": "2d8b30c6c877e5591e6b94c965f92fc3da24b80d08b83da7ed2d2cb5114c18df",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Register the isolated forge evaluator and keep remote delivery evaluation separate from existing local gate sequencing."
+        }
+      ],
+      "id": "P68",
+      "name": "Deepmode goal runner settles on local green without checking whether authorized pull request delivery and trunk verification finished",
       "opened_round": 1
     }
   ],

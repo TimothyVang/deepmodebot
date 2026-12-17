@@ -189,6 +189,11 @@ fn requested_push_uses_only_the_verified_shipping_checkout() {
     };
     spec(&["init", "--title", "Publish asset", "--spec", "S1|Asset ready|cmd:git grep -q ready -- asset.txt"]);
     assert_eq!(check(cmd)["block"], true);
+    let stop = || handle_omp_json("session-stop", &json!({"ctx":ctx,"state":{"hasEditedRepo":true}}).to_string());
+    let recovery = stop();
+    assert_eq!(recovery["decision"], "block", "{recovery}");
+    assert_eq!(recovery["pause"], false, "{recovery}");
+    assert_eq!(check(cmd)["block"], true);
     spec(&["verify", "--id", "S1"]);
     for valid in [cmd, "cd .scratch/ship && git push origin HEAD:refs/heads/master"] {
         let verdict = check(valid);
@@ -206,6 +211,8 @@ fn requested_push_uses_only_the_verified_shipping_checkout() {
     git(&root, &["remote", "set-url", "--push", "origin", "https://github.com/example/other.git"]);
     assert_eq!(check(cmd)["block"], true);
     git(&root, &["remote", "set-url", "--push", "origin", "https://github.com/example/project.git"]);
+    assert_eq!(stop()["pause"], true);
+    assert_eq!(check(cmd)["block"], true, "a real pause ends the push grant");
     for prompt in ["don't push", "how do I push everything?", "explain this:\npush everything"] {
         turn(prompt);
         assert_eq!(check(cmd)["block"], true, "{prompt}");
@@ -3165,7 +3172,8 @@ fn auto_resume_banner_injects_once_per_session_across_agy_claude_and_omp() {
     });
     let omp_out1 = handle_omp_json("before-agent-start", &omp_start.to_string());
     let o_content = omp_out1["message"]["content"].as_str().expect("omp content");
-    assert!(o_content.contains("feat-resume"), "missing slug: {o_content}");
+    assert!(o_content.contains("Saved Spec-to-100 board `feat-resume`"), "missing preview: {o_content}");
+    assert!(o_content.contains("Proof freshness not checked."), "unqualified preview: {o_content}");
     assert!(
         o_content.contains(&format!(
             "To resume this board in this session: dmb resume --root . --slug feat-resume --session {omp_sid}"

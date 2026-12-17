@@ -1,5 +1,5 @@
 // Thin omp extension adapter: delegates 100% of hook logic directly to native Rust `dmb hook omp` (zero Python).
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -82,27 +82,39 @@ export function hookContext(ctx: Record<string, unknown>) {
 	};
 }
 
+export function runHookProcess(bin: string, args: string[], input: string, timeout: number): Promise<string> {
+	const { promise, resolve, reject } = Promise.withResolvers<string>();
+	const child = execFile(bin, args, { encoding: "utf8", timeout, windowsHide: true, killSignal: "SIGKILL" }, (err, stdout) => {
+		if (err) reject(err);
+		else resolve(stdout);
+	});
+	child.stdin?.on("error", reject);
+	child.stdin?.end(input);
+	return promise;
+}
+
+let hookTail: Promise<unknown> = Promise.resolve();
+
 function callRustHook(
 	kind: string,
 	event: unknown,
 	ctx: Record<string, unknown>,
 	failClosed = false,
-): Record<string, unknown> | undefined {
+): Promise<Record<string, unknown> | undefined> {
 	const payload = { event: event ?? {}, ctx: hookContext(ctx) };
-	try {
-		const out = execFileSync(resolveDmbBin(), ["hook", "omp", kind], {
-			input: JSON.stringify(payload),
-			encoding: "utf8",
-			timeout: hookTimeoutMs(kind, event),
-			stdio: ["pipe", "pipe", "pipe"],
-			windowsHide: true,
-		}).trim();
-		return parseHookVerdict(kind, out, failClosed);
-	} catch (err) {
-		if (!failClosed) return undefined;
-		const detail = err instanceof Error ? err.message : String(err);
-		return { block: true, reason: `deepmodebot hook failed closed: ${detail}` };
-	}
+	// Session-state updates must stay ordered even when omp dispatches parallel tools.
+	const verdict = hookTail.then(async () => {
+		try {
+			const out = await runHookProcess(resolveDmbBin(), ["hook", "omp", kind], JSON.stringify(payload), hookTimeoutMs(kind, event));
+			return parseHookVerdict(kind, out.trim(), failClosed);
+		} catch (err) {
+			if (!failClosed) return undefined;
+			const detail = err instanceof Error ? err.message : String(err);
+			return { block: true, reason: `deepmodebot hook failed closed: ${detail}` };
+		}
+	});
+	hookTail = verdict;
+	return verdict;
 }
 
 type PauseNotice = (message: string) => void;
@@ -120,7 +132,7 @@ export default function (api: {
 	on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void;
 }): void {
 	api.on("session_start", async (ev, ctx) => {
-		const res = callRustHook("session-start", ev, ctx);
+		const res = await callRustHook("session-start", ev, ctx);
 		if (!res) return;
 		const ui = ctx?.ui as
 			| { notify?(m: string, t?: string): void; setStatus?(k: string, t: string | undefined): void }
@@ -146,7 +158,7 @@ export default function (api: {
 		}
 	});
 	api.on("before_agent_start", async (ev, ctx) => {
-		const res = callRustHook("before-agent-start", ev, ctx);
+		const res = await callRustHook("before-agent-start", ev, ctx);
 		const ui = ctx?.ui as { setStatus?(k: string, t: string | undefined): void } | undefined;
 		if (res && typeof res.specStatus === "string" && res.specStatus) {
 			ui?.setStatus?.("deepmodebot-spec", res.specStatus);
@@ -159,7 +171,7 @@ export default function (api: {
 		const ui = ctx?.ui as
 			| { notify?(message: string, type: string): void; setStatus?(key: string, value?: string): void }
 			| undefined;
-		const result = callRustHook("session-stop", ev, ctx, true);
+		const result = await callRustHook("session-stop", ev, ctx, true);
 		if (!result) ui?.setStatus?.("deepmodebot-pause", undefined);
 		return stopDecision(result, (message) => {
 			ui?.setStatus?.("deepmodebot-pause", "Paused: verification incomplete");
