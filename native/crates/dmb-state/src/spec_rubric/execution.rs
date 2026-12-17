@@ -206,6 +206,55 @@ pub(super) fn reverify(root: &Path, slug: &str, args: &[String]) -> Result<i32, 
     Ok(if passed { 0 } else { 1 })
 }
 
+/// Re-run only previously verified executable proofs on a session's own stale board.
+/// The hook never waits for a verifier already holding the fence.
+pub fn refresh_stale_stop_proofs(root: &Path, session: &str, deadline: Instant) -> Result<Option<bool>, String> {
+    let sid = safe_session(session);
+    if sid.is_empty() || sid != session || Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let root = check_root(root)?;
+    let Some(slug) = resolve_slug(&root, None, Some(&sid)) else { return Ok(None) };
+    let _fence = VerificationFence::acquire(&root)?;
+    if resolve_slug(&root, None, Some(&sid)).as_deref() != Some(&slug) {
+        return Ok(None);
+    }
+    let mut conn = connect(&db_path(&root, &slug)?)?;
+    let rows = fetch_all_specs(&conn)?;
+    let board = evaluate_rows(&root, &slug, false, &conn, &rows)?;
+    let Some(tree) = stale_executable_tree(&board, &sid) else { return Ok(None) };
+    let rows: Vec<_> = rows.into_iter().zip(board["specs"].as_array().ok_or("missing board specs")?)
+        .filter_map(|(row, spec)| (spec["stale"] == true).then_some(row)).collect();
+    let plan = Plan::build(&rows, &slug, &Options::parse(&[])?)?;
+    let cache = plan.execute_with_deadline(&root, DEFAULT_PROOF_TIMEOUT_SECS, 1, tree, Some(deadline))?;
+    let proof = ProofContext { tree_sha: tree, cache: Some(&cache) };
+    let (ok, _) = reverify_results(&root, &slug, &mut conn, &rows, DEFAULT_PROOF_TIMEOUT_SECS, &proof)?;
+    drop(conn);
+    let current = sync_markdown(&root, &slug)?;
+    Ok(Some(ok && current["passed"] == true))
+}
+
+fn stale_executable_tree<'a>(board: &'a Value, sid: &str) -> Option<&'a str> {
+    let stale = board["specs"].as_array()?.iter().filter(|spec| spec["stale"] == true);
+    if board["session_id"] != sid || board["paused"] != false || board["lock_ok"] != true
+        || ["open_ids", "blocked_ids", "tampered_ids"].iter().any(|key| board[*key] != json!([]))
+        || board["stale_ids"] == json!([])
+        || !stale.into_iter().all(|spec| matches!(spec["proof_kind"].as_str(), Some("cmd" | "test")))
+    {
+        return None;
+    }
+    board["current_tree_sha"].as_str()
+}
+
+const STOP_RECOVERY_TIMEOUT: &str = "automatic stale proof refresh exceeded its time limit";
+
+fn command_timeout(timeout: u64, deadline: Option<Instant>) -> Result<u64, String> {
+    let Some(end) = deadline else { return Ok(timeout) };
+    let remaining = end.saturating_duration_since(Instant::now()).as_secs();
+    if remaining == 0 { return Err(STOP_RECOVERY_TIMEOUT.into()); }
+    Ok(timeout.min(remaining))
+}
+
 struct Task {
     command: String,
     dependencies: HashSet<usize>,
@@ -345,6 +394,21 @@ impl Plan {
     }
 
     pub(super) fn execute(&self, root: &Path, timeout: u64, jobs: usize, tree: &str) -> Result<EvidenceCache, String> {
+        self.execute_with_deadline(root, timeout, jobs, tree, None)
+    }
+
+    fn prerequisite_failed(&self, index: usize, cache: &EvidenceCache) -> bool {
+        let task = &self.tasks[index];
+        task.success_dependencies.iter().any(|dep| cache[&self.tasks[*dep].command].0 != 0)
+            || task.consumers.iter().all(|prerequisites| {
+                prerequisites.iter().any(|(dep, is_test)| {
+                    let (rc, output) = &cache[&self.tasks[*dep].command];
+                    *rc != 0 || (*is_test && !test_output_passed(output))
+                })
+            })
+    }
+
+    fn execute_with_deadline(&self, root: &Path, timeout: u64, jobs: usize, tree: &str, deadline: Option<Instant>) -> Result<EvidenceCache, String> {
         let mut cache = EvidenceCache::new();
         let mut captured_bytes = 0usize;
         let mut done = HashSet::new();
@@ -354,21 +418,14 @@ impl Plan {
             if ready.is_empty() { return Err("proof dependency scheduler made no progress".into()); }
             let mut batch = Vec::new();
             for index in ready {
-                let task = &self.tasks[index];
-                let failed = task.success_dependencies.iter().any(|dep| cache[&self.tasks[*dep].command].0 != 0)
-                    || task.consumers.iter().all(|prerequisites| {
-                        prerequisites.iter().any(|(dep, is_test)| {
-                            let (rc, output) = &cache[&self.tasks[*dep].command];
-                            *rc != 0 || (*is_test && !test_output_passed(output))
-                        })
-                    });
-                if failed {
+                if self.prerequisite_failed(index, &cache) {
                     done.insert(index);
-                    cache.insert(task.command.clone(), (125, "proof prerequisite failed; command not executed".into()));
+                    cache.insert(self.tasks[index].command.clone(), (125, "proof prerequisite failed; command not executed".into()));
                 } else {
                     batch.push(index);
                 }
             }
+            let timeout = command_timeout(timeout, deadline)?;
             let results = thread::scope(|scope| {
                 let handles: Vec<_> = batch.iter().map(|&index| {
                     let command = &self.tasks[index].command;
@@ -378,6 +435,9 @@ impl Plan {
             })?;
             if compute_tree_fingerprint(root) != tree { return Err("tree changed during proof execution; evidence discarded".into()); }
             for (index, output) in results {
+                if deadline.is_some() && output.0 == 124 {
+                    return Err(STOP_RECOVERY_TIMEOUT.into());
+                }
                 captured_bytes += output.1.len();
                 if captured_bytes > 128 * 1024 * 1024 {
                     return Err("proof output cache exceeded 128 MiB; reduce captured proof output".into());

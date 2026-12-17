@@ -155,6 +155,89 @@ fn make_git_repo(path: &Path, branch: &str) {
 }
 
 #[test]
+fn omp_stop_auto_refresh_recovers_only_stale_locked_proofs() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-auto-refresh");
+    env.isolate_rules(tmp.path());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("sessions").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "always");
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "main");
+    let file = root.join("app.txt");
+    fs::write(&file, "ready\n").unwrap();
+    git(&root, &["add", "app.txt"]);
+    git(&root, &["commit", "-qm", "ready"]);
+    let sid = "omp-auto-refresh-bound";
+    let cli = |args: &[&str]| {
+        let mut owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        owned.extend(["--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "task".into()]);
+        dmb_state::spec_rubric::run_cli(&owned)
+    };
+    assert_eq!(cli(&["init", "--session", sid, "--title", "Refresh", "--spec", "S1|Ready remains present|cmd:git grep -q ready -- app.txt"]), std::process::ExitCode::SUCCESS);
+    assert_eq!(cli(&["verify", "--id", "S1"]), std::process::ExitCode::SUCCESS);
+    let stop = |id: &str| handle_omp_json("session-stop", &json!({
+        "ctx": {"cwd": root, "sessionId": id}, "state": {"hasEditedRepo": true}
+    }).to_string());
+    let board = || dmb_state::spec_rubric::evaluate_board(&root, "task", false).unwrap();
+    fs::write(&file, "ready revision\n").unwrap();
+    assert_eq!(stop("unbound")["decision"], "block");
+    assert_eq!(board()["specs"][0]["rounds"], 1);
+    assert_eq!(stop(sid), json!({}));
+    assert_eq!(board()["verified_fresh"], 1);
+    assert_eq!(board()["specs"][0]["rounds"], 2);
+    fs::write(&file, "broken\n").unwrap();
+    let failed = stop(sid);
+    assert_eq!(failed["decision"], "block");
+    assert_eq!(failed["pause"], false);
+    assert!(failed["reason"].as_str().unwrap().contains("proof command failed"), "{failed}");
+    assert_eq!(board()["specs"][0]["rounds"], 3);
+    assert_eq!(stop(sid)["pause"], true);
+    assert_eq!(board()["specs"][0]["rounds"], 3, "do not rerun an unchanged failure");
+}
+
+#[test]
+fn omp_stop_refreshes_outer_setup_board() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("outer-auto-refresh");
+    env.isolate_rules(tmp.path());
+    let guard = tmp.path().join("guard");
+    env.set("OMP_GUARD_DATA_DIR", guard.to_string_lossy());
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let parent = tmp.path().join("parent");
+    let fixture = parent.join(".scratch/fixture");
+    make_git_repo(&parent, "main");
+    make_git_repo(&fixture, "main");
+    fs::write(fixture.join("app.txt"), "ready\n").unwrap();
+    git(&fixture, &["add", "app.txt"]);
+    git(&fixture, &["commit", "-qm", "ready"]);
+    let cli = |args: &[&str]| {
+        let mut owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        owned.extend(["--root".into(), fixture.to_string_lossy().into_owned(), "--slug".into(), "setup".into()]);
+        dmb_state::spec_rubric::run_cli(&owned)
+    };
+    let outer = "outer-setup-owner";
+    assert_eq!(cli(&["init", "--session", outer, "--title", "Setup", "--spec", "S1|Ready text|cmd:git grep -q ready -- app.txt"]), std::process::ExitCode::SUCCESS);
+    assert_eq!(cli(&["verify", "--id", "S1"]), std::process::ExitCode::SUCCESS);
+    fs::write(fixture.join("app.txt"), "ready changed by child\n").unwrap();
+    let fixture = dmb_core::paths::real_path(&fixture);
+    let parent = dmb_core::paths::real_path(&parent);
+    fs::create_dir_all(guard.join("sessions")).unwrap();
+    let stop = |sid: &str| {
+        let state = json!({"gates":{"roots":[parent, fixture]}});
+        fs::write(guard.join("sessions").join(format!("{sid}.json")), state.to_string()).unwrap();
+        handle_omp_json("session-stop", &json!({"ctx":{"cwd":parent,"sessionId":sid}}).to_string())
+    };
+    let board = || dmb_state::spec_rubric::evaluate_board(&fixture, "setup", false).unwrap();
+    assert_eq!(stop("child"), json!({}));
+    assert_eq!(board()["stale_ids"], json!(["S1"]), "the child must not refresh its parent's board");
+    let result = stop(outer);
+    assert_eq!(result, json!({}));
+    assert_eq!(board()["verified_fresh"], 1);
+    assert_eq!(board()["specs"][0]["rounds"], 2);
+}
+
+#[test]
 fn requested_push_uses_only_the_verified_shipping_checkout() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("requested-push");

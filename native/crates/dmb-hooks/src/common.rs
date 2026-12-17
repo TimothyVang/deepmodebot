@@ -11,7 +11,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[path = "target.rs"]
 pub mod target;
@@ -744,12 +744,13 @@ pub fn check_stop_verdict(
     spec_enforced: bool,
     edited_repo: bool,
     active: bool,
+    recovery_deadline: Option<Instant>,
 ) -> Option<String> {
     if dmb_state::spec_rubric::is_board_paused(root, session_id) {
         return None;
     }
     if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
-        let res = spec_hook_check(root, "stop", session_id, "", edited_repo, spec_enforced, true);
+        let res = stop_spec_check(root, session_id, edited_repo, spec_enforced, recovery_deadline);
         if res.block {
             let reason = if res.reason.is_empty() {
                 "Spec-to-100 board incomplete".to_string()
@@ -766,6 +767,27 @@ pub fn check_stop_verdict(
         }
     }
     None
+}
+
+fn stop_spec_check(root: &Path, sid: &str, edited: bool, enforced: bool, deadline: Option<Instant>) -> HookCheckResult {
+    let check = || spec_hook_check(root, "stop", sid, "", edited, enforced, true);
+    let original = check();
+    let Some(deadline) = deadline.filter(|_| original.block && original.slug.is_some()) else { return original };
+    match dmb_state::spec_rubric::refresh_stale_stop_proofs(root, sid, deadline) {
+        Ok(Some(passed)) => {
+            if passed && code_quality_enabled(root) {
+                let quality = dmb_gate::code_quality::diff_repo(root, None, false, &[], false);
+                let _ = dmb_gate::code_quality::record_receipt(root, &quality, "diff", false);
+            }
+            check()
+        }
+        Ok(None) => original,
+        Err(_) => {
+            let mut blocked = original;
+            blocked.reason.push_str("\nAutomatic stale-proof refresh did not finish. Run the locked proofs with the normal recovery command before attempting to stop again.");
+            blocked
+        }
+    }
 }
 
 pub fn code_quality_directive() -> &'static str {
