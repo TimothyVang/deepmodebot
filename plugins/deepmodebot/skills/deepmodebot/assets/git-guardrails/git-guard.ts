@@ -29,11 +29,12 @@ export default function (api: {
 }): void {
 	let promptHash: string | undefined;
 	api.on("before_agent_start", async (ev, ctx) => {
-		promptHash = ev.reason !== "revive" && ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
+		if (ev.reason === "revive") return;
+		promptHash = ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
 			? createHash("sha256").update(ev.prompt).digest("hex")
 			: undefined;
 	});
-	api.on("session_stop", async () => { promptHash = undefined; });
+	api.on("session_shutdown", async () => { promptHash = undefined; });
 	api.on("tool_call", async (ev, ctx) => {
 		if (ev.toolName !== "bash" && ev.toolName !== "eval") return undefined;
 		const cmd = String(ev.input?.command ?? ev.input?.code ?? "");

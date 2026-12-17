@@ -4400,6 +4400,32 @@
           "split": "evolve",
           "total": 1,
           "what": "Keep the original verified-worktree grant only while the stop verdict is an automatic recovery continuation, revoking it at real settle or deliberate pause."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-pr-goal",
+          "cause_key": "P67",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+            "test/requested-push.test.ts"
+          ],
+          "fixed": [
+            "dual-hook-recovery"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "dual-hook-recovery"
+          ],
+          "proposal_sha256": "0143de9f0bf27cbf0fb3f712218ea94728f7987babdc2e369d0631e4ea20a424",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Keep the Git adapter turn token through stop evaluation; the native grant is authoritative at settle or pause, and new user prompts replace the token."
         }
       ],
       "id": "P67",
