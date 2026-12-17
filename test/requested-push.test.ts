@@ -49,7 +49,13 @@ test('only a current request can publish verified HEAD to the requested local or
     await fire('before_agent_start', {prompt: 'push everything'});
     expect((await blocked(cmd)).join(' ')).toContain('Spec-to-100');
     const run = (...argv: string[]) => execFileSync(candidate, [...argv, '--root', ship, '--slug', 'item'], {cwd: repo});
+    execFileSync(candidate, ['spec', 'init', '--root', repo, '--slug', 'parent', '--session', 'local-publish',
+      '--title', 'Separate unfinished work', '--spec', 'S1|Parent ready|cmd:git grep -q parent-ready -- item.txt'], {cwd: repo});
     run('start', '--session', 'local-publish', '--title', 'Publish item', '--spec', 'S1|Item ready|cmd:git grep -q ready -- item.txt');
+    const stop = async () => (await fire('session_stop', {}))[0];
+    expect(await stop()).toMatchObject({decision: 'block', pause: false});
+    expect((await blocked(cmd)).join(' ')).toContain('Spec-to-100');
+    await fire('before_agent_start', {prompt: '', reason: 'revive'});
     run('prove', '--id', 'S1');
     for (const bad of [cmd.replace('master', 'main'), cmd.replace('push', 'push --force'), `${cmd} && git status`,
       cmd.replace('origin', '--all origin'), cmd.replace(head, `+${head}`), cmd.replace(head, '')]) {
@@ -60,8 +66,29 @@ test('only a current request can publish verified HEAD to the requested local or
     expect(git('ls-remote', 'origin', 'refs/heads/master').split(/\s/)[0]).toBe(head);
     expect(readFileSync(join(repo, 'item.txt'), 'utf8')).toBe('unrelated work\n');
     console.log(`local origin/master = verified HEAD ${head}; dirty parent preserved`);
-    await fire('before_agent_start', {prompt: 'do not push'});
+    expect(await stop()).toEqual({continue: false});
     expect((await blocked(cmd)).join(' ')).toContain('git guard');
+    await fire('before_agent_start', {prompt: 'push everything'});
+    expect(await blocked(cmd)).toEqual([]);
+    const installed = join(bin, exe);
+    writeFileSync(installed, 'not an executable');
+    try {
+      expect(await stop()).toEqual({continue: false});
+    } finally {
+      copyFileSync(candidate, installed);
+    }
+    expect((await blocked(cmd)).join(' ')).toContain('git guard');
+    await fire('before_agent_start', {prompt: 'push everything'});
+    expect(await blocked(cmd)).toEqual([]);
+    await fire('before_agent_start', {prompt: 'do not push'});
+    const order: string[] = [];
+    const nativeVerdict = hooks.get('tool_call')![1]({toolName: 'bash', input: {command: cmd}}, ctx).then((verdict: object) => {
+      order.push('verdict');
+      return verdict;
+    });
+    queueMicrotask(() => order.push('input'));
+    expect(await nativeVerdict).toMatchObject({block: true});
+    expect(order).toEqual(['input', 'verdict']);
   } finally {
     for (const [k, v] of old) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     rmSync(dir, {recursive: true, force: true});

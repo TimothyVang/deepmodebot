@@ -1,5 +1,24 @@
 import { expect, test } from 'bun:test';
-import { hookContext, hookTimeoutMs, stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
+import { hookContext, hookTimeoutMs, runHookProcess, stopDecision } from '../plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts';
+
+test('while the native verdict is pending, the terminal event loop can run', async () => {
+  const order: string[] = [];
+  const verdict = runHookProcess(process.execPath, ['-e', `
+    const payload = JSON.parse(await Bun.stdin.text());
+    console.log(JSON.stringify({block: payload.write}));
+  `], '{"write":true}', 3000).then(out => {
+    order.push('verdict');
+    return JSON.parse(out);
+  });
+  queueMicrotask(() => order.push('input'));
+  expect(await verdict).toEqual({block: true});
+  expect(order).toEqual(['input', 'verdict']);
+});
+
+test('a stalled subprocess is killed at the hook deadline', async () => {
+  // Exercise the real child-process deadline; faking the clock would not prove the child gets killed.
+  await expect(runHookProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], '{}', 100)).rejects.toMatchObject({killed: true});
+});
 
 test('native hooks receive agent and task budget without unrelated session data', () => {
   const task = { agent: {kind: 'sub'}, taskSize: 'S', quota_budget: {max_subagents_per_task: 0} };

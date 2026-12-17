@@ -1,9 +1,25 @@
 // Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Rust `dmb hook git`.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
+const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
+const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
+
+type GitHookContext = {
+	cwd?: string;
+	agent?: { kind?: string };
+	sessionManager?: { getSessionId?(): string; getSessionFile?(): string };
+};
+
+function sessionIdentity(ctx?: GitHookContext) {
+	const sessionFile = ctx?.sessionManager?.getSessionFile?.()?.trim() ?? "";
+	const sessionId = ctx?.sessionManager?.getSessionId?.()?.trim() ||
+		(sessionFile ? "" : process.env.OMP_SESSION_ID?.trim() || `omp-pid-${process.pid}`);
+	return { sessionId, sessionFile };
+}
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
@@ -17,23 +33,42 @@ function resolveDmbBin(): string {
 	return `dmb${ext}`;
 }
 
+function runGitGuard(cwd: string, payload: object): Promise<string> {
+	const { promise, resolve, reject } = Promise.withResolvers<string>();
+	const child = execFile(resolveDmbBin(), ["hook", "git", "--json", "--cwd", cwd], {
+		encoding: "utf8",
+		timeout: 5_000,
+		killSignal: "SIGKILL",
+		windowsHide: true,
+	}, (err, stdout) => {
+		if (err) reject(err);
+		else resolve(stdout);
+	});
+	child.stdin?.on("error", reject);
+	child.stdin?.end(JSON.stringify(payload));
+	return promise;
+}
+
 export default function (api: {
 	on(
 		event: string,
-		handler: (ev: { toolName?: string; prompt?: string; reason?: string; input?: Record<string, unknown> }, ctx?: {
-			cwd?: string;
-			agent?: { kind?: string };
-			sessionManager?: { getSessionId?(): string; getSessionFile?(): string };
-		}) => Promise<unknown>,
+		handler: (ev: { toolName?: string; prompt?: string; reason?: string; input?: Record<string, unknown> }, ctx?: GitHookContext) => Promise<unknown>,
 	): void;
 }): void {
 	let promptHash: string | undefined;
 	api.on("before_agent_start", async (ev, ctx) => {
-		promptHash = ev.reason !== "revive" && ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
+		if (ev.reason === "revive") return;
+		const { sessionId, sessionFile } = sessionIdentity(ctx);
+		shared[PUSH_REVOCATIONS]?.delete(sessionId || sessionFile);
+		promptHash = ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
 			? createHash("sha256").update(ev.prompt).digest("hex")
 			: undefined;
 	});
-	api.on("session_stop", async () => { promptHash = undefined; });
+	api.on("session_shutdown", async (_ev, ctx) => {
+		promptHash = undefined;
+		const { sessionId, sessionFile } = sessionIdentity(ctx);
+		shared[PUSH_REVOCATIONS]?.delete(sessionId || sessionFile);
+	});
 	api.on("tool_call", async (ev, ctx) => {
 		if (ev.toolName !== "bash" && ev.toolName !== "eval") return undefined;
 		const cmd = String(ev.input?.command ?? ev.input?.code ?? "");
@@ -47,25 +82,20 @@ export default function (api: {
 				? inputCwd
 				: path.resolve(baseCwd, inputCwd)
 			: baseCwd;
+		const { sessionId, sessionFile } = sessionIdentity(ctx);
+		const revoked = shared[PUSH_REVOCATIONS]?.has(sessionId || sessionFile);
 		try {
-			const out = execFileSync(resolveDmbBin(), ["hook", "git", "--json", "--cwd", effectiveCwd], {
-				input: JSON.stringify({
-					tool_input: { command: cmd, ...(inputCwd ? { cwd: effectiveCwd } : {}) },
-					cwd: effectiveCwd,
-					ompContext: {
-						toolName: ev.toolName,
-						agent: ctx?.agent,
-						sessionId: ctx?.sessionManager?.getSessionId?.()?.trim() ||
-							(ctx?.sessionManager?.getSessionFile?.()?.trim() ? "" : process.env.OMP_SESSION_ID?.trim() || `omp-pid-${process.pid}`),
-						sessionFile: ctx?.sessionManager?.getSessionFile?.(),
-						promptHash,
-					},
-				}),
-				encoding: "utf8",
-				timeout: 5_000,
-				stdio: ["pipe", "pipe", "pipe"],
-				windowsHide: true,
-			}).trim();
+			const out = (await runGitGuard(effectiveCwd, {
+				tool_input: { command: cmd, ...(inputCwd ? { cwd: effectiveCwd } : {}) },
+				cwd: effectiveCwd,
+				ompContext: {
+					toolName: ev.toolName,
+					agent: ctx?.agent,
+					sessionId,
+					sessionFile,
+					promptHash: revoked ? undefined : promptHash,
+				},
+			})).trim();
 			if (!out) {
 				return {
 					block: true,

@@ -25,6 +25,10 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass. In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
 
+## PR delivery goals
+
+Set `delivery_repo`, `delivery_head`, `delivery_base`, and `delivery_workflow` on a goal with a passing local check. Run `dmb loop check <goal.md> --json` against the real forge before opening the PR, while it is open, and after the base workflow finishes. Only the exact local head merged to the named base with a successful push workflow at its merge SHA may pass. A fork, stale head, closed unmerged PR, or a pending or failed trunk run must not pass. Run `dmb loop run <goal.md> --dry-run` to inspect the next-step prompt without publishing anything.
+
 ## Three-reviewer panel cache
 
 - Every PR receives three independent verifier contexts at one head; all three votes must be valid and at least two must PASS.

@@ -8,8 +8,8 @@ use crate::common::{
     prune_old_files, record_thrash_signal, resolve_project_roots, rule_deny_reason,
     rules_watch_notice, rust_only_no_python_deny_reason, sanitize_id, slice_deny_reason,
     spec_hook_check, spec_rubric_directive, spec_rubric_mode, strip_omp_target_wrappers,
-    unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode,
-    ThrashSignal, ThrashState, CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
+    worker_slice_shell_deny_reason, HarnessKind, SpecMode, ThrashSignal, ThrashState,
+    CODE_QUALITY_ANTI_TAMPER_REASON, MARK_MAX_AGE_SECS,
     OMP_NESTED_REASON, REWARD_HACK_SUFFIX_OMP, SPEC_ANTI_TAMPER_REASON,
     WORKER_SLICE_ANTI_TAMPER_REASON,
 };
@@ -431,12 +431,24 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
     build_omp_start_messages(root, &sid, &mut state)
 }
 
+fn saved_board_message(root: &Path, sid: &str) -> Option<String> {
+    if has_session_board(root, sid) {
+        return None;
+    }
+    let (slug, title) = dmb_state::spec_rubric::saved_resume_hint(root)?;
+    let session = if sid.is_empty() { String::new() } else { format!(" --session {sid}") };
+    Some(format!(
+        "Saved Spec-to-100 board `{slug}`: {title}\nProof freshness not checked.\n\
+         To resume this board in this session: dmb resume --root . --slug {slug}{session}"
+    ))
+}
+
 fn build_omp_start_messages(root: &Path, sid: &str, state: &mut OmpSessionState) -> Value {
     let mut parts: Vec<String> = Vec::new();
     if !state.resume_injected {
-        if let Some(resume_msg) = unfinished_board_resume_message(root, sid) {
+        if let Some(message) = saved_board_message(root, sid) {
             state.resume_injected = true;
-            parts.push(resume_msg);
+            parts.push(message);
         }
     }
     if !state.spec_injected {
@@ -802,9 +814,11 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     if state.inspection_turn && state.can_inspect(root, &sid, spec_rubric_mode(root)) {
         return json!({});
     }
-    state.requested_push = None;
     let active = state.spec_turn_armed || state.has_edited_repo;
     let verdict = state.gates.stop(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
+    if !matches!(verdict, Some((_, false))) {
+        state.requested_push = None;
+    }
     write_session_state(&sid, &state);
     match verdict {
         Some((reason, pause)) => json!({ "decision": "block", "reason": reason, "pause": pause }),

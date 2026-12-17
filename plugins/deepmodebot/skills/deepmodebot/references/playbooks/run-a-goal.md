@@ -53,6 +53,14 @@ One task, one session, one completion predicate.
 9. Plateau → log the pivot with `dmb note --pivot`, change approach, and keep going; a plateau is not a stop.
    Done when the trail and `dmb note` record the pivot and the next iteration tries a different approach.
 
+## PR delivery goal
+
+When the user authorizes one PR to land, add all four fields to the fixed goal: `delivery_repo: owner/repo`, `delivery_head: feature-branch`, `delivery_base: main`, and `delivery_workflow: test.yml`. Use a new same-repository feature branch, keep its local ref after merging, and name an existing workflow that runs on pushes to the base branch. The ordinary `check` remains the local acceptance command. The delivery fields do not grant push or merge authority.
+
+Local green is not completion. Push the verified head and open the PR, then run the review, panel, and required checks from Opening a PR. Fix failures on the same branch and reverify each new head. Wait on the exact-head CI job instead of repeatedly asking the model to check it. Merge only the reviewed head, then watch the base-branch workflow at the merge commit. A red trunk run is incomplete; diagnose it rather than accepting a previous successful run.
+
+`dmb loop check <goal.md> --json` reports `stage: delivery` after local checks pass if the branch has not landed and passed its trunk workflow. Use this command as the completion check in interactive omp `/goal`; in unattended mode the supported `dmb loop run` harness owns the check. The goal and GitHub state let a new session resume without opening a duplicate PR. On an explicit hold, missing authorization, or an exhausted cap, preserve the current PR and report it as incomplete.
+
 ## Program scale
 
 You run the program, never the code. Decide which agent does each piece, then check what each produces.

@@ -2665,10 +2665,7 @@ pub fn resume_board(
     Ok((state, banner))
 }
 
-/// Scan `<root>/.scratch/spec-rubric/*.db` for the most recently updated non-passed board
-/// (skipping symlinks), returning `(slug, board_state, format_resume_banner(&board_state))`.
-pub fn find_unfinished_board(root: &Path) -> Option<(String, Value, String)> {
-    let root = check_root(root).ok()?;
+fn resume_board_candidates(root: &Path, wait_for_db: bool) -> Option<Vec<(f64, u128, String)>> {
     let scratch = root.join(".scratch");
     if fs::symlink_metadata(&scratch)
         .map(|m| m.file_type().is_symlink())
@@ -2712,6 +2709,9 @@ pub fn find_unfinished_board(root: &Path) -> Option<(String, Value, String)> {
         let db_updated = dmb_core::db::open_sqlite_readonly(&path)
             .ok()
             .and_then(|conn| {
+                if !wait_for_db {
+                    conn.busy_timeout(Duration::ZERO).ok()?;
+                }
                 conn.query_row(
                     "SELECT updated_at FROM boards WHERE slug = ?1",
                     params![&slug],
@@ -2728,7 +2728,40 @@ pub fn find_unfinished_board(root: &Path) -> Option<(String, Value, String)> {
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.2.cmp(&b.2))
     });
-    for (_, _, slug) in candidates {
+    Some(candidates)
+}
+
+/// Read an advisory preview of a previously unfinished or paused board without checking proofs.
+pub fn saved_resume_hint(root: &Path) -> Option<(String, String)> {
+    let root = check_root(root).ok()?;
+    for (_, _, slug) in resume_board_candidates(&root, false)? {
+        let Ok(path) = db_path(&root, &slug) else {
+            continue;
+        };
+        let Ok(conn) = dmb_core::db::open_sqlite_readonly(&path) else {
+            continue;
+        };
+        let Ok(()) = conn.busy_timeout(Duration::ZERO) else {
+            continue;
+        };
+        let title: Result<String, _> = conn.query_row(
+            "SELECT title FROM boards WHERE slug = ?1 AND (paused != 0 OR
+             NOT EXISTS (SELECT 1 FROM specs) OR EXISTS
+             (SELECT 1 FROM specs WHERE score != 100 OR status != 'verified'))",
+            [&slug],
+            |row| row.get(0),
+        );
+        if let Ok(title) = title {
+            return Some((slug, title));
+        }
+    }
+    None
+}
+
+/// Find the most recently updated board that has not passed full proof verification.
+pub fn find_unfinished_board(root: &Path) -> Option<(String, Value, String)> {
+    let root = check_root(root).ok()?;
+    for (_, _, slug) in resume_board_candidates(&root, true)? {
         let Ok(state) = evaluate_board(&root, &slug, false) else {
             continue;
         };
