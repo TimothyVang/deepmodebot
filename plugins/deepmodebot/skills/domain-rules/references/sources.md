@@ -106,3 +106,4 @@
 | WATERMARK | 2026-09-11 | [Claude Can Now Watermark Its Text. But How? (Explained Clearly)](https://youtu.be/vU3QK7kxvAc) |
 | WEBMCP | 2026-10-14 | [WebMCP Will Finally Make Sense After This Video](https://youtu.be/wwSeLs0daEc) |
 | X-DESIGN | 2026-10-11 | [X (Twitter) System Design Architecture Explained for Absolute Beginners](https://youtu.be/OnhaOGbLP-o) |
+| KIRO-CREW | 2026-12-16 | [Build Your First Kiro Crew App — Arundeep Nagaraj & Dan Kiuna, AWS](https://www.youtube.com/watch?v=5jxA7FRxFso) |
