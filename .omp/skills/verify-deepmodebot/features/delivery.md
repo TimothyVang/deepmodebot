@@ -32,6 +32,8 @@ For omp automatic recovery, bind and prove a command-backed board, then change t
 
 Also exercise an outer session checking its own setup board after a child edited the checkout. The outer stop must refresh that board even when its turn flags are unset. The child session must not refresh the outer board.
 
+With spec verification disabled in a disposable fixture, record a passing quality receipt, then make another clean production edit. Before stopping, pre-ship must reject the stale receipt. omp stop must refresh it on the same checkout. Repeat with a blocking wrapper or a corrupted receipt: the stop must still fail and leave the old receipt intact.
+
 ## Responsive omp guard
 
 Time `dmb hook omp before-agent-start` against a repository with a saved unfinished board and a fresh isolated session ID. The first prompt should show a saved board without claiming proof freshness. Check that terminal input can be processed while a native verdict is pending and that a denied operation still waits for that verdict. Explicit proof status and shipping checks must still reject stale proofs.

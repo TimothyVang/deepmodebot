@@ -2897,15 +2897,40 @@ fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipt
         ]), std::process::ExitCode::SUCCESS);
     }
     assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
+    git(&second, &["add", "src/lib.rs"]);
+    assert_eq!(dmb_gate::code_quality::run_cli(&[
+        "diff".into(), "--root".into(), second.to_string_lossy().into_owned(), "--staged".into(),
+    ]), std::process::ExitCode::SUCCESS);
+    git(&second, &["restore", "--staged", "src/lib.rs"]);
+    let second_receipt = second.join(".scratch/code-quality/receipt.json");
+    let staged = fs::read(&second_receipt).unwrap();
     fs::write(second.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { if x > 2 { x + 2 } else { 1 } }\n").unwrap();
     let stale = handle_omp_json("session-stop", &stop.to_string());
     assert_eq!(stale["decision"], "block");
     assert_eq!(stale["pause"], false);
+    assert_eq!(fs::read(&second_receipt).unwrap(), staged);
     let ship = json!({
         "ctx": {"cwd": unrelated, "sessionId": sid},
         "event": {"toolName": "bash", "input": {"command": "git push"}}
     });
     assert_eq!(handle_omp_json("tool-call", &ship.to_string())["block"], true);
+
+    assert_eq!(dmb_gate::code_quality::run_cli(&[
+        "diff".into(), "--root".into(), second.to_string_lossy().into_owned(),
+    ]), std::process::ExitCode::SUCCESS);
+    let first_receipt = first.join(".scratch/code-quality/receipt.json");
+    let unchanged = fs::read(&first_receipt).unwrap();
+    fs::write(second.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { if x > 3 { x + 3 } else { 2 } }\n").unwrap();
+    let blocked = handle_omp_json("tool-call", &ship.to_string());
+    assert_eq!(blocked["block"], true);
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("Stale code-quality receipt"), "{reason}");
+    assert!(reason.contains(second.to_str().unwrap()), "{reason}");
+    assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
+    let refreshed = dmb_gate::code_quality::evaluate_gate(&second, None, false, &[], true, false);
+    assert!(refreshed.passed && refreshed.receipt_fresh);
+    assert_eq!(fs::read(first_receipt).unwrap(), unchanged);
+    assert!(!unrelated.join(".scratch/code-quality/receipt.json").exists());
 }
 
 #[test]
@@ -2979,6 +3004,66 @@ fn impact_shared_stop_transports_pause_incomplete_and_keep_shipping_blocked() {
         "workspacePaths":[root],"conversationId":"impact-agy","hookEventName":"PreToolUse",
         "toolCall":{"name":"run_command","args":{"CommandLine":"git push"}}
     }).to_string(), false).0["decision"], "deny");
+}
+
+#[test]
+fn omp_stop_refreshes_stale_quality_without_waiving_other_blocks() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-stale-quality");
+    env.isolate_rules(tmp.path());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("guard").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "main");
+    let code = root.join("lib.rs");
+    fs::write(&code, "pub fn value(x: i32) -> i32 { x + 1 }\n").unwrap();
+    git(&root, &["add", "lib.rs"]);
+    git(&root, &["commit", "-qm", "baseline"]);
+
+    let revision = |increment| {
+        format!("pub fn value(x: i32) -> i32 {{\n    if x > 0 {{ x + {increment} }} else {{ 0 }}\n}}\n")
+    };
+    fs::write(&code, revision(2)).unwrap();
+    let diff = dmb_gate::code_quality::diff_repo(&root, None, false, &[], false);
+    let old = dmb_gate::code_quality::record_receipt(&root, &diff, "diff", false).unwrap().unwrap();
+    let receipt = root.join(".scratch/code-quality/receipt.json");
+    let saved = fs::read(&receipt).unwrap();
+    let ctx = json!({"cwd": root, "sessionId": "stale-quality"});
+    let stop = || handle_omp_json("session-stop", &json!({"ctx": ctx, "state": {"hasEditedRepo": true}}).to_string());
+
+    fs::write(&code, revision(3)).unwrap();
+    for event in ["stop", "pre-ship"] {
+        let result = dmb_gate::code_quality::hook_check(&root, event, None, false, true);
+        assert!(result.block && result.reason.contains("Stale code-quality receipt"), "{result:?}");
+    }
+    assert_eq!(fs::read(&receipt).unwrap(), saved);
+    assert_eq!(stop(), json!({}));
+    let fresh = dmb_gate::code_quality::evaluate_gate(&root, None, false, &[], true, false);
+    assert!(fresh.passed && fresh.receipt_fresh);
+    assert_ne!(fresh.code_tree_sha, old.code_tree_sha);
+    let refreshed = fs::read(&receipt).unwrap();
+    assert_eq!(stop(), json!({}));
+    assert_eq!(fs::read(&receipt).unwrap(), refreshed);
+
+    fs::write(&code, format!("{}\npub fn thin_forward(x: i32) -> i32 {{ value(x) }}\n", revision(4))).unwrap();
+    let blocked = stop();
+    assert_eq!(blocked["decision"], "block");
+    assert!(blocked["reason"].as_str().unwrap().contains("anti-gaming trivial wrapper"), "{blocked}");
+    assert_eq!(fs::read(&receipt).unwrap(), refreshed);
+
+    fs::write(&code, revision(4)).unwrap();
+    fs::write(&receipt, "invalid receipt").unwrap();
+    let tampered = stop();
+    assert_eq!(tampered["decision"], "block");
+    assert!(tampered["reason"].as_str().unwrap().contains("Anti-tamper"), "{tampered}");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), "invalid receipt");
+
+    fs::remove_file(&receipt).unwrap();
+    let missing = stop();
+    assert_eq!(missing["decision"], "block");
+    assert!(missing["reason"].as_str().unwrap().contains("Missing fresh code-quality receipt"), "{missing}");
+    assert!(!receipt.exists());
 }
 
 #[test]
