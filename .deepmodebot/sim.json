@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 74,
+  "next_id": 75,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4823,6 +4823,38 @@
         {
           "accepted": true,
           "backfilled": false,
+          "benchmark": "self-update-windows",
+          "cause_key": "dmb update rolls every upgrade back on Windows while a running dmb-studio.exe or hook process holds the previous-alias executable",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-cli/src/main.rs"
+          ],
+          "fixed": [
+            "in-use-previous-alias-replaced"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "in-use-previous-alias-replaced"
+          ],
+          "proposal_sha256": "a546e2a3d22874959dffeb4fa3319df5630b18a493fd7525b88a3132d70d695f",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "When the previous-alias binary is still executing on Windows, rename it aside under .dmb-retired-* instead of failing the delete, and sweep retired files on the next install once their process exits."
+        }
+      ],
+      "id": "P73",
+      "name": "dmb update rolls every upgrade back on Windows while a running dmb-studio.exe or hook process holds the previous-alias executable",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
           "benchmark": "parallel-pr-delivery",
           "cause_key": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
           "domain": "harness",
@@ -4854,7 +4886,7 @@
           "what": "Resolve reversible execution decisions without human interruption after kickoff, publish independent ready branches without waiting on sibling reviews or CI, and tie the three evidence-backed panel votes to each candidate merge head."
         }
       ],
-      "id": "P73",
+      "id": "P74",
       "name": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
       "opened_round": 1
     }
