@@ -6,8 +6,7 @@ You own what lands: verify each PR independently, land only the verified run fro
 ## Steps
 
 1. Name the scope (which PRs). Use `gh`; never require Graphite. Done when the PR numbers are listed bottom to top.
-2. Verify each authorized PR at its current head using **pr-conversation** step 6 (`references/techniques/pr-conversation.md`). Here "panel" means the selected verification level. Honor stricter base requirements.
-   Prose-only docs can qualify for independent review alone plus required checks. Routine code needs one independent verifier. High-risk, uncertain, unattended or bypass cases need all three independent responses and two evidence-backed passes.
+2. Verify each authorized PR at its current head using **pr-conversation** step 6 (`references/techniques/pr-conversation.md`): three independent responses and two evidence-backed passes. Honor stricter base requirements.
    Verifiers run the change as users would, comparing parent and head. Prefer the repo's `verify-<app>` skill. Check the evidence and post the verdict with `gh pr comment <pr> --body-file <file>`.
    - Review & security: run the **pr-review** technique (`references/techniques/pr-review.md`) in PR mode on the exact head being landed, plus **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
      The verdict counts only once that round is on that head (never triage a stale SHA) with no P0/P1 open and every P2 fixed or dismissed with a recorded reason.

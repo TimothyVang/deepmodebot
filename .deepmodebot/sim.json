@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 74,
+  "next_id": 75,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4848,6 +4848,46 @@
       ],
       "id": "P73",
       "name": "dmb update rolls every upgrade back on Windows while a running dmb-studio.exe or hook process holds the previous-alias executable",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "parallel-pr-delivery",
+          "cause_key": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
+          "domain": "harness",
+          "files": [
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/shipping.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/panel.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/pr-conversation.md"
+          ],
+          "fixed": [
+            "parallel-ready-branches-published"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "parallel-ready-branches-published"
+          ],
+          "proposal_sha256": "1fd394e645efe57855711a31d0dea3bbb44dc51280042f2c8837ae8095e52eaf",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Resolve reversible execution decisions without human interruption after kickoff, publish independent ready branches without waiting on sibling reviews or CI, and tie the three evidence-backed panel votes to each candidate merge head."
+        }
+      ],
+      "id": "P74",
+      "name": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
       "opened_round": 1
     }
   ],
