@@ -1,6 +1,6 @@
 # panel
 
-**Use when** a workflow requires the full panel. For a session PR, first select the verification level in step 6 of `pr-conversation.md`. Routine changes use one independent verifier. Prose-only changes follow the documentation exception there. Sensitive or uncertain changes, unattended merges and stricter workflows such as `run-a-goal.md` require the full panel.
+**Use when** a PR is ready to merge. Every PR, in a session or unattended, merges on this panel (`pr-conversation.md` step 6).
 A full panel needs exactly three independent responses and at least two evidence-backed passes. An unavailable reviewer cannot be outvoted.
 A local S fix lands on no branch, so it needs no panel (`references/playbooks/opening-a-pr.md`, Size S lane).
 
@@ -24,8 +24,8 @@ A local S fix lands on no branch, so it needs no panel (`references/playbooks/op
 
 ## Gates
 
-- **Final-head & anti-stacking gate:** Run the 3-seat panel strictly once deterministic tests and `pr-review` have `0` open `P0`/`P1` at the candidate merge SHA (never mid-iteration). Skip `panel` when an outer `/teamwork` verifier wave already gates the PR (`dmb quota`).
-- **Delta re-panel on minor fixes:** If an initial 3-seat panel fails and the fix touches `<=50` non-sensitive lines with green CI, re-verify the delta (`git diff <prev_sha>..<SHA>`) + open reproduction with **1** cross-family verifier instead of 3 cold spawns; run a fresh 3-seat panel on larger or sensitive rewrites.
+- **Final-head & anti-stacking gate:** Run the 3-seat panel strictly once deterministic tests and `pr-review` have `0` open `P0`/`P1` at the candidate merge SHA (never mid-iteration). Reuse an outer verifier wave only if it meets this panel's three-seat, independent-evidence requirement for the same head.
+- **Delta re-panel on minor fixes:** If a fix touches `<=50` non-sensitive lines with green CI, keep the three seats and focus each on the delta (`git diff <prev_sha>..<SHA>`) and open findings. Each must produce evidence and a new vote at the new head. Re-run the full review on larger or sensitive rewrites.
 - Verifiers vote independently: none sees another's verdict before giving its own.
 - A panel covers one head SHA. Merge only that SHA (`gh pr merge --match-head-commit <SHA>`).
 - Majority does not waive a failing deterministic check, changed acceptance contract, ownership or permission gate, or stale evidence. Retain dissent; resolve blocking review findings before merge.

@@ -5,7 +5,8 @@ A developer requests a feature in a local project and receives working changes i
 ## Sub-features
 
 - Local medium edits avoid remote publishing while retaining behavior verification and diff review.
-- Published changes still require exact-head review and merge gates.
+- Independent ready branches publish without waiting for sibling PRs. Each merge still requires green checks and two evidence-backed votes out of three at its own head.
+- Active goals handle reversible decisions without human prompts after kickoff; blocked slices do not stop independent work.
 - Separate run IDs preserve previous evidence; explicit models prevent silently changing the comparison.
 - Blind packs exclude supplied instructions but retain candidate-authored helpers needed to exercise delivered code.
 - Attempt reuse is refused for model runs and judges; raw failed or interrupted attempts remain evidence.

@@ -754,11 +754,8 @@ acpx --cwd <dir> --approve-all [--model <id>] --timeout <s> --format quiet <agen
    Done when every finding id has a posted response, `fixed` with a SHA or `dismissed` with a reason.
 5. **Re-review.** Resume the same read-only reviewer with its session ID (`prompt -s <session>` in ACP). Send the author's replies, open findings and `git diff <last-sha> <head>` only when `git merge-base --is-ancestor <last-sha> <head>` succeeds and base, scope and trust are unchanged. Otherwise repeat the full review, including after lost context. Repeat steps 3 to 5 until no P0 or P1 is open and every P2 is answered. Not converged after `maxRounds` (default 3) → post the open findings as coordinator and report the PR as blocked.
    Done when the latest review at the current head has no open P0 or P1 and every P2 answered, or the blocked comment is posted.
-6. **Panel.** In session mode, choose the verification level before collecting votes. Use the actual base-to-head diff and the base branch's requirements. Record the level and reason on the PR.
-   - For prose-only documentation outside agent instructions, executable examples, policy and configuration, use the independent review from step 5 and the required checks. Record "docs, no additional verifier".
-   - For a routine change, one independent verifier must run the change in a detached worktree and return PASS with reproducible evidence.
-   - For security, permissions, infrastructure, release, CI, agent instructions, merge tooling, uncertain scope, or any review bypass, run the full **panel** ('references/techniques/panel.md'). Collect three independent valid responses before posting any. Require two evidence-backed PASS votes. Unattended mode and stricter repository requirements retain the full panel.
-   - Post the evidence and tally for the exact head. Never reduce the selected level after a failure or missing response. Resolve blocking findings before retrying.
+6. **Panel.** Every PR, in a session or unattended, runs the **panel** (`references/techniques/panel.md`): three independent verifiers on fast models, each running the change in its own detached worktree. Collect three valid responses before posting any. Two evidence-backed PASS votes pass the panel.
+   - Post the evidence and tally for the exact head. Resolve blocking findings before retrying.
 7. **Merge** on a pass, after every gate below holds at that exact head:
    - **Same head.** The head SHA has not changed since the panel.
    - **Required checks.** List the base branch's required contexts: `gh api repos/<owner>/<repo>/branches/<base>/protection --jq '.required_status_checks.contexts // []'` plus active rulesets, `gh api repos/<owner>/<repo>/rules/branches/<base> --jq '[.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context]'`.
@@ -802,7 +799,7 @@ Read `.deepmodebot.json` fresh from the base branch (`git fetch origin <base>`, 
 
 ## Output
 
-The PR thread is the record. Report `conversation: <merged|blocked> at <short sha>, <rounds> rounds, verification <level and tally>, admin <yes|no>`, then the PR URL.
+The PR thread is the record. Report `conversation: <merged|blocked> at <short sha>, <rounds> rounds, panel <tally>, admin <yes|no>`, then the PR URL.
 
 
 ---
