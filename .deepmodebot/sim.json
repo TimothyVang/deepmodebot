@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 69,
+  "next_id": 71,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4572,6 +4572,172 @@
       ],
       "id": "P68",
       "name": "Deepmode goal runner settles on local green without checking whether authorized pull request delivery and trunk verification finished",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "A stale-only OMP stop gate asks for manual proof recovery even when the same session already proved the locked checks",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/omp.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "stale-proof-recovery",
+            "failed-proof-remains-blocked"
+          ],
+          "missed": [],
+          "passed": 2,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "stale-proof-recovery",
+            "failed-proof-remains-blocked"
+          ],
+          "proposal_sha256": "f3318b7766f37a70b71cd297cde7a431fd85c8c39653eee76ed26485b7fda9fe",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 2,
+          "what": "Use the existing proof engine for a bounded stale-only recovery on the bound OMP target, refresh quality on success, and keep substantive failures blocking."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "P69",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "outer-setup-board-refresh"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "outer-setup-board-refresh"
+          ],
+          "proposal_sha256": "88ed12a8f8841accccec1da671bddf2bcb9c62a8fabc3a41cfa53b288ccc96a1",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Recover exact session-bound setup boards even when OMP has no active-turn flags. Evaluate recovery before collecting stop-repeat fingerprints, so unrelated input hashing does not consume its time budget."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "P69",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs"
+          ],
+          "fixed": [
+            "real-exit-124-blocks-once"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "real-exit-124-blocks-once"
+          ],
+          "proposal_sha256": "d89cb742464cc96d40b11f64b2f39a592d5802944d8b315a5d846bc4b386434c",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Distinguish proof process exit codes from the hook-imposed deadline so a real exit 124 is recorded as an ordinary blocking proof failure."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "P69",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/target.rs"
+          ],
+          "fixed": [
+            "unchanged-timeout-does-not-rerun"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "unchanged-timeout-does-not-rerun"
+          ],
+          "proposal_sha256": "a8200f664227efcdc143e28c13b49653528ca435f2ff38da6e8d4c15d66eda6d",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Remember attempted automatic refreshes when the proof deadline expires so an unchanged stop never restarts the same slow proof."
+        }
+      ],
+      "id": "P69",
+      "name": "A stale-only OMP stop gate asks for manual proof recovery even when the same session already proved the locked checks",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "Merged OMP recovery is invisible to the normal updater while its package and marketplace versions remain unchanged",
+          "domain": "harness",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".omp-plugin/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.claude-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json",
+            "package.json",
+            "native/Cargo.toml",
+            "native/Cargo.lock",
+            "integrations/managed-deep-agents/README.md",
+            "integrations/managed-deep-agents/sandbox/setup.sh"
+          ],
+          "fixed": [
+            "synchronized-updater-metadata"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "synchronized-updater-metadata"
+          ],
+          "proposal_sha256": "60b0b92e88e986ddc0ac19153997045e28baa5a8869cfea2e35be3442614eba8",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Bump synchronized Rust, npm, marketplace, and sandbox package pins so the normal publish pipeline carries the recovery fixes."
+        }
+      ],
+      "id": "P70",
+      "name": "Merged OMP recovery is invisible to the normal updater while its package and marketplace versions remain unchanged",
       "opened_round": 1
     }
   ],

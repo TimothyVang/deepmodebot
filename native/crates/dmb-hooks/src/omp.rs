@@ -815,7 +815,7 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         return json!({});
     }
     let active = state.spec_turn_armed || state.has_edited_repo;
-    let verdict = state.gates.stop(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
+    let verdict = state.gates.stop_recovering(root, &sid, state.spec_turn_armed, state.has_edited_repo, active);
     if !matches!(verdict, Some((_, false))) {
         state.requested_push = None;
     }

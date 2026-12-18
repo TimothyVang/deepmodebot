@@ -28,6 +28,10 @@ Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen 
 
 Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
 
+For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. The next stop should refresh the proof without a new prompt. Break the check and repeat: the stop must surface the failure, and another unchanged stop must pause without rerunning it. A different session must not run that board's proof.
+
+Also exercise an outer session checking its own setup board after a child edited the checkout. The outer stop must refresh that board even when its turn flags are unset. The child session must not refresh the outer board.
+
 ## Responsive omp guard
 
 Time `dmb hook omp before-agent-start` against a repository with a saved unfinished board and a fresh isolated session ID. The first prompt should show a saved board without claiming proof freshness. Check that terminal input can be processed while a native verdict is pending and that a denied operation still waits for that verdict. Explicit proof status and shipping checks must still reject stale proofs.
