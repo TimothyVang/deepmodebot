@@ -2897,15 +2897,23 @@ fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipt
         ]), std::process::ExitCode::SUCCESS);
     }
     assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
+    let first_receipt = first.join(".scratch/code-quality/receipt.json");
+    let unchanged = fs::read(&first_receipt).unwrap();
     fs::write(second.join("src/lib.rs"), "pub fn value(x: i32) -> i32 { if x > 2 { x + 2 } else { 1 } }\n").unwrap();
-    let stale = handle_omp_json("session-stop", &stop.to_string());
-    assert_eq!(stale["decision"], "block");
-    assert_eq!(stale["pause"], false);
     let ship = json!({
         "ctx": {"cwd": unrelated, "sessionId": sid},
         "event": {"toolName": "bash", "input": {"command": "git push"}}
     });
-    assert_eq!(handle_omp_json("tool-call", &ship.to_string())["block"], true);
+    let blocked = handle_omp_json("tool-call", &ship.to_string());
+    assert_eq!(blocked["block"], true);
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("Stale code-quality receipt"), "{reason}");
+    assert!(reason.contains(second.to_str().unwrap()), "{reason}");
+    assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
+    let refreshed = dmb_gate::code_quality::evaluate_gate(&second, None, false, &[], true, false);
+    assert!(refreshed.passed && refreshed.receipt_fresh);
+    assert_eq!(fs::read(first_receipt).unwrap(), unchanged);
+    assert!(!unrelated.join(".scratch/code-quality/receipt.json").exists());
 }
 
 #[test]
