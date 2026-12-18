@@ -786,6 +786,7 @@ pub fn check_stop_verdict(
     if dmb_state::spec_rubric::is_board_paused(root, session_id) {
         return None;
     }
+    let recovery_deadline = recovery.as_ref().map(|recovery| recovery.deadline);
     if spec_mode != SpecMode::Off && (spec_enforced || has_session_board(root, session_id)) {
         let res = stop_spec_check(root, session_id, edited_repo, spec_enforced, recovery);
         if res.block {
@@ -798,7 +799,10 @@ pub fn check_stop_verdict(
         }
     }
     if code_quality_enabled(root) && (active || edited_repo || spec_enforced) {
-        let cq = dmb_gate::code_quality::hook_check(root, "stop", None, false, true);
+        let cq = match recovery_deadline {
+            Some(deadline) => dmb_gate::code_quality::check_omp_stop(root, deadline),
+            None => dmb_gate::code_quality::hook_check(root, "stop", None, false, true),
+        };
         if cq.block {
             return Some(cq.reason);
         }

@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 71,
+  "next_id": 73,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4738,6 +4738,84 @@
       ],
       "id": "P70",
       "name": "Merged OMP recovery is invisible to the normal updater while its package and marketplace versions remain unchanged",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "OMP stop requires manual recovery when only a working-tree code-quality receipt became stale",
+          "domain": "harness",
+          "files": [
+            "native/dmb-gate/src/code_quality.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "fresh-working-tree-quality-at-stop"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "gpt-6-2-sol",
+          "predicted": [
+            "fresh-working-tree-quality-at-stop"
+          ],
+          "proposal_sha256": "b4f4368b594326bba45eb11074874081df1b917f47a81bea76cf06bf74841ae1",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "At OMP stop only, independently rescan a stale intact quality receipt and recheck the ordinary verdict; preserve code findings, integrity failures, missing receipt behavior, and pre-ship checks."
+        }
+      ],
+      "id": "P71",
+      "name": "OMP stop requires manual recovery when only a working-tree code-quality receipt became stale",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "omp-stop-recovery",
+          "cause_key": "An already-published npm version cannot deliver newly merged OMP quality recovery",
+          "domain": "harness",
+          "files": [
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".omp-plugin/marketplace.json",
+            "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+            "plugins/deepmodebot/.claude-plugin/plugin.json",
+            "plugins/deepmodebot/.codex-plugin/plugin.json",
+            "package.json",
+            "native/Cargo.toml",
+            "native/Cargo.lock",
+            "integrations/managed-deep-agents/README.md",
+            "integrations/managed-deep-agents/sandbox/setup.sh"
+          ],
+          "fixed": [
+            "synchronized-quality-release"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "release",
+          "predicted": [
+            "synchronized-quality-release"
+          ],
+          "proposal_sha256": "2e02606c6bdfa21ef9772ef8b39a27638011926e1e0893f6feb4d837f33e2a71",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Synchronize npm, Cargo, plugin and sandbox package pins without altering publisher policy."
+        }
+      ],
+      "id": "P72",
+      "name": "An already-published npm version cannot deliver newly merged OMP quality recovery",
       "opened_round": 1
     }
   ],

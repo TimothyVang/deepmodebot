@@ -2982,6 +2982,66 @@ fn impact_shared_stop_transports_pause_incomplete_and_keep_shipping_blocked() {
 }
 
 #[test]
+fn omp_stop_refreshes_stale_quality_without_waiving_other_blocks() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("omp-stale-quality");
+    env.isolate_rules(tmp.path());
+    env.set("OMP_GUARD_DATA_DIR", tmp.path().join("guard").to_string_lossy());
+    env.set("DEEPMODEBOT_SPEC_RUBRIC", "off");
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "main");
+    let code = root.join("lib.rs");
+    fs::write(&code, "pub fn value(x: i32) -> i32 { x + 1 }\n").unwrap();
+    git(&root, &["add", "lib.rs"]);
+    git(&root, &["commit", "-qm", "baseline"]);
+
+    let revision = |increment| {
+        format!("pub fn value(x: i32) -> i32 {{\n    if x > 0 {{ x + {increment} }} else {{ 0 }}\n}}\n")
+    };
+    fs::write(&code, revision(2)).unwrap();
+    let diff = dmb_gate::code_quality::diff_repo(&root, None, false, &[], false);
+    let old = dmb_gate::code_quality::record_receipt(&root, &diff, "diff", false).unwrap().unwrap();
+    let receipt = root.join(".scratch/code-quality/receipt.json");
+    let saved = fs::read(&receipt).unwrap();
+    let ctx = json!({"cwd": root, "sessionId": "stale-quality"});
+    let stop = || handle_omp_json("session-stop", &json!({"ctx": ctx, "state": {"hasEditedRepo": true}}).to_string());
+
+    fs::write(&code, revision(3)).unwrap();
+    for event in ["stop", "pre-ship"] {
+        let result = dmb_gate::code_quality::hook_check(&root, event, None, false, true);
+        assert!(result.block && result.reason.contains("Stale code-quality receipt"), "{result:?}");
+    }
+    assert_eq!(fs::read(&receipt).unwrap(), saved);
+    assert_eq!(stop(), json!({}));
+    let fresh = dmb_gate::code_quality::evaluate_gate(&root, None, false, &[], true, false);
+    assert!(fresh.passed && fresh.receipt_fresh);
+    assert_ne!(fresh.code_tree_sha, old.code_tree_sha);
+    let refreshed = fs::read(&receipt).unwrap();
+    assert_eq!(stop(), json!({}));
+    assert_eq!(fs::read(&receipt).unwrap(), refreshed);
+
+    fs::write(&code, format!("{}\npub fn thin_forward(x: i32) -> i32 {{ value(x) }}\n", revision(4))).unwrap();
+    let blocked = stop();
+    assert_eq!(blocked["decision"], "block");
+    assert!(blocked["reason"].as_str().unwrap().contains("anti-gaming trivial wrapper"), "{blocked}");
+    assert_eq!(fs::read(&receipt).unwrap(), refreshed);
+
+    fs::write(&code, revision(4)).unwrap();
+    fs::write(&receipt, "invalid receipt").unwrap();
+    let tampered = stop();
+    assert_eq!(tampered["decision"], "block");
+    assert!(tampered["reason"].as_str().unwrap().contains("Anti-tamper"), "{tampered}");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), "invalid receipt");
+
+    fs::remove_file(&receipt).unwrap();
+    let missing = stop();
+    assert_eq!(missing["decision"], "block");
+    assert!(missing["reason"].as_str().unwrap().contains("Missing fresh code-quality receipt"), "{missing}");
+    assert!(!receipt.exists());
+}
+
+#[test]
 fn code_quality_blocks_pre_ship_and_stop_across_agy_claude_and_omp_even_when_spec_off() {
     let mut env = EnvScope::lock();
     let tmp = TempDir::new("code-quality-hooks");
