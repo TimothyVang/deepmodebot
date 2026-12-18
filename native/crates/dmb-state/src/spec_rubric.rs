@@ -3739,8 +3739,16 @@ mod tests {
         let full = compute_tree_fingerprint(&root);
 
         enable_digest_cache();
-        assert_eq!(compute_tree_fingerprint(&root), full, "first cached run must match a full hash");
         let cache = root.join(".scratch/spec-rubric/digest-cache.tsv");
+        // Setting mtime moves a Unix ctime to now, so under the real window nothing is settled yet.
+        assert_eq!(compute_tree_fingerprint(&root), full, "an unsettled run must match a full hash");
+        assert!(
+            !fs::read_to_string(&cache).unwrap_or_default().contains("\tapp.txt") || cfg!(windows),
+            "files changed inside the racy window are not recorded"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        digest_cache::set_racy_window_ns(0);
+        assert_eq!(compute_tree_fingerprint(&root), full, "first cached run must match a full hash");
         let recorded = fs::read_to_string(&cache).unwrap();
         assert!(recorded.contains("\tapp.txt") && recorded.contains("\tbig.txt"), "settled files are recorded");
         assert_eq!(compute_tree_fingerprint(&root), full, "cache hits must match a full hash");
@@ -3762,6 +3770,11 @@ mod tests {
 
         fs::write(&cache, "dmb-digest-cache-v1\nbogus\tdeadbeef\tapp.txt\n").unwrap();
         assert_eq!(compute_tree_fingerprint(&root), full, "entries with a stale stat key are ignored");
+
+        digest_cache::set_racy_window_ns(3_000_000_000);
+        fs::write(root.join("fresh.txt"), "new").unwrap();
+        compute_tree_fingerprint(&root);
+        assert!(!fs::read_to_string(&cache).unwrap().contains("\tfresh.txt"), "a just-written file is never recorded");
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -29,6 +29,13 @@ const MAX_HASH_THREADS: usize = 8;
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static STRICT: Cell<bool> = const { Cell::new(false) };
+    static RACY_WINDOW_NS: Cell<u128> = const { Cell::new(RACY_NS) };
+}
+
+/// Tests cannot backdate a Unix ctime, so they shrink the settle window instead.
+#[cfg(test)]
+pub(super) fn set_racy_window_ns(ns: u128) {
+    RACY_WINDOW_NS.with(|w| w.set(ns));
 }
 
 /// Lets fingerprints on this thread reuse and record cached digests.
@@ -179,7 +186,8 @@ pub(super) fn content_entries(root: &Path, modes: BTreeMap<String, Option<String
     }
     let digests = hash_files(root, &misses);
     for (miss, digest) in misses.into_iter().zip(digests) {
-        let settled = miss.stat.changed_ns.is_some_and(|ns| ns + RACY_NS < started);
+        let window = RACY_WINDOW_NS.with(Cell::get);
+        let settled = miss.stat.changed_ns.is_some_and(|ns| ns + window < started);
         let entry = format!("{} {digest}", miss.mode);
         if settled && digest != "missing" && digest != "nonfile" && !miss.path.contains('\n') {
             store.push((miss.path.clone(), miss.stat.key, digest));
