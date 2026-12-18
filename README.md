@@ -413,6 +413,17 @@ Full rules, including how to do it by hand: [CONTRIBUTING.md](CONTRIBUTING.md). 
 **Can I white-label an AI code review GitHub App?** Yes. deepmodebot is MIT licensed and ships a brand kit, so you can sell it as your own product. Write one `brand.json` with your name, slug, command and skill names, bot trigger, colors, logo and URLs, then run `dmb whitelabel --brand <file> --out <dir>`. It builds a full copy under your brand: the product name and logo, the site colors, the commands and skills, the bot and its GitHub App, the docs site, the README, the images, and the SEO and llms files.
 A last check rejects old names outside license notices and immutable `docs/evidence/` observations. Those observations are not proof of a rebranded run. LICENSE and NOTICE retain attribution, with your copyright line added. `dmb github-app install --brand <name>` renames only the bots. See [the rebrand guide](docs/rebrand.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+The Windows `dmb.exe` in each npm release is built by [`publish-npm.yml`](.github/workflows/publish-npm.yml) on GitHub-hosted runners from this repository and signed only after a maintainer approves the signing request.
+
+- Committers and reviewers: [@TimothyVang](https://github.com/TimothyVang)
+- Approvers: [@TimothyVang](https://github.com/TimothyVang)
+
+Privacy: deepmodebot transfers information to other networked systems only when the user or the person installing it requests it. Commands contact the services they name (for example GitHub, npm, or a model provider you configure), and the hourly auto-update that `setup` announces checks the npm registry; `setup --no-auto-update` or `deepmodebot uninstall` turns it off.
+
 ## License
 
 MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).

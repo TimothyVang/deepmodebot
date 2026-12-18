@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -26,6 +27,7 @@ jobs:
         shell: bash
         run: |
           v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           versions=$(npm view deepmodebot versions --json)
           published=$(node -e 'const versions = JSON.parse(process.argv[1]); if (!Array.isArray(versions)) throw Error("invalid metadata"); process.stdout.write(versions.includes(process.argv[2]) ? "yes" : "no")' "$versions" "$v")
           if [ "$published" = yes ]; then
@@ -37,6 +39,9 @@ jobs:
   build:
     needs: version
     if: needs.version.outputs.publish == 'true'
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -82,10 +87,45 @@ jobs:
           mkdir -p "artifacts/${{ matrix.target }}"
           cp "$binary" "artifacts/${{ matrix.target }}/${{ matrix.binary }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload
         with:
           name: ${{ matrix.target }}
           path: artifacts/${{ matrix.target }}/
           if-no-files-found: error
+      # Signing runs once the SignPath repository variables and SIGNPATH_API_TOKEN secret exist;
+      # until then releases ship unsigned as before. Every request waits for manual approval in SignPath.
+      - name: Sign dmb.exe with SignPath
+        id: sign
+        if: matrix.target == 'win32-x64' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: artifacts/signed
+          parameters: |
+            version: ${{ toJSON(needs.version.outputs.version) }}
+      - name: Verify the signed binary
+        if: steps.sign.outcome == 'success'
+        shell: pwsh
+        run: |
+          $exe = 'artifacts/signed/dmb.exe'
+          $sig = Get-AuthenticodeSignature $exe
+          if ($sig.Status -ne 'Valid') { throw "dmb.exe signature status: $($sig.Status)" }
+          $expected = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ((& $exe --version).Trim() -ne $expected) { throw 'signed dmb.exe version mismatch' }
+          Copy-Item $exe 'artifacts/win32-x64/dmb.exe' -Force
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.sign.outcome == 'success'
+        with:
+          name: ${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}/
+          if-no-files-found: error
+          overwrite: true
 
   publish:
     permissions:
