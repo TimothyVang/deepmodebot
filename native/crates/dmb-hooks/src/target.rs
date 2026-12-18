@@ -2,8 +2,10 @@ use super::{check_pre_ship_verdict_for_cmd, check_stop_verdict, extra_write_root
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{norm_compare_key, real_path};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // This only exempts literal reads from the live proof lock. Normal path,
 // holdout, git and owner-rule checks still run on the original command.
@@ -69,6 +71,8 @@ pub struct TargetGates {
     pub roots: Vec<PathBuf>,
     #[serde(default)]
     failure: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deferred_recovery: BTreeMap<PathBuf, Option<String>>,
 }
 
 impl TargetGates {
@@ -107,22 +111,26 @@ impl TargetGates {
     }
 
     pub fn stop(&mut self, fallback: &Path, sid: &str, enforced: bool, edited: bool, active: bool) -> Option<(String, bool)> {
+        self.stop_with_deadline(fallback, sid, enforced, edited, active, None)
+    }
+
+    pub fn stop_recovering(&mut self, fallback: &Path, sid: &str, enforced: bool, edited: bool, active: bool) -> Option<(String, bool)> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        self.stop_with_deadline(fallback, sid, enforced, edited, active, Some(deadline))
+    }
+
+    fn stop_with_deadline(&mut self, fallback: &Path, sid: &str, enforced: bool, edited: bool, active: bool, deadline: Option<Instant>) -> Option<(String, bool)> {
         let roots = self.targets(fallback);
         let mut failures = Vec::new();
-        let mut inputs = String::new();
-        for root in roots {
-            if let Some(reason) = unavailable_target(&root) {
+        for root in &roots {
+            if let Some(reason) = unavailable_target(root) {
                 failures.push(reason);
-                inputs.push_str(&norm_compare_key(&root));
                 continue;
             }
-            let mode = spec_rubric_mode(&root);
-            inputs.push_str(&norm_compare_key(&root));
-            inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(&root));
-            receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
-            receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
-            let Some(reason) = check_stop_verdict(&root, sid, mode, enforced || mode == SpecMode::Always, edited, active) else { continue };
-            if dmb_state::spec_rubric::verification_in_progress(&root) {
+            let mode = spec_rubric_mode(root);
+            let recovery = deadline.map(|deadline| super::StopRecovery { deadline, deferred: self.deferred_recovery.entry(root.clone()).or_default() });
+            let Some(reason) = check_stop_verdict(root, sid, mode, enforced || mode == SpecMode::Always, edited, active, recovery) else { continue };
+            if dmb_state::spec_rubric::verification_in_progress(root) {
                 self.failure.clear();
                 return Some((format!(
                     "Verification is still running in {}. Work independently or wait with sleep 30, then check again. Do not start a second verifier. Shipping still requires a passing result.",
@@ -131,11 +139,13 @@ impl TargetGates {
             }
             failures.push(format!("Target {}: {reason}", root.display()));
         }
+        self.deferred_recovery.retain(|_, entry| entry.is_some());
         if failures.is_empty() {
             self.failure.clear();
             return None;
         }
         let reason = failures.join("\n");
+        let mut inputs = stop_failure_inputs(&roots, sid);
         inputs.push_str(&reason);
         let fingerprint = sha256_hex(inputs.as_bytes());
         let repeated = self.failure == fingerprint;
@@ -147,6 +157,18 @@ impl TargetGates {
     fn targets(&self, fallback: &Path) -> Vec<PathBuf> {
         if self.roots.is_empty() { vec![real_path(fallback)] } else { self.roots.clone() }
     }
+}
+
+fn stop_failure_inputs(roots: &[PathBuf], sid: &str) -> String {
+    let mut inputs = String::new();
+    for root in roots {
+        inputs.push_str(&norm_compare_key(root));
+        if unavailable_target(root).is_some() { continue; }
+        inputs.push_str(&dmb_state::spec_rubric::compute_tree_fingerprint(root));
+        receipt_input(&root.join(".scratch/spec-rubric/sessions").join(format!("{sid}.json")), &mut inputs);
+        receipt_input(&root.join(".scratch/code-quality/receipt.json"), &mut inputs);
+    }
+    inputs
 }
 
 fn pinned_ship_root(cwd: &Path, sid: &str, command: &str) -> Result<Option<PathBuf>, String> {
@@ -210,6 +232,38 @@ fn unavailable_target(root: &Path) -> Option<String> {
 mod efficiency_fence {
     use super::*;
     use std::fs::OpenOptions;
+
+    #[test]
+    fn stop_recovery_timeout_pauses_without_restarting_proof() {
+        let root = std::env::temp_dir().join(format!("dmb-stop-timeout-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join(".scratch")).unwrap();
+        let root = real_path(&root);
+        assert_eq!(dmb_core::git::git(&root, &["init", "-q"]).code, 0);
+        let sid = "deadline-recovery";
+        let target = root.join("ready.txt");
+        let attempts = root.join(".scratch/attempts");
+        fs::write(&target, "ready\n").unwrap();
+        fs::write(root.join(".gitignore"), "/.scratch/\n").unwrap();
+        fs::write(root.join("proof.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('ready.txt', 'utf8').trim() !== 'ready') { fs.appendFileSync('.scratch/attempts', 'attempt\\n'); setTimeout(() => { process.exitCode = 1; }, 5000); }").unwrap();
+        let args = |command: &str, extra: &[&str]| {
+            let mut args = vec![command.to_owned(), "--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "deadline".into()];
+            args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+            dmb_state::spec_rubric::run_cli(&args)
+        };
+        assert_eq!(args("init", &["--title", "Deadline", "--session", sid, "--spec", "S1|Ready check|cmd:node proof.cjs"]), std::process::ExitCode::SUCCESS);
+        assert_eq!(args("verify", &["--id", "S1"]), std::process::ExitCode::SUCCESS);
+        fs::write(&target, "changed\n").unwrap();
+        let mut gates = TargetGates::default();
+        let (first, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(3))).unwrap();
+        assert!(!pause && first.contains("did not finish"), "{first}");
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
+        let (second, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(20))).unwrap();
+        assert!(pause && second.contains("did not finish"), "{second}");
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
+        fs::write(&target, "ready\n").unwrap();
+        assert_eq!(gates.stop_recovering(&root, sid, true, true, true), None);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn check_pending_verification(root: &Path) {
         assert!(inspection_only("sleep 30"));
