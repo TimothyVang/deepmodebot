@@ -5103,6 +5103,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Add git-scoped CycleBaseline and non-dilutable mass_cc ratchet (.deepmodebot/ratchet.json), multi-sensor hotspot/perf backlog, FTS5 cycle memory writeback, compact shard-aware SIM prompt, and --harness auto|omp in dmb loop improve."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round3-staged-revert-mass-calibration-and-xml-escape"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round3-staged-revert-mass-calibration-and-xml-escape"
+          ],
+          "proposal_sha256": "4e6c64e1a78a56bdcf036dad1bd2722bb84411e4b1693e9d9ae9a010da564e57",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Calibrate mass_cc proportionality to CC*sqrt(lines), enforce mass_cc and high_cc_mass_pct floors, revert staged additions/renames/commits via head_sha, escape full-JSON SIM XML angles, prioritize dead-end gotchas at P0, and restrict --ratchet to improve."
         }
       ],
       "id": "P78",

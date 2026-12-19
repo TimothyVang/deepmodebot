@@ -3456,6 +3456,39 @@ fn build_code_quality_block(root: &Path) -> String {
     format!("{}\n\n", cq_lines.join("\n"))
 }
 
+fn build_sim_prompt_block(root: &Path, focus_files: &[String]) -> String {
+    if !sim::policy_config(root).required
+        && !root.join(sim::SIM_REL).exists()
+        && !root.join(".deepmodebot/sim/shards").is_dir()
+    {
+        return String::new();
+    }
+    match sim::load_merged_store(root) {
+        Ok(Some(m)) => format!(
+            "{}\n\n",
+            crate::improve_ratchet::render_compact_sim_prompt(&m.value, "proposer", focus_files, 6)
+        ),
+        Ok(None) => String::new(),
+        Err((msg, _)) => {
+            eprintln!("warning: skipping malformed SIM store in prompt: {msg}");
+            String::new()
+        }
+    }
+}
+
+fn build_memory_prompt_block(
+    root: &Path,
+    fields: &BTreeMap<String, String>,
+    improve_block: &str,
+    focus_files: &[String],
+) -> String {
+    if improve_block.is_empty() {
+        return String::new();
+    }
+    let goal_str = fields.get("goal").map(String::as_str).unwrap_or("");
+    crate::improve_ratchet::recall_loop_memory_block(root, goal_str, focus_files)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_iteration_prompt(
     fields: &BTreeMap<String, String>,
@@ -3492,24 +3525,8 @@ fn build_iteration_prompt(
     } else {
         ""
     };
-    let sim_block = if sim::policy_config(root).required
-        || root.join(sim::SIM_REL).exists()
-        || root.join(".deepmodebot/sim/shards").is_dir()
-    {
-        sim::load_merged_store(root)
-            .ok()
-            .flatten()
-            .map(|m| format!("{}\n\n", crate::improve_ratchet::render_compact_sim_prompt(&m.value, "proposer", focus_files, 6)))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let goal_str = fields.get("goal").map(String::as_str).unwrap_or("");
-    let memory_block = if improve_block.is_empty() {
-        String::new()
-    } else {
-        crate::improve_ratchet::recall_loop_memory_block(root, goal_str, focus_files)
-    };
+    let sim_block = build_sim_prompt_block(root, focus_files);
+    let memory_block = build_memory_prompt_block(root, fields, improve_block, focus_files);
     let spec_rubric_block = build_spec_rubric_block(root, fields);
     let code_quality_block = build_code_quality_block(root);
     let parsed_code = check_code.parse::<i32>().ok();
@@ -4740,8 +4757,8 @@ fn parse_loop_cli_opts(action: &str, args: &[String]) -> Result<LoopCliOpts, Str
     if opts.init_ratchet && action != "audit" {
         return Err(format!("loop {action}: --init-ratchet is only supported on `audit`"));
     }
-    if opts.ratchet_flag && !matches!(action, "improve" | "run") {
-        return Err(format!("loop {action}: --ratchet/--net-negative are only supported on `improve` or `run`"));
+    if opts.ratchet_flag && action != "improve" {
+        return Err(format!("loop {action}: --ratchet/--net-negative are only supported on `improve`"));
     }
     Ok(opts)
 }
