@@ -558,17 +558,28 @@ fn quota_measures_committed_branch_changes_for_shipping() {
 fn quota_limits_merge_panels_and_nested_reviewers() {
     let plan = |size, risk, outer| quota::compute_quota_plan(size, "build", 5, risk, outer, true, true);
     let small = plan("S", false, "none");
-    assert_eq!(small["panel_seats"], 1);
-    assert_eq!(small["max_subagents_per_task"], 1);
-    assert_eq!(plan("S", false, "subagent")["max_subagents_per_task"], 0);
+    assert_eq!(small["panel_seats"], 3);
+    assert_eq!(small["max_subagents_per_task"], 3);
+    let nested_merge = plan("S", false, "subagent");
+    assert_eq!(nested_merge["max_subagents_per_task"], 0);
+    assert_eq!(nested_merge["panel_seats"], 3);
+    let nested_build = quota::compute_quota_plan("M", "build", 40, false, "teamwork", false, false);
+    assert_eq!(nested_build["max_subagents_per_task"], 0);
+    assert_eq!(nested_build["panel_seats"], 0);
     let inline = quota::compute_quota_plan("S", "build", 5, false, "none", true, false);
     assert_eq!(inline["max_subagents_per_task"], 0);
     assert_eq!(inline["panel_seats"], 0);
+    let ordinary_build = quota::compute_quota_plan("M", "build", 40, false, "none", true, false);
+    assert_eq!(ordinary_build["max_subagents_per_task"], 1);
+    assert_eq!(ordinary_build["panel_seats"], 0);
     let ordinary = plan("M", false, "none");
+    assert_eq!(ordinary["panel_seats"], 3);
+    assert_eq!(ordinary["max_subagents_per_task"], 3);
     assert_eq!(ordinary["max_review_subagents"], 1);
     assert_eq!(ordinary["rereview_strategy"], "delta-only-reuse-warm-reviewer");
     assert_eq!(plan("S", true, "none")["panel_seats"], 3);
     assert_eq!(plan("L", true, "subagent")["max_subagents_per_task"], 0);
+    assert_eq!(plan("L", true, "subagent")["panel_seats"], 3);
 }
 
 #[test]

@@ -4884,6 +4884,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Resolve reversible execution decisions without human interruption after kickoff, publish independent ready branches without waiting on sibling reviews or CI, and tie the three evidence-backed panel votes to each candidate merge head."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "parallel-pr-delivery",
+          "cause_key": "P74",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/phased-build.md",
+            "native/crates/dmb-orchestrate/src/quota.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs"
+          ],
+          "fixed": [
+            "three-seat-panel-consistent-across-docs-and-quota"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "three-seat-panel-consistent-across-docs-and-quota"
+          ],
+          "proposal_sha256": "5d3a864610fb4bf3d6331449073b85142bb462ce42267b3fc4c9bebbcca375e8",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Align Size S lane, phased-build external-orchestrator anti-stacking, and dmb quota compute_quota_plan --merge-gate on the universal 3-seat exact-head panel while keeping child max_subagents_per_task at 0 under outer orchestrators."
         }
       ],
       "id": "P74",

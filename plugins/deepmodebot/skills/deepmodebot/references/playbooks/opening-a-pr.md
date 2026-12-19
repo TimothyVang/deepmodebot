@@ -23,7 +23,7 @@ Rules:
 - Measure it with `git diff --numstat <base>...<head>`. Sum both number columns over every row. Count the rows for files.
 - It must touch nothing about auth, permissions, secrets or credentials, input parsing at a trust boundary, database migrations, CI workflows, or agent config.
 - Anything else is M or L and takes the Steps below in full.
-- Select final verification by risk under pr-conversation step 6. A small diff never overrides stricter base-branch policy.
+- Every size S PR that merges still takes the 3-seat panel under pr-conversation step 6. A small diff never overrides stricter base-branch policy.
 
 Steps:
 
@@ -33,8 +33,8 @@ Steps:
 4. Review your own diff yourself against the **pr-review** checklist (`references/techniques/pr-review.md`), which is its four lenses and its smell baseline. Spawn no subagents and do not run PR-Agent. Done when every finding is fixed or dismissed with a reason and you have the pr-review line for the committed head.
 5. Open the PR as in Steps 6 to 11 below. Done when `gh pr view <n> --json isDraft,url` confirms the requested draft state and URL. Stop here for PR-only or hold requests.
 6. For an authorized merge, use **pr-conversation** (`references/techniques/pr-conversation.md`) for independent review and verification before landing. When the bot is already coordinating this PR, follow its result without starting another conversation.
-   Require the selected verification evidence at the exact head. Run **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
-   Done when the selected verification, required checks, applicable security audit and any base-branch check pass at that head.
+   Require a passing 3-seat panel at the exact head. Run **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
+   Done when the panel pass, required checks, applicable security audit and any base-branch check pass at that head.
 7. Follow the pinned merge procedure in pr-conversation step 7. Confirm `gh pr view <n> --json state` reports `MERGED`.
 8. Run the trunk check on the merge commit (pr-conversation step 8). Done when the repo check passes there, or a verifier passes it when no check is set, or a revert PR is open.
 
