@@ -698,7 +698,10 @@ fn find_shard_problem_idx(problems: &[Value], target: &str, cause: &str) -> Opti
 
 fn fold_shard(store: &mut Value, file: &str, bytes: &[u8]) -> Result<(), StoreError> {
     let (shard, id, name) = parse_valid_shard(file, bytes)?;
-    let target = store["aliases"].as_object().map_or(id, |a| resolve_alias_value(a, &id));
+    let target = match store["aliases"].as_object() {
+        Some(a) => resolve_alias_value(a, &id),
+        None => id,
+    };
     let cause = normalize_cause(&name);
     let problems = store["problems"]
         .as_array_mut()
