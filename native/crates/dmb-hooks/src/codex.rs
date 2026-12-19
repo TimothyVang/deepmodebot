@@ -9,7 +9,7 @@ use crate::common::{
     unfinished_board_resume_message, worker_slice_shell_deny_reason, HarnessKind, SpecMode, ThrashSignal,
     ThrashState, AGY_NESTED_REASON, MARK_MAX_AGE_SECS, REWARD_HACK_SUFFIX_AGY_CLAUDE,
 };
-use dmb_core::paths::{absolute, expand_home, home_dir, real_path};
+use dmb_core::paths::{absolute, atomic_write_bytes, expand_home, home_dir, real_path};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -106,7 +106,16 @@ fn session_mark(data_dir: Option<&str>, event: &Value) -> Option<PathBuf> {
 
 fn read_mark(mark: &Path) -> Option<CodexMarkState> {
     let raw = fs::read_to_string(mark).ok()?;
-    Some(serde_json::from_str(raw.trim()).unwrap_or_default())
+    let val = serde_json::from_str::<Value>(raw.trim())
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({"active": true}));
+    let has_active = val.get("active").and_then(Value::as_bool).is_some();
+    let mut state: CodexMarkState = serde_json::from_value(val).unwrap_or_default();
+    if !has_active {
+        state.active = true;
+    }
+    Some(state)
 }
 
 fn write_mark(mark: &Path, state: &CodexMarkState) {
@@ -114,7 +123,7 @@ fn write_mark(mark: &Path, state: &CodexMarkState) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(body) = serde_json::to_string(state) {
-        let _ = fs::write(mark, body);
+        let _ = atomic_write_bytes(mark, body.as_bytes());
     }
 }
 
@@ -139,7 +148,7 @@ fn value_texts(value: Option<&Value>) -> Vec<&str> {
 
 fn patch_targets(patch: &str, out: &mut Vec<String>) {
     for line in patch.lines() {
-        let Some(path) = PATCH_HEADERS.iter().find_map(|h| line.trim_end().strip_prefix(h)) else { continue };
+        let Some(path) = PATCH_HEADERS.iter().find_map(|h| line.trim().strip_prefix(h)) else { continue };
         let path = path.trim().to_string();
         if !path.is_empty() && !out.contains(&path) {
             out.push(path);
@@ -454,8 +463,8 @@ fn stop(event: &Value, mark: Option<&Path>) -> CodexOutput {
     }
     let stdout = match verdict {
         None => return CodexOutput::allow(),
-        Some((reason, pause)) if pause || mark.is_none() => json!({"continue": false, "stopReason": reason, "pause": true}),
-        Some((reason, _)) => json!({"decision": "block", "reason": reason, "pause": false}),
+        Some((reason, pause)) if pause || mark.is_none() => json!({"continue": false, "stopReason": reason}),
+        Some((reason, _)) => json!({"decision": "block", "reason": reason}),
     };
     CodexOutput { stdout, stderr: None, denied: true }
 }
@@ -502,6 +511,7 @@ fn parse_args(args: &[String]) -> (&str, Option<&str>) {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] => ("auto", None),
+        ["--data-dir"] | [_, "--data-dir"] => ("", None),
         ["--data-dir", dir, ..] => ("auto", Some(dir)),
         [mode, "--data-dir", dir, ..] | [mode, dir, ..] => (mode, Some(dir)),
         [mode] => (mode, None),
@@ -531,12 +541,14 @@ mod tests {
 
     #[test]
     fn patch_targets_cover_every_header_and_cli_shapes() {
-        let input = json!({"command": ["apply_patch", "*** Begin Patch\n*** Add File: a.rs\n+*** Add File: body.rs\n*** Update File: b.rs\n*** Move to: c.rs\n*** Delete File: d.rs\n context *** Add File: e.rs\n*** End Patch"]});
+        let input = json!({"command": ["apply_patch", "*** Begin Patch\n*** Add File: a.rs\n+*** Add File: body.rs\n *** Update File: b.rs\n\t*** Move to: c.rs\n  *** Delete File: d.rs\n context *** Add File: e.rs\n*** End Patch"]});
         let edit = WriteRequest::parse(&input);
         assert_eq!(edit.targets, ["a.rs", "b.rs", "c.rs", "d.rs"]);
         assert_eq!(edit.lines, 1);
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse_args(&args(&[])), ("auto", None));
+        assert_eq!(parse_args(&args(&["--data-dir"])), ("", None));
+        assert_eq!(parse_args(&args(&["stop", "--data-dir"])), ("", None));
         assert_eq!(parse_args(&args(&["--data-dir", "d"])), ("auto", Some("d")));
         assert_eq!(parse_args(&args(&["stop", "--data-dir", "d"])), ("stop", Some("d")));
         assert_eq!(parse_args(&args(&["activate", "d"])), ("activate", Some("d")));

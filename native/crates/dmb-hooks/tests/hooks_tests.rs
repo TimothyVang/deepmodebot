@@ -443,7 +443,13 @@ fn pinned_merge_cd_checks_only_the_named_same_repo_worktree() {
     for unsafe_dir in [".worktrees/topic;calc", "$(pwd)", ".worktrees/topic && cd .", "\".worktrees/topic'"] {
         blocked(unsafe_dir, &head, "one plain path");
     }
+    fs::create_dir_all(topic.join("sub/.deepmodebot")).unwrap();
+    fs::write(topic.join("sub/.deepmodebot/ci.yml"),
+        "on: [pre-merge]\njobs:\n  smoke:\n    steps:\n      - run: echo ok\n").unwrap();
+    let sub_args = ["run".into(), "--root".into(), topic.join("sub").to_string_lossy().into_owned(), "--full".into()];
+    assert_eq!(dmb_gate::ci::run(&sub_args), std::process::ExitCode::SUCCESS);
     fs::write(topic.join("unverified.rs"), "fn changed() {}").unwrap();
+    blocked(".worktrees/topic/sub", &head, "worktree root");
     assert!(ship(&merge(".worktrees/topic", &head)).is_some(), "a dirty worktree must not reuse its receipt");
 }
 
@@ -497,13 +503,23 @@ fn codex_hook_persists_activation_guards_tools_and_recovers_stop() {
 
     for (body, needle) in [
         ("*** Add File: ../outside.txt\n+x", "outside it"),
+        ("*** Add File: ok.txt\n+1\n *** Add File: ../outside.txt\n+x", "outside it"),
         ("*** Update File: app.txt\n*** Move to: ../moved.txt", "outside it"),
         ("*** Add File: tool.py\n+print(1)", "rust-only"),
+        ("*** Add File: ok.txt\n+1\n  *** Add File: tool.py\n+print(1)", "rust-only"),
         ("*** Add File: .scratch/spec-rubric/boards/task.json\n+{}", common::SPEC_ANTI_TAMPER_REASON),
+        ("*** Delete File: ok.txt\n\t*** Update File: .scratch/spec-rubric/boards/task.json\n@@\n+{}", common::SPEC_ANTI_TAMPER_REASON),
     ] {
         let out = patch(body);
         assert!(out.denied && codex_denial(&out).contains(needle), "{body}: {}", out.stdout);
     }
+    let mark_file = Path::new(&data).join("active-sessions").join(sid);
+    let saved_mark = fs::read_to_string(&mark_file).unwrap();
+    for corrupt in ["", "{trunc", "{}"] {
+        fs::write(&mark_file, corrupt).unwrap();
+        assert!(patch("*** Add File: ../outside.txt\n+x").denied, "corrupt mark {corrupt:?} must fail active");
+    }
+    fs::write(&mark_file, saved_mark).unwrap();
     let unparsed = pre("apply_patch", json!({"command": "*** Begin Patch\n*** End Patch"}));
     assert!(codex_denial(&unparsed).contains("fail-closed"), "{}", unparsed.stdout);
     assert!(!patch("*** Update File: app.txt\n@@\n-ready\n+ready revision").denied);
@@ -530,10 +546,12 @@ fn codex_hook_persists_activation_guards_tools_and_recovers_stop() {
     assert_eq!(board()["specs"][0]["rounds"], 2);
     fs::write(root.join("app.txt"), "broken\n").unwrap();
     let failed = stop();
-    assert_eq!((failed["decision"].clone(), failed["pause"].clone()), (json!("block"), json!(false)), "{failed}");
+    assert_eq!(failed["decision"], json!("block"), "{failed}");
+    assert!(failed.get("pause").is_none(), "Codex Stop schema rejects extra pause field: {failed}");
     assert!(failed["reason"].as_str().unwrap().contains("exit 124"), "{failed}");
     let paused = stop();
-    assert_eq!((paused["continue"].clone(), paused["pause"].clone()), (json!(false), json!(true)), "{paused}");
+    assert_eq!(paused["continue"], json!(false), "{paused}");
+    assert!(paused.get("pause").is_none(), "Codex Stop schema rejects extra pause field: {paused}");
     assert!(paused.get("decision").is_none() && paused["stopReason"].as_str().unwrap().contains("NOT approval"));
     assert_eq!(board()["specs"][0]["rounds"], 3, "an unchanged failure is not rerun");
 }
