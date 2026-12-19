@@ -1,5 +1,6 @@
 use dmb_hooks::{
-    check_git_command, common, handle_agy_json, handle_claude_json, handle_omp_json,
+    check_git_command, common, handle_agy_json, handle_claude_json, handle_codex_json, handle_omp_json,
+    CodexOutput,
 };
 use serde_json::{json, Value};
 use std::env;
@@ -45,6 +46,7 @@ impl EnvScope {
             "OMP_SESSION_ID",
             "OMP_GUARD_DATA_DIR",
             "CLAUDE_PROJECT_DIR",
+            "CODEX_HOME",
         ] {
             scope.remove(key);
         }
@@ -390,6 +392,150 @@ fn pinned_merge_checks_the_verified_worktree_and_keeps_other_ship_gates() {
     for other in ["git push", "gh pr merge 178", &format!("{cmd} && git push"), &format!("{cmd}\ngit push")] {
         assert!(check(other).contains("unrelated"), "{other}");
     }
+}
+
+#[test]
+fn pinned_merge_cd_checks_only_the_named_same_repo_worktree() {
+    let _env = EnvScope::lock();
+    let tmp = TempDir::new("merge-cd");
+    let root = tmp.path().join("repo");
+    make_git_repo(&root, "main");
+    git(&root, &["remote", "add", "origin", "https://github.com/acme/repo.git"]);
+    fs::create_dir(root.join(".deepmodebot")).unwrap();
+    fs::write(root.join(".gitignore"), ".scratch/\n.worktrees/\n").unwrap();
+    fs::write(root.join(".deepmodebot/ci.yml"),
+        "on: [pre-merge]\njobs:\n  smoke:\n    steps:\n      - run: echo ok\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "workflow"]);
+    git(&root, &["worktree", "add", "-qb", "topic", ".worktrees/topic"]);
+    let topic = root.join(".worktrees/topic");
+    fs::write(topic.join("feature.txt"), "done\n").unwrap();
+    git(&topic, &["add", "feature.txt"]);
+    git(&topic, &["commit", "-q", "-m", "feature"]);
+    let head = dmb_core::git::git_head_sha(&topic).unwrap();
+    let base = dmb_core::git::git_head_sha(&root).unwrap();
+    git(&root, &["worktree", "add", "-q", "--detach", ".worktrees/unproven", &head]);
+    git(tmp.path(), &["clone", "-q", &root.to_string_lossy(), "foreign"]);
+    let foreign = tmp.path().join("foreign");
+    git(&foreign, &["checkout", "-q", "--detach", &head]);
+    git(&foreign, &["remote", "set-url", "origin", "https://github.com/acme/repo.git"]);
+    for dir in [&topic, &foreign] {
+        let args = ["run".into(), "--root".into(), dir.to_string_lossy().into_owned(), "--full".into()];
+        assert_eq!(dmb_gate::ci::run(&args), std::process::ExitCode::SUCCESS);
+    }
+    let gates = common::target::TargetGates::default();
+    let ship = |command: &str| gates.ship(&root, "merge", false, false, command);
+    let merge = |dir: &str, sha: &str| format!("cd {dir} && gh pr merge 42 -R acme/repo --squash --match-head-commit {sha}");
+    let in_cwd = format!("gh pr merge 42 -R acme/repo --squash --match-head-commit {base}");
+    assert!(ship(&in_cwd).unwrap().contains("--full"), "the session checkout has no --full receipt");
+    let quoted_abs = format!("'{}'", topic.display());
+    for dir in [".worktrees/topic", "\".worktrees/topic\"", quoted_abs.as_str()] {
+        assert_eq!(ship(&merge(dir, &head)), None, "{dir}");
+    }
+    let blocked = |dir: &str, sha: &str, needle: &str| {
+        let reason = ship(&merge(dir, sha)).unwrap_or_default();
+        assert!(reason.contains(needle), "{dir} {sha}: {reason}");
+    };
+    blocked(".worktrees/topic", &base, "HEAD");
+    blocked(".worktrees/unproven", &head, "--full");
+    blocked(&foreign.to_string_lossy(), &head, "different repository");
+    blocked(".worktrees/missing", &head, "missing");
+    for unsafe_dir in [".worktrees/topic;calc", "$(pwd)", ".worktrees/topic && cd .", "\".worktrees/topic'"] {
+        blocked(unsafe_dir, &head, "one plain path");
+    }
+    fs::write(topic.join("unverified.rs"), "fn changed() {}").unwrap();
+    assert!(ship(&merge(".worktrees/topic", &head)).is_some(), "a dirty worktree must not reuse its receipt");
+}
+
+fn codex_denial(out: &CodexOutput) -> String {
+    out.stdout["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn codex_hook_persists_activation_guards_tools_and_recovers_stop() {
+    let mut env = EnvScope::lock();
+    let tmp = TempDir::new("codex-life");
+    env.isolate_rules(tmp.path());
+    env.remove("DEEPMODEBOT_CODE_QUALITY");
+    let root = tmp.path().join("project");
+    make_git_repo(&root, "main");
+    fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+    fs::write(root.join(".deepmodebot/policy.xml"),
+        "<policy>\n  <runtime language=\"rust\" no-python=\"true\" />\n</policy>\n").unwrap();
+    fs::write(root.join(".gitignore"), "/.scratch/\n").unwrap();
+    fs::write(root.join("app.txt"), "ready\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "ready"]);
+    let root = dmb_core::paths::real_path(&root);
+    let sid = "codex-life";
+    let data = tmp.path().join("codex-data").to_string_lossy().into_owned();
+    let hook = |event: Value| handle_codex_json("auto", Some(&data), &event.to_string());
+    let pre = |tool: &str, input: Value| hook(json!({
+        "hook_event_name": "PreToolUse", "session_id": sid, "cwd": root, "tool_name": tool, "tool_input": input
+    }));
+    let patch = |body: &str| pre("apply_patch", json!({"command": format!("*** Begin Patch\n{body}\n*** End Patch\n")}));
+    assert!(!patch("*** Add File: ../outside.txt\n+x").denied, "containment waits for activation");
+
+    let cli = |args: &[&str]| {
+        let mut owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        owned.extend(["--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "task".into()]);
+        dmb_state::spec_rubric::run_cli(&owned)
+    };
+    assert_eq!(cli(&["init", "--session", sid, "--title", "Codex", "--spec", "S1|Ready remains present|cmd:git grep -q ready -- app.txt || exit 124"]), std::process::ExitCode::SUCCESS);
+    let notice = hook(json!({"hook_event_name": "SessionStart", "session_id": "codex-other", "cwd": root})).stdout;
+    assert_eq!(notice["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert!(notice["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("dmb resume"), "{notice}");
+    assert_eq!(cli(&["verify", "--id", "S1"]), std::process::ExitCode::SUCCESS);
+
+    let start = hook(json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": root,
+        "prompt": "$deepmodebot:deepmodebot make app.txt say ready revision"
+    })).stdout;
+    assert!(start["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("Rubric Gate (Codex)"), "{start}");
+    let mark: Value = serde_json::from_str(&fs::read_to_string(Path::new(&data).join("active-sessions").join(sid)).unwrap()).unwrap();
+    assert_eq!((mark["active"].clone(), mark["spec_enforced"].clone()), (json!(true), json!(true)));
+
+    for (body, needle) in [
+        ("*** Add File: ../outside.txt\n+x", "outside it"),
+        ("*** Update File: app.txt\n*** Move to: ../moved.txt", "outside it"),
+        ("*** Add File: tool.py\n+print(1)", "rust-only"),
+        ("*** Add File: .scratch/spec-rubric/boards/task.json\n+{}", common::SPEC_ANTI_TAMPER_REASON),
+    ] {
+        let out = patch(body);
+        assert!(out.denied && codex_denial(&out).contains(needle), "{body}: {}", out.stdout);
+    }
+    let unparsed = pre("apply_patch", json!({"command": "*** Begin Patch\n*** End Patch"}));
+    assert!(codex_denial(&unparsed).contains("fail-closed"), "{}", unparsed.stdout);
+    assert!(!patch("*** Update File: app.txt\n@@\n-ready\n+ready revision").denied);
+    assert!(!patch("*** Add File: .scratch/tmp/notes.txt\n+n").denied);
+    fs::write(root.join("app.txt"), "ready revision\n").unwrap();
+
+    let bash = |command: &str| pre("Bash", json!({"command": command}));
+    assert!(codex_denial(&bash("npx jest --passWithNoTests")).starts_with(BLOCK_PREFIX));
+    let push = bash("git push origin main");
+    assert!(codex_denial(&push).contains("Target"), "stale proof must block shipping: {}", push.stdout);
+    assert!(!bash("git status --short").denied);
+
+    let spawn = |message: &str| pre("spawn_agent", json!({"message": message}));
+    assert!(!spawn("explore the repo").denied);
+    env.set("DEEPMODEBOT_SUBAGENT_DEPTH", "1");
+    assert_eq!(codex_denial(&spawn("explore the repo")), common::AGY_NESTED_REASON);
+    assert!(!spawn("ALLOW_NESTED_SUBAGENTS explore the repo").denied);
+    env.remove("DEEPMODEBOT_SUBAGENT_DEPTH");
+
+    let stop = || hook(json!({"hook_event_name": "Stop", "session_id": sid, "cwd": root, "stop_hook_active": false})).stdout;
+    let board = || dmb_state::spec_rubric::evaluate_board(&root, "task", false).unwrap();
+    assert_eq!(stop(), json!({}), "a stale but passing proof refreshes without a prompt");
+    assert_eq!(board()["verified_fresh"], 1);
+    assert_eq!(board()["specs"][0]["rounds"], 2);
+    fs::write(root.join("app.txt"), "broken\n").unwrap();
+    let failed = stop();
+    assert_eq!((failed["decision"].clone(), failed["pause"].clone()), (json!("block"), json!(false)), "{failed}");
+    assert!(failed["reason"].as_str().unwrap().contains("exit 124"), "{failed}");
+    let paused = stop();
+    assert_eq!((paused["continue"].clone(), paused["pause"].clone()), (json!(false), json!(true)), "{paused}");
+    assert!(paused.get("decision").is_none() && paused["stopReason"].as_str().unwrap().contains("NOT approval"));
+    assert_eq!(board()["specs"][0]["rounds"], 3, "an unchanged failure is not rerun");
 }
 
 #[test]

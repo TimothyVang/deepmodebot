@@ -47,6 +47,14 @@ For an ordinary review branch, pause the parent board and verify a registered `.
 
 Before the push, trigger a recoverable stop refusal and prove the exact checkout in its automatic continuation. Check the original push proceeds only with fresh proof, while retargeted pushes remain blocked. Confirm an unchanged failure that pauses the run ends the grant.
 
+## Persistent Codex hooks
+
+Register `dmb hook codex` for `SessionStart`, `UserPromptSubmit`, `PreToolUse` and `Stop` in a trusted `.codex/hooks.json` of a disposable fixture. Without a mode the hook dispatches on `hook_event_name` and keeps session marks under `$CODEX_HOME/deepmodebot-guard`. Before activation an `apply_patch` outside the root passes. After a prompt naming `$deepmodebot` or `$deepmodebot:deepmodebot`, the injected context names the Codex Spec-to-100 gate and the session stays active on later turns.
+
+Check that `apply_patch` rejects outside-root paths, `*** Move to:` destinations outside the root, Python runtime files under a `no-python` policy, `.scratch/spec-rubric/` edits and patches without a parseable file header. Ordinary repository and `.scratch/tmp/` edits must pass. `Bash` must reject reward-hack flags and a `git push` with stale proof. A nested `spawn_agent` must be rejected unless the request carries `ALLOW_NESTED_SUBAGENTS`.
+
+At stop, a stale proof that still passes must refresh without a prompt. A broken proof returns a `block` decision so Codex keeps working. Repeating the unchanged failure returns `continue` set to false with a pause notice and does not rerun the proof.
+
 ## Verified autonomy
 
 Install pinned Playwright locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`. Fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths.
@@ -54,6 +62,8 @@ Install pinned Playwright locally with `py -3 -m pip install --target .scratch/f
 Then run `python -B -m unittest discover -s evals/impact` with Chrome/Edge, Tk and Docker available. Drive the live loopback dashboard on a partial control run at desktop and phone sizes: counts include unstarted work, observed costs are distinct from totals and controls cannot dispatch. Verify a private plan-only campaign refuses dispatch, a second lease rejects overlap, and a seeded browser and desktop replay reproduces the recorded invariant. Use only disposable local targets for regression intake, executable checks, deployment and rollback. Never count synthetic pairs as performance evidence.
 
 For native integration run the Rust `autonomy_` tests. Exercise `dmb gate ci run --cached` twice in a disposable DAG, then edit a parent input. Check that independent jobs remain cached but the child reruns. The merge hook requires a workflow and an unchanged successful `--full` run. Removing its pre-merge event or deleting the workflow cannot authorize publication. Invalid gate options must exit 2 without mutation. In Studio, start Arena without a server verifier and check that the prompt remains available and the error appears. With a trusted independent verifier configured via `DMB_ARENA_ACCEPTANCE_JSON`, only a verified winner at the unchanged base may merge.
+
+For a worktree merge from the session checkout, run `cd .worktrees/<topic> && gh pr merge <N> -R <owner/repo> --squash --match-head-commit <sha>`. Only that worktree's board and `--full` receipt count, so a session checkout without its own `--full` run does not block it. A wrong SHA, a worktree without its own `--full` run, a separate clone, a missing directory or extra shell syntax in the directory must stay blocked.
 ## Efficient delivery
 
 Check `dmb map intel` and `dmb run --route --dry-run --json` on a small repository with a reverse caller and CODEOWNERS. Compare a bounded read-only proof plan against sequential execution and verify the edit fence releases after cancellation. Repeat with an altered source, a changed installed dependency with restored mtime, and an invalid prebuilt digest. With a trusted sccache executable, run CI across two registered worktrees; check separate targets, a shared worker and shutdown.

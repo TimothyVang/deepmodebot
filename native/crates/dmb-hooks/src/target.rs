@@ -179,10 +179,9 @@ fn pinned_ship_root(cwd: &Path, sid: &str, command: &str) -> Result<Option<PathB
 }
 
 fn pinned_merge_root(cwd: &Path, command: &str) -> Result<Option<PathBuf>, String> {
-    use dmb_core::git::git;
     static PINNED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"\Agh(?:\.exe)? +pr +merge +[1-9][0-9]* +(?:-R|--repo) +",
+            r"\A(?:cd +(.+?) *&& *)?gh(?:\.exe)? +pr +merge +[1-9][0-9]* +(?:-R|--repo) +",
             r"([a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+) +--(?:squash|merge|rebase) +",
             r"--match-head-commit +([0-9a-fA-F]{40})\z"
         )).expect("literal pinned merge pattern")
@@ -190,19 +189,47 @@ fn pinned_merge_root(cwd: &Path, command: &str) -> Result<Option<PathBuf>, Strin
     let Some(args) = PINNED.captures(command.trim_matches(' ')) else {
         return Ok(None);
     };
-    let root = real_path(cwd);
-    let head = git(&root, &["rev-parse", "--verify", "HEAD"]);
-    if head.code != 0 || !head.stdout.trim().eq_ignore_ascii_case(&args[2]) {
-        return Err(format!("Run this merge from the verified worktree with HEAD at {}. Set the tool cwd there and retry.", &args[2]));
+    let root = match args.get(1) {
+        Some(dir) => merge_worktree(cwd, dir.as_str())?,
+        None => real_path(cwd),
+    };
+    verify_merge_checkout(&root, &args[2], &args[3])?;
+    Ok(Some(root))
+}
+
+fn merge_worktree(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    let dir = raw.trim();
+    let unquoted = ['"', '\''].iter().find_map(|q| dir.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(dir);
+    if unquoted.is_empty() || unquoted.contains([';', '|', '&', '$', '`', '<', '>', '\n', '\r', '"', '\'']) {
+        return Err(format!("Merge directory {dir} must be one plain path. Use `cd <worktree> && gh pr merge ...` with no other shell syntax."));
     }
-    let origin = git(&root, &["remote", "get-url", "origin"]);
+    let root = real_path(&dmb_core::paths::absolute(unquoted, cwd));
+    let shared = root.is_dir().then(|| git_common_dir(&root)).flatten();
+    if shared.is_none() || shared != git_common_dir(cwd) {
+        return Err(format!("Merge directory {} is missing or belongs to a different repository. Merge from a worktree of this checkout.", root.display()));
+    }
+    Ok(root)
+}
+
+fn git_common_dir(dir: &Path) -> Option<String> {
+    let out = dmb_core::git::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    (out.code == 0).then(|| norm_compare_key(&real_path(Path::new(out.stdout.trim()))))
+}
+
+fn verify_merge_checkout(root: &Path, repo: &str, sha: &str) -> Result<(), String> {
+    use dmb_core::git::git;
+    let head = git(root, &["rev-parse", "--verify", "HEAD"]);
+    if head.code != 0 || !head.stdout.trim().eq_ignore_ascii_case(sha) {
+        return Err(format!("Run this merge from the verified worktree with HEAD at {sha}. Set the tool cwd there or prefix `cd <worktree> &&`, then retry."));
+    }
+    let origin = git(root, &["remote", "get-url", "origin"]);
     let url = origin.stdout.trim().trim_end_matches('/');
     let slug = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
         .iter().find_map(|prefix| url.strip_prefix(prefix));
-    if origin.code != 0 || !slug.is_some_and(|s| s.strip_suffix(".git").unwrap_or(s).eq_ignore_ascii_case(&args[1])) {
-        return Err(format!("Merge target {} does not match this checkout's GitHub origin. Retry in its verified worktree.", &args[1]));
+    if origin.code != 0 || !slug.is_some_and(|s| s.strip_suffix(".git").unwrap_or(s).eq_ignore_ascii_case(repo)) {
+        return Err(format!("Merge target {repo} does not match this checkout's GitHub origin. Retry in its verified worktree."));
     }
-    Ok(Some(root))
+    Ok(())
 }
 
 fn canonical_target_root(target: &Path, allowed: &[PathBuf]) -> Option<PathBuf> {
