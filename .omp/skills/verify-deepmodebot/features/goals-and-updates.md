@@ -23,7 +23,9 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 ## Feedback before automation
 
-Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass. In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
+Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass.
+In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing, and `guidance` (`state`, `next_action`, `resume_command`) plus `delivery` must reflect unstarted, SME-gated, sprint-deferred, checkpoint-paused, and PR delivery states.
+On disposable Git repos, verify `dmb prove` evaluates `0/100` open `cmd`/`test` specs on first run while skipping already-fresh specs, and `dmb start` without `--session` rebinds a completed sole session board while refusing to orphan an incomplete one. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
 
 ## PR delivery goals
 

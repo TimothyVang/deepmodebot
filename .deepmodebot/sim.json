@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 76,
+  "next_id": 77,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4985,6 +4985,44 @@
       ],
       "id": "P75",
       "name": "Codex lacks native persistent Stop/PreToolUse hooks and cd <worktree> && gh pr merge checks unrelated session worktrees",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-prove-rebind-resume",
+          "cause_key": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits sprint-accurate resume guidance",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-cli/src/deepwork.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+            ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+          ],
+          "fixed": [
+            "prove-pending-rebind-completed-and-loop-guidance"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "prove-pending-rebind-completed-and-loop-guidance"
+          ],
+          "proposal_sha256": "f66a76ed5df5879929bedbf194aee5247a1e24efc42846fecf25c5fe3005fd8e",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Verify unverified open cmd/test specs in dmb prove with unbound-env fallback, auto-rebind completed sole session boards on dmb start, and emit sprint-aware guided resume status in dmb loop status."
+        }
+      ],
+      "id": "P76",
+      "name": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits sprint-accurate resume guidance",
       "opened_round": 1
     }
   ],

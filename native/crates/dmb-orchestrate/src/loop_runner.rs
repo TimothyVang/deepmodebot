@@ -2936,6 +2936,183 @@ fn report_existing_success(manifest: Option<&Value>, sprint: Option<i64>) {
     }
 }
 
+fn loop_run_command(goal_rel: &str, active_sprint: Option<i64>, is_improve: bool) -> String {
+    let sub = if is_improve { "improve" } else { "run" };
+    match active_sprint {
+        Some(sp) => format!("dmb loop {sub} {goal_rel} --sprint {sp}"),
+        None => format!("dmb loop {sub} {goal_rel}"),
+    }
+}
+
+fn has_deferred_slices(scope: Option<&Value>) -> bool {
+    scope
+        .and_then(|m| m.get("deferred_slices"))
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+}
+
+fn summary_resume_command(
+    goal_rel: &str,
+    exit_code: i32,
+    stage: &str,
+    scope: Option<&Value>,
+    active_sprint: Option<i64>,
+    is_improve: bool,
+) -> String {
+    if exit_code == 4 {
+        return format!("dmb loop check {goal_rel} --json");
+    }
+    if exit_code == 0 && has_deferred_slices(scope) {
+        let next = active_sprint.unwrap_or(1) + 1;
+        return loop_run_command(goal_rel, Some(next), is_improve);
+    }
+    if exit_code == 0 || stage == "delivery" {
+        return format!("dmb loop check {goal_rel} --json");
+    }
+    loop_run_command(goal_rel, active_sprint, is_improve)
+}
+
+fn unstarted_guidance(goal_rel: &str, default_run: String, has_delivery: bool) -> Value {
+    let state = if has_delivery { "not_started_delivery_goal" } else { "not_started" };
+    json!({
+        "state": state,
+        "next_action": format!("Run `dmb loop check {goal_rel}` for preflight, then launch `{default_run}`."),
+        "resume_command": default_run,
+    })
+}
+
+pub fn build_status_guidance(
+    goal_rel: &str,
+    trail_rel: &str,
+    summary: Option<&Value>,
+    scope: Option<&Value>,
+    is_improve: bool,
+    has_delivery: bool,
+    active_sprint: Option<i64>,
+) -> Value {
+    let sme_blocked = scope
+        .and_then(|m| m.get("sme_gate_blocked"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let default_run = loop_run_command(goal_rel, active_sprint, is_improve);
+    if sme_blocked {
+        return json!({
+            "state": "paused_sme_gate",
+            "next_action": format!("Clear sme_gate via sme-review, then run `{default_run}`."),
+            "resume_command": default_run,
+        });
+    }
+    let Some(sum) = summary else {
+        return unstarted_guidance(goal_rel, default_run, has_delivery);
+    };
+    let sum_sprint = sum.get("active_sprint").and_then(Value::as_i64)
+        .or_else(|| sum.get("scope").and_then(|s| s.get("active_sprint")).and_then(Value::as_i64));
+    if active_sprint.zip(sum_sprint).is_some_and(|(req, prev)| req != prev) {
+        return unstarted_guidance(goal_rel, default_run, has_delivery);
+    }
+    let exit_code = sum.get("exit_code").and_then(Value::as_i64).unwrap_or(-1) as i32;
+    let stage = effective_summary_stage(sum);
+    let effective_scope = scope.or_else(|| sum.get("scope").filter(|v| v.is_object()));
+    let effective_sprint = active_sprint.or(sum_sprint);
+    let resume_cmd = summary_resume_command(
+        goal_rel,
+        exit_code,
+        stage,
+        effective_scope,
+        effective_sprint,
+        is_improve,
+    );
+    let (state, next_action) = classify_run_guidance(
+        exit_code,
+        stage,
+        has_deferred_slices(effective_scope),
+        trail_rel,
+        &resume_cmd,
+    );
+    json!({
+        "state": state,
+        "next_action": next_action,
+        "resume_command": resume_cmd,
+    })
+}
+
+fn effective_summary_stage(sum: &Value) -> &str {
+    let stage = sum.get("stage").and_then(Value::as_str).unwrap_or("");
+    let reason = sum.get("exit_reason").and_then(Value::as_str).unwrap_or("");
+    if stage == "delivery"
+        && matches!(reason, "quota_exhausted" | "harness_failure" | "harness_timeout" | "rate_limit_exhausted")
+    {
+        "harness"
+    } else {
+        stage
+    }
+}
+
+fn classify_run_guidance(
+    exit_code: i32,
+    stage: &str,
+    deferred: bool,
+    trail_rel: &str,
+    resume_cmd: &str,
+) -> (&'static str, String) {
+    match (exit_code, stage, deferred) {
+        (4, _, _) => (
+            "integrity_violation",
+            format!("Protected file or goal frontmatter changed; restore protected paths and recheck `{resume_cmd}`."),
+        ),
+        (0, _, true) => (
+            "sprint_complete_deferred_remaining",
+            format!("Active sprint passed; review deferred slices and advance with `{resume_cmd}`."),
+        ),
+        (0, _, false) => (
+            "complete",
+            format!("Goal predicate met; re-verify anytime with `{resume_cmd}`."),
+        ),
+        (_, "delivery", _) => (
+            "delivery_pending",
+            format!("Local checks pass; push verified head, pass PR review + 3-seat panel + CI, merge, and recheck `{resume_cmd}`."),
+        ),
+        (6, _, _) => (
+            "paused_checkpoint",
+            format!("Checkpoint pause reached; inspect `{trail_rel}` and resume with `{resume_cmd}`."),
+        ),
+        (2 | 3, _, _) => (
+            "stalled_or_capped",
+            format!("Loop stopped on cap or stall; inspect `{trail_rel}`, record a pivot, then rerun `{resume_cmd}`."),
+        ),
+        _ => (
+            "incomplete",
+            format!("Inspect `{trail_rel}` and last check output, then rerun `{resume_cmd}`."),
+        ),
+    }
+}
+
+fn print_status_text(payload: &Value) {
+    println!("goal status: {}", payload["goal"].as_str().unwrap_or(""));
+    println!("  state: {}", payload["guidance"]["state"].as_str().unwrap_or("unknown"));
+    if let Some(s) = payload["latest_summary"].as_object() {
+        println!(
+            "  last run: exit_code={} reason={} stage={}",
+            s.get("exit_code").cloned().unwrap_or(json!("?")),
+            s.get("exit_reason").and_then(Value::as_str).unwrap_or("?"),
+            s.get("stage").and_then(Value::as_str).unwrap_or("?")
+        );
+    } else {
+        println!("  no runs recorded yet");
+    }
+    if let Some(d) = payload["delivery"].as_object() {
+        println!(
+            "  delivery: {}:{} -> {} ({})",
+            d.get("repo").and_then(Value::as_str).unwrap_or(""),
+            d.get("head").and_then(Value::as_str).unwrap_or(""),
+            d.get("base").and_then(Value::as_str).unwrap_or(""),
+            d.get("workflow").and_then(Value::as_str).unwrap_or("")
+        );
+    }
+    println!("  next: {}", payload["guidance"]["next_action"].as_str().unwrap_or(""));
+    println!("  resume: {}", payload["resume_command"].as_str().unwrap_or(""));
+}
+
 fn new_rule_violations(
     findings: Vec<(String, usize, String, String)>,
     baseline: &HashMap<(String, String), usize>,
@@ -4600,9 +4777,15 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let summary = fs::read_to_string(&latest_summary_path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let recorded_sprint = summary.as_ref().and_then(|s| {
+                s.get("active_sprint").and_then(Value::as_i64)
+                    .or_else(|| s.get("scope").and_then(|sc| sc.get("active_sprint")).and_then(Value::as_i64))
+            });
+            let scope_sprint = active_sprint.or(recorded_sprint);
+            let scope_source = sprint_source.or_else(|| recorded_sprint.map(|_| "latest_summary"));
             let scope = manifest_data
                 .as_ref()
-                .map(|m| build_scope_summary(&manifest_rel, m, active_sprint, None, sprint_source));
+                .map(|m| build_scope_summary(&manifest_rel, m, scope_sprint, None, scope_source));
             let improve_cp = load_improve_checkpoint(&log_dir).map(|(st, _)| {
                 json!({
                     "cycle": st.cycle,
@@ -4611,28 +4794,42 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     "changed": st.changed,
                 })
             });
+            let delivery = crate::loop_delivery::DeliveryTarget::from_fields(&parsed.fields)
+                .ok()
+                .flatten()
+                .map(|_| {
+                    json!({
+                        "repo": parsed.fields.get("delivery_repo").cloned().unwrap_or_default(),
+                        "head": parsed.fields.get("delivery_head").cloned().unwrap_or_default(),
+                        "base": parsed.fields.get("delivery_base").cloned().unwrap_or_default(),
+                        "workflow": parsed.fields.get("delivery_workflow").cloned().unwrap_or_default(),
+                    })
+                });
+            let guidance = build_status_guidance(
+                &goal_rel,
+                &trail_rel,
+                summary.as_ref(),
+                scope.as_ref(),
+                improve_cp.is_some(),
+                delivery.is_some(),
+                active_sprint,
+            );
+            let resume_cmd = guidance["resume_command"].as_str().unwrap_or("").to_string();
             let payload = json!({
                 "goal": parsed.fields.get("goal").cloned().unwrap_or_default(),
                 "goal_file": goal_rel,
                 "latest_summary": summary,
                 "scope": scope,
+                "delivery": delivery,
                 "improve_checkpoint": improve_cp,
+                "guidance": guidance,
+                "resume_command": resume_cmd,
                 "trail": trail_rel,
             });
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
             } else {
-                println!("goal status: {}", payload["goal"].as_str().unwrap_or(""));
-                if let Some(s) = payload["latest_summary"].as_object() {
-                    println!(
-                        "  last run: exit_code={} reason={} stage={}",
-                        s.get("exit_code").cloned().unwrap_or(json!("?")),
-                        s.get("exit_reason").and_then(Value::as_str).unwrap_or("?"),
-                        s.get("stage").and_then(Value::as_str).unwrap_or("?")
-                    );
-                } else {
-                    println!("  no runs recorded yet");
-                }
+                print_status_text(&payload);
             }
             ExitCode::SUCCESS
         }
@@ -4891,7 +5088,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let mut cur_code = initial.exit_code;
             let mut cur_stage = initial.stage;
             let mut cur_output = initial.output;
-            let mut last_manifest = initial.manifest_summary;
+            let last_manifest = std::cell::RefCell::new(initial.manifest_summary);
 
             let spent_usd = std::cell::Cell::new(0.0f64);
             let write_summary = |exit_code: i32,
@@ -4900,6 +5097,15 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                                  stage: &str,
                                  check_exit: Option<i32>,
                                  imp: Option<&ImproveState>| {
+                let scope_snapshot = last_manifest.borrow().clone();
+                let resume_cmd = summary_resume_command(
+                    &goal_rel,
+                    exit_code,
+                    stage,
+                    scope_snapshot.as_ref(),
+                    active_sprint,
+                    is_improve,
+                );
                 let mut payload = json!({
                     "run_id": run_id,
                     "goal": parsed.fields.get("goal").cloned().unwrap_or_default(),
@@ -4910,6 +5116,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     "exit_reason": reason,
                     "check_exit": check_exit.map(|c| json!(c)).unwrap_or(json!("timeout")),
                     "stage": stage,
+                    "active_sprint": active_sprint,
+                    "scope": scope_snapshot,
+                    "resume_command": resume_cmd,
                     "elapsed_seconds": run_started.elapsed().as_secs_f64(),
                     "initial_verification_seconds": initial_seconds,
                     "verification_seconds": clock.seconds.get(),
@@ -4940,7 +5149,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 return ExitCode::from(exit);
             }
             if cur_code == Some(0) && !is_improve {
-                report_existing_success(last_manifest.as_ref(), active_sprint);
+                report_existing_success(last_manifest.borrow().as_ref(), active_sprint);
                 write_summary(0, "already_met", 0, &cur_stage, cur_code, None);
                 return ExitCode::SUCCESS;
             }
@@ -5182,7 +5391,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 cur_code = res.exit_code;
                 cur_stage = res.stage;
                 cur_output = res.output;
-                last_manifest = res.manifest_summary;
+                *last_manifest.borrow_mut() = res.manifest_summary;
 
 
                 if cur_code == Some(0) && is_improve {
@@ -5241,6 +5450,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
 
                 if cur_code == Some(0) {
                     let deferred_empty = last_manifest
+                        .borrow()
                         .as_ref()
                         .and_then(|m| m.get("deferred_slices"))
                         .and_then(Value::as_array)

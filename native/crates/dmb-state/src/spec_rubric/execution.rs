@@ -80,6 +80,7 @@ enum Effect { ReadOnly, #[default] Exclusive }
 pub(super) struct Options {
     pub(super) jobs: usize,
     pub(super) timeout: u64,
+    pub(super) include_pending: bool,
     declarations: Vec<Declaration>,
 }
 
@@ -100,11 +101,12 @@ impl Options {
     pub(super) fn parse(args: &[String]) -> Result<Self, String> {
         let mut jobs = 1;
         let mut timeout = super::DEFAULT_PROOF_TIMEOUT_SECS;
+        let include_pending = has_flag(args, "--include-pending");
         let mut declarations = Vec::new();
         let mut i = 0;
         while i < args.len() {
             let flag = args[i].as_str();
-            if matches!(flag, "--json" | "--stale-only") { i += 1; continue; }
+            if matches!(flag, "--json" | "--stale-only" | "--include-pending") { i += 1; continue; }
             if !["--root", "--slug", "--session", "--jobs", "--timeout", "--execution-plan"].contains(&flag) {
                 return Err(format!("unknown reverify-all option {flag:?}"));
             }
@@ -118,7 +120,7 @@ impl Options {
             }
             i += 2;
         }
-        Ok(Self { jobs, timeout, declarations })
+        Ok(Self { jobs, timeout, include_pending, declarations })
     }
 }
 
@@ -131,20 +133,38 @@ pub(super) fn executable_retry(row: &SpecRow) -> bool {
             || row.gap_to_100.starts_with("subcheck "))
 }
 
-fn recovery_rows(conn: &Connection, rows: Vec<SpecRow>, state: &Value, requested_at: f64) -> Result<Vec<SpecRow>, String> {
+pub(super) fn unverified_open(row: &SpecRow) -> bool {
+    row.status == "open" && row.rounds == 0 && row.proof_receipt.is_empty()
+        && matches!(row.proof_kind.as_str(), "cmd" | "test")
+}
+
+fn ensure_unlocked_clean_board(state: &Value) -> Result<(), String> {
     if state["paused"] == true {
         return Err("board paused; resume explicitly before recovering proofs".into());
     }
     if state["lock_ok"] != true || state["tampered_ids"] != json!([]) {
         return Err("spec lock or receipt mismatch; inspect the board before recovery".into());
     }
+    Ok(())
+}
+
+fn recovery_rows(conn: &Connection, rows: Vec<SpecRow>, state: &Value, requested_at: f64, include_pending: bool) -> Result<Vec<SpecRow>, String> {
+    ensure_unlocked_clean_board(state)?;
     let mut selected = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
-        if state["specs"][index]["stale"] == true || (executable_retry(&row) && failed_before(conn, &row, requested_at)?) {
+        if state["specs"][index]["stale"] == true
+            || (include_pending && unverified_open(&row))
+            || (executable_retry(&row) && failed_before(conn, &row, requested_at)?)
+        {
             selected.push(row);
         }
     }
     Ok(selected)
+}
+
+fn rerun_rows(rows: Vec<SpecRow>, state: &Value) -> Result<Vec<SpecRow>, String> {
+    ensure_unlocked_clean_board(state)?;
+    Ok(rows.into_iter().filter(|r| r.status == "verified" || unverified_open(r) || executable_retry(r)).collect())
 }
 
 fn failed_before(conn: &Connection, row: &SpecRow, requested_at: f64) -> Result<bool, String> {
@@ -157,6 +177,54 @@ fn failed_before(conn: &Connection, row: &SpecRow, requested_at: f64) -> Result<
     ).map_err(|e| e.to_string())
 }
 
+fn select_reverify_scope(
+    root: &Path,
+    slug: &str,
+    conn: &Connection,
+    recovery: bool,
+    include_pending: bool,
+    requested_at: f64,
+) -> Result<(Option<Value>, Vec<SpecRow>, String), String> {
+    // Run exactly the rows whose proof definitions were checked against the board lock.
+    let rows = fetch_all_specs(conn)?;
+    if !(recovery || include_pending) {
+        let verified = rows.into_iter().filter(|r| r.status == "verified").collect();
+        return Ok((None, verified, compute_tree_fingerprint(root)));
+    }
+    let board = evaluate_rows(root, slug, false, conn, &rows)?;
+    let tree = board["current_tree_sha"].as_str().ok_or("missing tree")?.to_owned();
+    let selected = if recovery {
+        recovery_rows(conn, rows, &board, requested_at, include_pending)?
+    } else {
+        rerun_rows(rows, &board)?
+    };
+    Ok((Some(board), selected, tree))
+}
+
+fn print_reverify_outcome(
+    slug: &str,
+    as_json: bool,
+    recovery: bool,
+    passed: bool,
+    rechecked: usize,
+    unique_cmds: usize,
+    results: &[Value],
+    stats: &Value,
+    state: &Value,
+) {
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&json!({
+            "ok": passed, "reverified": results, "execution": stats, "board": state,
+        })).expect("serializable board"));
+    } else if recovery {
+        println!("{slug}: {}/{} fresh, {rechecked} rechecked, {unique_cmds} unique commands, {} ms",
+            state["verified_fresh"], state["total"], stats["elapsed_ms"]);
+        if !passed { println!("{}", format_gap_summary(state)); }
+    } else {
+        println!("{}", render_markdown(state));
+    }
+}
+
 pub(super) fn reverify(root: &Path, slug: &str, args: &[String]) -> Result<i32, String> {
     let options = Options::parse(args)?;
     let recovery = has_flag(args, "--stale-only");
@@ -166,16 +234,10 @@ pub(super) fn reverify(root: &Path, slug: &str, args: &[String]) -> Result<i32, 
     let _fence = VerificationFence::acquire_wait(root, wait)?;
     let waited = started.elapsed().as_millis();
     let mut conn = connect(&db_path(root, slug)?)?;
-    // Run exactly the rows whose proof definitions were checked against the board lock.
-    let rows = fetch_all_specs(&conn)?;
-    let prior = recovery.then(|| evaluate_rows(root, slug, false, &conn, &rows)).transpose()?;
-    let (rows, tree) = match &prior {
-        Some(board) => (recovery_rows(&conn, rows, board, requested_at)?, board["current_tree_sha"].as_str().ok_or("missing tree")?.to_owned()),
-        None => (rows.into_iter().filter(|r| r.status == "verified").collect(), compute_tree_fingerprint(root)),
-    };
+    let (prior, rows, tree) = select_reverify_scope(root, slug, &conn, recovery, options.include_pending, requested_at)?;
     let plan = Plan::build(&rows, slug, &options)?;
     let cache = plan.execute(root, options.timeout, options.jobs, &tree)?;
-    let proof = ProofContext { tree_sha: &tree, cache: Some(&cache) };
+    let proof = ProofContext { tree_sha: &tree, cache: Some(&cache), include_pending: options.include_pending };
     let (all_ok, results, state) = match prior {
         Some(board) if rows.is_empty() => (true, Vec::new(), board),
         _ => {
@@ -192,17 +254,7 @@ pub(super) fn reverify(root: &Path, slug: &str, args: &[String]) -> Result<i32, 
         "jobs": options.jobs, "elapsed_ms": started.elapsed().as_millis(),
         "stale_only": recovery, "wait_ms": waited,
     });
-    if has_flag(args, "--json") {
-        println!("{}", serde_json::to_string_pretty(&json!({
-            "ok": passed, "reverified": results, "execution": stats, "board": state,
-        })).expect("serializable board"));
-    } else if recovery {
-        println!("{slug}: {}/{} fresh, {} rechecked, {} unique commands, {} ms",
-            state["verified_fresh"], state["total"], rows.len(), cache.len(), stats["elapsed_ms"]);
-        if !passed { println!("{}", format_gap_summary(&state)); }
-    } else {
-        println!("{}", render_markdown(&state));
-    }
+    print_reverify_outcome(slug, has_flag(args, "--json"), recovery, passed, rows.len(), cache.len(), &results, &stats, &state);
     Ok(if passed { 0 } else { 1 })
 }
 
@@ -227,7 +279,7 @@ pub fn refresh_stale_stop_proofs(root: &Path, session: &str, deadline: Instant) 
         .filter_map(|(row, spec)| (spec["stale"] == true).then_some(row)).collect();
     let plan = Plan::build(&rows, &slug, &Options::parse(&[])?)?;
     let cache = plan.execute_with_deadline(&root, DEFAULT_PROOF_TIMEOUT_SECS, 1, tree, Some(deadline))?;
-    let proof = ProofContext { tree_sha: tree, cache: Some(&cache) };
+    let proof = ProofContext { tree_sha: tree, cache: Some(&cache), include_pending: false };
     let (ok, _) = reverify_results(&root, &slug, &mut conn, &rows, DEFAULT_PROOF_TIMEOUT_SECS, &proof)?;
     drop(conn);
     let current = sync_markdown(&root, &slug)?;
@@ -272,18 +324,18 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn build(rows: &[SpecRow], slug: &str, options: &Options) -> Result<Self, String> {
-        let (mut plan, indices) = Self::from_consumers(rows, slug)?;
+        let (mut plan, indices) = Self::from_consumers(rows, slug, options.include_pending)?;
         plan.apply_execution_policy(&options.declarations, &indices)?;
         plan.order_and_fence()?;
         Ok(plan)
     }
 
-    fn from_consumers(rows: &[SpecRow], slug: &str) -> Result<(Self, HashMap<String, usize>), String> {
+    fn from_consumers(rows: &[SpecRow], slug: &str, include_pending: bool) -> Result<(Self, HashMap<String, usize>), String> {
         let mut tasks = Vec::<Task>::new();
         let mut indices = HashMap::<String, usize>::new();
         let mut requested = 0;
         for row in rows {
-            if !executable_retry(row) && !receipt_matches_row(slug, row) { continue; }
+            if !executable_retry(row) && !receipt_matches_row(slug, row) && !(include_pending && unverified_open(row)) { continue; }
             let checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).map_err(|e| e.to_string())?;
             let commands = checks.iter().map(|c| (c.proof_cmd.as_str(), c.proof_kind == "test")).chain(
                 matches!(row.proof_kind.as_str(), "cmd" | "test").then_some((row.proof_cmd.as_str(), row.proof_kind == "test")));
@@ -604,7 +656,7 @@ mod efficiency_proof {
         let plan = Plan::build(&rows, "board", &Options::parse(&[]).unwrap()).unwrap();
         let cache = plan.execute(&root, 5, 1, &tree).unwrap();
         fs::write(root.join("app.txt"), "Changed after proof execution\n").unwrap();
-        let proof = ProofContext { tree_sha: &tree, cache: Some(&cache) };
+        let proof = ProofContext { tree_sha: &tree, cache: Some(&cache), include_pending: false };
         assert!(reverify_results(&root, "board", &mut conn, &rows, 5, &proof).is_err());
         let stored = fetch_spec_row(&conn, "S1").unwrap().unwrap();
         assert_eq!(stored.verified_tree_sha, tree);
@@ -678,7 +730,7 @@ mod efficiency_proof {
         let rows = [row("S1", first), row("S2", second)];
         for effect in [Effect::Exclusive, Effect::ReadOnly] {
             let options = Options {
-                jobs: 2, timeout: 5,
+                jobs: 2, timeout: 5, include_pending: false,
                 declarations: vec![
                     Declaration { command: first.into(), depends_on: vec![second.into()], effect, ..Default::default() },
                     Declaration { command: second.into(), depends_on: vec![first.into()], effect, ..Default::default() },
