@@ -106,3 +106,10 @@ Source: [customization-discovery](https://antigravity.google/docs/customization-
 - CLI-only `~/.gemini/skills/` trap: stale copies in `~/.gemini/skills/` or `~/.gemini/antigravity-cli/skills/` outrank workspace `.agents/skills/` and plugins in `agy` while staying invisible in Antigravity App. Install via `agy plugin install` (`~/.gemini/config/plugins/`) or `.agents/skills/` instead.
 - Project verify skills belong in `.agents/skills/verify-<app>/SKILL.md` (mirroring `.omp/skills/verify-<app>/`) so Antigravity App, CLI, and IDE all discover them.
 - omp `todo` -> task artifact in Antigravity App or a repo checklist in CLI; omp `ask` -> `ask_question` interactively, or decide and log the assumption in `agy -p`.
+
+## Release deltas (2026-12-15, agy 1.5.31)
+
+Source: `local://agy changelog` (`1.5.31`).
+
+- **ACP & models:** `agy acp` exposes `/usage` in `available_commands_update` (live context usage, cumulative tokens incl. resumed/forked history, refreshed quota with zero model calls); `/model`, `--model`, and `agy acp` now honor each model family's server-configured default reasoning effort instead of falling back to `medium` (explicit `--effort` and saved per-family choices remain intact).
+- **Swarm & permissions:** `swarm` `model` action supports `all` or numbered group prefixes and revives stopped workers directly onto the new model without a wakeup turn on the old model; persistent wildcard command and root/wildcard file allow grants are rejected on exact-match command prompts and policy-gated reviews (one-time approvals still work).

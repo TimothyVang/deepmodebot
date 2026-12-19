@@ -164,3 +164,11 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 - `omp -p` -> `claude -p`. To stay on the subscription, unset `ANTHROPIC_API_KEY` and do not pass `--bare` (bare never reads OAuth). Use `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs.
 - `local://` artifacts do not exist. Write scratch files to a gitignored repo dir; Claude's own spills live under `~/.claude/projects/` and are not yours.
 - Bash `export` does not persist between calls; chain with `&&`. Bash edits are not checkpointed, so prefer `Edit`/`Write` for reversibility.
+
+## Release deltas (2026-12-14, v2.1.347)
+
+Source: [anthropics/claude-code v2.1.347](https://github.com/anthropics/claude-code/releases/tag/v2.1.347).
+
+- **Review & session UX:** `/eval-builder` (beta on paid plans) tests `/code-review` on past PRs to validate `REVIEW.md` edits; `/desktop` and `claude --desktop` work for API key and Console accounts; auto-mode blocked actions now prompt when Claude stops (`ctrl+x y` always allow, `ctrl+x o` once).
+- **MCP tasks & skills:** long-running MCP tasks are enabled in forks, VS Code/Desktop subagents, and Bedrock/Vertex/Foundry (`CLAUDE_CODE_DISABLE_MCP_TASKS=1` disables them); direct MCP server skills (beta) enable on cloud providers when managed settings set `disableDirectMcpSkills: false` (unavailable in `claude -p`).
+- **Auth & safety:** managed OIDC login via `inferenceIdpOidc` + `ANTHROPIC_BASE_URL` removes `apiKeyHelper`; macOS/Linux/WSL refuse `rm` on home, full disk, or top-level system dirs even inside scripts (except self-hosted runners or temp config dirs).
