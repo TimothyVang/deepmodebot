@@ -4692,6 +4692,7 @@ struct LoopCliOpts {
     ratchet_flag: bool,
     net_negative_flag: bool,
     init_ratchet: bool,
+    reset_ratchet: bool,
     write_goal_opt: Option<PathBuf>,
 }
 
@@ -4742,6 +4743,7 @@ fn parse_loop_cli_opts(action: &str, args: &[String]) -> Result<LoopCliOpts, Str
                 "--strict" => opts.strict = true,
                 "--ratchet" => opts.ratchet_flag = true,
                 "--init-ratchet" => opts.init_ratchet = true,
+                "--reset-ratchet" => opts.reset_ratchet = true,
                 "--net-negative" => {
                     opts.ratchet_flag = true;
                     opts.net_negative_flag = true;
@@ -4754,8 +4756,8 @@ fn parse_loop_cli_opts(action: &str, args: &[String]) -> Result<LoopCliOpts, Str
         }
         i += 1;
     }
-    if opts.init_ratchet && action != "audit" {
-        return Err(format!("loop {action}: --init-ratchet is only supported on `audit`"));
+    if (opts.init_ratchet || opts.reset_ratchet) && action != "audit" {
+        return Err(format!("loop {action}: --init-ratchet/--reset-ratchet are only supported on `audit`"));
     }
     if opts.ratchet_flag && action != "improve" {
         return Err(format!("loop {action}: --ratchet/--net-negative are only supported on `improve`"));
@@ -4771,6 +4773,18 @@ pub fn run_improve_cli(args: &[String]) -> ExitCode {
     let mut forwarded = vec!["improve".to_string()];
     forwarded.extend(args.iter().cloned());
     run_loop_cli(&forwarded)
+}
+
+fn apply_audit_ratchet_flags(root: &Path, init_ratchet: bool, reset_ratchet: bool) -> Result<(), String> {
+    if !init_ratchet && !reset_ratchet {
+        return Ok(());
+    }
+    let cand = crate::improve_ratchet::measure_repo_metrics(root);
+    if reset_ratchet {
+        crate::improve_ratchet::save_ratchet_floor(root, &cand)
+    } else {
+        crate::improve_ratchet::tighten_ratchet_floor(root, &cand).map(|_| ())
+    }
 }
 
 pub fn run_loop_cli(args: &[String]) -> ExitCode {
@@ -4805,6 +4819,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
         ratchet_flag,
         net_negative_flag,
         init_ratchet,
+        reset_ratchet,
         write_goal_opt,
     } = match parse_loop_cli_opts(action, args) {
         Ok(opts) => opts,
@@ -4820,12 +4835,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             Ok(r) => r,
             Err(_) => lex_clean(&p),
         };
-        if init_ratchet {
-            let cand = crate::improve_ratchet::measure_repo_metrics(&root);
-            if let Err(e) = crate::improve_ratchet::tighten_ratchet_floor(&root, &cand) {
-                eprintln!("{e}");
-                return ExitCode::from(1);
-            }
+        if let Err(e) = apply_audit_ratchet_flags(&root, init_ratchet, reset_ratchet) {
+            eprintln!("{e}");
+            return ExitCode::from(1);
         }
         let report = audit_repo(&root);
         if let Some(dest) = write_goal_opt {

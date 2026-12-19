@@ -5131,6 +5131,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Calibrate mass_cc proportionality to CC*sqrt(lines), enforce mass_cc and high_cc_mass_pct floors, revert staged additions/renames/commits via head_sha, escape full-JSON SIM XML angles, prioritize dead-end gotchas at P0, and restrict --ratchet to improve."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round4-prestaged-caserename-floor-mapkeys-and-p1ttl"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round4-prestaged-caserename-floor-mapkeys-and-p1ttl"
+          ],
+          "proposal_sha256": "b776f95684b944873d82ebb6ba873af3872cc0eeb16a4e00f69e0f00d825ebb5",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Preserve pre-staged new files and case-only git mv renames via two-pass revert_to_baseline, avoid above-floor no-op/reduction deadlock while blocking upward creep (+ --reset-ratchet), sanitize JSON map keys in SIM XML, and use P1+TTL for dead-end recall."
         }
       ],
       "id": "P78",

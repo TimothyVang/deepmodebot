@@ -27,6 +27,8 @@ pub struct CycleBaseline {
     pub head_sha: Option<String>,
     pub metrics: Option<RatchetMetrics>,
     pub pre_untracked: BTreeSet<String>,
+    #[serde(default)]
+    pub pre_staged: BTreeSet<String>,
     pub pre_oversized: BTreeSet<String>,
     #[serde(default)]
     pub pre_dirty_hex: BTreeMap<String, Option<String>>,
@@ -132,55 +134,73 @@ pub fn save_ratchet_floor(root: &Path, metrics: &RatchetMetrics) -> Result<(), S
 
 pub fn tighten_ratchet_floor(root: &Path, candidate: &RatchetMetrics) -> Result<RatchetMetrics, String> {
     let next = match load_ratchet_floor(root)? {
-        Some(prev) => RatchetMetrics {
-            schema_version: 1,
-            code_lines: prev.code_lines.min(candidate.code_lines),
-            test_lines: prev.test_lines.max(candidate.test_lines),
-            functions: candidate.functions,
-            high_cc_mass_pct: round2(prev.high_cc_mass_pct.min(candidate.high_cc_mass_pct)),
-            mass_cc: round2(prev.mass_cc.min(candidate.mass_cc)),
-            trivial_wrappers: prev.trivial_wrappers.min(candidate.trivial_wrappers),
-            skill_md_bytes: prev.skill_md_bytes.min(candidate.skill_md_bytes),
-        },
+        Some(prev) => {
+            let next_tests = if candidate.mass_cc <= prev.mass_cc + 15.0 {
+                prev.test_lines.max(candidate.test_lines)
+            } else {
+                prev.test_lines
+            };
+            RatchetMetrics {
+                schema_version: 1,
+                code_lines: prev.code_lines.min(candidate.code_lines),
+                test_lines: next_tests,
+                functions: candidate.functions,
+                high_cc_mass_pct: round2(prev.high_cc_mass_pct.min(candidate.high_cc_mass_pct)),
+                mass_cc: round2(prev.mass_cc.min(candidate.mass_cc)),
+                trivial_wrappers: prev.trivial_wrappers.min(candidate.trivial_wrappers),
+                skill_md_bytes: prev.skill_md_bytes.min(candidate.skill_md_bytes),
+            }
+        }
         None => candidate.clone(),
     };
     save_ratchet_floor(root, &next)?;
     Ok(next)
 }
 
-fn check_floor_bounds(
+fn check_floor_mass_and_loc(
+    before: &RatchetMetrics,
     after: &RatchetMetrics,
-    floor: Option<&RatchetMetrics>,
+    fl: &RatchetMetrics,
     strict_net_negative: bool,
-    test_delta: isize,
 ) -> Option<String> {
-    let fl = floor?;
-    if after.trivial_wrappers > fl.trivial_wrappers {
-        return Some(format!(
-            "trivial wrappers ({}) exceed ratchet floor ({})",
-            after.trivial_wrappers, fl.trivial_wrappers
-        ));
-    }
-    if after.high_cc_mass_pct > fl.high_cc_mass_pct + 0.25 {
-        return Some(format!(
-            "high-CC mass share ({:.2}%) exceeds ratchet floor ({:.2}% + 0.25%)",
-            after.high_cc_mass_pct, fl.high_cc_mass_pct
-        ));
-    }
-    let allowed_mass = fl.mass_cc + (test_delta.max(0) as f64) * 2.20 + 15.0;
-    if after.mass_cc > allowed_mass {
+    let test_credit = after.test_lines.saturating_sub(fl.test_lines);
+    let allowed_mass = fl.mass_cc + (test_credit as f64) * 2.20 + 15.0;
+    if after.mass_cc > before.mass_cc && after.mass_cc > allowed_mass {
         return Some(format!(
             "total cyclomatic mass ({:.2}) exceeds ratchet floor allowance ({allowed_mass:.2})",
             after.mass_cc
         ));
     }
-    if strict_net_negative && test_delta <= 0 && after.code_lines > fl.code_lines {
+    let untested_growth = after.code_lines > before.code_lines && after.test_lines <= before.test_lines;
+    if strict_net_negative && untested_growth && after.code_lines > fl.code_lines {
         return Some(format!(
             "code lines ({}) exceed ratchet floor ({})",
             after.code_lines, fl.code_lines
         ));
     }
     None
+}
+
+fn check_floor_bounds(
+    before: &RatchetMetrics,
+    after: &RatchetMetrics,
+    floor: Option<&RatchetMetrics>,
+    strict_net_negative: bool,
+) -> Option<String> {
+    let fl = floor?;
+    if after.trivial_wrappers > before.trivial_wrappers && after.trivial_wrappers > fl.trivial_wrappers {
+        return Some(format!(
+            "trivial wrappers ({}) exceed ratchet floor ({})",
+            after.trivial_wrappers, fl.trivial_wrappers
+        ));
+    }
+    if after.high_cc_mass_pct > before.high_cc_mass_pct && after.high_cc_mass_pct > fl.high_cc_mass_pct + 0.25 {
+        return Some(format!(
+            "high-CC mass share ({:.2}%) exceeds ratchet floor ({:.2}% + 0.25%)",
+            after.high_cc_mass_pct, fl.high_cc_mass_pct
+        ));
+    }
+    check_floor_mass_and_loc(before, after, fl, strict_net_negative)
 }
 
 pub fn evaluate_ratchet(
@@ -225,7 +245,7 @@ pub fn evaluate_ratchet(
             "cyclomatic mass grew disproportionately (+{mass_delta:.2} CC across {loc_delta:+} code lines; cap +{max_mass_growth:.2})"
         ));
     }
-    if let Some(floor_err) = check_floor_bounds(after, floor, strict_net_negative, test_delta) {
+    if let Some(floor_err) = check_floor_bounds(before, after, floor, strict_net_negative) {
         return fail(floor_err);
     }
     if strict_net_negative && loc_delta > 0 {
@@ -265,13 +285,13 @@ impl CycleBaseline {
             git_nul_list(root, &["ls-files", "--others", "--exclude-standard", "-z"])
                 .into_iter()
                 .collect();
+        let pre_staged: BTreeSet<String> =
+            git_nul_list(root, &["diff", "--cached", "--name-only", "--no-renames", "-z"])
+                .into_iter()
+                .collect();
         let mut dirty_candidates: BTreeSet<String> = untracked.clone();
-        for p in git_nul_list(root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"]) {
-            dirty_candidates.insert(p);
-        }
-        for p in git_nul_list(root, &["diff", "--cached", "--name-only", "--no-renames", "-z"]) {
-            dirty_candidates.insert(p);
-        }
+        dirty_candidates.extend(git_nul_list(root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"]));
+        dirty_candidates.extend(pre_staged.iter().cloned());
         let mut pre_dirty_hex = BTreeMap::new();
         let mut pre_oversized = BTreeSet::new();
         let mut used_bytes = 0usize;
@@ -298,7 +318,7 @@ impl CycleBaseline {
                 pre_dirty_hex.insert(rel, Some(hex::encode(bytes)));
             }
         }
-        Self { head_sha, metrics, pre_untracked: untracked, pre_oversized, pre_dirty_hex }
+        Self { head_sha, metrics, pre_untracked: untracked, pre_staged, pre_oversized, pre_dirty_hex }
     }
 }
 
@@ -344,18 +364,41 @@ fn restore_dirty_entry(root: &Path, rel: &str, entry: &Option<String>) -> Result
     }
 }
 
-fn restore_or_unstage_path(root: &Path, ref_sha: &str, rel: &str) -> bool {
-    let in_base = git(root, &["cat-file", "-e", &format!("{ref_sha}:{rel}")]).code == 0;
-    if in_base {
-        return git(root, &["-c", "core.autocrlf=false", "checkout", "-q", ref_sha, "--", rel]).code == 0;
+fn in_base_tree(root: &Path, ref_sha: &str, rel: &str) -> bool {
+    git(root, &["cat-file", "-e", &format!("{ref_sha}:{rel}")]).code == 0
+}
+
+fn disk_matches_saved(full: &Path, saved: &Option<String>) -> bool {
+    match saved {
+        Some(enc) => fs::read(full).ok().is_some_and(|b| hex::encode(b) == *enc),
+        None => !full.exists(),
     }
-    let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
+}
+
+fn restore_pre_dirty_path(
+    root: &Path,
+    ref_sha: &str,
+    rel: &str,
+    saved: &Option<String>,
+    was_staged: bool,
+) -> Result<bool, String> {
     let full = root.join(rel);
-    if !is_symlink(&full) && full.is_file() && fs::remove_file(&full).is_ok() {
-        prune_empty_parents(root, &full);
-        return true;
+    let unchanged_on_disk = disk_matches_saved(&full, saved);
+    if in_base_tree(root, ref_sha, rel) {
+        let _ = git(root, &["reset", "-q", ref_sha, "--", rel]);
+    } else {
+        let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
     }
-    false
+    let changed = if unchanged_on_disk { false } else { restore_dirty_entry(root, rel, saved)? };
+    if was_staged {
+        let args: &[&str] = if saved.is_some() {
+            &["add", "-f", "--", rel]
+        } else {
+            &["rm", "-f", "--cached", "-q", "--", rel]
+        };
+        let _ = git(root, args);
+    }
+    Ok(changed)
 }
 
 fn collect_tracked_revert_set(
@@ -372,6 +415,31 @@ fn collect_tracked_revert_set(
     set
 }
 
+fn unstage_and_remove_added_paths(
+    root: &Path,
+    ref_sha: &str,
+    tracked_set: &BTreeSet<String>,
+    baseline: &CycleBaseline,
+    protected: &[String],
+    reverted: &mut Vec<String>,
+) {
+    for rel in tracked_set {
+        if is_revert_protected(rel, protected)
+            || baseline.pre_oversized.contains(rel)
+            || baseline.pre_dirty_hex.contains_key(rel)
+            || in_base_tree(root, ref_sha, rel)
+        {
+            continue;
+        }
+        let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
+        let full = root.join(rel);
+        if !is_symlink(&full) && full.is_file() && fs::remove_file(&full).is_ok() {
+            prune_empty_parents(root, &full);
+            reverted.push(rel.clone());
+        }
+    }
+}
+
 fn remove_new_untracked(
     root: &Path,
     baseline: &CycleBaseline,
@@ -382,6 +450,7 @@ fn remove_new_untracked(
         if is_revert_protected(&rel, protected)
             || baseline.pre_untracked.contains(&rel)
             || baseline.pre_oversized.contains(&rel)
+            || baseline.pre_dirty_hex.contains_key(&rel)
         {
             continue;
         }
@@ -402,18 +471,21 @@ pub fn revert_to_baseline(
         let _ = git(root, &["reset", "--mixed", "-q", base_head]);
     }
     let ref_sha = baseline.head_sha.as_deref().unwrap_or("HEAD");
+    let tracked_set = collect_tracked_revert_set(root, ref_sha, baseline);
     let mut reverted = Vec::new();
-    for rel in collect_tracked_revert_set(root, ref_sha, baseline) {
-        if is_revert_protected(&rel, protected) || baseline.pre_oversized.contains(&rel) {
+    unstage_and_remove_added_paths(root, ref_sha, &tracked_set, baseline, protected, &mut reverted);
+    for rel in &tracked_set {
+        if is_revert_protected(rel, protected) || baseline.pre_oversized.contains(rel) {
             continue;
         }
-        if let Some(saved) = baseline.pre_dirty_hex.get(&rel) {
-            let _ = git(root, &["reset", "-q", ref_sha, "--", &rel]);
-            if restore_dirty_entry(root, &rel, saved)? {
-                reverted.push(rel);
+        if let Some(saved) = baseline.pre_dirty_hex.get(rel) {
+            if restore_pre_dirty_path(root, ref_sha, rel, saved, baseline.pre_staged.contains(rel))? {
+                reverted.push(rel.clone());
             }
-        } else if restore_or_unstage_path(root, ref_sha, &rel) {
-            reverted.push(rel);
+        } else if in_base_tree(root, ref_sha, rel)
+            && git(root, &["-c", "core.autocrlf=false", "checkout", "-q", ref_sha, "--", rel]).code == 0
+        {
+            reverted.push(rel.clone());
         }
     }
     remove_new_untracked(root, baseline, protected, &mut reverted);
@@ -508,11 +580,12 @@ pub fn record_cycle_memory(
     }
     let files_preview: Vec<&str> = changed.iter().take(6).map(String::as_str).collect();
     let files_str = if files_preview.is_empty() { "none".to_string() } else { files_preview.join(", ") };
-    let (key, kind, prio, tags, body) = if accepted {
+    let (key, kind, prio, ttl_hours, tags, body) = if accepted {
         (
             format!("improve-{run_id}-c{cycle}-accepted"),
             "ci_result",
-            2,
+            3,
+            Some(24.0 * 14.0),
             "improve,ratchet,accepted",
             format!("Improve cycle {cycle} accepted ({}) on [{files_str}].", verdict.summary),
         )
@@ -521,12 +594,13 @@ pub fn record_cycle_memory(
         (
             format!("improve-{run_id}-c{cycle}-dead-end"),
             "gotcha",
-            0,
+            1,
+            Some(24.0 * 30.0),
             "improve,ratchet,dead-end",
             format!("Dead-end in improve cycle {cycle} reverted ({why}; {}) on [{files_str}]. Do not repeat this bloat pattern.", verdict.summary),
         )
     };
-    let _ = dmb_state::memory::put_memory(root, &key, kind, &body, prio, tags, "dmb-loop-improve", None);
+    let _ = dmb_state::memory::put_memory(root, &key, kind, &body, prio, tags, "dmb-loop-improve", ttl_hours);
 }
 
 pub fn recall_loop_memory_block(root: &Path, goal: &str, changed: &[String]) -> String {
@@ -538,12 +612,21 @@ pub fn recall_loop_memory_block(root: &Path, goal: &str, changed: &[String]) -> 
         terms.push(rel.clone());
     }
     let query = terms.join(" ");
-    let Ok(payload) = dmb_state::memory::recall_memories(root, &query, "", 450, 6, false) else {
+    let Ok(mut payload) = dmb_state::memory::recall_memories(root, &query, "gotcha", 270, 4, false) else {
         return String::new();
     };
-    if payload["items"].as_array().map_or(true, Vec::is_empty) {
+    let mut items = payload["items"].as_array().cloned().unwrap_or_default();
+    let rem = 6usize.saturating_sub(items.len());
+    if rem > 0 {
+        if let Ok(wins) = dmb_state::memory::recall_memories(root, &query, "ci_result", 180, rem, false) {
+            items.extend(wins["items"].as_array().cloned().unwrap_or_default());
+        }
+    }
+    if items.is_empty() {
         return String::new();
     }
+    payload["items"] = json!(items);
+    payload["budget_tokens"] = json!(450);
     format!("{}\n\n", dmb_state::memory::format_xml(&payload))
 }
 
@@ -588,9 +671,14 @@ fn sanitize_json_xml_angles(val: &mut Value) {
             }
         }
         Value::Object(map) => {
-            for v in map.values_mut() {
-                sanitize_json_xml_angles(v);
-            }
+            let entries: Vec<(String, Value)> = std::mem::take(map)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    sanitize_json_xml_angles(&mut v);
+                    (k.replace('<', "(").replace('>', ")"), v)
+                })
+                .collect();
+            map.extend(entries);
         }
         _ => {}
     }
