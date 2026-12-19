@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 78,
+  "next_id": 79,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -5070,6 +5070,127 @@
       ],
       "id": "P77",
       "name": "Monolithic sim.json forces rebase conflicts on parallel PRs, un-unlocked flock FDs flake CI on fork, and npm test rebuilds dmb 35 times",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "dmb loop improve lacks a numeric anti-bloat ratchet, goes blind when static lints hit zero, drops SIM problems via store_status, and lacks --harness omp",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/lib.rs",
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "compounding-improve-ratchet-backlog-memory-and-omp"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "compounding-improve-ratchet-backlog-memory-and-omp"
+          ],
+          "proposal_sha256": "ff7708ec29e28d7f4de741cb48ca9066eb219a50328b0d57fcb217673f1cb909",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Add git-scoped CycleBaseline and non-dilutable mass_cc ratchet (.deepmodebot/ratchet.json), multi-sensor hotspot/perf backlog, FTS5 cycle memory writeback, compact shard-aware SIM prompt, and --harness auto|omp in dmb loop improve."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round3-staged-revert-mass-calibration-and-xml-escape"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round3-staged-revert-mass-calibration-and-xml-escape"
+          ],
+          "proposal_sha256": "4e6c64e1a78a56bdcf036dad1bd2722bb84411e4b1693e9d9ae9a010da564e57",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Calibrate mass_cc proportionality to CC*sqrt(lines), enforce mass_cc and high_cc_mass_pct floors, revert staged additions/renames/commits via head_sha, escape full-JSON SIM XML angles, prioritize dead-end gotchas at P0, and restrict --ratchet to improve."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round4-prestaged-caserename-floor-mapkeys-and-p1ttl"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round4-prestaged-caserename-floor-mapkeys-and-p1ttl"
+          ],
+          "proposal_sha256": "b776f95684b944873d82ebb6ba873af3872cc0eeb16a4e00f69e0f00d825ebb5",
+          "round": 3,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Preserve pre-staged new files and case-only git mv renames via two-pass revert_to_baseline, avoid above-floor no-op/reduction deadlock while blocking upward creep (+ --reset-ratchet), sanitize JSON map keys in SIM XML, and use P1+TTL for dead-end recall."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round5-case-exact-3pass-and-staged-blobs"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round5-case-exact-3pass-and-staged-blobs"
+          ],
+          "proposal_sha256": "ec79dfe965948046ccba3ff2c8c28059cb56e89605ef08de8a722e9d2d4f62b5",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Use exact_path_exists, staged index blob capture, and 3-pass remove-then-restore in revert_to_baseline so pre-staged case-only renames, untracked case-only renames, raw fs::rename case changes, and MM partial stagings all restore byte- and case-exact on Windows."
+        }
+      ],
+      "id": "P78",
+      "name": "dmb loop improve lacks a numeric anti-bloat ratchet, goes blind when static lints hit zero, drops SIM problems via store_status, and lacks --harness omp",
       "opened_round": 1
     }
   ],
