@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 75,
+  "next_id": 76,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4916,6 +4916,75 @@
       ],
       "id": "P74",
       "name": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "codex-persistent-hooks",
+          "cause_key": "Codex lacks native persistent Stop/PreToolUse hooks and cd <worktree> && gh pr merge checks unrelated session worktrees",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-hooks/src/lib.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            "plugins/deepmodebot/skills/agent-harnesses/references/codex.md"
+          ],
+          "fixed": [
+            "codex-persistent-hooks-and-worktree-merge"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "codex-persistent-hooks-and-worktree-merge"
+          ],
+          "proposal_sha256": "a3fa1972258f0db4bf02b7db9b7295ec360718c62e4173dc7323a23871a1e8fa",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Add native dmb hook codex persistent lifecycle adapter and scope cd <worktree> && gh pr merge to the target same-repo worktree."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "codex-persistent-hooks",
+          "cause_key": "P75",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "plugins/deepmodebot/skills/agent-harnesses/references/codex.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "codex-stop-schema-indented-patch-and-toplevel-merge"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "codex-stop-schema-indented-patch-and-toplevel-merge"
+          ],
+          "proposal_sha256": "211aad4d750aa769f71ce8fd2ef4c065054d1e058e1a27dec8d23be8f9ef0205",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Drop non-schema pause field from Codex Stop JSON, trim leading whitespace on apply_patch headers, require worktree top-level on merge cd, and make Codex mark files atomic and fail-active."
+        }
+      ],
+      "id": "P75",
+      "name": "Codex lacks native persistent Stop/PreToolUse hooks and cd <worktree> && gh pr merge checks unrelated session worktrees",
       "opened_round": 1
     }
   ],
