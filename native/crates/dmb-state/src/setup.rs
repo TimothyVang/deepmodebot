@@ -545,13 +545,40 @@ fn wrap_block(body: &str) -> String {
     format!("{AGENTS_BEGIN}\n{}\n{AGENTS_END}\n", body.trim_end())
 }
 
+fn step_fence(fence: &mut Option<char>, trimmed: &str) -> bool {
+    let m = if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    };
+    match (*fence, m) {
+        (None, Some(c)) => {
+            *fence = Some(c);
+            true
+        }
+        (Some(cur), Some(c)) if cur == c => {
+            *fence = None;
+            true
+        }
+        (Some(_), _) => true,
+        (None, None) => false,
+    }
+}
+
 fn parse_managed_spans(text: &str) -> Result<Vec<(usize, usize)>, String> {
     let mut spans = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
     let mut offset = 0usize;
+    let mut fence: Option<char> = None;
     for seg in text.split_inclusive('\n') {
         let trimmed = seg.trim_end_matches(['\r', '\n']).trim();
+        if depth == 0 && step_fence(&mut fence, trimmed) {
+            offset += seg.len();
+            continue;
+        }
         let is_begin = trimmed.starts_with("<!-- deepmodebot:begin") && trimmed.ends_with("-->");
         let is_end = trimmed == "<!-- deepmodebot:end -->";
         if is_begin {

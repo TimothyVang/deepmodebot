@@ -35,14 +35,41 @@ fn block_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\r\n]*-->\r?\n.*?<!-- deepmodebot:end -->(?:\r?\n)?").expect("valid regex"))
 }
 
+fn update_fence_state(fence: &mut Option<char>, trimmed: &str) -> bool {
+    let marker = if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    };
+    match (*fence, marker) {
+        (None, Some(ch)) => {
+            *fence = Some(ch);
+            true
+        }
+        (Some(cur), Some(ch)) if cur == ch => {
+            *fence = None;
+            true
+        }
+        (Some(_), _) => true,
+        (None, None) => false,
+    }
+}
+
 fn scan_managed_spans(text: &str) -> Result<(Vec<(usize, usize)>, usize), String> {
     let mut spans = Vec::new();
     let mut nested = 0usize;
     let mut depth = 0usize;
     let mut start = 0usize;
     let mut offset = 0usize;
+    let mut fence: Option<char> = None;
     for seg in text.split_inclusive('\n') {
         let trimmed = seg.trim_end_matches(['\r', '\n']).trim();
+        if depth == 0 && update_fence_state(&mut fence, trimmed) {
+            offset += seg.len();
+            continue;
+        }
         let is_begin = trimmed.starts_with("<!-- deepmodebot:begin") && trimmed.ends_with("-->");
         let is_end = trimmed == "<!-- deepmodebot:end -->";
         if is_begin {
@@ -484,16 +511,6 @@ fn verify_skill_names_in(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn all_verify_skill_names(root: &Path) -> Vec<String> {
-    let mut set = std::collections::BTreeSet::new();
-    for n in verify_skill_names_in(&root.join(CANONICAL_SKILLS)) {
-        set.insert(n);
-    }
-    for n in verify_skill_names_in(&root.join(MIRROR_SKILLS)) {
-        set.insert(n);
-    }
-    set.into_iter().collect()
-}
 
 fn mirror_drift(root: &Path, name: &str) -> Vec<String> {
     let src = skill_files(&root.join(CANONICAL_SKILLS).join(name));
@@ -509,18 +526,15 @@ fn mirror_drift(root: &Path, name: &str) -> Vec<String> {
 }
 
 fn mirror_issues(root: &Path) -> Vec<String> {
-    let names = all_verify_skill_names(root);
-    if names.is_empty() {
+    let mut canonical = verify_skill_names_in(&root.join(CANONICAL_SKILLS));
+    if canonical.is_empty() || !root.join(".agents").exists() {
         return Vec::new();
     }
-    let mirror_active = root.join(".agents").exists() || !verify_skill_names_in(&root.join(MIRROR_SKILLS)).is_empty();
-    if !mirror_active {
-        return Vec::new();
-    }
-    names
-        .into_iter()
+    canonical.sort();
+    let mut issues: Vec<String> = canonical
+        .iter()
         .filter_map(|name| {
-            let drift = mirror_drift(root, &name);
+            let drift = mirror_drift(root, name);
             (!drift.is_empty()).then(|| {
                 let shown: Vec<&str> = drift.iter().take(5).map(String::as_str).collect();
                 format!(
@@ -530,7 +544,15 @@ fn mirror_issues(root: &Path) -> Vec<String> {
                 )
             })
         })
-        .collect()
+        .collect();
+    for extra in verify_skill_names_in(&root.join(MIRROR_SKILLS)) {
+        if !canonical.contains(&extra) {
+            issues.push(format!(
+                "{MIRROR_SKILLS}/{extra} has no canonical counterpart under {CANONICAL_SKILLS}/{extra}"
+            ));
+        }
+    }
+    issues
 }
 
 fn apply_mirror(source: Option<&PathBuf>, target: &Path) -> Result<&'static str, String> {
@@ -550,33 +572,28 @@ struct MirrorOp {
     rel_label: String,
     source: Option<PathBuf>,
     target: PathBuf,
-    skill_dir: PathBuf,
-    remove_skill_dir: bool,
 }
 
 fn plan_skill_mirrors(root: &Path) -> Result<Vec<MirrorOp>, String> {
-    let names = all_verify_skill_names(root);
-    if names.is_empty() {
+    let mut canonical = verify_skill_names_in(&root.join(CANONICAL_SKILLS));
+    if canonical.is_empty() || !root.join(".agents").exists() {
         return Ok(Vec::new());
     }
-    let mirror_active = root.join(".agents").exists() || !verify_skill_names_in(&root.join(MIRROR_SKILLS)).is_empty();
-    if !mirror_active {
-        return Ok(Vec::new());
-    }
+    canonical.sort();
     let mut ops = Vec::new();
-    for name in names {
+    for name in canonical {
+        let drift = mirror_drift(root, &name);
+        if drift.is_empty() {
+            continue;
+        }
         let src = skill_files(&root.join(CANONICAL_SKILLS).join(&name));
-        let skill_dir = safe_target(root, &format!("{MIRROR_SKILLS}/{name}"))?;
-        let orphan_skill = src.is_empty();
-        for rel in mirror_drift(root, &name) {
+        for rel in drift {
             let rel_label = format!("{MIRROR_SKILLS}/{name}/{rel}");
             let target = safe_target(root, &rel_label)?;
             ops.push(MirrorOp {
                 rel_label,
                 source: src.get(&rel).cloned(),
                 target,
-                skill_dir: skill_dir.clone(),
-                remove_skill_dir: orphan_skill,
             });
         }
     }
@@ -585,20 +602,13 @@ fn plan_skill_mirrors(root: &Path) -> Result<Vec<MirrorOp>, String> {
 
 fn execute_skill_mirrors(ops: Vec<MirrorOp>, dry_run: bool) -> Result<Vec<Value>, String> {
     let mut statuses = Vec::new();
-    let mut dirs_to_prune = std::collections::BTreeSet::new();
     for op in ops {
         let status = if dry_run {
             "would change"
         } else {
             apply_mirror(op.source.as_ref(), &op.target)?
         };
-        if !dry_run && op.remove_skill_dir {
-            dirs_to_prune.insert(op.skill_dir);
-        }
         statuses.push(json!({"file": op.rel_label, "status": status, "preview": ""}));
-    }
-    for dir in dirs_to_prune {
-        let _ = fs::remove_dir_all(&dir);
     }
     Ok(statuses)
 }
@@ -1006,11 +1016,19 @@ mod tests {
         assert!(issues.iter().any(|i| i.contains("verify-new")), "missing mirror dir not caught: {issues:?}");
         assert!(issues.iter().any(|i| i.contains("verify-ghost")), "orphan mirror dir not caught: {issues:?}");
         build(&root.0, false, false).unwrap();
-        assert!(mirror_issues(&root.0).is_empty());
         assert!(!root.0.join(".agents/skills/verify-demo/stale.md").exists());
-        assert!(!root.0.join(".agents/skills/verify-ghost").exists());
+        assert!(root.0.join(".agents/skills/verify-ghost/SKILL.md").is_file(), "user-authored standalone .agents verify skill must not be deleted by build");
+        fs::remove_dir_all(root.0.join(".agents/skills/verify-ghost")).unwrap();
+        assert!(mirror_issues(&root.0).is_empty());
         assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-new/SKILL.md")).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "a\n");
+
+        let standalone = crate::tests::TestRepo::new("agents-standalone");
+        fs::create_dir_all(standalone.0.join(".agents/skills/verify-mine")).unwrap();
+        fs::write(standalone.0.join(".agents/skills/verify-mine/SKILL.md"), "keep me\n").unwrap();
+        build(&standalone.0, false, false).unwrap();
+        assert_eq!(fs::read_to_string(standalone.0.join(".agents/skills/verify-mine/SKILL.md")).unwrap(), "keep me\n");
+        assert!(check(&standalone.0).is_empty());
     }
 
     #[test]

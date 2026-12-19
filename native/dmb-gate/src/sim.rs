@@ -59,6 +59,8 @@ fn py_get(obj: &Value, key: &str, default: &str) -> String {
     obj.get(key).map(py_str).unwrap_or_else(|| default.to_string())
 }
 
+const _: () = assert!(!SIM_REL.is_empty() && !SHARDS_REL.is_empty());
+
 pub fn norm_rel(raw: &str) -> String {
     let mut s = raw.trim().replace('\\', "/");
     while let Some(rest) = s.strip_prefix("./") {
@@ -576,6 +578,10 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
+fn is_ignored_os_meta(name: &str) -> bool {
+    matches!(name, ".DS_Store" | "desktop.ini" | "Thumbs.db" | ".gitkeep")
+}
+
 fn list_disk_shard_names(shards_dir: &Path) -> Result<Vec<String>, StoreError> {
     let Ok(rd) = fs::read_dir(shards_dir) else { return Ok(Vec::new()) };
     let mut names = Vec::new();
@@ -584,6 +590,9 @@ fn list_disk_shard_names(shards_dir: &Path) -> Result<Vec<String>, StoreError> {
         let path = shards_dir.join(&name);
         if is_symlink(&path) {
             return Err((format!("SIM shard {name} must not be a symlink."), "Use regular files."));
+        }
+        if !path.is_dir() && is_ignored_os_meta(&name) {
+            continue;
         }
         if path.is_dir() || !name.ends_with(".json") {
             return Err((format!("Unexpected non-shard entry {name} under `{SHARDS_REL}`."), "Keep only top-level `<proposal_id>.json` shard files."));
@@ -643,6 +652,11 @@ fn git_raw(root: &Path, source: StoreSource) -> Result<RawStore, StoreError> {
     };
     let mut pairs: Vec<(String, String)> = Vec::new();
     for path in nul_paths_of(names) {
+        if let Some(tail) = path.strip_prefix(SHARDS_REL).and_then(|s| s.strip_prefix('/')) {
+            if !tail.contains('/') && is_ignored_os_meta(tail) {
+                continue;
+            }
+        }
         let fname = direct_shard_name(&path)?.to_string();
         pairs.push((fname, path));
     }
@@ -754,9 +768,12 @@ pub fn git_merged_store(root: &Path, source: StoreSource) -> Result<Option<Merge
     fold_raw(git_raw(root, source)?)
 }
 
-fn base_store(root: &Path, base_ref: Option<&str>) -> Option<Value> {
+fn base_store(root: &Path, base_ref: Option<&str>) -> Result<Option<Value>, Finding> {
     let reference = base_ref.unwrap_or("HEAD");
-    git_merged_store(root, StoreSource::Commit(reference)).ok().flatten().map(|m| m.value)
+    match git_merged_store(root, StoreSource::Commit(reference)) {
+        Ok(opt) => Ok(opt.map(|m| m.value)),
+        Err((msg, fix)) => Err(finding("P0", "sim-schema-invalid", SIM_REL, format!("Base `{reference}` SIM invalid: {msg}"), fix)),
+    }
 }
 
 fn store_present(root: &Path) -> bool {
@@ -805,7 +822,10 @@ fn load_checked_store(root: &Path, source: StoreSource, has_base: bool) -> Resul
 
 pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Option<&str>) -> SimReport {
     let cfg = policy_config(root);
-    let base = base_store(root, base_ref);
+    let base = match base_store(root, base_ref) {
+        Ok(b) => b,
+        Err(f) => return report(true, Vec::new(), vec![f]),
+    };
     let enforced = store_present(root) || cfg.required;
     if !(enforced || base.is_some()) {
         return report(false, Vec::new(), Vec::new());
