@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 30 playbooks, 77 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 34 playbooks, 79 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -18,7 +18,7 @@ Pick the row that matches what the user has or wants.
 | PRs and issues handled with no session open | GitHub App bot (`references/techniques/github-app.md`) |
 | A spec's tickets landed as one PR | Phased build, build mode (`references/playbooks/phased-build.md`) |
 
-## Full playbooks index (30)
+## Full playbooks index (34)
 
 Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list with its steps as `<n>. <short imperative>` before task-specific items; state the reason if a step is skipped.
 
@@ -39,10 +39,14 @@ Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list wit
 | Authoring a skill | `authoring-a-skill` | Writing or editing a `SKILL.md` (first step reads `references/techniques/writing-for-agents.md`). |
 | Self-authoring | `self-authoring` | Write and prove a reusable prompt, skill, goal, or loop; run goals headless with `dmb loop` (`active_sprint`, `inventory`, `sme_gate`, escalation/fallback, `latest-summary.json`). |
 | Eval | `eval` | Test how a skill, prompt, or structure change affects agent behavior, blinded, before promoting it. |
+| Multi-phase plan | `multi-phase-plan` | Dependency-ordered multi-PR plan checklist with unit, live, and perf verification boxes, handed back before implementation. |
 | Phased build | `phased-build` | Multi-phase/PR work: Plan mode (verifiable checklist), Sprint mode (incremental sprints + SME feedback gate, remaining sprints tracked), Build mode (one spec to one PR). |
 | Wayfinder | `wayfinder` | Effort too big for one session with a foggy route: map decision tickets and resolve them until the way is clear. |
 | Babysit | `babysit` | Drive a PR or stack to merge-ready: conflicts, review threads, CI. |
 | Shipping | `shipping` | Verify a green stack, then land the contiguous verified run bottom-up, each PR on a panel pass. |
+| Autonomous run | `autonomous-run` | Own a checkable exit predicate and drive bounded iterations with event/heartbeat wakes until met. |
+| Autopilot-full | `autopilot-full` | Parallel per-PR owners off trunk verified once by an independent swarm and merged on green trunk-tested heads. |
+| Autopilot-stack | `autopilot-stack` | Run Autopilot-full verification and restacking on dependent PR chains, stopping at verified without merging. |
 | Run a goal | `run-a-goal` | Drive one goal to a checkable end unattended: session scale (completion predicate) or program scale (multi-day coordinator). |
 | Work a queue | `work-a-queue` | Turn a queue of board tasks, independent PRs (`merge`/`stack-only`), or `factory` CLI issues into merged PRs on panel passes. |
 | Setup | `setup` | One-time repo setup: tracker (`docs/deepmodebot/tracker.md`), `GLOSSARY.md`, `docs/adr/`, `CODING_STANDARDS.md`, `AGENTS.md` pointer. |
@@ -57,7 +61,7 @@ Every playbook lives at `references/playbooks/<file>.md`. Open a `todo` list wit
 
 Large cross-cutting work with no clean fit, or step-away work that must be trusted later, routes to `references/techniques/figure-it-out.md` (designs a bespoke rigorous playbook). Standing multi-day programs route to `references/playbooks/run-a-goal.md` at program scale.
 
-## Full technique triggers (77)
+## Full technique triggers (79)
 
 Each technique is one file at `references/techniques/<name>.md`. Read only what applies; skip for size **S**. Technique and playbook names mean deepmodebot's files, not same-named global skills (`tdd`, `prototype`, `teach`, `wizard`, `retro`, `handoff`).
 
@@ -87,6 +91,8 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **Measured number** → **benchmark-checklist** (`references/techniques/benchmark-checklist.md`) before reporting or acting.
 - **Prose** (reply, docs, PR body, commit) → **unslop** (`references/techniques/unslop.md`); docs and PR/commit text also → **technical-writing** (`references/techniques/technical-writing.md`).
 - **Before review** → **no-comments** (`references/techniques/no-comments.md`) on the diff (apply inline for diffs under ~20 lines).
+- **Audit & prune agent markdown** → **no-prose** (`references/techniques/no-prose.md`): move enforceable prose rules into code, types, lints, or `dmb gate`, and prune surviving text via 3-arm blinded ablation.
+- **TypeScript architecture & boundaries** → **typescript-best-practices** (`references/techniques/typescript-best-practices.md`): discriminated unions, branded primitives, constructive modeling, schemas over `as` casts, and path-encoded boundaries (`.hot.ts`, renderer/main isolation).
 - **Repeated correction & self-prompting loops** → **correct** (`references/techniques/correct.md`) at the highest rung; for prompts, skills, goals, or loops, use Self-authoring (`references/playbooks/self-authoring.md`).
 - **Any harness edit (instructions, skills, hooks, gates, policy, loop)** -> **sim** (`references/techniques/sim.md`, `dmb sim`): read Self-Improvement Memory, `propose` before evaluating, `record` evolve-set outcome; enforced by `dmb gate slop` and `dmb loop`.
 - **Words, ontology systems, durable research, or issues** -> **domain-model** (`references/techniques/domain-model.md`), **ontology-systems** (`references/techniques/ontology-systems.md` + `skill://software-architecture/references/ontology-systems-blueprint.md`), **research** (`references/techniques/research.md`, `dmb research`, opportunity probe, decision-brief), **tracker** (`references/techniques/tracker.md`).

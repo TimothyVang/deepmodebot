@@ -2469,6 +2469,40 @@ fn test_autoroute_surfaces_outer_loop_intake_automate_me_and_bend2() {
 }
 
 #[test]
+fn test_autoroute_surfaces_no_prose_typescript_and_multi_phase_plan() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+
+    let cases = [
+        ("Run no-prose to audit AGENTS.md and prune agent-facing markdown via blinded ablation", "no-prose"),
+        ("Apply typescript-best-practices to replace as casts and add branded TS types", "typescript-best-practices"),
+        ("Write a multi-phase-plan checklist for this multi-PR migration", "multi-phase-plan"),
+    ];
+    for (prompt, want) in cases {
+        let pkt = autoroute::build_menu_packet(prompt, Some(repo_root)).expect("menu packet");
+        let spec_hints = pkt["advisory_prior"]["specialized_hints"]
+            .as_array()
+            .expect("specialized_hints array");
+        assert!(
+            spec_hints.iter().any(|v| v.as_str() == Some(want)),
+            "expected {want} hint for {prompt:?}, got {spec_hints:?}"
+        );
+    }
+
+    let near = autoroute::build_menu_packet("Fix a CSS margin on the login button", Some(repo_root)).expect("near-miss packet");
+    let near_hints = near["advisory_prior"]["specialized_hints"]
+        .as_array()
+        .expect("specialized_hints array");
+    assert!(!near_hints.iter().any(|v| v.as_str() == Some("no-prose")));
+    assert!(!near_hints.iter().any(|v| v.as_str() == Some("typescript-best-practices")));
+    assert!(!near_hints.iter().any(|v| v.as_str() == Some("multi-phase-plan")));
+}
+
+#[test]
 fn test_autoroute_enforces_motion_graphics_skill_and_ignores_backend_prompts() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
