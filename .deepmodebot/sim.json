@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 77,
+  "next_id": 78,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -5023,6 +5023,56 @@
       ],
       "id": "P76",
       "name": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits sprint-accurate resume guidance",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "port-upstream-workflows-2026-12",
+          "cause_key": "deepmodebot lacked upstream workflow playbooks (autonomous-run, autopilot-full, autopilot-stack, multi-phase-plan), techniques (no-prose, typescript-best-practices), and 2026 lessons (O_zcc6Xl12g, oUxt3qG3QvE)",
+          "domain": "harness",
+          "files": [
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/autonomous-run.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/autopilot-full.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/autopilot-stack.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/playbooks/multi-phase-plan.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-prose.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/typescript-best-practices.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md",
+            "plugins/deepmodebot/skills/deepmodebot/references/techniques/correct.md",
+            "native/crates/dmb-orchestrate/src/autoroute.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            "README.md",
+            "brand/brand.json",
+            "NOTICE.md"
+          ],
+          "fixed": [
+            "no-prose-and-ts-autoroute",
+            "catalog-34-26-79-valid",
+            "dmb-check-and-ci-pass"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "no-prose-and-ts-autoroute",
+            "catalog-34-26-79-valid",
+            "dmb-check-and-ci-pass"
+          ],
+          "proposal_sha256": "3969f2502427b10d2d135f78acbb002d82d1a6c15b8f049b2f81599a6f3dc696",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Port autonomous-run, autopilot-full, autopilot-stack, multi-phase-plan playbooks, no-prose and typescript-best-practices techniques, autoroute hints, and O_zcc6Xl12g/oUxt3qG3QvE lessons into deepmodebot."
+        }
+      ],
+      "id": "P77",
+      "name": "deepmodebot lacked upstream workflow playbooks (autonomous-run, autopilot-full, autopilot-stack, multi-phase-plan), techniques (no-prose, typescript-best-practices), and 2026 lessons (O_zcc6Xl12g, oUxt3qG3QvE)",
       "opened_round": 1
     }
   ],

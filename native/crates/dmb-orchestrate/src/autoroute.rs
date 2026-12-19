@@ -23,7 +23,7 @@ pub const READ_ONLY_MODES: &[&str] = &[
     "variant-analysis", "pr-agent", "blast-radius", "sharpen", "reframe", "reflect", "recall",
     "catchup-video", "interrogate", "sme-review", "formal-verification", "statechart", "prior-art",
     "wizard", "scrape", "suggest", "teach", "why", "how", "autoroute", "goal-review",
-    "workspace-map", "open-design-evidence", "deep-stack", "seo-and-geo",
+    "workspace-map", "open-design-evidence", "deep-stack", "seo-and-geo", "multi-phase-plan",
 ];
 
 pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
@@ -32,7 +32,8 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
     "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
     "create-formal-verification-skill", "maintain-formal-verification-skill", "outer-loop-intake",
-    "automate-me", "motion-graphics",
+    "automate-me", "motion-graphics", "no-prose", "typescript-best-practices", "autonomous-run",
+    "autopilot-full", "autopilot-stack",
 ];
 
 fn size_rank(size: &str) -> usize {
@@ -123,6 +124,9 @@ fn rx() -> &'static AutorouteRegexes {
             ("prompt-upgrade", Regex::new(r"(?i)\b(?:make\s+my\s+prompt\s+better|(?:review|improve|upgrade|rewrite|fix)\s+(?:my|this)\s+prompt|convert\b.*\bdeepmode\s*prompt)\b").expect("valid regex")),
             ("grill", Regex::new(r"(?i)(?:^\s*grill(?:\s+(?:it|this|me))?\s*[?!.]*$|(?:\bare\s+you\s+sure\W+grill\b)|\bgrill\s+(?:me|this\s+plan|my\s+plan|our\s+plan|it)\b|\bpoke\s+holes\s+in\b)").expect("valid regex")),
             ("no-comments", Regex::new(r"(?i)\b(?:no[- ]comments|comment[- ]sicko|(?:strip|remove|delete|clean)\b.{0,30}\bcomments)\b").expect("valid regex")),
+            ("no-prose", Regex::new(r"(?i)\b(?:no[- ]prose|unsolicited\s+markdown|prune\s+(?:agent[- ]facing\s+)?(?:markdown|prose|rules)|blinded\s+ablation\s+on\s+(?:rules|markdown|prose)|stop\s+writing\s+markdown\s+for\s+(?:your\s+)?ai)\b").expect("valid regex")),
+            ("typescript-best-practices", Regex::new(r"(?i)\b(?:typescript[- ]best[- ]practices|branded\s+(?:ts|typescript)\s+types?|discriminated\s+unions?\b.{0,30}\b(?:ts|typescript)|remove\s+`?as`\s+casts?\b.{0,25}\b(?:ts|typescript)|(?:ts|typescript)\s+(?:type\s+guards?|exhaustiveness|\.hot\.ts))\b").expect("valid regex")),
+            ("multi-phase-plan", Regex::new(r"(?i)\b(?:multi[- ]phase[- ]plan|multi[- ]pr\s+plan\s+checklist)\b").expect("valid regex")),
             ("worktree-cleanup", Regex::new(r"(?i)\b(?:clean\s+up|prune|delete|remove)\b.{0,25}\bworktrees?\b").expect("valid regex")),
             ("code-quality", Regex::new(r"(?i)\b(?:code[- ]quality\s+(?:metrics?|check|audit|diff|report)|cognitive\s+complexity|cyclomatic\s+complexity|npath(?:\s+complexity)?|structural\s+erosion|slop\s*code\s*bench)\b").expect("valid regex")),
             ("ontology-systems", Regex::new(r"(?i)\b(?:ontolog(?:y|ies|ical)|shacl|pyshacl|linkml|object\s+types?\b.*\baction\s+types?|action\s+gate|knowledge\s+graph|semantic\s+layer|palantir[- ]style|fabric\s+iq)\b").expect("valid regex")),
