@@ -8,8 +8,8 @@
       "name": "ask-matt",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/ask-matt/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/ask-matt/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/flows.md"
@@ -26,8 +26,8 @@
       "name": "code-review",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/code-review/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/code-review/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/pr-review.md"
@@ -46,8 +46,8 @@
       "name": "codebase-design",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/codebase-design/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/codebase-design/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/architecture-review.md"
@@ -66,8 +66,8 @@
       "name": "diagnosing-bugs",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/diagnosing-bugs/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/diagnosing-bugs/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/bug-fix.md"
@@ -86,8 +86,8 @@
       "name": "domain-modeling",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/domain-modeling/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/domain-modeling/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/domain-model.md"
@@ -106,8 +106,8 @@
       "name": "grill-with-docs",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/grill-with-docs/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/grill-with-docs/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/grill.md"
@@ -126,8 +126,8 @@
       "name": "implement-spec",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/implement-spec/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/implement-spec/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/phased-build.md"
@@ -146,8 +146,8 @@
       "name": "implement",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/implement/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/implement/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/feature.md"
@@ -166,8 +166,8 @@
       "name": "improve-codebase-architecture",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/improve-codebase-architecture/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/improve-codebase-architecture/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/architecture-review.md"
@@ -186,8 +186,8 @@
       "name": "pr",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/pr/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/pr/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md"
@@ -204,8 +204,8 @@
       "name": "prototype",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/prototype/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/prototype/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/prototype.md"
@@ -222,8 +222,8 @@
       "name": "research",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/research/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/research/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md"
@@ -240,8 +240,8 @@
       "name": "retro",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/retro/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/retro/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/retro.md"
@@ -258,8 +258,8 @@
       "name": "setup-matt-pocock-skills",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/setup-matt-pocock-skills/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/setup-matt-pocock-skills/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/setup.md"
@@ -278,8 +278,8 @@
       "name": "tdd",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/tdd/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/tdd/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/tdd.md"
@@ -298,8 +298,8 @@
       "name": "to-spec",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/to-spec/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/to-spec/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/spec.md"
@@ -318,8 +318,8 @@
       "name": "to-tickets",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/to-tickets/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/to-tickets/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/tickets.md"
@@ -338,8 +338,8 @@
       "name": "triage",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/triage/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/triage/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/triage.md"
@@ -356,8 +356,8 @@
       "name": "wayfinder",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/wayfinder/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/wayfinder/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/wayfinder.md"
@@ -374,8 +374,8 @@
       "name": "wizard",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/engineering/wizard/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/wizard/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/wizard.md"
@@ -386,32 +386,14 @@
       "limits": "Documented local route only. No execution or equivalent quality claim."
     },
     {
-      "id": "mattpocock:skills/in-progress/chief-of-staff/SKILL.md",
-      "upstream": "mattpocock",
-      "path": "skills/in-progress/chief-of-staff/SKILL.md",
-      "name": "chief-of-staff",
-      "kind": "skill",
-      "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/chief-of-staff/SKILL.md",
-      "disposition": "mapped",
-      "routes": [
-        "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md"
-      ],
-      "scenarios": [],
-      "state": "mapped",
-      "evidence": [],
-      "limits": "Upstream in-progress source, not plugin-shipped. Related local workflow only; shared-wiki/CI/harness behavior is not equivalent."
-    },
-    {
       "id": "mattpocock:skills/in-progress/claude-handoff/SKILL.md",
       "upstream": "mattpocock",
       "path": "skills/in-progress/claude-handoff/SKILL.md",
       "name": "claude-handoff",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/claude-handoff/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/claude-handoff/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/handoff.md"
@@ -424,14 +406,14 @@
       "limits": "Upstream in-progress source, not plugin-shipped. Related local workflow only; shared-wiki/CI/harness behavior is not equivalent."
     },
     {
-      "id": "mattpocock:skills/in-progress/loop-me/SKILL.md",
+      "id": "mattpocock:skills/in-progress/ea/SKILL.md",
       "upstream": "mattpocock",
-      "path": "skills/in-progress/loop-me/SKILL.md",
-      "name": "loop-me",
+      "path": "skills/in-progress/ea/SKILL.md",
+      "name": "ea",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/loop-me/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/ea/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md"
@@ -442,14 +424,50 @@
       "limits": "Upstream in-progress source, not plugin-shipped. Related local workflow only; shared-wiki/CI/harness behavior is not equivalent."
     },
     {
+      "id": "mattpocock:skills/in-progress/loop-me/SKILL.md",
+      "upstream": "mattpocock",
+      "path": "skills/in-progress/loop-me/SKILL.md",
+      "name": "loop-me",
+      "kind": "skill",
+      "distribution": "in-progress",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/loop-me/SKILL.md",
+      "disposition": "mapped",
+      "routes": [
+        "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md"
+      ],
+      "scenarios": [],
+      "state": "mapped",
+      "evidence": [],
+      "limits": "Upstream in-progress source, not plugin-shipped. Related local workflow only; shared-wiki/CI/harness behavior is not equivalent."
+    },
+    {
+      "id": "mattpocock:skills/in-progress/perfect-docs/SKILL.md",
+      "upstream": "mattpocock",
+      "path": "skills/in-progress/perfect-docs/SKILL.md",
+      "name": "perfect-docs",
+      "kind": "skill",
+      "distribution": "in-progress",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/perfect-docs/SKILL.md",
+      "disposition": "mapped",
+      "routes": [
+        "plugins/deepmodebot/skills/deepmodebot/references/techniques/technical-writing.md"
+      ],
+      "scenarios": [],
+      "state": "mapped",
+      "evidence": [],
+      "limits": "Upstream in-progress source, not plugin-shipped. Related local technical-writing workflow only."
+    },
+    {
       "id": "mattpocock:skills/in-progress/setup-ts-deep-modules/SKILL.md",
       "upstream": "mattpocock",
       "path": "skills/in-progress/setup-ts-deep-modules/SKILL.md",
       "name": "setup-ts-deep-modules",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/setup-ts-deep-modules/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/setup-ts-deep-modules/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -464,8 +482,8 @@
       "name": "software-factory",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/software-factory/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/software-factory/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
@@ -482,8 +500,8 @@
       "name": "writing-beats",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/writing-beats/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/writing-beats/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -498,8 +516,8 @@
       "name": "writing-fragments",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/writing-fragments/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/writing-fragments/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -514,8 +532,8 @@
       "name": "writing-shape",
       "kind": "skill",
       "distribution": "in-progress",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/in-progress/writing-shape/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/in-progress/writing-shape/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -530,8 +548,8 @@
       "name": "git-guardrails-claude-code",
       "kind": "skill",
       "distribution": "misc-unlisted",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/misc/git-guardrails-claude-code/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/misc/git-guardrails-claude-code/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/git-guardrails.md"
@@ -548,8 +566,8 @@
       "name": "migrate-to-shoehorn",
       "kind": "skill",
       "distribution": "misc-unlisted",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/misc/migrate-to-shoehorn/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/misc/migrate-to-shoehorn/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -564,8 +582,8 @@
       "name": "scaffold-exercises",
       "kind": "skill",
       "distribution": "misc-unlisted",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/misc/scaffold-exercises/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/misc/scaffold-exercises/SKILL.md",
       "disposition": "missing",
       "routes": [],
       "scenarios": [],
@@ -574,32 +592,14 @@
       "limits": "No exercise-scaffolding workflow."
     },
     {
-      "id": "mattpocock:skills/misc/setup-pre-commit/SKILL.md",
-      "upstream": "mattpocock",
-      "path": "skills/misc/setup-pre-commit/SKILL.md",
-      "name": "setup-pre-commit",
-      "kind": "skill",
-      "distribution": "misc-unlisted",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/misc/setup-pre-commit/SKILL.md",
-      "disposition": "mapped",
-      "routes": [
-        "plugins/deepmodebot/skills/deepmodebot/references/techniques/pre-commit.md"
-      ],
-      "scenarios": [],
-      "state": "mapped",
-      "evidence": [],
-      "limits": "Documented local route only. No execution or equivalent quality claim."
-    },
-    {
       "id": "mattpocock:skills/productivity/grill-me/SKILL.md",
       "upstream": "mattpocock",
       "path": "skills/productivity/grill-me/SKILL.md",
       "name": "grill-me",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/grill-me/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/grill-me/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/grill.md"
@@ -618,8 +618,8 @@
       "name": "grilling",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/grilling/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/grilling/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/grill.md"
@@ -638,8 +638,8 @@
       "name": "handoff",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/handoff/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/handoff/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/handoff.md"
@@ -658,8 +658,8 @@
       "name": "teach",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/teach/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/teach/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/course.md"
@@ -676,8 +676,8 @@
       "name": "to-questionnaire",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/to-questionnaire/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/to-questionnaire/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/questionnaire.md"
@@ -694,8 +694,8 @@
       "name": "wait-what",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/wait-what/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/wait-what/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/re-explain.md"
@@ -712,8 +712,8 @@
       "name": "writing-for-agents",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
-      "source_url": "https://github.com/mattpocock/skills/blob/6f7f7831a625f040a8e06a0e7954826b87ce775a/skills/productivity/writing-for-agents/SKILL.md",
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "source_url": "https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/productivity/writing-for-agents/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/writing-for-agents.md"
@@ -730,8 +730,8 @@
       "name": "comment-sicko",
       "kind": "agent",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/agents/comment-sicko.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/agents/comment-sicko.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-comments.md"
@@ -748,8 +748,8 @@
       "name": "poteto-agent",
       "kind": "agent",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/agents/poteto-agent.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/agents/poteto-agent.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/SKILL.md"
@@ -766,8 +766,8 @@
       "name": "README",
       "kind": "automation",
       "distribution": "dormant-automation",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/automations/benny/README.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/automations/benny/README.md",
       "disposition": "not-applicable",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/github-app.md"
@@ -784,8 +784,8 @@
       "name": "reproduce-and-fix-issues",
       "kind": "skill",
       "distribution": "dormant-automation",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/automations/benny/skills/reproduce-and-fix-issues/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/automations/benny/skills/reproduce-and-fix-issues/SKILL.md",
       "disposition": "not-applicable",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/bug-fix.md"
@@ -804,8 +804,8 @@
       "name": "setup-benny",
       "kind": "skill",
       "distribution": "dormant-automation",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/automations/benny/skills/setup-benny/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/automations/benny/skills/setup-benny/SKILL.md",
       "disposition": "not-applicable",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/github-app.md"
@@ -822,8 +822,8 @@
       "name": "triage-issue-reports",
       "kind": "skill",
       "distribution": "dormant-automation",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/automations/benny/skills/triage-issue-reports/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/automations/benny/skills/triage-issue-reports/SKILL.md",
       "disposition": "not-applicable",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/triage.md"
@@ -840,8 +840,8 @@
       "name": "architect",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/architect/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/architect/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/architect.md"
@@ -860,8 +860,8 @@
       "name": "arena",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/arena/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/arena/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/arena.md"
@@ -878,8 +878,8 @@
       "name": "automate-me",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/automate-me/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/automate-me/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md"
@@ -896,8 +896,8 @@
       "name": "benchmark-checklist",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/benchmark-checklist/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/benchmark-checklist/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/benchmark-checklist.md"
@@ -914,8 +914,8 @@
       "name": "blast-radius",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/blast-radius/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/blast-radius/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/blast-radius.md"
@@ -932,8 +932,8 @@
       "name": "bro",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/bro/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/bro/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/re-explain.md"
@@ -950,8 +950,8 @@
       "name": "correct",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/correct/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/correct/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/correct.md"
@@ -968,8 +968,8 @@
       "name": "create-formal-verification-skill",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/create-formal-verification-skill/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/create-formal-verification-skill/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/create-formal-verification-skill/SKILL.md"
@@ -986,8 +986,8 @@
       "name": "create-verification-skill",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/create-verification-skill/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/create-verification-skill/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/create-verification-skill/SKILL.md"
@@ -1004,8 +1004,8 @@
       "name": "figure-it-out",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/figure-it-out/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/figure-it-out/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/figure-it-out.md"
@@ -1022,8 +1022,8 @@
       "name": "how",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/how/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/how/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/how.md"
@@ -1042,8 +1042,8 @@
       "name": "in-your-own-words",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/in-your-own-words/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/in-your-own-words/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/in-your-own-words.md"
@@ -1060,8 +1060,8 @@
       "name": "interrogate",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/interrogate/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/interrogate/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/interrogate.md"
@@ -1078,8 +1078,8 @@
       "name": "ketchup-video",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/ketchup-video/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/ketchup-video/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/catchup-video.md"
@@ -1096,8 +1096,8 @@
       "name": "ketchup",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/ketchup/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/ketchup/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/handoff.md"
@@ -1116,8 +1116,8 @@
       "name": "maintain-formal-verification-skill",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/maintain-formal-verification-skill/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/maintain-formal-verification-skill/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/maintain-formal-verification-skill/SKILL.md"
@@ -1134,8 +1134,8 @@
       "name": "maintain-verification-skill",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/maintain-verification-skill/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/maintain-verification-skill/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/maintain-verification-skill/SKILL.md"
@@ -1152,8 +1152,8 @@
       "name": "make-bot-ui",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/make-bot-ui/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/make-bot-ui/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/webhook-ui.md"
@@ -1170,11 +1170,29 @@
       "name": "no-comments",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/no-comments/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/no-comments/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-comments.md"
+      ],
+      "scenarios": [],
+      "state": "mapped",
+      "evidence": [],
+      "limits": "Documented local route only. No execution or equivalent quality claim."
+    },
+    {
+      "id": "pstack:skills/no-prose/SKILL.md",
+      "upstream": "pstack",
+      "path": "skills/no-prose/SKILL.md",
+      "name": "no-prose",
+      "kind": "skill",
+      "distribution": "shipped",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/no-prose/SKILL.md",
+      "disposition": "mapped",
+      "routes": [
+        "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-prose.md"
       ],
       "scenarios": [],
       "state": "mapped",
@@ -1188,8 +1206,8 @@
       "name": "poteto-help",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-help/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-help/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/flows.md"
@@ -1206,8 +1224,8 @@
       "name": "poteto-mode",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/SKILL.md"
@@ -1224,8 +1242,8 @@
       "name": "authoring-a-skill",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/authoring-a-skill.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/authoring-a-skill.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/authoring-a-skill.md"
@@ -1242,8 +1260,8 @@
       "name": "autonomous-run",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/autonomous-run.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/autonomous-run.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md"
@@ -1260,8 +1278,8 @@
       "name": "autopilot-full",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/autopilot-full.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/autopilot-full.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
@@ -1278,8 +1296,8 @@
       "name": "autopilot-stack",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/autopilot-stack.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/autopilot-stack.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
@@ -1296,8 +1314,8 @@
       "name": "babysit",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/babysit.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/babysit.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/babysit.md"
@@ -1314,8 +1332,8 @@
       "name": "bug-fix",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/bug-fix.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/bug-fix.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/bug-fix.md"
@@ -1334,8 +1352,8 @@
       "name": "eval",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/eval.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/eval.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/eval.md"
@@ -1352,8 +1370,8 @@
       "name": "feature",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/feature.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/feature.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/feature.md"
@@ -1372,8 +1390,8 @@
       "name": "hillclimb",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/hillclimb.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/hillclimb.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/hillclimb.md"
@@ -1390,8 +1408,8 @@
       "name": "investigation",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/investigation.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/investigation.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/investigation.md"
@@ -1410,8 +1428,8 @@
       "name": "multi-phase-plan",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/multi-phase-plan.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/multi-phase-plan.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/phased-build.md"
@@ -1430,8 +1448,8 @@
       "name": "opening-a-pr",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/opening-a-pr.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/opening-a-pr.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md"
@@ -1448,8 +1466,8 @@
       "name": "pause-safely",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/pause-safely.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/pause-safely.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/pause-safely.md"
@@ -1468,8 +1486,8 @@
       "name": "perf-issue",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/perf-issue.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/perf-issue.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/perf-issue.md"
@@ -1486,8 +1504,8 @@
       "name": "prototype",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/prototype.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/prototype.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/prototype.md"
@@ -1504,8 +1522,8 @@
       "name": "refactoring",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/refactoring.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/refactoring.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/refactoring.md"
@@ -1522,8 +1540,8 @@
       "name": "runtime-forensics",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/runtime-forensics.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/runtime-forensics.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/runtime-forensics.md"
@@ -1540,8 +1558,8 @@
       "name": "session-pickup",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/session-pickup.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/session-pickup.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/session-pickup.md"
@@ -1560,8 +1578,8 @@
       "name": "shipping",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/shipping.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/shipping.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/shipping.md"
@@ -1578,8 +1596,8 @@
       "name": "trace-forensics",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/trace-forensics.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/trace-forensics.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/trace-forensics.md"
@@ -1596,8 +1614,8 @@
       "name": "visual-parity",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/visual-parity.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/visual-parity.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/visual-parity.md"
@@ -1614,8 +1632,8 @@
       "name": "worktree-cleanup",
       "kind": "playbook",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/playbooks/worktree-cleanup.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/playbooks/worktree-cleanup.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/playbooks/worktree-cleanup.md"
@@ -1632,8 +1650,8 @@
       "name": "worker",
       "kind": "worker",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/poteto-mode/worker.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/poteto-mode/worker.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/worker.md"
@@ -1650,8 +1668,8 @@
       "name": "principle-attack-the-premise",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-attack-the-premise/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-attack-the-premise/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/attack-the-premise.md"
@@ -1668,8 +1686,8 @@
       "name": "principle-boundary-discipline",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-boundary-discipline/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-boundary-discipline/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/boundary-discipline.md"
@@ -1686,8 +1704,8 @@
       "name": "principle-build-the-lever",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-build-the-lever/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-build-the-lever/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/build-the-lever.md"
@@ -1704,8 +1722,8 @@
       "name": "principle-encode-lessons-in-structure",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-encode-lessons-in-structure/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-encode-lessons-in-structure/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/encode-lessons-in-structure.md"
@@ -1722,8 +1740,8 @@
       "name": "principle-exhaust-the-design-space",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-exhaust-the-design-space/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-exhaust-the-design-space/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/exhaust-the-design-space.md"
@@ -1740,8 +1758,8 @@
       "name": "principle-experience-first",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-experience-first/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-experience-first/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/experience-first.md"
@@ -1758,8 +1776,8 @@
       "name": "principle-explain-the-number",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-explain-the-number/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-explain-the-number/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/explain-the-number.md"
@@ -1776,8 +1794,8 @@
       "name": "principle-fix-root-causes",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-fix-root-causes/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-fix-root-causes/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/fix-root-causes.md"
@@ -1794,8 +1812,8 @@
       "name": "principle-foundational-thinking",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-foundational-thinking/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-foundational-thinking/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/foundational-thinking.md"
@@ -1812,8 +1830,8 @@
       "name": "principle-guard-the-context-window",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-guard-the-context-window/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-guard-the-context-window/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/guard-the-context-window.md"
@@ -1830,8 +1848,8 @@
       "name": "principle-laziness-protocol",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-laziness-protocol/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-laziness-protocol/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/laziness-protocol.md"
@@ -1848,8 +1866,8 @@
       "name": "principle-make-operations-idempotent",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-make-operations-idempotent/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-make-operations-idempotent/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/make-operations-idempotent.md"
@@ -1866,8 +1884,8 @@
       "name": "principle-migrate-callers-then-delete-legacy-apis",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/migrate-callers-then-delete-legacy-apis.md"
@@ -1884,8 +1902,8 @@
       "name": "principle-minimize-reader-load",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-minimize-reader-load/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-minimize-reader-load/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/minimize-reader-load.md"
@@ -1902,8 +1920,8 @@
       "name": "principle-model-the-domain",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-model-the-domain/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-model-the-domain/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/model-the-domain.md"
@@ -1920,8 +1938,8 @@
       "name": "principle-never-block-on-the-human",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-never-block-on-the-human/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-never-block-on-the-human/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/never-block-on-the-human.md"
@@ -1938,8 +1956,8 @@
       "name": "principle-outcome-oriented-execution",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-outcome-oriented-execution/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-outcome-oriented-execution/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/outcome-oriented-execution.md"
@@ -1956,8 +1974,8 @@
       "name": "principle-prove-it-works",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-prove-it-works/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-prove-it-works/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/prove-it-works.md"
@@ -1974,8 +1992,8 @@
       "name": "principle-redesign-from-first-principles",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-redesign-from-first-principles/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-redesign-from-first-principles/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/redesign-from-first-principles.md"
@@ -1992,8 +2010,8 @@
       "name": "principle-separate-before-serializing-shared-state",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-separate-before-serializing-shared-state/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-separate-before-serializing-shared-state/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/separate-before-serializing-shared-state.md"
@@ -2010,8 +2028,8 @@
       "name": "principle-sequence-verifiable-units",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-sequence-verifiable-units/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-sequence-verifiable-units/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/sequence-verifiable-units.md"
@@ -2028,8 +2046,8 @@
       "name": "principle-subtract-before-you-add",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-subtract-before-you-add/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-subtract-before-you-add/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/subtract-before-you-add.md"
@@ -2046,8 +2064,8 @@
       "name": "principle-test-behavior-not-implementation",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-test-behavior-not-implementation/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-test-behavior-not-implementation/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/test-behavior-not-implementation.md"
@@ -2064,8 +2082,8 @@
       "name": "principle-type-system-discipline",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/principle-type-system-discipline/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/principle-type-system-discipline/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/principles/type-system-discipline.md"
@@ -2082,8 +2100,8 @@
       "name": "recall",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/recall/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/recall/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/recall.md"
@@ -2102,8 +2120,8 @@
       "name": "reflect",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/reflect/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/reflect/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/reflect.md"
@@ -2120,8 +2138,8 @@
       "name": "reframe",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/reframe/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/reframe/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/reframe.md"
@@ -2138,8 +2156,8 @@
       "name": "setup-pstack",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/setup-pstack/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/setup-pstack/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/model-setup.md",
@@ -2157,8 +2175,8 @@
       "name": "sharpen",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/sharpen/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/sharpen/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/sharpen.md"
@@ -2175,8 +2193,8 @@
       "name": "show-me-your-work",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/show-me-your-work/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/show-me-your-work/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/show-me-your-work.md"
@@ -2193,8 +2211,8 @@
       "name": "statechart",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/statechart/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/statechart/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/statechart/SKILL.md"
@@ -2211,8 +2229,8 @@
       "name": "swarm",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/swarm/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/swarm/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md"
@@ -2229,8 +2247,8 @@
       "name": "tdd",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/tdd/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/tdd/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/tdd.md"
@@ -2249,8 +2267,8 @@
       "name": "teach",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/teach/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/teach/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/teach.md"
@@ -2267,8 +2285,8 @@
       "name": "technical-writing",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/technical-writing/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/technical-writing/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/technical-writing.md"
@@ -2285,8 +2303,8 @@
       "name": "typescript-best-practices",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/typescript-best-practices/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/typescript-best-practices/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/domain-rules/SKILL.md"
@@ -2303,8 +2321,8 @@
       "name": "unslop",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/unslop/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/unslop/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/unslop.md"
@@ -2321,8 +2339,8 @@
       "name": "why",
       "kind": "skill",
       "distribution": "shipped",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "source_url": "https://github.com/cursor/plugins/blob/b1fbf4b60ac6813b4583ccc356850dafcf492665/pstack/skills/why/SKILL.md",
+      "commit": "21fd23b108e61ccfbc99f48a07a3168dbec8e052",
+      "source_url": "https://github.com/cursor/plugins/blob/21fd23b108e61ccfbc99f48a07a3168dbec8e052/pstack/skills/why/SKILL.md",
       "disposition": "mapped",
       "routes": [
         "plugins/deepmodebot/skills/deepmodebot/references/techniques/why.md"

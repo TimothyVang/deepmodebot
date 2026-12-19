@@ -38,6 +38,7 @@ Audit every agent against all seven. Each names the failure it prevents.
 - A task is done only on an objective condition (tests pass, source verified). (AI-101)
 - Track long workflows in an explicit state object, such as a checklist of completed steps, instead of making the model reread the transcript. (AI-101)
 - Persist full state at every approval pause so the run resumes cleanly after sign-off (LangGraph checkpointing). (LANGGRAPH)
+- MUST DO: for multi-item or multi-stage agent workflows (backlog triage, bug reproduction, PR review queues), expose a state-backed list, queue, Kanban board, or pipeline view binding each item's repro command, output, diff, and review verdict, keeping external remote writes read-only until human merge; NEVER DO: funnel high-volume multi-item triage or parallel subagent queues through a single linear chat window where older items scroll out of context and require manual status polling. (KIRO-CREW)
 
 ## Context and memory
 
