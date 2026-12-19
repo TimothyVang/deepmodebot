@@ -2,12 +2,12 @@
 name: agent-harnesses
 description: "Cited facts for omp, Claude Code, Codex, Antigravity SDKs/harnesses, hooks, permissions, delegation tiers, MCP/ACP/A2A/WebMCP, and LangChain/LangGraph/Deep Agents."
 metadata:
-  as-of: "2026-11-26"
+  as-of: "2026-12-10"
 ---
 
 # Harnesses, protocols, and AI-native tooling
 
-Read when configuring or scripting omp, Claude Code, Codex, or Antigravity (`agy`), translating omp tool names, or touching MCP/ACP/A2A/WebMCP, SDKs, hooks, sandboxes, or delegation tiers. Checked 2026-11-11 (omp 18.18.9, Claude Code 2.1.322, codex-cli 0.163.0) and 2026-11-13 (Antigravity docs). Recheck flags/paths before building; `[inference]` and `[unverified]` mean what they say.
+Read when configuring or scripting omp, Claude Code, Codex, or Antigravity (`agy`), translating omp tool names, or touching MCP/ACP/A2A/WebMCP, SDKs, hooks, sandboxes, or delegation tiers. Checked 2026-11-11 (omp 18.18.9, codex-cli 0.163.0) with changelog updates on 2026-12-10 (Claude Code v2.1.341, Antigravity `agy` 1.5.28). Recheck flags/paths before building; `[inference]` and `[unverified]` mean what they say.
 
 | File | Read when |
 |---|---|

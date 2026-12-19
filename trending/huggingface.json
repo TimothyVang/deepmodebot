@@ -1,0 +1,305 @@
+{
+ "updated": "2026-12-10",
+ "items": {
+  "model:Qwen/Qwen4-35B-A3B": {
+   "id": "Qwen/Qwen4-35B-A3B",
+   "type": "model",
+   "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+   "likes": 7712,
+   "downloads": 214555,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:unsloth/Qwen4-35B-A3B-GGUF": {
+   "id": "unsloth/Qwen4-35B-A3B-GGUF",
+   "type": "model",
+   "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF",
+   "likes": 3104,
+   "downloads": 22053345,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF": {
+   "id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+   "type": "model",
+   "url": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+   "likes": 2220,
+   "downloads": 6120465,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF": {
+   "id": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "type": "model",
+   "url": "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "likes": 1353,
+   "downloads": 2238683,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:baidu/Unlimited-SVG": {
+   "id": "baidu/Unlimited-SVG",
+   "type": "model",
+   "url": "https://huggingface.co/baidu/Unlimited-SVG",
+   "likes": 3024,
+   "downloads": 35075,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:Amazon-FMR/Ergo": {
+   "id": "Amazon-FMR/Ergo",
+   "type": "model",
+   "url": "https://huggingface.co/Amazon-FMR/Ergo",
+   "likes": 2909,
+   "downloads": 39690,
+   "pipeline_tag": "text-generation",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:openbmb/MiniCPM5-15B-A2.5B": {
+   "id": "openbmb/MiniCPM5-15B-A2.5B",
+   "type": "model",
+   "url": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+   "likes": 1198,
+   "downloads": 33718,
+   "pipeline_tag": "text-generation",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:CohereLabs/cohere-transcribe-2.0": {
+   "id": "CohereLabs/cohere-transcribe-2.0",
+   "type": "model",
+   "url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+   "likes": 725,
+   "downloads": 15019,
+   "pipeline_tag": "automatic-speech-recognition",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:Qwen/Qwen4-35B-A3B-FP8": {
+   "id": "Qwen/Qwen4-35B-A3B-FP8",
+   "type": "model",
+   "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8",
+   "likes": 869,
+   "downloads": 156790,
+   "pipeline_tag": "image-text-to-text",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "model:ideogram-ai/Ideogram-4.6-dev": {
+   "id": "ideogram-ai/Ideogram-4.6-dev",
+   "type": "model",
+   "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev",
+   "likes": 478,
+   "downloads": 1481,
+   "pipeline_tag": "image-to-image",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:Vyber07/cyber-security": {
+   "id": "Vyber07/cyber-security",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/Vyber07/cyber-security",
+   "likes": 3017,
+   "downloads": 147553,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:google/physical-engineerings-last-exam": {
+   "id": "google/physical-engineerings-last-exam",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/google/physical-engineerings-last-exam",
+   "likes": 662,
+   "downloads": 897266,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:commoncrawl/atlantic-cc-v1.0": {
+   "id": "commoncrawl/atlantic-cc-v1.0",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/commoncrawl/atlantic-cc-v1.0",
+   "likes": 346,
+   "downloads": 34038,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:harness-hub/UltraTerminal": {
+   "id": "harness-hub/UltraTerminal",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/harness-hub/UltraTerminal",
+   "likes": 426,
+   "downloads": 19741,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:nvidia/simready-assets": {
+   "id": "nvidia/simready-assets",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/nvidia/simready-assets",
+   "likes": 2222,
+   "downloads": 2383680,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:r3nzsec/air-ds-2026-001-artex-mizan-chain": {
+   "id": "r3nzsec/air-ds-2026-001-artex-mizan-chain",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/r3nzsec/air-ds-2026-001-artex-mizan-chain",
+   "likes": 265,
+   "downloads": 1566,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:RPGForgeAI/librivox-character-voices": {
+   "id": "RPGForgeAI/librivox-character-voices",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/RPGForgeAI/librivox-character-voices",
+   "likes": 322,
+   "downloads": 3725,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:baidu/Unlimited-SVG": {
+   "id": "baidu/Unlimited-SVG",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/baidu/Unlimited-SVG",
+   "likes": 268,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:harness-hub/harness-leaderboard": {
+   "id": "harness-hub/harness-leaderboard",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/harness-hub/harness-leaderboard",
+   "likes": 757,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:rdata92/qwen-image-21-uncensored": {
+   "id": "rdata92/qwen-image-21-uncensored",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/rdata92/qwen-image-21-uncensored",
+   "likes": 423,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:LumineResearch/Lumine2-data": {
+   "id": "LumineResearch/Lumine2-data",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/LumineResearch/Lumine2-data",
+   "likes": 416,
+   "downloads": 38750,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:kandinskylab/Kandinsky-ImageSR-2.0-Demo": {
+   "id": "kandinskylab/Kandinsky-ImageSR-2.0-Demo",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/kandinskylab/Kandinsky-ImageSR-2.0-Demo",
+   "likes": 408,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:liumindmind/Fable-Kawaii-3D-ThreeJS": {
+   "id": "liumindmind/Fable-Kawaii-3D-ThreeJS",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/liumindmind/Fable-Kawaii-3D-ThreeJS",
+   "likes": 395,
+   "downloads": 36827,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "dataset:nvidia/USDCraft-Daily-10K": {
+   "id": "nvidia/USDCraft-Daily-10K",
+   "type": "dataset",
+   "url": "https://huggingface.co/datasets/nvidia/USDCraft-Daily-10K",
+   "likes": 339,
+   "downloads": 147404,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:rdata92/LTX-2.3-10Eros": {
+   "id": "rdata92/LTX-2.3-10Eros",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/rdata92/LTX-2.3-10Eros",
+   "likes": 490,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:hf-Asdqqq/wan2-2-i2v-v3": {
+   "id": "hf-Asdqqq/wan2-2-i2v-v3",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/hf-Asdqqq/wan2-2-i2v-v3",
+   "likes": 152,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:MiniMaxAI/minimax-h3-image": {
+   "id": "MiniMaxAI/minimax-h3-image",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/MiniMaxAI/minimax-h3-image",
+   "likes": 586,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:CohereLabs/cohere-transcribe-2.0": {
+   "id": "CohereLabs/cohere-transcribe-2.0",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/CohereLabs/cohere-transcribe-2.0",
+   "likes": 118,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:hugging-apps/bfs-best-face-swap": {
+   "id": "hugging-apps/bfs-best-face-swap",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/hugging-apps/bfs-best-face-swap",
+   "likes": 1229,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  },
+  "space:google/cellgemma": {
+   "id": "google/cellgemma",
+   "type": "space",
+   "url": "https://huggingface.co/spaces/google/cellgemma",
+   "likes": 212,
+   "downloads": 0,
+   "pipeline_tag": "",
+   "first_seen": "2026-12-10",
+   "last_seen": "2026-12-10"
+  }
+ }
+}

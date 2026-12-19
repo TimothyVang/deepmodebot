@@ -2,13 +2,14 @@
 
 Read when deepmodebot runs inside Anthropic Claude Code (CLI `claude`, its IDE extensions, the Agent SDK, or an ACP client driving it), or when you must translate a deepmodebot instruction written for omp into Claude Code tools, files, and flags.
 
-Checked: Claude Code 2.1.322 on Windows, 2026-11-11, against [code.claude.com/docs](https://code.claude.com/docs/en/overview) (canonical docs site; index at [llms.txt](https://code.claude.com/docs/llms.txt)) and local `claude --help`.
+Checked: Claude Code 2.1.322 on Windows, 2026-11-11, against [code.claude.com/docs](https://code.claude.com/docs/en/overview) (canonical docs site; index at [llms.txt](https://code.claude.com/docs/llms.txt)) and local `claude --help`; release notes reconciled through `v2.1.341` on 2026-12-10 ([v2.1.341](https://github.com/anthropics/claude-code/releases/tag/v2.1.341)).
 
 ## Auth, billing, models
 
 - Credential precedence, first wins: cloud provider (`CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY`), `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `apiKeyHelper`, `CLAUDE_CODE_OAUTH_TOKEN`, Anthropic profile, then subscription OAuth from `/login` ([authentication](https://code.claude.com/docs/en/authentication)).
 - `ANTHROPIC_API_KEY` outranks a Pro/Max/Team login. Interactive mode asks once to approve it. In `-p` mode the key is always used when present, so API billing replaces the subscription silently ([authentication](https://code.claude.com/docs/en/authentication)).
 - Subscription in CI: `claude setup-token` creates a long-lived token; export it as `CLAUDE_CODE_OAUTH_TOKEN` ([authentication](https://code.claude.com/docs/en/authentication)). Check with `claude auth status` (claude 2.1.322 --help).
+- Dynamic gateway headers (`v2.1.341+`): set `customHeadersHelper` to a command that emits HTTP headers for model requests when routing through gateways requiring short-lived tokens ([v2.1.341](https://github.com/anthropics/claude-code/releases/tag/v2.1.341)).
 - Credentials file: `~/.claude/.credentials.json` (Linux, Windows `%USERPROFILE%\.claude`), macOS Keychain ([authentication](https://code.claude.com/docs/en/authentication)).
 - Models: `--model <alias|full id>`, `/model`, or `model` setting. Aliases include `default`, `best` (= `opus`), `fable`, `opus`, `sonnet`, `haiku` ([model-config](https://code.claude.com/docs/en/model-config)).
 - Effort: `--effort low|medium|high|xhigh|max` (claude 2.1.322 --help), `/effort`, env `CLAUDE_CODE_EFFORT_LEVEL`; the keyword `ultrathink` raises effort for one turn ([model-config](https://code.claude.com/docs/en/model-config)).
@@ -83,7 +84,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 
 ## Permissions and settings
 
-- Modes: `default` (shown as Manual; CLI alias `manual`), `acceptEdits`, `plan`, `auto` (classifier), `dontAsk` (deny anything not pre-approved), `bypassPermissions` ([permission-modes](https://code.claude.com/docs/en/permission-modes)). Set via `--permission-mode` or Shift+Tab. `-p` defaults to `default`.
+- Modes: `default` (shown as Manual; CLI alias `manual`), `acceptEdits`, `plan`, `auto` (classifier), `dontAsk` (deny anything not pre-approved), `bypassPermissions` ([permission-modes](https://code.claude.com/docs/en/permission-modes)). Set via `--permission-mode` or Shift+Tab. `-p` defaults to `default`. Since `v2.1.341`, top-level `"defaultMode": "default"` in managed/user settings reliably starts in manual mode rather than auto mode ([v2.1.341](https://github.com/anthropics/claude-code/releases/tag/v2.1.341)).
 - Rule syntax `Tool(specifier)`: `Bash(npm run *)` (`Bash(ls:*)` equivalent), `Read(~/secrets/**)`, `Edit(/src/**)`, `WebFetch(domain:x.com)`, `Skill(deploy *)`, `Agent(Explore)`, bare `mcp__server__tool` ([tools-reference](https://code.claude.com/docs/en/tools-reference), [permissions](https://code.claude.com/docs/en/permissions)).
 - Evaluation order deny > ask > allow; first match wins; an allow cannot carve out of a deny. Deny rules hold even in `bypassPermissions` ([permissions](https://code.claude.com/docs/en/permissions), [permission-modes](https://code.claude.com/docs/en/permission-modes)).
 - Path rules: `//abs/path` absolute, `/path` project-relative, `~/` home ([sandboxing](https://code.claude.com/docs/en/sandboxing)).
@@ -94,6 +95,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 ## Headless and SDK
 
 - `claude -p "<prompt>"` prints and exits. `--output-format text|json|stream-json`, `--input-format stream-json`, `--json-schema '<schema>'`, `--include-partial-messages` (claude 2.1.322 --help).
+- Headless & MCP stability (`v2.1.341+`): `claude -p` prints the actual error (not a blank line) when built-in commands such as `/compact` fail, preserves earlier messages on resumed sessions, avoids autocompact thrashing on large files/images, and fixes concurrent remote MCP sessions triggering repeated sign-in prompts or dropping server elicitation answers ([v2.1.341](https://github.com/anthropics/claude-code/releases/tag/v2.1.341)).
 - Control: `--allowedTools`, `--disallowedTools`, `--tools "Read,Grep"` (restrict built-in set), `--permission-mode`, `--permission-prompts none` (auto-deny prompts), `--max-budget-usd`, `--max-turns N`, `--fallback-model`, `--append-system-prompt`, `--add-dir` (claude 2.1.322 --help; `--max-turns` in [cli-reference](https://code.claude.com/docs/en/cli-reference), not in local help).
 - MCP isolation: `--mcp-config <file|json>` with `--strict-mcp-config` (claude 2.1.322 --help).
 - Sessions: `-c/--continue`, `-r/--resume <id|name>`, `--fork-session`, `--session-id <uuid>`, `--no-session-persistence` (claude 2.1.322 --help).
