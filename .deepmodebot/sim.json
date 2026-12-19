@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 78,
+  "next_id": 79,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -5070,6 +5070,43 @@
       ],
       "id": "P77",
       "name": "Monolithic sim.json forces rebase conflicts on parallel PRs, un-unlocked flock FDs flake CI on fork, and npm test rebuilds dmb 35 times",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "dmb loop improve lacks a numeric anti-bloat ratchet, goes blind when static lints hit zero, drops SIM problems via store_status, and lacks --harness omp",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/lib.rs",
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "compounding-improve-ratchet-backlog-memory-and-omp"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "compounding-improve-ratchet-backlog-memory-and-omp"
+          ],
+          "proposal_sha256": "ff7708ec29e28d7f4de741cb48ca9066eb219a50328b0d57fcb217673f1cb909",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Add git-scoped CycleBaseline and non-dilutable mass_cc ratchet (.deepmodebot/ratchet.json), multi-sensor hotspot/perf backlog, FTS5 cycle memory writeback, compact shard-aware SIM prompt, and --harness auto|omp in dmb loop improve."
+        }
+      ],
+      "id": "P78",
+      "name": "dmb loop improve lacks a numeric anti-bloat ratchet, goes blind when static lints hit zero, drops SIM problems via store_status, and lacks --harness omp",
       "opened_round": 1
     }
   ],

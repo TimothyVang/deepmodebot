@@ -2447,6 +2447,7 @@ pub struct ImproveState {
     pub stages_done: Vec<String>,
     pub initial_findings: usize,
     pub completed: bool,
+    pub ratchet_baseline: Option<crate::improve_ratchet::CycleBaseline>,
 }
 
 impl Default for ImproveState {
@@ -2459,124 +2460,137 @@ impl Default for ImproveState {
             stages_done: Vec::new(),
             initial_findings: 0,
             completed: false,
+            ratchet_baseline: None,
         }
     }
 }
 
-struct ImproveRatchetConfig {
-    enabled: bool,
-    strict_net_negative: bool,
-    persist_floor: bool,
+impl ImproveState {
+    pub fn fresh_cycle1() -> Self {
+        Self::default()
+    }
+}
+
+pub struct ImproveRatchetConfig {
+    pub enabled: bool,
+    pub strict_net_negative: bool,
 }
 
 impl ImproveRatchetConfig {
-    fn from_inputs(
-        root: &Path,
+    pub fn from_inputs(
         fields: &BTreeMap<String, String>,
         ratchet_flag: bool,
         net_negative_flag: bool,
     ) -> Self {
         let fm = fields.get("ratchet").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+        let fm_off = matches!(fm.as_str(), "false" | "0" | "no" | "off");
         let fm_strict = fm == "strict" || fm == "net-negative";
         let fm_on = fm_strict || matches!(fm.as_str(), "true" | "1" | "yes");
-        let file_exists = root.join(crate::improve_ratchet::RATCHET_REL).is_file();
+        let enabled = ratchet_flag || (fm_on && !fm_off);
         Self {
-            enabled: ratchet_flag || fm_on || file_exists,
-            strict_net_negative: net_negative_flag || fm_strict,
-            persist_floor: ratchet_flag || fm_on || file_exists,
+            enabled,
+            strict_net_negative: net_negative_flag || (fm_strict && !fm_off),
         }
     }
 }
 
-enum ImproveAdvance {
+pub enum ImproveAdvance {
     NextStage,
     Completed,
     RatchetRejected(String),
 }
 
+pub struct ImproveCycleCtx<'a> {
+    pub root: &'a Path,
+    pub run_id: &'a str,
+    pub log_dir: &'a Path,
+    pub own: &'a HashSet<String>,
+    pub slop_skip: &'a HashSet<String>,
+    pub protect: &'a [String],
+    pub improve_cycles: usize,
+    pub ratchet_cfg: &'a ImproveRatchetConfig,
+}
+
 fn check_cycle_ratchet(
-    root: &Path,
-    protect: &[String],
-    cfg: &ImproveRatchetConfig,
+    ctx: &ImproveCycleCtx<'_>,
     cycle: usize,
     changed: &[String],
-    before_metrics: Option<&crate::improve_ratchet::RatchetMetrics>,
-    before_bytes: Option<&BTreeMap<String, Vec<u8>>>,
+    baseline: Option<&crate::improve_ratchet::CycleBaseline>,
 ) -> Result<(), String> {
-    if !cfg.enabled {
+    if !ctx.ratchet_cfg.enabled {
         return Ok(());
     }
-    let Some(base) = before_metrics else {
+    let Some(bl) = baseline else {
         return Ok(());
     };
-    let after = crate::improve_ratchet::measure_repo_metrics(root);
-    let verdict = crate::improve_ratchet::evaluate_ratchet(base, &after, cfg.strict_net_negative);
+    let Some(base_metrics) = bl.metrics.as_ref() else {
+        return Ok(());
+    };
+    let floor = crate::improve_ratchet::load_ratchet_floor(ctx.root)?;
+    let after = crate::improve_ratchet::measure_repo_metrics(ctx.root);
+    let verdict = crate::improve_ratchet::evaluate_ratchet(
+        base_metrics,
+        &after,
+        floor.as_ref(),
+        ctx.ratchet_cfg.strict_net_negative,
+    );
     if !verdict.passed {
-        if let Some(snap) = before_bytes {
-            let _ = crate::improve_ratchet::revert_changed_files(root, snap, changed, protect);
-        }
-        crate::improve_ratchet::record_cycle_memory(root, cycle, false, &verdict, changed);
+        crate::improve_ratchet::revert_to_baseline(ctx.root, bl, ctx.protect)?;
+        crate::improve_ratchet::record_cycle_memory(ctx.root, ctx.run_id, cycle, false, &verdict, changed);
         let why = verdict.reason.unwrap_or_else(|| "ratchet regression".to_string());
         return Err(format!("Ratchet rejected cycle {cycle}: {why} ({})", verdict.summary));
     }
-    if cfg.persist_floor {
-        let _ = crate::improve_ratchet::tighten_ratchet_floor(root, &after);
-    }
-    crate::improve_ratchet::record_cycle_memory(root, cycle, true, &verdict, changed);
+    crate::improve_ratchet::tighten_ratchet_floor(ctx.root, &after)?;
+    crate::improve_ratchet::record_cycle_memory(ctx.root, ctx.run_id, cycle, true, &verdict, changed);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn advance_improve_stage(
-    root: &Path,
-    log_dir: &Path,
-    own: &HashSet<String>,
-    slop_skip: &HashSet<String>,
-    protect: &[String],
-    improve_cycles: usize,
-    ratchet_cfg: &ImproveRatchetConfig,
+pub fn advance_improve_stage(
+    ctx: &ImproveCycleCtx<'_>,
     improve_state: &mut ImproveState,
     cycle_start_files: &mut BTreeMap<String, String>,
-    cycle_metrics: &mut Option<crate::improve_ratchet::RatchetMetrics>,
-    cycle_bytes: &mut Option<BTreeMap<String, Vec<u8>>>,
 ) -> ImproveAdvance {
     let s_idx = improve_state.idx;
-    let cur_files = snapshot_files(root, own);
+    let cur_files = snapshot_files(ctx.root, ctx.own);
     let changed = changed_paths(cycle_start_files, &cur_files);
     if s_idx < 2 {
         let s_name = IMPROVE_STAGES[s_idx];
         improve_state.stages_done.push(format!("c{}:{s_name}", improve_state.cycle));
         improve_state.changed = changed;
         improve_state.idx = s_idx + 1;
-        let _ = save_improve_checkpoint(log_dir, root, own, improve_state, cycle_start_files, false);
+        let _ = save_improve_checkpoint(ctx.log_dir, ctx.root, ctx.own, improve_state, cycle_start_files, false);
         return ImproveAdvance::NextStage;
     }
     if let Err(reason) = check_cycle_ratchet(
-        root,
-        protect,
-        ratchet_cfg,
+        ctx,
         improve_state.cycle,
         &changed,
-        cycle_metrics.as_ref(),
-        cycle_bytes.as_ref(),
+        improve_state.ratchet_baseline.as_ref(),
     ) {
+        let prefix = format!("c{}:", improve_state.cycle);
+        improve_state.stages_done.retain(|s| !s.starts_with(&prefix));
+        improve_state.idx = 0;
+        improve_state.changed.clear();
+        let _ = save_improve_checkpoint(ctx.log_dir, ctx.root, ctx.own, improve_state, cycle_start_files, false);
         return ImproveAdvance::RatchetRejected(reason);
     }
     improve_state.stages_done.push(format!("c{}:{}", improve_state.cycle, IMPROVE_STAGES[2]));
     improve_state.changed = changed;
-    if improve_state.cycle < improve_cycles {
+    if improve_state.cycle < ctx.improve_cycles {
         improve_state.cycle += 1;
         improve_state.idx = 0;
+        improve_state.changed.clear();
         *cycle_start_files = cur_files;
-        let keys: Vec<String> = cycle_start_files.keys().cloned().collect();
-        *cycle_metrics = Some(crate::improve_ratchet::measure_repo_metrics(root));
-        *cycle_bytes = Some(crate::improve_ratchet::capture_file_bytes(root, &keys));
-        let (_, audit_text) = collect_project_audit(root, &audit_repo(root), slop_skip);
+        improve_state.ratchet_baseline = ctx
+            .ratchet_cfg
+            .enabled
+            .then(|| crate::improve_ratchet::CycleBaseline::capture(ctx.root));
+        let (_, audit_text) = collect_project_audit(ctx.root, &audit_repo(ctx.root), ctx.slop_skip);
         improve_state.audit_text = audit_text;
-        let _ = save_improve_checkpoint(log_dir, root, own, improve_state, cycle_start_files, false);
+        let _ = save_improve_checkpoint(ctx.log_dir, ctx.root, ctx.own, improve_state, cycle_start_files, false);
         return ImproveAdvance::NextStage;
     }
-    let _ = save_improve_checkpoint(log_dir, root, own, improve_state, cycle_start_files, true);
+    let _ = save_improve_checkpoint(ctx.log_dir, ctx.root, ctx.own, improve_state, cycle_start_files, true);
     ImproveAdvance::Completed
 }
 
@@ -2674,9 +2688,9 @@ pub fn build_guardrail_block(
 }
 
 pub fn snapshot_files(root: &Path, skip: &HashSet<String>) -> BTreeMap<String, String> {
-    let empty: HashSet<String> = HashSet::new();
+    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
     let mut snap = BTreeMap::new();
-    for rel in walk_files(root, ".", skip, false, &empty) {
+    for rel in walk_files(root, ".", skip, false, &skip_names) {
         let full = root.join(&rel);
         if is_symlink_or_junction(&full) || !full.is_file() {
             continue;
@@ -2721,6 +2735,7 @@ pub fn save_improve_checkpoint(
         "changed": changed_paths(cycle_start_files, &cur),
         "completed": completed,
         "cycle_start_files": cycle_start_files,
+        "ratchet_baseline": state.ratchet_baseline,
     });
     let dest = log_dir.join("improve-checkpoint.json");
     let encoded = format!("{}\n", serde_json::to_string_pretty(&payload).unwrap_or_default());
@@ -2761,6 +2776,10 @@ pub fn load_improve_checkpoint(
             }
         }
     }
+    let ratchet_baseline = val
+        .get("ratchet_baseline")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     Some((
         ImproveState {
             idx: idx.min(2),
@@ -2770,6 +2789,7 @@ pub fn load_improve_checkpoint(
             stages_done,
             initial_findings,
             completed: false,
+            ratchet_baseline,
         },
         cycle_start,
     ))
@@ -3436,6 +3456,7 @@ fn build_code_quality_block(root: &Path) -> String {
     format!("{}\n\n", cq_lines.join("\n"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_iteration_prompt(
     fields: &BTreeMap<String, String>,
     root: &Path,
@@ -3450,6 +3471,7 @@ fn build_iteration_prompt(
     limit: usize,
     stalled_turns: usize,
     improve_block: &str,
+    focus_files: &[String],
 ) -> String {
     let feedback = if output.len() > 4000 {
         let head: String = output.chars().take(2000).collect();
@@ -3474,14 +3496,20 @@ fn build_iteration_prompt(
         || root.join(sim::SIM_REL).exists()
         || root.join(".deepmodebot/sim/shards").is_dir()
     {
-        crate::improve_ratchet::load_sim_store_for_prompt(root)
-            .map(|st| format!("{}\n\n", crate::improve_ratchet::render_compact_sim_prompt(&st, "proposer", &[], 6)))
+        sim::load_merged_store(root)
+            .ok()
+            .flatten()
+            .map(|m| format!("{}\n\n", crate::improve_ratchet::render_compact_sim_prompt(&m.value, "proposer", focus_files, 6)))
             .unwrap_or_default()
     } else {
         String::new()
     };
     let goal_str = fields.get("goal").map(String::as_str).unwrap_or("");
-    let memory_block = crate::improve_ratchet::recall_loop_memory_block(root, goal_str, &[]);
+    let memory_block = if improve_block.is_empty() {
+        String::new()
+    } else {
+        crate::improve_ratchet::recall_loop_memory_block(root, goal_str, focus_files)
+    };
     let spec_rubric_block = build_spec_rubric_block(root, fields);
     let code_quality_block = build_code_quality_block(root);
     let parsed_code = check_code.parse::<i32>().ok();
@@ -4709,6 +4737,12 @@ fn parse_loop_cli_opts(action: &str, args: &[String]) -> Result<LoopCliOpts, Str
         }
         i += 1;
     }
+    if opts.init_ratchet && action != "audit" {
+        return Err(format!("loop {action}: --init-ratchet is only supported on `audit`"));
+    }
+    if opts.ratchet_flag && !matches!(action, "improve" | "run") {
+        return Err(format!("loop {action}: --ratchet/--net-negative are only supported on `improve` or `run`"));
+    }
     Ok(opts)
 }
 
@@ -4770,8 +4804,8 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             Err(_) => lex_clean(&p),
         };
         if init_ratchet {
-            let floor = crate::improve_ratchet::measure_repo_metrics(&root);
-            if let Err(e) = crate::improve_ratchet::save_ratchet_floor(&root, &floor) {
+            let cand = crate::improve_ratchet::measure_repo_metrics(&root);
+            if let Err(e) = crate::improve_ratchet::tighten_ratchet_floor(&root, &cand) {
                 eprintln!("{e}");
                 return ExitCode::from(1);
             }
@@ -5026,7 +5060,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let raw_harness = harness_opt
                 .or_else(|| parsed.fields.get("harness").cloned())
                 .unwrap_or_else(|| "claude".to_string());
-            let harness = match crate::improve_ratchet::resolve_loop_harness(&raw_harness) {
+            let harness = match crate::improve_ratchet::resolve_loop_harness(&raw_harness, dry_run) {
                 Ok(h) => h,
                 Err(e) => {
                     eprintln!("{e}");
@@ -5112,6 +5146,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     limit,
                     0,
                     &imp_block,
+                    &[],
                 );
                 println!("{}", shlex_join(&cmd));
                 println!("prompt on stdin:\n{ptext}");
@@ -5277,26 +5312,24 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             }
 
             let ratchet_cfg = ImproveRatchetConfig::from_inputs(
-                &root,
                 &parsed.fields,
                 ratchet_flag,
                 net_negative_flag,
             );
-            let mut improve_state = ImproveState::default();
+            let mut improve_state = ImproveState::fresh_cycle1();
             let mut cycle_start_files = if is_improve {
                 snapshot_files(&root, &own)
             } else {
                 BTreeMap::new()
             };
-            let mut cycle_metrics = is_improve.then(|| crate::improve_ratchet::measure_repo_metrics(&root));
-            let mut cycle_bytes = is_improve.then(|| {
-                let keys: Vec<String> = cycle_start_files.keys().cloned().collect();
-                crate::improve_ratchet::capture_file_bytes(&root, &keys)
-            });
             if is_improve {
                 if let Some((loaded, csf)) = load_improve_checkpoint(&log_dir) {
                     improve_state = loaded;
                     cycle_start_files = csf;
+                }
+                if ratchet_cfg.enabled && improve_state.ratchet_baseline.is_none() {
+                    improve_state.ratchet_baseline =
+                        Some(crate::improve_ratchet::CycleBaseline::capture(&root));
                 }
                 let (init_items, audit_text) = collect_project_audit(&root, &audit_repo(&root), &slop_skip);
                 improve_state.audit_text = audit_text;
@@ -5390,6 +5423,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         limit,
                         unchanged,
                         &imp_block,
+                        &improve_state.changed,
                     );
                     let env_map = merged_env(&[], dmb_core::env::STRIPPED_API_KEYS);
                     let iter_start = Instant::now();
@@ -5528,19 +5562,17 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
 
 
                 if cur_code == Some(0) && is_improve {
-                    match advance_improve_stage(
-                        &root,
-                        &log_dir,
-                        &own,
-                        &slop_skip,
-                        &protect,
+                    let ctx = ImproveCycleCtx {
+                        root: &root,
+                        run_id: &run_id,
+                        log_dir: &log_dir,
+                        own: &own,
+                        slop_skip: &slop_skip,
+                        protect: &protect,
                         improve_cycles,
-                        &ratchet_cfg,
-                        &mut improve_state,
-                        &mut cycle_start_files,
-                        &mut cycle_metrics,
-                        &mut cycle_bytes,
-                    ) {
+                        ratchet_cfg: &ratchet_cfg,
+                    };
+                    match advance_improve_stage(&ctx, &mut improve_state, &mut cycle_start_files) {
                         ImproveAdvance::NextStage => {
                             unchanged = 0;
                             consecutive_failures = 0;

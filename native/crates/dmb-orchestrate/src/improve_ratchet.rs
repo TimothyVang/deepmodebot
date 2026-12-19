@@ -1,12 +1,14 @@
-use dmb_core::paths::{atomic_write_text, real_path};
+use dmb_core::git::git;
+use dmb_core::paths::{atomic_write_bytes, atomic_write_text, real_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 pub const RATCHET_REL: &str = ".deepmodebot/ratchet.json";
-const MAX_SNAPSHOT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIRTY_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_DIRTY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RatchetMetrics {
@@ -18,6 +20,15 @@ pub struct RatchetMetrics {
     pub mass_cc: f64,
     pub trivial_wrappers: usize,
     pub skill_md_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CycleBaseline {
+    pub metrics: Option<RatchetMetrics>,
+    pub pre_untracked: BTreeSet<String>,
+    pub pre_oversized: BTreeSet<String>,
+    #[serde(default)]
+    pub pre_dirty_hex: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +47,15 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
+}
+
+fn norm_slash_lower(rel: &str) -> String {
+    rel.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn is_skipped(rel: &str, skip: &HashSet<String>) -> bool {
+    let key = norm_slash_lower(rel);
+    skip.iter().any(|s| key.starts_with(&norm_slash_lower(s)))
 }
 
 fn skill_dir_md_bytes(dir: &Path) -> u64 {
@@ -88,7 +108,8 @@ pub fn load_ratchet_floor(root: &Path) -> Result<Option<RatchetMetrics>, String>
         return Err(format!("refusing symlinked ratchet file: {}", path.display()));
     }
     let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let parsed: RatchetMetrics = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let parsed: RatchetMetrics =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid {RATCHET_REL}: {e}"))?;
     Ok(Some(parsed))
 }
 
@@ -126,16 +147,41 @@ pub fn tighten_ratchet_floor(root: &Path, candidate: &RatchetMetrics) -> Result<
     Ok(next)
 }
 
+fn check_floor_bounds(
+    before: &RatchetMetrics,
+    after: &RatchetMetrics,
+    floor: Option<&RatchetMetrics>,
+    strict_net_negative: bool,
+    test_delta: isize,
+) -> Option<String> {
+    let fl = floor?;
+    let max_wrappers = fl.trivial_wrappers.max(before.trivial_wrappers);
+    if after.trivial_wrappers > max_wrappers {
+        return Some(format!(
+            "trivial wrappers ({}) exceed ratchet floor ({max_wrappers})",
+            after.trivial_wrappers
+        ));
+    }
+    let max_lines = fl.code_lines.max(before.code_lines);
+    if strict_net_negative && test_delta <= 0 && after.code_lines > max_lines {
+        return Some(format!(
+            "code lines ({}) exceed ratchet floor ({max_lines})",
+            after.code_lines
+        ));
+    }
+    None
+}
+
 pub fn evaluate_ratchet(
     before: &RatchetMetrics,
     after: &RatchetMetrics,
+    floor: Option<&RatchetMetrics>,
     strict_net_negative: bool,
 ) -> RatchetVerdict {
     let loc_delta = after.code_lines as isize - before.code_lines as isize;
     let test_delta = after.test_lines as isize - before.test_lines as isize;
     let cc_delta = round2(after.high_cc_mass_pct - before.high_cc_mass_pct);
     let mass_delta = round2(after.mass_cc - before.mass_cc);
-    let real_cc_drop = after.mass_cc + 0.01 < before.mass_cc;
     let skill_delta = after.skill_md_bytes as i128 - before.skill_md_bytes as i128;
     let summary = format!(
         "code_sloc {} -> {} ({:+}), test_sloc {} -> {} ({:+}), mass_cc {:.2} -> {:.2} ({:+.2}), high_cc_pct {:.2} -> {:.2} ({:+.2}), wrappers {} -> {}, skill_bytes {} -> {}",
@@ -147,97 +193,173 @@ pub fn evaluate_ratchet(
         before.skill_md_bytes, after.skill_md_bytes
     );
     let improved = loc_delta < 0
-        || real_cc_drop
+        || mass_delta < -0.5
         || skill_delta < 0
         || (test_delta > 0 && cc_delta <= 0.05 && after.trivial_wrappers <= before.trivial_wrappers);
 
+    let fail = |reason: String| RatchetVerdict { passed: false, improved: false, summary: summary.clone(), reason: Some(reason) };
+
     if after.trivial_wrappers > before.trivial_wrappers {
-        return RatchetVerdict {
-            passed: false,
-            improved: false,
-            summary,
-            reason: Some("trivial wrapper count increased".to_string()),
-        };
+        return fail("trivial wrapper count increased".to_string());
+    }
+    if test_delta < 0 {
+        return fail(format!("test lines decreased ({test_delta:+})"));
     }
     if cc_delta > 0.25 {
-        return RatchetVerdict {
-            passed: false,
-            improved: false,
-            summary,
-            reason: Some(format!("high-CC mass regressed by +{cc_delta:.2}% (> 0.25% cap)")),
-        };
+        return fail(format!("high-CC mass share regressed by +{cc_delta:.2}% (> 0.25% cap)"));
     }
-    if strict_net_negative && loc_delta > 0 && test_delta <= 0 && !real_cc_drop {
-        return RatchetVerdict {
-            passed: false,
-            improved: false,
-            summary,
-            reason: Some(format!(
-                "net code lines grew (+{loc_delta}) without adding tests or lowering total cyclomatic mass"
-            )),
-        };
+    if loc_delta >= 10 && mass_delta > (loc_delta as f64) * 0.50 {
+        return fail(format!(
+            "cyclomatic mass grew disproportionately (+{mass_delta:.2} CC across +{loc_delta} code lines)"
+        ));
+    }
+    if let Some(floor_err) = check_floor_bounds(before, after, floor, strict_net_negative, test_delta) {
+        return fail(floor_err);
+    }
+    if strict_net_negative && loc_delta > 0 {
+        let well_tested_growth = test_delta * 2 >= loc_delta && mass_delta <= 0.0;
+        let major_cc_win = loc_delta <= 10 && mass_delta <= -3.0;
+        if !(well_tested_growth || major_cc_win) {
+            return fail(format!(
+                "strict net-negative mode rejected +{loc_delta} code lines (test_delta {test_delta:+}, mass_cc {mass_delta:+.2})"
+            ));
+        }
     }
     RatchetVerdict { passed: true, improved, summary, reason: None }
 }
 
-pub fn capture_file_bytes(root: &Path, rel_paths: &[String]) -> BTreeMap<String, Vec<u8>> {
-    let mut map = BTreeMap::new();
-    for rel in rel_paths {
-        let full = root.join(rel);
-        if is_symlink(&full) || !full.is_file() {
-            continue;
-        }
-        if fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) <= MAX_SNAPSHOT_FILE_BYTES {
-            if let Ok(bytes) = fs::read(&full) {
-                map.insert(rel.clone(), bytes);
-            }
-        }
+fn git_nul_list(root: &Path, args: &[&str]) -> Vec<String> {
+    let out = git(root, args);
+    if out.code != 0 {
+        return Vec::new();
     }
-    map
+    out.stdout
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\\', "/"))
+        .collect()
 }
 
-pub fn revert_changed_files(
+impl CycleBaseline {
+    pub fn capture(root: &Path) -> Self {
+        let metrics = Some(measure_repo_metrics(root));
+        let untracked: BTreeSet<String> =
+            git_nul_list(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+                .into_iter()
+                .collect();
+        let mut dirty_candidates: BTreeSet<String> = untracked.clone();
+        for p in git_nul_list(root, &["diff", "--name-only", "HEAD", "-z"]) {
+            dirty_candidates.insert(p);
+        }
+        let mut pre_dirty_hex = BTreeMap::new();
+        let mut pre_oversized = BTreeSet::new();
+        let mut used_bytes = 0usize;
+        for rel in dirty_candidates {
+            if rel.starts_with(".scratch/") {
+                continue;
+            }
+            let full = root.join(&rel);
+            if is_symlink(&full) {
+                pre_oversized.insert(rel);
+                continue;
+            }
+            if !full.exists() {
+                pre_dirty_hex.insert(rel, None);
+                continue;
+            }
+            let len = fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX);
+            if len > MAX_DIRTY_FILE_BYTES || used_bytes.saturating_add(len as usize) > MAX_TOTAL_DIRTY_BYTES {
+                pre_oversized.insert(rel);
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&full) {
+                used_bytes += bytes.len();
+                pre_dirty_hex.insert(rel, Some(hex::encode(bytes)));
+            }
+        }
+        Self { metrics, pre_untracked: untracked, pre_oversized, pre_dirty_hex }
+    }
+}
+
+fn is_revert_protected(rel: &str, protected: &[String]) -> bool {
+    rel == RATCHET_REL
+        || rel.starts_with(".scratch/")
+        || protected.iter().any(|p| norm_slash_lower(rel) == norm_slash_lower(p) || norm_slash_lower(rel).starts_with(&format!("{}/", norm_slash_lower(p))))
+}
+
+fn prune_empty_parents(root: &Path, file_path: &Path) {
+    let canon_root = real_path(root);
+    let mut cur = file_path.parent();
+    while let Some(dir) = cur {
+        if real_path(dir) == canon_root || !dir.starts_with(root) {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
+}
+
+fn restore_dirty_entry(root: &Path, rel: &str, entry: &Option<String>) -> Result<bool, String> {
+    let full = root.join(rel);
+    if is_symlink(&full) {
+        return Ok(false);
+    }
+    match entry {
+        Some(encoded) => {
+            let bytes = hex::decode(encoded).map_err(|e| e.to_string())?;
+            atomic_write_bytes(&full, &bytes).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        None => {
+            if full.is_file() {
+                fs::remove_file(&full).map_err(|e| e.to_string())?;
+                prune_empty_parents(root, &full);
+                return Ok(true);
+            }
+            Ok(false)
+        }
+    }
+}
+
+pub fn revert_to_baseline(
     root: &Path,
-    before: &BTreeMap<String, Vec<u8>>,
-    changed: &[String],
+    baseline: &CycleBaseline,
     protected: &[String],
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut reverted = Vec::new();
-    for rel in changed {
-        if rel == RATCHET_REL
-            || rel.starts_with(".scratch/")
-            || protected.iter().any(|p| p.eq_ignore_ascii_case(rel))
+    let mut tracked_changed: BTreeSet<String> =
+        git_nul_list(root, &["diff", "--name-only", "HEAD", "-z"]).into_iter().collect();
+    for k in baseline.pre_dirty_hex.keys() {
+        tracked_changed.insert(k.clone());
+    }
+    for rel in tracked_changed {
+        if is_revert_protected(&rel, protected) || baseline.pre_oversized.contains(&rel) {
+            continue;
+        }
+        if let Some(saved) = baseline.pre_dirty_hex.get(&rel) {
+            if restore_dirty_entry(root, &rel, saved)? {
+                reverted.push(rel);
+            }
+        } else if git(root, &["-c", "core.autocrlf=false", "checkout", "-q", "HEAD", "--", &rel]).code == 0 {
+            reverted.push(rel);
+        }
+    }
+    for rel in git_nul_list(root, &["ls-files", "--others", "--exclude-standard", "-z"]) {
+        if is_revert_protected(&rel, protected)
+            || baseline.pre_untracked.contains(&rel)
+            || baseline.pre_oversized.contains(&rel)
         {
             continue;
         }
-        let full = root.join(rel);
-        if is_symlink(&full) {
-            continue;
-        }
-        match before.get(rel) {
-            Some(bytes) => {
-                if atomic_write_text_or_bytes(&full, bytes).is_ok() {
-                    reverted.push(rel.clone());
-                }
-            }
-            None if full.is_file() => {
-                if fs::remove_file(&full).is_ok() {
-                    reverted.push(rel.clone());
-                }
-            }
-            None => {}
+        let full = root.join(&rel);
+        if !is_symlink(&full) && full.is_file() && fs::remove_file(&full).is_ok() {
+            prune_empty_parents(root, &full);
+            reverted.push(rel);
         }
     }
-    reverted
-}
-
-fn atomic_write_text_or_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    dmb_core::paths::atomic_write_bytes(path, bytes).map_err(|e| e.to_string())
-}
-
-fn is_skipped(rel: &str, skip: &HashSet<String>) -> bool {
-    let low = rel.to_ascii_lowercase();
-    skip.iter().any(|s| low.starts_with(&s.to_ascii_lowercase()))
+    Ok(reverted)
 }
 
 fn collect_quality_hotspots(
@@ -317,16 +439,20 @@ pub fn collect_deep_backlog(root: &Path, skip: &HashSet<String>) -> Vec<String> 
 
 pub fn record_cycle_memory(
     root: &Path,
+    run_id: &str,
     cycle: usize,
     accepted: bool,
     verdict: &RatchetVerdict,
     changed: &[String],
 ) {
+    if accepted && changed.is_empty() {
+        return;
+    }
     let files_preview: Vec<&str> = changed.iter().take(6).map(String::as_str).collect();
     let files_str = if files_preview.is_empty() { "none".to_string() } else { files_preview.join(", ") };
     let (key, kind, prio, tags, body) = if accepted {
         (
-            format!("improve-cycle-{cycle}-accepted"),
+            format!("improve-{run_id}-c{cycle}-accepted"),
             "ci_result",
             1,
             "improve,ratchet,accepted",
@@ -335,7 +461,7 @@ pub fn record_cycle_memory(
     } else {
         let why = verdict.reason.as_deref().unwrap_or("ratchet check failed");
         (
-            format!("improve-cycle-{cycle}-dead-end"),
+            format!("improve-{run_id}-c{cycle}-dead-end"),
             "gotcha",
             2,
             "improve,ratchet,dead-end",
@@ -363,6 +489,21 @@ pub fn recall_loop_memory_block(root: &Path, goal: &str, changed: &[String]) -> 
     format!("{}\n\n", dmb_state::memory::format_xml(&payload))
 }
 
+fn sanitize_xml_text(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\r' | '\n' => ' ',
+            '<' => '(',
+            '>' => ')',
+            '&' => '+',
+            other => other,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn problem_touches_focus(prob: &Value, focus_files: &[String]) -> bool {
     if focus_files.is_empty() {
         return false;
@@ -376,62 +517,6 @@ fn problem_touches_focus(prob: &Value, focus_files: &[String]) -> bool {
             })
         })
     })
-}
-
-pub fn load_sim_store_for_prompt(root: &Path) -> Option<Value> {
-    let base_path = root.join(dmb_gate::sim::SIM_REL);
-    let shards_dir = root.join(".deepmodebot/sim/shards");
-    if is_symlink(&base_path) || is_symlink(&shards_dir) {
-        return None;
-    }
-    let mut data = if base_path.is_file() {
-        fs::read_to_string(&base_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())?
-    } else if shards_dir.is_dir() {
-        json!({"schema_version": 1, "paper": "https://arxiv.org/abs/2611.18856", "next_id": 1, "carried_from": null, "aliases": {}, "problems": []})
-    } else {
-        return None;
-    };
-    merge_sim_shards(&mut data, &shards_dir);
-    Some(data)
-}
-
-fn merge_sim_shards(data: &mut Value, shards_dir: &Path) {
-    let Ok(entries) = fs::read_dir(shards_dir) else { return };
-    let mut paths: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json") && !is_symlink(p))
-        .collect();
-    paths.sort();
-    for p in paths {
-        let Some(shard) = fs::read_to_string(&p)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        else {
-            continue;
-        };
-        apply_sim_shard(data, &shard);
-    }
-}
-
-fn apply_sim_shard(data: &mut Value, shard: &Value) {
-    let Some(pid) = shard.get("problem_id").and_then(Value::as_str) else { return };
-    let Some(att) = shard.get("attempt").filter(|v| v.is_object()).cloned() else { return };
-    let Some(probs) = data.get_mut("problems").and_then(Value::as_array_mut) else { return };
-    if let Some(existing) = probs.iter_mut().find(|pr| pr["id"].as_str() == Some(pid)) {
-        if let Some(arr) = existing.get_mut("attempts").and_then(Value::as_array_mut) {
-            arr.push(att);
-        }
-    } else {
-        probs.push(json!({
-            "id": pid,
-            "name": shard.get("name").and_then(Value::as_str).unwrap_or(""),
-            "opened_round": shard.get("opened_round").and_then(Value::as_i64).unwrap_or(1),
-            "attempts": [att],
-        }));
-    }
 }
 
 pub fn render_compact_sim_prompt(
@@ -451,8 +536,8 @@ pub fn render_compact_sim_prompt(
         if idx >= cutoff || problem_touches_focus(prob, focus_files) {
             detailed.push(prob.clone());
         } else {
-            let pid = prob["id"].as_str().unwrap_or("?");
-            let name = prob["name"].as_str().unwrap_or("");
+            let pid = sanitize_xml_text(prob["id"].as_str().unwrap_or("?"));
+            let name = sanitize_xml_text(prob["name"].as_str().unwrap_or(""));
             let n_att = prob["attempts"].as_array().map_or(0, Vec::len);
             digest_lines.push(format!("- {pid}: {name} ({n_att} attempt(s))"));
         }
@@ -473,15 +558,21 @@ pub fn render_compact_sim_prompt(
     rendered
 }
 
-pub fn resolve_loop_harness(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if !trimmed.eq_ignore_ascii_case("auto") {
-        return Ok(trimmed.to_string());
+pub fn resolve_loop_harness(raw: &str, dry_run: bool) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err("harness name cannot be empty; use auto, claude, codex, agy, or omp".to_string());
+    }
+    if norm != "auto" {
+        return Ok(norm);
     }
     for candidate in ["claude", "codex", "agy", "omp"] {
         if dmb_core::process::which(candidate).is_some() {
             return Ok(candidate.to_string());
         }
+    }
+    if dry_run {
+        return Ok("claude".to_string());
     }
     Err("no supported harness binary found on PATH (checked claude, codex, agy, omp)".to_string())
 }

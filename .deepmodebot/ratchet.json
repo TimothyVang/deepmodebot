@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "code_lines": 168212,
-  "test_lines": 23002,
-  "functions": 5095,
-  "high_cc_mass_pct": 77.4,
-  "mass_cc": 306419.15,
+  "code_lines": 168889,
+  "test_lines": 23107,
+  "functions": 5136,
+  "high_cc_mass_pct": 77.3,
+  "mass_cc": 307000.77,
   "trivial_wrappers": 8,
-  "skill_md_bytes": 2426716
+  "skill_md_bytes": 2434209
 }
