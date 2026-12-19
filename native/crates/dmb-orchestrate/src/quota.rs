@@ -1094,6 +1094,7 @@ pub fn compute_quota_plan(
         _ => "M",
     };
     let nested = matches!(outer_harness, "teamwork" | "swarm" | "subagent");
+    let merge_panel_seats = usize::from(is_merge_gate) * 3;
     let subagent_models = json!({
         "scout": "flash_lite",
         "researcher": "flash",
@@ -1112,14 +1113,14 @@ pub fn compute_quota_plan(
             "nested_anti_stacking": true,
             "max_subagents_per_task": 0,
             "max_review_subagents": 0,
-            "panel_seats": 0,
+            "panel_seats": merge_panel_seats,
             "max_review_rounds": 1,
             "max_parallel_worktrees": 1,
             "review_strategy": "inline-4-lens-plus-deterministic-scripts",
             "rereview_strategy": "delta-only-inline",
             "subagent_models": subagent_models,
             "rationale": format!(
-                "Outer orchestrator '{outer_harness}' already owns multi-agent verification waves; suppressing nested subagent fan-out prevents the 20-30x multiplier."
+                "Outer orchestrator '{outer_harness}' owns multi-agent verification waves; child keeps max_subagents=0 and reuses the outer wave for merge only when it supplies 3 independent evidence-backed votes at the exact head."
             ),
         });
     }
@@ -1146,15 +1147,15 @@ pub fn compute_quota_plan(
             "budget_mode": "lean-single-bundle",
             "outer_harness": "none",
             "nested_anti_stacking": false,
-            "max_subagents_per_task": 1,
+            "max_subagents_per_task": merge_panel_seats.max(1),
             "max_review_subagents": 1,
-            "panel_seats": if is_merge_gate { 1 } else { 0 },
+            "panel_seats": merge_panel_seats,
             "max_review_rounds": 2,
             "max_parallel_worktrees": if lean_mode { 1 } else { 2 },
             "review_strategy": "single-prosecutor-bundle-all-4-lenses",
             "rereview_strategy": "delta-only-reuse-warm-reviewer",
             "subagent_models": subagent_models,
-            "rationale": "Use one reviewer for all lenses and send only changed hunks for follow-up review.",
+            "rationale": "Use one reviewer for all lenses, reserve 3 panel seats at the merge gate, and send only changed hunks for follow-up review.",
         });
     }
 
@@ -1165,7 +1166,7 @@ pub fn compute_quota_plan(
         "nested_anti_stacking": false,
         "max_subagents_per_task": if !is_merge_gate { 3 } else { 5 },
         "max_review_subagents": max_rev,
-        "panel_seats": if is_merge_gate { 3 } else { 0 },
+        "panel_seats": merge_panel_seats,
         "max_review_rounds": 2,
         "max_parallel_worktrees": 2,
         "review_strategy": if max_rev == 2 { "bundle-prosecutor-plus-security-split" } else { "single-prosecutor-bundle-all-4-lenses" },
