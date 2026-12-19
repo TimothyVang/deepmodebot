@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 76,
+  "next_id": 77,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4923,8 +4923,77 @@
         {
           "accepted": true,
           "backfilled": false,
+          "benchmark": "codex-persistent-hooks",
+          "cause_key": "Codex lacks native persistent Stop/PreToolUse hooks and cd <worktree> && gh pr merge checks unrelated session worktrees",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/src/common.rs",
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-hooks/src/lib.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md",
+            "plugins/deepmodebot/skills/agent-harnesses/references/codex.md"
+          ],
+          "fixed": [
+            "codex-persistent-hooks-and-worktree-merge"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "codex-persistent-hooks-and-worktree-merge"
+          ],
+          "proposal_sha256": "a3fa1972258f0db4bf02b7db9b7295ec360718c62e4173dc7323a23871a1e8fa",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Add native dmb hook codex persistent lifecycle adapter and scope cd <worktree> && gh pr merge to the target same-repo worktree."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "codex-persistent-hooks",
+          "cause_key": "P75",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-hooks/src/codex.rs",
+            "native/crates/dmb-hooks/src/target.rs",
+            "native/crates/dmb-hooks/tests/hooks_tests.rs",
+            "plugins/deepmodebot/skills/agent-harnesses/references/codex.md",
+            ".omp/skills/verify-deepmodebot/features/delivery.md",
+            ".agents/skills/verify-deepmodebot/features/delivery.md"
+          ],
+          "fixed": [
+            "codex-stop-schema-indented-patch-and-toplevel-merge"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "codex-stop-schema-indented-patch-and-toplevel-merge"
+          ],
+          "proposal_sha256": "211aad4d750aa769f71ce8fd2ef4c065054d1e058e1a27dec8d23be8f9ef0205",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Drop non-schema pause field from Codex Stop JSON, trim leading whitespace on apply_patch headers, require worktree top-level on merge cd, and make Codex mark files atomic and fail-active."
+        }
+      ],
+      "id": "P75",
+      "name": "Codex lacks native persistent Stop/PreToolUse hooks and cd <worktree> && gh pr merge checks unrelated session worktrees",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
           "benchmark": "persistent-prove-rebind-resume",
-          "cause_key": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits resume guidance",
+          "cause_key": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits sprint-accurate resume guidance",
           "domain": "harness",
           "files": [
             "native/crates/dmb-state/src/spec_rubric/execution.rs",
@@ -4944,44 +5013,16 @@
           "predicted": [
             "prove-pending-rebind-completed-and-loop-guidance"
           ],
-          "proposal_sha256": "262f524380d8e77bc6eebd099a6e903643fae3641a3b6a86a8906c09e4353112",
+          "proposal_sha256": "f66a76ed5df5879929bedbf194aee5247a1e24efc42846fecf25c5fe3005fd8e",
           "round": 1,
           "sample": "s1",
           "split": "evolve",
           "total": 1,
-          "what": "Make dmb prove verify unverified open specs alongside stale proofs, auto-rebind completed sole session boards on dmb start, and surface guided resume commands in dmb loop status."
-        },
-        {
-          "accepted": true,
-          "backfilled": false,
-          "benchmark": "persistent-prove-rebind-resume",
-          "cause_key": "P75",
-          "domain": "harness",
-          "files": [
-            "native/crates/dmb-state/src/spec_rubric.rs",
-            "native/crates/dmb-cli/src/deepwork.rs",
-            "native/crates/dmb-orchestrate/src/loop_runner.rs",
-            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs"
-          ],
-          "fixed": [
-            "prove-unbound-env-fallback-and-sprint-status-accuracy"
-          ],
-          "missed": [],
-          "passed": 1,
-          "policy": "claude-opus-5-5",
-          "predicted": [
-            "prove-unbound-env-fallback-and-sprint-status-accuracy"
-          ],
-          "proposal_sha256": "e3b702ea43ed85fa67d0cae7b6e2cf0a77203c6faf7ae809edb22e6544f3ad0c",
-          "round": 2,
-          "sample": "s1",
-          "split": "evolve",
-          "total": 1,
-          "what": "Guard implicit prove session lookup against unbound env vars, preserve recorded sprint scope in loop status, and distinguish integrity and quota exits from delivery_pending."
+          "what": "Verify unverified open cmd/test specs in dmb prove with unbound-env fallback, auto-rebind completed sole session boards on dmb start, and emit sprint-aware guided resume status in dmb loop status."
         }
       ],
-      "id": "P75",
-      "name": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits resume guidance",
+      "id": "P76",
+      "name": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits sprint-accurate resume guidance",
       "opened_round": 1
     }
   ],

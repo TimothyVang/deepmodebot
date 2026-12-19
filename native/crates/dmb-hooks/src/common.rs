@@ -270,6 +270,7 @@ pub enum SpecMode {
 pub enum HarnessKind {
     Agy,
     Claude,
+    Codex,
     Omp,
 }
 
@@ -1034,6 +1035,7 @@ pub fn spec_rubric_directive(session_id: &str, harness: HarnessKind) -> String {
     let host = match harness {
         HarnessKind::Agy => "Antigravity",
         HarnessKind::Claude => "Claude",
+        HarnessKind::Codex => "Codex",
         HarnessKind::Omp => "omp",
     };
     format!(
