@@ -5159,6 +5159,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Preserve pre-staged new files and case-only git mv renames via two-pass revert_to_baseline, avoid above-floor no-op/reduction deadlock while blocking upward creep (+ --reset-ratchet), sanitize JSON map keys in SIM XML, and use P1+TTL for dead-end recall."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "compounding-improve-ratchet",
+          "cause_key": "P78",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-orchestrate/src/improve_ratchet.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".deepmodebot/ratchet.json"
+          ],
+          "fixed": [
+            "pr201-round5-case-exact-3pass-and-staged-blobs"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "pr201-round5-case-exact-3pass-and-staged-blobs"
+          ],
+          "proposal_sha256": "ec79dfe965948046ccba3ff2c8c28059cb56e89605ef08de8a722e9d2d4f62b5",
+          "round": 4,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Use exact_path_exists, staged index blob capture, and 3-pass remove-then-restore in revert_to_baseline so pre-staged case-only renames, untracked case-only renames, raw fs::rename case changes, and MM partial stagings all restore byte- and case-exact on Windows."
         }
       ],
       "id": "P78",

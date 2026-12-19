@@ -29,6 +29,8 @@ pub struct CycleBaseline {
     pub pre_untracked: BTreeSet<String>,
     #[serde(default)]
     pub pre_staged: BTreeSet<String>,
+    #[serde(default)]
+    pub pre_staged_blobs: BTreeMap<String, (String, String)>,
     pub pre_oversized: BTreeSet<String>,
     #[serde(default)]
     pub pre_dirty_hex: BTreeMap<String, Option<String>>,
@@ -277,6 +279,41 @@ fn git_head_sha(root: &Path) -> Option<String> {
     (out.code == 0).then(|| out.stdout.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+fn exact_path_exists(root: &Path, rel: &str) -> bool {
+    let mut cur = root.to_path_buf();
+    for comp in rel.split('/').filter(|s| !s.is_empty()) {
+        let Ok(entries) = fs::read_dir(&cur) else { return false };
+        if !entries.flatten().any(|e| e.file_name().to_str() == Some(comp)) {
+            return false;
+        }
+        cur.push(comp);
+    }
+    cur.exists()
+}
+
+fn capture_staged_blobs(root: &Path, pre_staged: &BTreeSet<String>) -> BTreeMap<String, (String, String)> {
+    if pre_staged.is_empty() {
+        return BTreeMap::new();
+    }
+    let out = git(root, &["ls-files", "--stage", "-z"]);
+    if out.code != 0 {
+        return BTreeMap::new();
+    }
+    let mut blobs = BTreeMap::new();
+    for entry in out.stdout.split('\0').filter(|s| !s.is_empty()) {
+        let Some((meta, raw_path)) = entry.split_once('\t') else { continue };
+        let rel = raw_path.replace('\\', "/");
+        if !pre_staged.contains(&rel) {
+            continue;
+        }
+        let mut parts = meta.split_whitespace();
+        if let (Some(mode), Some(oid)) = (parts.next(), parts.next()) {
+            blobs.insert(rel, (mode.to_string(), oid.to_string()));
+        }
+    }
+    blobs
+}
+
 impl CycleBaseline {
     pub fn capture(root: &Path) -> Self {
         let head_sha = git_head_sha(root);
@@ -289,6 +326,7 @@ impl CycleBaseline {
             git_nul_list(root, &["diff", "--cached", "--name-only", "--no-renames", "-z"])
                 .into_iter()
                 .collect();
+        let pre_staged_blobs = capture_staged_blobs(root, &pre_staged);
         let mut dirty_candidates: BTreeSet<String> = untracked.clone();
         dirty_candidates.extend(git_nul_list(root, &["diff", "--name-only", "--no-renames", "-z", "HEAD"]));
         dirty_candidates.extend(pre_staged.iter().cloned());
@@ -304,7 +342,7 @@ impl CycleBaseline {
                 pre_oversized.insert(rel);
                 continue;
             }
-            if !full.exists() {
+            if !exact_path_exists(root, &rel) {
                 pre_dirty_hex.insert(rel, None);
                 continue;
             }
@@ -318,7 +356,15 @@ impl CycleBaseline {
                 pre_dirty_hex.insert(rel, Some(hex::encode(bytes)));
             }
         }
-        Self { head_sha, metrics, pre_untracked: untracked, pre_staged, pre_oversized, pre_dirty_hex }
+        Self {
+            head_sha,
+            metrics,
+            pre_untracked: untracked,
+            pre_staged,
+            pre_staged_blobs,
+            pre_oversized,
+            pre_dirty_hex,
+        }
     }
 }
 
@@ -342,63 +388,61 @@ fn prune_empty_parents(root: &Path, file_path: &Path) {
     }
 }
 
-fn restore_dirty_entry(root: &Path, rel: &str, entry: &Option<String>) -> Result<bool, String> {
+fn write_exact_case_bytes(root: &Path, rel: &str, encoded: &str) -> Result<bool, String> {
     let full = root.join(rel);
     if is_symlink(&full) {
         return Ok(false);
     }
-    match entry {
-        Some(encoded) => {
-            let bytes = hex::decode(encoded).map_err(|e| e.to_string())?;
-            atomic_write_bytes(&full, &bytes).map_err(|e| e.to_string())?;
-            Ok(true)
-        }
-        None => {
-            if full.is_file() {
-                fs::remove_file(&full).map_err(|e| e.to_string())?;
-                prune_empty_parents(root, &full);
-                return Ok(true);
-            }
-            Ok(false)
-        }
+    let bytes = hex::decode(encoded).map_err(|e| e.to_string())?;
+    if exact_path_exists(root, rel) && fs::read(&full).ok().as_deref() == Some(bytes.as_slice()) {
+        return Ok(false);
     }
+    if full.is_file() && !exact_path_exists(root, rel) {
+        let _ = fs::remove_file(&full);
+    }
+    atomic_write_bytes(&full, &bytes).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 fn in_base_tree(root: &Path, ref_sha: &str, rel: &str) -> bool {
     git(root, &["cat-file", "-e", &format!("{ref_sha}:{rel}")]).code == 0
 }
 
-fn disk_matches_saved(full: &Path, saved: &Option<String>) -> bool {
-    match saved {
-        Some(enc) => fs::read(full).ok().is_some_and(|b| hex::encode(b) == *enc),
-        None => !full.exists(),
-    }
-}
-
-fn restore_pre_dirty_path(
-    root: &Path,
-    ref_sha: &str,
-    rel: &str,
-    saved: &Option<String>,
-    was_staged: bool,
-) -> Result<bool, String> {
-    let full = root.join(rel);
-    let unchanged_on_disk = disk_matches_saved(&full, saved);
+fn reset_index_entry(root: &Path, ref_sha: &str, rel: &str) {
     if in_base_tree(root, ref_sha, rel) {
         let _ = git(root, &["reset", "-q", ref_sha, "--", rel]);
     } else {
         let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
     }
-    let changed = if unchanged_on_disk { false } else { restore_dirty_entry(root, rel, saved)? };
-    if was_staged {
-        let args: &[&str] = if saved.is_some() {
-            &["add", "-f", "--", rel]
-        } else {
-            &["rm", "-f", "--cached", "-q", "--", rel]
-        };
-        let _ = git(root, args);
+}
+
+fn apply_saved_stage(
+    root: &Path,
+    rel: &str,
+    has_file: bool,
+    was_staged: bool,
+    staged_blob: Option<&(String, String)>,
+) {
+    if !was_staged {
+        return;
     }
-    Ok(changed)
+    if !has_file {
+        let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
+        return;
+    }
+    if let Some((mode, oid)) = staged_blob {
+        let spec = format!("{mode},{oid},{rel}");
+        if git(root, &["update-index", "--add", "--cacheinfo", &spec]).code == 0 {
+            return;
+        }
+    }
+    let _ = git(root, &["add", "-f", "--", rel]);
+}
+
+fn case_mismatched_tracked_paths(root: &Path) -> impl Iterator<Item = String> + '_ {
+    git_nul_list(root, &["ls-files", "-z"])
+        .into_iter()
+        .filter(|rel| root.join(rel).is_file() && !exact_path_exists(root, rel))
 }
 
 fn collect_tracked_revert_set(
@@ -412,10 +456,11 @@ fn collect_tracked_revert_set(
             .collect();
     set.extend(git_nul_list(root, &["diff", "--cached", "--name-only", "--no-renames", "-z"]));
     set.extend(baseline.pre_dirty_hex.keys().cloned());
+    set.extend(case_mismatched_tracked_paths(root));
     set
 }
 
-fn unstage_and_remove_added_paths(
+fn remove_added_and_predeleted_paths(
     root: &Path,
     ref_sha: &str,
     tracked_set: &BTreeSet<String>,
@@ -424,11 +469,22 @@ fn unstage_and_remove_added_paths(
     reverted: &mut Vec<String>,
 ) {
     for rel in tracked_set {
-        if is_revert_protected(rel, protected)
-            || baseline.pre_oversized.contains(rel)
-            || baseline.pre_dirty_hex.contains_key(rel)
-            || in_base_tree(root, ref_sha, rel)
-        {
+        if is_revert_protected(rel, protected) || baseline.pre_oversized.contains(rel) {
+            continue;
+        }
+        if let Some(saved) = baseline.pre_dirty_hex.get(rel) {
+            if saved.is_none() {
+                reset_index_entry(root, ref_sha, rel);
+                apply_saved_stage(root, rel, false, baseline.pre_staged.contains(rel), None);
+                let full = root.join(rel);
+                if !is_symlink(&full) && full.is_file() && fs::remove_file(&full).is_ok() {
+                    prune_empty_parents(root, &full);
+                    reverted.push(rel.clone());
+                }
+            }
+            continue;
+        }
+        if in_base_tree(root, ref_sha, rel) {
             continue;
         }
         let _ = git(root, &["rm", "-f", "--cached", "-q", "--", rel]);
@@ -450,7 +506,7 @@ fn remove_new_untracked(
         if is_revert_protected(&rel, protected)
             || baseline.pre_untracked.contains(&rel)
             || baseline.pre_oversized.contains(&rel)
-            || baseline.pre_dirty_hex.contains_key(&rel)
+            || baseline.pre_dirty_hex.get(&rel).is_some_and(Option::is_some)
         {
             continue;
         }
@@ -460,6 +516,44 @@ fn remove_new_untracked(
             reverted.push(rel);
         }
     }
+}
+
+fn restore_present_paths(
+    root: &Path,
+    ref_sha: &str,
+    tracked_set: &BTreeSet<String>,
+    baseline: &CycleBaseline,
+    protected: &[String],
+    reverted: &mut Vec<String>,
+) -> Result<(), String> {
+    for rel in tracked_set {
+        if is_revert_protected(rel, protected) || baseline.pre_oversized.contains(rel) {
+            continue;
+        }
+        if let Some(saved) = baseline.pre_dirty_hex.get(rel) {
+            let Some(encoded) = saved.as_deref() else { continue };
+            reset_index_entry(root, ref_sha, rel);
+            if write_exact_case_bytes(root, rel, encoded)? {
+                reverted.push(rel.clone());
+            }
+            apply_saved_stage(
+                root,
+                rel,
+                true,
+                baseline.pre_staged.contains(rel),
+                baseline.pre_staged_blobs.get(rel),
+            );
+        } else if in_base_tree(root, ref_sha, rel) {
+            let full = root.join(rel);
+            if full.is_file() && !exact_path_exists(root, rel) {
+                let _ = fs::remove_file(&full);
+            }
+            if git(root, &["-c", "core.autocrlf=false", "checkout", "-q", ref_sha, "--", rel]).code == 0 {
+                reverted.push(rel.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn revert_to_baseline(
@@ -473,22 +567,9 @@ pub fn revert_to_baseline(
     let ref_sha = baseline.head_sha.as_deref().unwrap_or("HEAD");
     let tracked_set = collect_tracked_revert_set(root, ref_sha, baseline);
     let mut reverted = Vec::new();
-    unstage_and_remove_added_paths(root, ref_sha, &tracked_set, baseline, protected, &mut reverted);
-    for rel in &tracked_set {
-        if is_revert_protected(rel, protected) || baseline.pre_oversized.contains(rel) {
-            continue;
-        }
-        if let Some(saved) = baseline.pre_dirty_hex.get(rel) {
-            if restore_pre_dirty_path(root, ref_sha, rel, saved, baseline.pre_staged.contains(rel))? {
-                reverted.push(rel.clone());
-            }
-        } else if in_base_tree(root, ref_sha, rel)
-            && git(root, &["-c", "core.autocrlf=false", "checkout", "-q", ref_sha, "--", rel]).code == 0
-        {
-            reverted.push(rel.clone());
-        }
-    }
+    remove_added_and_predeleted_paths(root, ref_sha, &tracked_set, baseline, protected, &mut reverted);
     remove_new_untracked(root, baseline, protected, &mut reverted);
+    restore_present_paths(root, ref_sha, &tracked_set, baseline, protected, &mut reverted)?;
     Ok(reverted)
 }
 

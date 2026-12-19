@@ -3309,18 +3309,32 @@ fn compounding_improve_ratchet_backlog_memory_compact_sim_and_omp_harness() {
     assert!(!evaluate_ratchet(&above_floor, &crept_above_floor, Some(&floor), false).passed, "upward creep above floor must fail");
 
     std::fs::write(root.join("src/CaseFile.rs"), "pub fn cf() -> i32 { 7 }\n").unwrap();
-    let _ = std::process::Command::new("git").current_dir(root).args(["add", "src/CaseFile.rs"]).status().unwrap();
-    let _ = std::process::Command::new("git").current_dir(root).args(["commit", "-q", "-m", "add CaseFile"]).status().unwrap();
+    std::fs::write(root.join("src/PreRename.rs"), "pub fn pr() -> i32 { 3 }\n").unwrap();
+    let _ = std::process::Command::new("git").current_dir(root).args(["add", "src/CaseFile.rs", "src/PreRename.rs"]).status().unwrap();
+    let _ = std::process::Command::new("git").current_dir(root).args(["commit", "-q", "-m", "add CaseFile and PreRename"]).status().unwrap();
+    let _ = std::process::Command::new("git").current_dir(root).args(["mv", "src/PreRename.rs", "src/prerename_tmp.rs"]).status().unwrap();
+    let _ = std::process::Command::new("git").current_dir(root).args(["mv", "src/prerename_tmp.rs", "src/prerename.rs"]).status().unwrap();
     std::fs::write(root.join("src/pre_staged_new.rs"), "pub fn ps() -> i32 { 1 }\n").unwrap();
     let _ = std::process::Command::new("git").current_dir(root).args(["add", "src/pre_staged_new.rs"]).status().unwrap();
+    std::fs::write(root.join("src/pre_staged_new.rs"), "pub fn ps() -> i32 { 2 }\n").unwrap();
+    std::fs::write(root.join("user_untracked.txt"), "untracked_orig\n").unwrap();
     let st_bl = CycleBaseline::capture(root);
     let _ = std::process::Command::new("git").current_dir(root).args(["mv", "src/CaseFile.rs", "src/casefile_tmp.rs"]).status().unwrap();
     let _ = std::process::Command::new("git").current_dir(root).args(["mv", "src/casefile_tmp.rs", "src/casefile.rs"]).status().unwrap();
+    std::fs::write(root.join("src/prerename.rs"), "pub fn pr() -> i32 { 888 }\n").unwrap();
     std::fs::write(root.join("src/pre_staged_new.rs"), "pub fn ps() -> i32 { 999 }\n").unwrap();
+    std::fs::rename(root.join("user_untracked.txt"), root.join("tmp_untr.txt")).unwrap();
+    std::fs::rename(root.join("tmp_untr.txt"), root.join("User_Untracked.txt")).unwrap();
     revert_to_baseline(root, &st_bl, &[]).unwrap();
-    assert_eq!(std::fs::read_to_string(root.join("src/pre_staged_new.rs")).unwrap(), "pub fn ps() -> i32 { 1 }\n");
+    assert_eq!(std::fs::read_to_string(root.join("src/pre_staged_new.rs")).unwrap(), "pub fn ps() -> i32 { 2 }\n");
+    let staged_ps = std::process::Command::new("git").current_dir(root).args(["show", ":src/pre_staged_new.rs"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged_ps.stdout), "pub fn ps() -> i32 { 1 }\n", "MM partial stage index blob must be preserved");
+    assert_eq!(std::fs::read_to_string(root.join("user_untracked.txt")).unwrap(), "untracked_orig\n");
+    let root_names: Vec<String> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(root_names.contains(&"user_untracked.txt".to_string()), "untracked case-rename must restore exact case: {root_names:?}");
     let src_names: Vec<String> = std::fs::read_dir(root.join("src")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert!(src_names.contains(&"CaseFile.rs".to_string()), "case-only rename must restore CaseFile.rs: {src_names:?}");
+    assert!(src_names.contains(&"CaseFile.rs".to_string()), "cycle case-only rename must restore CaseFile.rs: {src_names:?}");
+    assert!(src_names.contains(&"prerename.rs".to_string()), "pre-staged case-only rename must preserve prerename.rs: {src_names:?}");
 
     let probs: Vec<serde_json::Value> = (1..=12)
         .map(|n| {

@@ -4067,7 +4067,7 @@ fn print_loop_help() {
     println!(
         "dmb loop — autonomous goal-driven verification & improvement loop\n\
          Subcommands:\n\
-         \x20 audit [path] [--json] [--strict] [--init-ratchet] [--write-goal <goal.md>]\n\
+         \x20 audit [path] [--json] [--strict] [--init-ratchet] [--reset-ratchet] [--write-goal <goal.md>]\n\
          \x20 manifest <init|add|update|check|<manifest.json>> [flags]\n\
          \x20 status <goal.md> [--sprint N] [--json]\n\
          \x20 check <goal.md> [--sprint N] [--json]\n\
