@@ -22,10 +22,20 @@ function newestSourceMtime(dir) {
   return newest;
 }
 
+function newestRepoInputMtime() {
+  const pluginsDir = join(repoRoot, "plugins");
+  const pkgJson = join(repoRoot, "package.json");
+  return Math.max(
+    newestSourceMtime(nativeDir),
+    existsSync(pluginsDir) ? newestSourceMtime(pluginsDir) : 0,
+    existsSync(pkgJson) ? statSync(pkgJson).mtimeMs : 0,
+  );
+}
+
 function debugBinary() {
   const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(nativeDir, "target");
   const binary = join(targetDir, "debug", `dmb${ext}`);
-  if (existsSync(binary) && statSync(binary).mtimeMs >= newestSourceMtime(nativeDir)) return binary;
+  if (existsSync(binary) && statSync(binary).mtimeMs >= newestRepoInputMtime()) return binary;
   const build = spawnSync("cargo", ["build", "--locked", "--manifest-path", join(nativeDir, "Cargo.toml"), "--bin", "dmb"], {
     stdio: ["ignore", 2, 2],
     windowsHide: true,

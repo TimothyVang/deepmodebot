@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { copyFileSync, utimesSync } from "node:fs";
 import { dmbBin, envWithoutDmbBin, testEnv } from "./dmb-bin.mjs";
 
 const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");

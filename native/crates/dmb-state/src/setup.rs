@@ -80,7 +80,7 @@ struct SetupRegexes {
 fn srx() -> &'static SetupRegexes {
     static RE: OnceLock<SetupRegexes> = OnceLock::new();
     RE.get_or_init(|| SetupRegexes {
-        block_re: Regex::new(r"(?s)<!-- deepmodebot:begin[^\n]*-->\n.*<!-- deepmodebot:end -->\n?").expect("valid regex"),
+        block_re: Regex::new(r"(?s)<!-- deepmodebot:begin[^\n]*-->\n.*?<!-- deepmodebot:end -->\n?").expect("valid regex"),
         import_re: Regex::new(r"(?m)^@AGENTS\.md\s*$").expect("valid regex"),
         test_name_re: Regex::new(r"(?i)^test_|(?:[_.]test|[_.]spec)$").expect("valid regex"),
         pyproject_tool_re: Regex::new(r"(?m)^\s*\[tool\.([A-Za-z0-9_-]+)").expect("valid regex"),
@@ -545,15 +545,55 @@ fn wrap_block(body: &str) -> String {
     format!("{AGENTS_BEGIN}\n{}\n{AGENTS_END}\n", body.trim_end())
 }
 
-fn upsert_managed_block(text: &str, block: &str) -> Result<String, String> {
-    if text.contains("<!-- deepmodebot:begin") && !srx().block_re.is_match(text) {
-        return Err(
-            "found a deepmodebot begin marker without its end marker; fix or remove it, then rerun"
-                .to_string(),
-        );
+fn parse_managed_spans(text: &str) -> Result<Vec<(usize, usize)>, String> {
+    let mut spans = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut offset = 0usize;
+    for seg in text.split_inclusive('\n') {
+        let trimmed = seg.trim_end_matches(['\r', '\n']).trim();
+        let is_begin = trimmed.starts_with("<!-- deepmodebot:begin") && trimmed.ends_with("-->");
+        let is_end = trimmed == "<!-- deepmodebot:end -->";
+        if is_begin {
+            if depth == 0 {
+                start = offset;
+            }
+            depth += 1;
+        } else if is_end {
+            if depth == 0 {
+                return Err("found a deepmodebot end marker without a matching begin marker; fix or remove it, then rerun".into());
+            }
+            depth -= 1;
+            if depth == 0 {
+                spans.push((start, offset + seg.len()));
+            }
+        }
+        offset += seg.len();
     }
-    if srx().block_re.is_match(text) {
-        return Ok(srx().block_re.replace(text, block).into_owned());
+    if depth > 0 {
+        return Err("found a deepmodebot begin marker without its end marker; fix or remove it, then rerun".into());
+    }
+    Ok(spans)
+}
+
+fn splice_managed_spans(text: &str, spans: &[(usize, usize)], block: &str) -> String {
+    let mut out = String::with_capacity(text.len() + block.len());
+    let mut cursor = 0usize;
+    for (idx, &(s, e)) in spans.iter().enumerate() {
+        out.push_str(&text[cursor..s]);
+        if idx == 0 {
+            out.push_str(block);
+        }
+        cursor = e;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn upsert_managed_block(text: &str, block: &str) -> Result<String, String> {
+    let spans = parse_managed_spans(text)?;
+    if !spans.is_empty() {
+        return Ok(splice_managed_spans(text, &spans, block));
     }
     if text.trim().is_empty() {
         return Ok(block.to_string());

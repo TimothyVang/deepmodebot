@@ -576,31 +576,50 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
-fn disk_raw(sim_file: &Path, shards_dir: &Path) -> Result<RawStore, StoreError> {
-    if is_symlink(sim_file) {
-        return Err(("SIM store must not be a symlink.".into(), "Use a regular file."));
-    }
-    if is_symlink(shards_dir) || shards_dir.parent().is_some_and(is_symlink) {
-        return Err(("SIM shard directory must not be a symlink.".into(), "Use regular directories."));
-    }
-    let mut names: Vec<String> = fs::read_dir(shards_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".json"))
-        .collect();
-    names.sort();
-    let mut shards = Vec::with_capacity(names.len());
-    for name in names {
+fn list_disk_shard_names(shards_dir: &Path) -> Result<Vec<String>, StoreError> {
+    let Ok(rd) = fs::read_dir(shards_dir) else { return Ok(Vec::new()) };
+    let mut names = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
         let path = shards_dir.join(&name);
         if is_symlink(&path) {
             return Err((format!("SIM shard {name} must not be a symlink."), "Use regular files."));
         }
-        let bytes = fs::read(&path).map_err(|e| (format!("Cannot read SIM shard {name}: {e}"), FIX_RESTORE))?;
+        if path.is_dir() || !name.ends_with(".json") {
+            return Err((format!("Unexpected non-shard entry {name} under `{SHARDS_REL}`."), "Keep only top-level `<proposal_id>.json` shard files."));
+        }
+        names.push(name);
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn disk_raw(sim_file: &Path, shards_dir: &Path) -> Result<RawStore, StoreError> {
+    if is_symlink(sim_file) || sim_file.parent().is_some_and(is_symlink) {
+        return Err(("SIM store or `.deepmodebot` directory must not be a symlink.".into(), "Use regular directories and files."));
+    }
+    if is_symlink(shards_dir) || shards_dir.parent().is_some_and(is_symlink) {
+        return Err(("SIM shard directory must not be a symlink.".into(), "Use regular directories."));
+    }
+    let names = list_disk_shard_names(shards_dir)?;
+    let mut shards = Vec::with_capacity(names.len());
+    for name in names {
+        let bytes = fs::read(shards_dir.join(&name))
+            .map_err(|e| (format!("Cannot read SIM shard {name}: {e}"), FIX_RESTORE))?;
         shards.push((name, bytes));
     }
     Ok(RawStore { sim: fs::read(sim_file).ok(), shards })
+}
+
+fn direct_shard_name(path: &str) -> Result<&str, StoreError> {
+    let rel = path
+        .strip_prefix(SHARDS_REL)
+        .and_then(|s| s.strip_prefix('/'))
+        .ok_or_else(|| (format!("Invalid SIM shard path {path}."), FIX_RESTORE))?;
+    if rel.contains('/') || !rel.ends_with(".json") {
+        return Err((format!("Nested or non-JSON SIM shard {path} is forbidden."), "Keep shards directly under `.deepmodebot/sim/shards/<proposal_id>.json`."));
+    }
+    Ok(rel)
 }
 
 fn git_raw(root: &Path, source: StoreSource) -> Result<RawStore, StoreError> {
@@ -622,19 +641,19 @@ fn git_raw(root: &Path, source: StoreSource) -> Result<RawStore, StoreError> {
             )
         }
     };
-    let mut paths: Vec<String> = nul_paths_of(names).into_iter().filter(|p| p.ends_with(".json")).collect();
-    paths.sort_by(|a, b| shard_file_name(a).cmp(shard_file_name(b)));
-    let mut shards = Vec::with_capacity(paths.len());
-    for path in paths {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for path in nul_paths_of(names) {
+        let fname = direct_shard_name(&path)?.to_string();
+        pairs.push((fname, path));
+    }
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut shards = Vec::with_capacity(pairs.len());
+    for (fname, path) in pairs {
         let blob = git(root, &["show", &format!("{prefix}{path}")])
             .ok_or_else(|| (format!("Cannot read SIM shard {path}."), FIX_RESTORE))?;
-        shards.push((shard_file_name(&path).to_string(), blob.into_bytes()));
+        shards.push((fname, blob.into_bytes()));
     }
     Ok(RawStore { sim: git(root, &["show", &sim_spec]).map(String::into_bytes), shards })
-}
-
-fn shard_file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn parse_store_object(bytes: &[u8]) -> Result<Value, StoreError> {
@@ -646,31 +665,58 @@ fn parse_store_object(bytes: &[u8]) -> Result<Value, StoreError> {
     }
 }
 
-fn fold_shard(store: &mut Value, file: &str, bytes: &[u8]) -> Result<(), StoreError> {
+fn parse_valid_shard(file: &str, bytes: &[u8]) -> Result<(Value, String, String), StoreError> {
     let bad = |what: &str| (format!("SIM shard {file} {what}."), FIX_RESTORE);
-    let shard: Value = serde_json::from_slice(bytes).map_err(|e| (format!("Invalid JSON in SIM shard {file}: {e}"), FIX_RESTORE))?;
+    let shard: Value = serde_json::from_slice(bytes)
+        .map_err(|e| (format!("Invalid JSON in SIM shard {file}: {e}"), FIX_RESTORE))?;
+    if shard.get("schema_version").and_then(Value::as_i64) != Some(1) {
+        return Err(bad("must have `schema_version: 1`"));
+    }
+    let stem = file.strip_suffix(".json").unwrap_or(file);
+    if shard.get("proposal_id").and_then(Value::as_str) != Some(stem) {
+        return Err(bad("`proposal_id` must match shard filename"));
+    }
     let (Some(id), Some(name)) = (shard["problem_id"].as_str(), shard["name"].as_str()) else {
         return Err(bad("needs string `problem_id` and `name`"));
     };
     if !shard["attempt"].is_object() {
         return Err(bad("needs an `attempt` object"));
     }
-    let target = store["aliases"].as_object().map_or_else(|| id.to_string(), |a| resolve_alias_value(a, id));
-    let cause = normalize_cause(name);
-    let problems = store["problems"].as_array_mut().ok_or_else(|| bad("cannot attach to a store without `problems`"))?;
-    let idx = problems
+    Ok((shard.clone(), id.to_string(), name.to_string()))
+}
+
+fn find_shard_problem_idx(problems: &[Value], target: &str, cause: &str) -> Option<usize> {
+    problems
         .iter()
-        .position(|p| p["id"].as_str() == Some(target.as_str()))
-        .or_else(|| problems.iter().position(|p| normalize_cause(p["name"].as_str().unwrap_or("")) == cause));
+        .position(|p| p.is_object() && p["id"].as_str() == Some(target))
+        .or_else(|| {
+            (!cause.is_empty())
+                .then(|| problems.iter().position(|p| p.is_object() && normalize_cause(p["name"].as_str().unwrap_or("")) == cause))
+                .flatten()
+        })
+}
+
+fn fold_shard(store: &mut Value, file: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let (shard, id, name) = parse_valid_shard(file, bytes)?;
+    let target = store["aliases"].as_object().map_or(id, |a| resolve_alias_value(a, &id));
+    let cause = normalize_cause(&name);
+    let problems = store["problems"]
+        .as_array_mut()
+        .ok_or_else(|| (format!("SIM shard {file} cannot attach to a store without `problems`."), FIX_RESTORE))?;
     let attempt = shard["attempt"].clone();
-    match idx {
-        Some(i) => match problems[i]["attempts"].as_array_mut() {
-            Some(list) => list.push(attempt),
-            None => problems[i]["attempts"] = serde_json::json!([attempt]),
-        },
+    match find_shard_problem_idx(problems, &target, &cause) {
+        Some(i) => {
+            let obj = problems[i].as_object_mut().expect("checked is_object");
+            match obj.get_mut("attempts").and_then(Value::as_array_mut) {
+                Some(list) => list.push(attempt),
+                None => {
+                    obj.insert("attempts".into(), serde_json::json!([attempt]));
+                }
+            }
+        }
         None => problems.push(serde_json::json!({
             "id": target,
-            "name": normalize_ws(name),
+            "name": normalize_ws(&name),
             "opened_round": shard["opened_round"],
             "attempts": [attempt],
         })),
@@ -742,6 +788,18 @@ fn report(enforced: bool, harness: Vec<String>, findings: Vec<Finding>) -> SimRe
     SimReport { enforced, harness_files_changed: harness, findings }
 }
 
+fn load_checked_store(root: &Path, source: StoreSource, has_base: bool) -> Result<Value, Finding> {
+    let raw = git_raw(root, source)
+        .map_err(|(msg, fix)| finding("P0", "sim-schema-invalid", SIM_REL, msg, fix))?;
+    if raw.sim.is_none() {
+        let (sev, rule) = if has_base { ("P0", "sim-history-tamper") } else { ("P1", "sim-missing-store") };
+        return Err(finding(sev, rule, SIM_REL, format!("`{}` is missing.", SIM_REL), FIX_INIT));
+    }
+    fold_raw(raw)
+        .map(|opt| opt.expect("checked raw.sim.is_some()").value)
+        .map_err(|(msg, fix)| finding("P0", "sim-schema-invalid", SIM_REL, msg, fix))
+}
+
 pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Option<&str>) -> SimReport {
     let cfg = policy_config(root);
     let base = base_store(root, base_ref);
@@ -750,13 +808,9 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
         return report(false, Vec::new(), Vec::new());
     }
     let source = if staged { StoreSource::Index } else { StoreSource::Disk };
-    let cur = match git_merged_store(root, source) {
-        Ok(Some(merged)) => merged.value,
-        Ok(None) => {
-            let (sev, rule) = if base.is_some() { ("P0", "sim-history-tamper") } else { ("P1", "sim-missing-store") };
-            return report(true, Vec::new(), vec![finding(sev, rule, SIM_REL, format!("`{}` is missing.", SIM_REL), FIX_INIT)]);
-        }
-        Err((message, fix)) => return report(true, Vec::new(), vec![finding("P0", "sim-schema-invalid", SIM_REL, message, fix)]),
+    let cur = match load_checked_store(root, source, base.is_some()) {
+        Ok(val) => val,
+        Err(f) => return report(true, Vec::new(), vec![f]),
     };
     let mut findings = validate_store(&cur);
     let new_attempts = match &base {
@@ -879,7 +933,7 @@ fn find_existing_problem(data: &Value, cited: Option<&str>, root_cause: &str) ->
 fn write_shard(root: &Path, proposal_id: &str, shard: &Value) -> Result<(), String> {
     let sim_dir = root.join(SIM_DIR_REL);
     let shards_dir = root.join(SHARDS_REL);
-    if is_symlink(&sim_dir) || is_symlink(&shards_dir) {
+    if is_symlink(&root.join(".deepmodebot")) || is_symlink(&sim_dir) || is_symlink(&shards_dir) {
         return Err(format!("refusing symlinked SIM shard directory: {}", shards_dir.display()));
     }
     let path = shards_dir.join(format!("{proposal_id}.json"));
