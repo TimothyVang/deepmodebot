@@ -4950,6 +4950,34 @@
           "split": "evolve",
           "total": 1,
           "what": "Make dmb prove verify unverified open specs alongside stale proofs, auto-rebind completed sole session boards on dmb start, and surface guided resume commands in dmb loop status."
+        },
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-prove-rebind-resume",
+          "cause_key": "P75",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-cli/src/deepwork.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs"
+          ],
+          "fixed": [
+            "prove-unbound-env-fallback-and-sprint-status-accuracy"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "prove-unbound-env-fallback-and-sprint-status-accuracy"
+          ],
+          "proposal_sha256": "e3b702ea43ed85fa67d0cae7b6e2cf0a77203c6faf7ae809edb22e6544f3ad0c",
+          "round": 2,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Guard implicit prove session lookup against unbound env vars, preserve recorded sprint scope in loop status, and distinguish integrity and quota exits from delivery_pending."
         }
       ],
       "id": "P75",

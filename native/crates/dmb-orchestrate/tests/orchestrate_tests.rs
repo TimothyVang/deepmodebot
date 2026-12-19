@@ -3121,6 +3121,30 @@ fn loop_status_guidance_covers_unstarted_sme_deferred_checkpoint_and_delivery_st
     assert_eq!(deliv["state"], "delivery_pending");
     assert_eq!(deliv["resume_command"], "dmb loop check docs/goals/persist.md --json");
 
+    let sprint1_sum = serde_json::json!({
+        "exit_code": 0,
+        "stage": "check",
+        "active_sprint": 1,
+        "scope": {"sme_gate_blocked": false, "deferred_slices": ["S2"]},
+    });
+    let plain_after_s1 = build_status_guidance(goal, trail, Some(&sprint1_sum), None, false, false, None);
+    assert_eq!(plain_after_s1["state"], "sprint_complete_deferred_remaining");
+    assert_eq!(plain_after_s1["resume_command"], "dmb loop run docs/goals/persist.md --sprint 2");
+
+    let s2_scope = serde_json::json!({"sme_gate_blocked": false, "deferred_slices": []});
+    let s2_before_run = build_status_guidance(goal, trail, Some(&sprint1_sum), Some(&s2_scope), false, false, Some(2));
+    assert_eq!(s2_before_run["state"], "not_started");
+    assert_eq!(s2_before_run["resume_command"], "dmb loop run docs/goals/persist.md --sprint 2");
+
+    let quota_in_deliv = serde_json::json!({"exit_code": 5, "exit_reason": "quota_exhausted", "stage": "delivery"});
+    let quota_res = build_status_guidance(goal, trail, Some(&quota_in_deliv), None, false, true, None);
+    assert_eq!(quota_res["state"], "incomplete");
+    assert_eq!(quota_res["resume_command"], "dmb loop run docs/goals/persist.md");
+
+    let tampered = serde_json::json!({"exit_code": 4, "stage": "delivery"});
+    let integrity = build_status_guidance(goal, trail, Some(&tampered), None, false, true, None);
+    assert_eq!(integrity["state"], "integrity_violation");
+
     let stalled_sum = serde_json::json!({"exit_code": 3, "stage": "stalled"});
     let stalled = build_status_guidance(goal, trail, Some(&stalled_sum), None, false, false, None);
     assert_eq!(stalled["state"], "stalled_or_capped");

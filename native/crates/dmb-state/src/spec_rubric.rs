@@ -2503,9 +2503,7 @@ fn existing_board_allows_rebind(root: &Path, slug: &str) -> bool {
 pub fn detect_implicit_session(root: &Path, explicit: Option<&str>) -> Option<String> {
     if let Some(raw) = explicit {
         let clean = safe_session(raw);
-        if !clean.is_empty() {
-            return Some(clean);
-        }
+        return (!clean.is_empty()).then_some(clean);
     }
     for var in [
         "OMP_SESSION_ID",

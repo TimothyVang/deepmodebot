@@ -205,7 +205,8 @@ fn init_board_for_start(
 
 fn resume_board_for_start(root: &Path, args: &[String]) -> StartBoardResult {
     let slug_opt = opt_val(args, "slug");
-    let session_opt = dmb_state::spec_rubric::detect_implicit_session(root, opt_val(args, "session").as_deref());
+    let explicit_session = opt_val(args, "session");
+    let session_opt = dmb_state::spec_rubric::detect_implicit_session(root, explicit_session.as_deref());
     let existing = dmb_state::spec_rubric::resolve_slug(
         root,
         slug_opt.as_deref(),
@@ -220,7 +221,7 @@ fn resume_board_for_start(root: &Path, args: &[String]) -> StartBoardResult {
             banner: String::new(),
         };
     };
-    if let Some(sid) = &session_opt {
+    if let Some(sid) = &explicit_session {
         let _ = dmb_state::spec_rubric::attach_session(root, sid, Some(&found_slug));
     }
     match dmb_state::spec_rubric::resume_board(root, Some(&found_slug), session_opt.as_deref()) {
@@ -495,6 +496,17 @@ pub fn cmd_note(args: &[String]) -> ExitCode {
     }
 }
 
+fn resolve_prove_session(root: &Path, args: &[String]) -> Option<String> {
+    if opt_val(args, "slug").is_some() {
+        return None;
+    }
+    if let Some(explicit) = opt_val(args, "session") {
+        return Some(explicit);
+    }
+    let sid = dmb_state::spec_rubric::detect_implicit_session(root, None)?;
+    dmb_state::spec_rubric::resolve_slug(root, None, Some(&sid)).map(|_| sid)
+}
+
 fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<String> {
     let mut spec_args = match opt_val(args, "id") {
         Some(sid) => vec![
@@ -514,19 +526,14 @@ fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<St
     if spec_args[0] == "reverify-all" && !has_flag(args, "rerun") {
         spec_args.push("--stale-only".into());
     }
-    for name in ["slug", "timeout"] {
-        if let Some(val) = opt_val(args, name) {
+    for (name, val) in [
+        ("slug", opt_val(args, "slug")),
+        ("timeout", opt_val(args, "timeout")),
+        ("session", resolve_prove_session(Path::new(root_s), args)),
+    ] {
+        if let Some(v) = val {
             spec_args.push(format!("--{name}"));
-            spec_args.push(val);
-        }
-    }
-    if opt_val(args, "slug").is_none() {
-        if let Some(sid) = dmb_state::spec_rubric::detect_implicit_session(
-            Path::new(root_s),
-            opt_val(args, "session").as_deref(),
-        ) {
-            spec_args.push("--session".to_string());
-            spec_args.push(sid);
+            spec_args.push(v);
         }
     }
     if as_json {
@@ -538,7 +545,7 @@ fn build_prove_spec_args(root_s: &str, args: &[String], as_json: bool) -> Vec<St
 pub fn cmd_prove(args: &[String]) -> ExitCode {
     if has_flag(args, "help") || args.first().map(String::as_str) == Some("-h") {
         println!(
-            "Usage: dmb prove [--root DIR] [--slug S] [--id S1] [--rerun] [--timeout N] [--base REF] [--staged] [--json]"
+            "Usage: dmb prove [--root DIR] [--slug S] [--session ID] [--id S1] [--rerun] [--timeout N] [--base REF] [--staged] [--json]"
         );
         return ExitCode::SUCCESS;
     }
@@ -700,10 +707,11 @@ pub fn cmd_resume(args: &[String]) -> ExitCode {
 
     let root = resolve_root(args);
     let slug_opt = opt_val(args, "slug");
-    let session_opt = dmb_state::spec_rubric::detect_implicit_session(&root, opt_val(args, "session").as_deref());
+    let explicit_session = opt_val(args, "session");
+    let session_opt = dmb_state::spec_rubric::detect_implicit_session(&root, explicit_session.as_deref());
     let as_json = has_flag(args, "json");
 
-    if let Some(sid) = &session_opt {
+    if let Some(sid) = &explicit_session {
         if let Err(e) = dmb_state::spec_rubric::attach_session(&root, sid, slug_opt.as_deref()) {
             eprintln!("ERROR: {e}");
             return ExitCode::from(2);
@@ -796,10 +804,46 @@ mod proof_selection {
         assert!(!build_prove_spec_args(".", &["--id".into(), "S1".into()], false).contains(&pending));
     }
 
+    struct ScopedTestEnv {
+        root: PathBuf,
+        saved: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl ScopedTestEnv {
+        fn new(root: PathBuf) -> Self {
+            const VARS: [&str; 5] = [
+                "OMP_SESSION_ID",
+                "CLAUDE_SESSION_ID",
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID",
+            ];
+            let saved = VARS.into_iter().map(|k| {
+                let prev = env::var(k).ok();
+                env::remove_var(k);
+                (k, prev)
+            }).collect();
+            Self { root, saved }
+        }
+    }
+
+    impl Drop for ScopedTestEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(val) => env::set_var(k, val),
+                    None => env::remove_var(k),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
     #[test]
     fn prove_verifies_pending_specs_and_start_rebinds_completed_session_board_only() {
         let root = env::temp_dir().join(format!("dmb-cli-rebind-{}", dmb_core::crypto::random_hex(6)));
         std::fs::create_dir_all(&root).unwrap();
+        let _guard = ScopedTestEnv::new(root.clone());
         assert_eq!(dmb_core::git::git(&root, &["init", "-q", "-b", "main"]).code, 0);
         assert_eq!(dmb_core::git::git(&root, &["config", "user.name", "t"]).code, 0);
         assert_eq!(dmb_core::git::git(&root, &["config", "user.email", "t@example.com"]).code, 0);
@@ -851,8 +895,8 @@ mod proof_selection {
             dmb_state::spec_rubric::resolve_slug(&root, None, Some("sess-persist-1")).as_deref(),
             Some("task-two")
         );
+        assert_eq!(cmd_prove(&["--root".into(), root_s.clone()]), ExitCode::SUCCESS);
+        env::set_var("OMP_SESSION_ID", "unbound-fresh-session");
         assert_eq!(cmd_prove(&["--root".into(), root_s]), ExitCode::SUCCESS);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -2959,6 +2959,9 @@ fn summary_resume_command(
     active_sprint: Option<i64>,
     is_improve: bool,
 ) -> String {
+    if exit_code == 4 {
+        return format!("dmb loop check {goal_rel} --json");
+    }
     if exit_code == 0 && has_deferred_slices(scope) {
         let next = active_sprint.unwrap_or(1) + 1;
         return loop_run_command(goal_rel, Some(next), is_improve);
@@ -2967,6 +2970,15 @@ fn summary_resume_command(
         return format!("dmb loop check {goal_rel} --json");
     }
     loop_run_command(goal_rel, active_sprint, is_improve)
+}
+
+fn unstarted_guidance(goal_rel: &str, default_run: String, has_delivery: bool) -> Value {
+    let state = if has_delivery { "not_started_delivery_goal" } else { "not_started" };
+    json!({
+        "state": state,
+        "next_action": format!("Run `dmb loop check {goal_rel}` for preflight, then launch `{default_run}`."),
+        "resume_command": default_run,
+    })
 }
 
 pub fn build_status_guidance(
@@ -2991,25 +3003,63 @@ pub fn build_status_guidance(
         });
     }
     let Some(sum) = summary else {
-        let state = if has_delivery { "not_started_delivery_goal" } else { "not_started" };
-        return json!({
-            "state": state,
-            "next_action": format!("Run `dmb loop check {goal_rel}` for preflight, then launch `{default_run}`."),
-            "resume_command": default_run,
-        });
+        return unstarted_guidance(goal_rel, default_run, has_delivery);
     };
+    let sum_sprint = sum.get("active_sprint").and_then(Value::as_i64)
+        .or_else(|| sum.get("scope").and_then(|s| s.get("active_sprint")).and_then(Value::as_i64));
+    if active_sprint.zip(sum_sprint).is_some_and(|(req, prev)| req != prev) {
+        return unstarted_guidance(goal_rel, default_run, has_delivery);
+    }
     let exit_code = sum.get("exit_code").and_then(Value::as_i64).unwrap_or(-1) as i32;
-    let stage = sum.get("stage").and_then(Value::as_str).unwrap_or("");
+    let stage = effective_summary_stage(sum);
     let effective_scope = scope.or_else(|| sum.get("scope").filter(|v| v.is_object()));
+    let effective_sprint = active_sprint.or(sum_sprint);
     let resume_cmd = summary_resume_command(
         goal_rel,
         exit_code,
         stage,
         effective_scope,
-        active_sprint,
+        effective_sprint,
         is_improve,
     );
-    let (state, next_action) = match (exit_code, stage, has_deferred_slices(effective_scope)) {
+    let (state, next_action) = classify_run_guidance(
+        exit_code,
+        stage,
+        has_deferred_slices(effective_scope),
+        trail_rel,
+        &resume_cmd,
+    );
+    json!({
+        "state": state,
+        "next_action": next_action,
+        "resume_command": resume_cmd,
+    })
+}
+
+fn effective_summary_stage(sum: &Value) -> &str {
+    let stage = sum.get("stage").and_then(Value::as_str).unwrap_or("");
+    let reason = sum.get("exit_reason").and_then(Value::as_str).unwrap_or("");
+    if stage == "delivery"
+        && matches!(reason, "quota_exhausted" | "harness_failure" | "harness_timeout" | "rate_limit_exhausted")
+    {
+        "harness"
+    } else {
+        stage
+    }
+}
+
+fn classify_run_guidance(
+    exit_code: i32,
+    stage: &str,
+    deferred: bool,
+    trail_rel: &str,
+    resume_cmd: &str,
+) -> (&'static str, String) {
+    match (exit_code, stage, deferred) {
+        (4, _, _) => (
+            "integrity_violation",
+            format!("Protected file or goal frontmatter changed; restore protected paths and recheck `{resume_cmd}`."),
+        ),
         (0, _, true) => (
             "sprint_complete_deferred_remaining",
             format!("Active sprint passed; review deferred slices and advance with `{resume_cmd}`."),
@@ -3034,12 +3084,7 @@ pub fn build_status_guidance(
             "incomplete",
             format!("Inspect `{trail_rel}` and last check output, then rerun `{resume_cmd}`."),
         ),
-    };
-    json!({
-        "state": state,
-        "next_action": next_action,
-        "resume_command": resume_cmd,
-    })
+    }
 }
 
 fn print_status_text(payload: &Value) {
@@ -4732,9 +4777,15 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             let summary = fs::read_to_string(&latest_summary_path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let recorded_sprint = summary.as_ref().and_then(|s| {
+                s.get("active_sprint").and_then(Value::as_i64)
+                    .or_else(|| s.get("scope").and_then(|sc| sc.get("active_sprint")).and_then(Value::as_i64))
+            });
+            let scope_sprint = active_sprint.or(recorded_sprint);
+            let scope_source = sprint_source.or_else(|| recorded_sprint.map(|_| "latest_summary"));
             let scope = manifest_data
                 .as_ref()
-                .map(|m| build_scope_summary(&manifest_rel, m, active_sprint, None, sprint_source));
+                .map(|m| build_scope_summary(&manifest_rel, m, scope_sprint, None, scope_source));
             let improve_cp = load_improve_checkpoint(&log_dir).map(|(st, _)| {
                 json!({
                     "cycle": st.cycle,
@@ -5065,6 +5116,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     "exit_reason": reason,
                     "check_exit": check_exit.map(|c| json!(c)).unwrap_or(json!("timeout")),
                     "stage": stage,
+                    "active_sprint": active_sprint,
                     "scope": scope_snapshot,
                     "resume_command": resume_cmd,
                     "elapsed_seconds": run_started.elapsed().as_secs_f64(),
