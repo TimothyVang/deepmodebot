@@ -3150,3 +3150,130 @@ fn loop_status_guidance_covers_unstarted_sme_deferred_checkpoint_and_delivery_st
     assert_eq!(stalled["state"], "stalled_or_capped");
     assert_eq!(stalled["resume_command"], "dmb loop run docs/goals/persist.md");
 }
+
+#[test]
+fn compounding_improve_ratchet_backlog_memory_compact_sim_and_omp_harness() {
+    use dmb_orchestrate::improve_ratchet::{
+        capture_file_bytes, evaluate_ratchet, measure_repo_metrics, recall_loop_memory_block,
+        record_cycle_memory, render_compact_sim_prompt, resolve_loop_harness, revert_changed_files,
+        tighten_ratchet_floor, RATCHET_REL,
+    };
+
+    let tmp = TempDir::new("ratchet");
+    let root = tmp.path();
+    assert_eq!(dmb_core::git::git(root, &["init", "-q", "-b", "main"]).code, 0);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+
+    let mut complex_fn = String::from("pub fn mega_branch(x: i32) -> i32 {\n    let mut acc = 0;\n");
+    for idx in 0..14 {
+        complex_fn.push_str(&format!(
+            "    if x > {idx} {{ if x % 2 == 0 {{ acc += {idx}; }} else {{ acc -= 1; }} }}\n"
+        ));
+    }
+    complex_fn.push_str("    acc\n}\n");
+    std::fs::write(root.join("src/lib.rs"), &complex_fn).unwrap();
+    std::fs::write(
+        root.join("src/slow.js"),
+        "async function loadAll(urls) {\n  for (const u of urls) {\n    await fetch(u);\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tests/basic_test.rs"),
+        "#[test]\nfn basic() { assert_eq!(2 + 2, 4); }\n",
+    )
+    .unwrap();
+
+    let audit_val = serde_json::json!({"gaps": []});
+    let (items, audit_txt) =
+        dmb_orchestrate::loop_runner::collect_project_audit(root, &audit_val, &HashSet::new());
+    assert!(
+        items.iter().any(|i| i.starts_with("[hotspot/") && i.contains("mega_branch")),
+        "expected complexity hotspot in audit backlog, got {items:?}"
+    );
+    assert!(
+        items.iter().any(|i| i.starts_with("[perf/high:PERF-ASYNC-002]") && i.contains("src/slow.js")),
+        "expected perf waterfall finding in audit backlog, got {items:?}"
+    );
+    assert!(!audit_txt.contains("No static gaps or guardrail findings detected"));
+
+    let base_metrics = measure_repo_metrics(root);
+    let snap = capture_file_bytes(root, &["src/lib.rs".into()]);
+    let bloated = format!("{complex_fn}\npub fn extra_bloat(a: i32) -> i32 {{\n    let b = a + 1;\n    b + 2\n}}\n");
+    std::fs::write(root.join("src/lib.rs"), &bloated).unwrap();
+    std::fs::write(root.join("src/untracked_bloat.rs"), "pub fn junk() -> i32 { 9 }\n").unwrap();
+    let after_bloat = measure_repo_metrics(root);
+    let reject = evaluate_ratchet(&base_metrics, &after_bloat, true);
+    assert!(!reject.passed, "strict net-negative ratchet must reject pure SLOC bloat: {reject:?}");
+    let reverted = revert_changed_files(
+        root,
+        &snap,
+        &["src/lib.rs".into(), "src/untracked_bloat.rs".into()],
+        &[],
+    );
+    assert_eq!(reverted.len(), 2);
+    assert_eq!(std::fs::read_to_string(root.join("src/lib.rs")).unwrap(), complex_fn);
+    assert!(!root.join("src/untracked_bloat.rs").exists());
+
+    record_cycle_memory(root, 1, false, &reject, &["src/lib.rs".into()]);
+    let recalled = recall_loop_memory_block(root, "simplify mega_branch", &["src/lib.rs".into()]);
+    assert!(
+        recalled.contains("Dead-end in improve cycle 1 reverted"),
+        "expected recalled FTS5 dead-end memory block, got {recalled:?}"
+    );
+
+    tighten_ratchet_floor(root, &base_metrics).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn mega_branch(x: i32) -> i32 {\n    (0..14).filter(|&i| x > i).map(|i| if x % 2 == 0 { i } else { -1 }).sum()\n}\n",
+    )
+    .unwrap();
+    let after_clean = measure_repo_metrics(root);
+    let accept = evaluate_ratchet(&base_metrics, &after_clean, true);
+    assert!(accept.passed && accept.improved, "simplification must pass and improve: {accept:?}");
+    let floor = tighten_ratchet_floor(root, &after_clean).unwrap();
+    assert!(floor.code_lines < base_metrics.code_lines);
+    assert!(root.join(RATCHET_REL).is_file());
+
+    let probs: Vec<serde_json::Value> = (1..=40)
+        .map(|n| {
+            let f = if n == 3 { "native/special.rs" } else { "AGENTS.md" };
+            serde_json::json!({
+                "id": format!("P{n}"),
+                "name": format!("Historical harness failure pattern number {n}"),
+                "opened_round": 1,
+                "attempts": [{
+                    "round": 1, "sample": "s1", "accepted": true, "backfilled": true,
+                    "what": "Detailed historical modification rationale and benchmark evidence ".repeat(6),
+                    "files": [f], "predicted": ["t1"], "fixed": ["t1"], "missed": [],
+                    "passed": 1, "total": 1, "domain": "harness", "benchmark": "b", "policy": "m"
+                }]
+            })
+        })
+        .collect();
+    let store = serde_json::json!({
+        "schema_version": 1, "paper": "https://arxiv.org/abs/2611.18856",
+        "next_id": 41, "carried_from": null, "aliases": {}, "problems": probs
+    });
+    let full_prompt = dmb_gate::sim::render_sim_prompt(&store, "proposer");
+    let compact = render_compact_sim_prompt(&store, "proposer", &["native/special.rs".into()], 4);
+    assert!(compact.len() * 2 < full_prompt.len(), "compact={} vs full={}", compact.len(), full_prompt.len());
+    assert!(compact.contains("\"native/special.rs\""), "focus-file problem P3 must keep full JSON");
+    assert!(compact.contains("- P1: Historical harness failure pattern number 1"));
+
+    std::fs::write(
+        root.join("goal.md"),
+        "---\ngoal: Improve repo\ncheck: git status --short\nprotect: tests/basic_test.rs\nmax_iterations: 4\nmax_cost_usd: 2.50\n---\nPlan.\n",
+    )
+    .unwrap();
+    let dry = dmb_orchestrate::loop_runner::run_loop_cli(&[
+        "improve".into(),
+        root.join("goal.md").to_string_lossy().into_owned(),
+        "--harness".into(),
+        "omp".into(),
+        "--ratchet".into(),
+        "--dry-run".into(),
+    ]);
+    assert_eq!(dry, std::process::ExitCode::SUCCESS);
+    assert_eq!(resolve_loop_harness("omp").unwrap(), "omp");
+}
