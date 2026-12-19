@@ -3077,3 +3077,52 @@ fn test_prompt_upgrade_decodes_one_deliverable_per_prose_ask() {
     let (items, _) = deliverables("1. Fix auth. It crashes on login.\n2. Add retries.");
     assert_eq!(items.len(), 2, "numbered items must keep the author's granularity: {items:?}");
 }
+
+#[test]
+fn loop_status_guidance_covers_unstarted_sme_deferred_checkpoint_and_delivery_states() {
+    use dmb_orchestrate::loop_runner::build_status_guidance;
+
+    let goal = "docs/goals/persist.md";
+    let trail = ".scratch/loop/persist/trail.tsv";
+
+    let unstarted = build_status_guidance(goal, trail, None, None, false, false, None);
+    assert_eq!(unstarted["state"], "not_started");
+    assert_eq!(unstarted["resume_command"], "dmb loop run docs/goals/persist.md");
+
+    let unstarted_deliv = build_status_guidance(goal, trail, None, None, false, true, Some(1));
+    assert_eq!(unstarted_deliv["state"], "not_started_delivery_goal");
+    assert_eq!(unstarted_deliv["resume_command"], "dmb loop run docs/goals/persist.md --sprint 1");
+
+    let sme_scope = serde_json::json!({
+        "sme_gate_blocked": true,
+        "deferred_slices": ["S2"],
+    });
+    let sme = build_status_guidance(goal, trail, None, Some(&sme_scope), false, false, Some(1));
+    assert_eq!(sme["state"], "paused_sme_gate");
+    assert_eq!(sme["resume_command"], "dmb loop run docs/goals/persist.md --sprint 1");
+
+    let sprint_done = serde_json::json!({"exit_code": 0, "stage": "check"});
+    let defer_scope = serde_json::json!({"sme_gate_blocked": false, "deferred_slices": ["S2"]});
+    let next_sprint = build_status_guidance(goal, trail, Some(&sprint_done), Some(&defer_scope), false, false, Some(1));
+    assert_eq!(next_sprint["state"], "sprint_complete_deferred_remaining");
+    assert_eq!(next_sprint["resume_command"], "dmb loop run docs/goals/persist.md --sprint 2");
+
+    let complete = build_status_guidance(goal, trail, Some(&sprint_done), None, false, false, None);
+    assert_eq!(complete["state"], "complete");
+    assert_eq!(complete["resume_command"], "dmb loop check docs/goals/persist.md --json");
+
+    let cp_sum = serde_json::json!({"exit_code": 6, "stage": "checkpoint"});
+    let paused = build_status_guidance(goal, trail, Some(&cp_sum), None, true, false, None);
+    assert_eq!(paused["state"], "paused_checkpoint");
+    assert_eq!(paused["resume_command"], "dmb loop improve docs/goals/persist.md");
+
+    let deliv_sum = serde_json::json!({"exit_code": 5, "stage": "delivery"});
+    let deliv = build_status_guidance(goal, trail, Some(&deliv_sum), None, false, true, None);
+    assert_eq!(deliv["state"], "delivery_pending");
+    assert_eq!(deliv["resume_command"], "dmb loop check docs/goals/persist.md --json");
+
+    let stalled_sum = serde_json::json!({"exit_code": 3, "stage": "stalled"});
+    let stalled = build_status_guidance(goal, trail, Some(&stalled_sum), None, false, false, None);
+    assert_eq!(stalled["state"], "stalled_or_capped");
+    assert_eq!(stalled["resume_command"], "dmb loop run docs/goals/persist.md");
+}

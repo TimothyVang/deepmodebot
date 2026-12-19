@@ -1974,6 +1974,7 @@ fn run_evidence_cached<'a>(root: &Path, kind: &str, command: &str, timeout: u64,
 struct ProofContext<'a> {
     tree_sha: &'a str,
     cache: Option<&'a EvidenceCache>,
+    include_pending: bool,
 }
 
 fn verify_one(
@@ -1988,7 +1989,7 @@ fn verify_one(
 ) -> Result<(bool, Value), String> {
     let _fence = VerificationFence::acquire(root)?;
     let tree_sha = compute_tree_fingerprint(root);
-    let proof = ProofContext { tree_sha: &tree_sha, cache: None };
+    let proof = ProofContext { tree_sha: &tree_sha, cache: None, include_pending: false };
     verify_one_cached(root, slug, conn, row, timeout, artifact, critic_verdict, critic_notes, &proof)
 }
 
@@ -2485,6 +2486,56 @@ fn existing_board_allows_reset(root: &Path, slug: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn existing_board_allows_rebind(root: &Path, slug: &str) -> bool {
+    if existing_board_allows_reset(root, slug) {
+        return true;
+    }
+    evaluate_board(root, slug, true).ok().is_some_and(|st| {
+        st["lock_ok"] == true
+            && st["total"].as_i64().unwrap_or(0) > 0
+            && ["open_ids", "blocked_ids", "tampered_ids"]
+                .iter()
+                .all(|k| st[*k] == json!([]))
+    })
+}
+
+/// Resolve an explicit `--session`, active harness session env var, or a sole bound session pointer.
+pub fn detect_implicit_session(root: &Path, explicit: Option<&str>) -> Option<String> {
+    if let Some(raw) = explicit {
+        let clean = safe_session(raw);
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    for var in [
+        "OMP_SESSION_ID",
+        "CLAUDE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            let clean = safe_session(&val);
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    let entries = fs::read_dir(root.join(".scratch/spec-rubric/sessions")).ok()?;
+    let mut json_files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|d| d.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    if json_files.len() != 1 {
+        return None;
+    }
+    let path = json_files.pop()?;
+    let txt = fs::read_to_string(path).ok()?;
+    let data: Value = serde_json::from_str(&txt).ok()?;
+    let clean = safe_session(data.get("session_id").and_then(Value::as_str).unwrap_or(""));
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Returns `true` when the board bound to `session_id` (or latest when empty) is paused.
 pub fn is_board_paused(root: &Path, session_id: &str) -> bool {
     let Ok(root) = check_root(root) else {
@@ -2949,6 +3000,9 @@ fn attach_cli_subchecks(specs: &mut [SpecInput], args: &[String]) -> Result<(), 
 }
 
 fn reverify_cached(root: &Path, slug: &str, conn: &mut Connection, row: &SpecRow, timeout: u64, proof: &ProofContext<'_>) -> Result<(bool, Value), String> {
+    if proof.include_pending && execution::unverified_open(row) {
+        return verify_one_cached(root, slug, conn, row, timeout, None, None, None, proof);
+    }
     if !execution::executable_retry(row) && !receipt_matches_row(slug, row) {
         let mut checks: Vec<Subcheck> = serde_json::from_str(&row.subchecks_json).map_err(|e| e.to_string())?;
         for check in &mut checks { check.passed = false; }
@@ -3092,7 +3146,7 @@ fn run_cli_inner(args: &[String]) -> Result<i32, String> {
             if !session_id.is_empty() {
                 if let Some(prev_slug) = resolve_slug(&root, None, Some(&session_id)) {
                     if prev_slug != slug
-                        && !existing_board_allows_reset(&root, &prev_slug)
+                        && !existing_board_allows_rebind(&root, &prev_slug)
                         && !confirm_reset
                     {
                         return Err(format!(

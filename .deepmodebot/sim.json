@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 75,
+  "next_id": 76,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -4916,6 +4916,44 @@
       ],
       "id": "P74",
       "name": "Goals stall in review because agents pause for reversible decisions and serialize independent PRs behind sibling reviews and CI",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "persistent-prove-rebind-resume",
+          "cause_key": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits resume guidance",
+          "domain": "harness",
+          "files": [
+            "native/crates/dmb-state/src/spec_rubric/execution.rs",
+            "native/crates/dmb-state/src/spec_rubric.rs",
+            "native/crates/dmb-cli/src/deepwork.rs",
+            "native/crates/dmb-orchestrate/src/loop_runner.rs",
+            "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+            ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+            ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+          ],
+          "fixed": [
+            "prove-pending-rebind-completed-and-loop-guidance"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "prove-pending-rebind-completed-and-loop-guidance"
+          ],
+          "proposal_sha256": "262f524380d8e77bc6eebd099a6e903643fae3641a3b6a86a8906c09e4353112",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Make dmb prove verify unverified open specs alongside stale proofs, auto-rebind completed sole session boards on dmb start, and surface guided resume commands in dmb loop status."
+        }
+      ],
+      "id": "P75",
+      "name": "dmb prove skips 0/100 open specs, dmb start strands session pointers on completed boards, and dmb loop status omits resume guidance",
       "opened_round": 1
     }
   ],
