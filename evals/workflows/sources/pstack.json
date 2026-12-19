@@ -1,2781 +1,3226 @@
 {
-  "repository": "cursor/plugins",
-  "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-  "prefix": "pstack/",
-  "observed_date": "2026-11-25",
-  "tree_sha": "971573532de6714a4ddff8ec39b52d021ebf161a",
-  "truncated": false,
-  "source_url": "https://api.github.com/repos/cursor/plugins/git/trees/971573532de6714a4ddff8ec39b52d021ebf161a?recursive=1",
-  "files": [
-    {
-      "path": ".cursor-plugin/plugin.json",
-      "sha": "7f76fb34aeedc3a921951865d4218973514579c2",
-      "size": 722
-    },
-    {
-      "path": ".gitignore",
-      "sha": "aafcb345668bd80cbb256b066898d4df8988da0e",
-      "size": 30
-    },
-    {
-      "path": "LICENSE",
-      "sha": "6b5400237fdf6545be0b8fae370d6f2fcff8fb25",
-      "size": 1067
-    },
-    {
-      "path": "README.md",
-      "sha": "e392d0dd9cf7a71359d83b305f6c9b364112222c",
-      "size": 28650
-    },
-    {
-      "path": "agents/comment-sicko.md",
-      "sha": "14c2402f3d8c81b39d75747d6eb892f343e6a903",
-      "size": 2219
-    },
-    {
-      "path": "agents/poteto-agent.md",
-      "sha": "801b01c36067cdfb8bed8bc256bf9307fd7e22b1",
-      "size": 1350
-    },
-    {
-      "path": "assets/logo.png",
-      "sha": "3754e87cb0e1362f17428bc84c661166ee145156",
-      "size": 361140
-    },
-    {
-      "path": "automations/benny/FOR_AGENTS.md",
-      "sha": "04cb10f5a21dcc33e9c5238b13fb92049c15810b",
-      "size": 7446
-    },
-    {
-      "path": "automations/benny/README.md",
-      "sha": "76804c8c566aae1a70734725416ae2f251a7ae30",
-      "size": 1321
-    },
-    {
-      "path": "automations/benny/skills/reproduce-and-fix-issues/SKILL.md",
-      "sha": "4217748c59f599c4763a0f436ad8a123f6ce3681",
-      "size": 14225
-    },
-    {
-      "path": "automations/benny/skills/reproduce-and-fix-issues/references/control-adapter.md",
-      "sha": "3399491eddbc458f3a7ceb6fd62b8f89266b07ef",
-      "size": 5517
-    },
-    {
-      "path": "automations/benny/skills/reproduce-and-fix-issues/references/feature-map.example.md",
-      "sha": "620ddedba3c13d603974b1d78754e36946dacf81",
-      "size": 5646
-    },
-    {
-      "path": "automations/benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md",
-      "sha": "e3cda3c06a48432fd932b32318ade4e6178ef4ed",
-      "size": 3149
-    },
-    {
-      "path": "automations/benny/skills/setup-benny/SKILL.md",
-      "sha": "8e65a6c8c6cafdf257148fb3c8a1699e02e12c07",
-      "size": 13984
-    },
-    {
-      "path": "automations/benny/skills/triage-issue-reports/SKILL.md",
-      "sha": "93c138d2378cff1cdc4f8a9c01e651eb627b626c",
-      "size": 10307
-    },
-    {
-      "path": "automations/benny/skills/triage-issue-reports/references/routing.example.md",
-      "sha": "d71aea768c7d9452270ca4f11091a47e5750038c",
-      "size": 1892
-    },
-    {
-      "path": "automations/benny/templates/configuration.example.yaml",
-      "sha": "8616f5fcced0ac57964467dd537a6ba80560a271",
-      "size": 2424
-    },
-    {
-      "path": "automations/benny/templates/reproduce-automation-prompt.md",
-      "sha": "5c66c922d69f7323d0c78461480baaf45d7b1284",
-      "size": 1822
-    },
-    {
-      "path": "automations/benny/templates/triage-automation-prompt.md",
-      "sha": "939e5e15c09f57d17cee00c9ed58b3679a268e0f",
-      "size": 1569
-    },
-    {
-      "path": "docs/guide/01-setup.md",
-      "sha": "c5813550d4e8fa8a844a9dd557307c8f7c0e2891",
-      "size": 5601
-    },
-    {
-      "path": "docs/guide/02-poteto-mode.md",
-      "sha": "665f935ca675f29dcec6afef5d88dd7c59599caa",
-      "size": 8678
-    },
-    {
-      "path": "docs/guide/03-understand.md",
-      "sha": "ee23324b363908fce4c0cbbf6253a11773e6e42b",
-      "size": 5062
-    },
-    {
-      "path": "docs/guide/04-design.md",
-      "sha": "4c5ebc27ca7f6f9b481a9027a9e99b720b8aa999",
-      "size": 8553
-    },
-    {
-      "path": "docs/guide/05-build-and-clean.md",
-      "sha": "ce191d1150b567e96d5487de5af8b4132780b171",
-      "size": 5720
-    },
-    {
-      "path": "docs/guide/06-verify-and-ship.md",
-      "sha": "8ee5ca6c5b0043244a9f1795d09fb071d5f91908",
-      "size": 13331
-    },
-    {
-      "path": "docs/guide/07-overnight.md",
-      "sha": "3f9ee8bdde67b1baa302f85e2ff0b395c05de7cc",
-      "size": 9506
-    },
-    {
-      "path": "docs/guide/08-principles.md",
-      "sha": "d2921500bb44643ac3f841fa03e19e0b3a240c8b",
-      "size": 5868
-    },
-    {
-      "path": "docs/guide/09-make-it-yours.md",
-      "sha": "92ed39b6ebf9637e70052de035330a890c0d729a",
-      "size": 7989
-    },
-    {
-      "path": "docs/guide/10-recipes-and-pitfalls.md",
-      "sha": "3f339a80a99eac2b618f8deb30c3edfa8919432c",
-      "size": 8784
-    },
-    {
-      "path": "docs/guide/README.md",
-      "sha": "17422b9921f1179b2a2b7137805267225ab271c2",
-      "size": 2649
-    },
-    {
-      "path": "docs/guide/images/design.jpg",
-      "sha": "f86909437f8b5a83da3cba7bc35a018c9d4887c8",
-      "size": 402373
-    },
-    {
-      "path": "docs/guide/images/overnight.jpg",
-      "sha": "d64e1c63066c9f088da909160f5e136049e9a512",
-      "size": 347071
-    },
-    {
-      "path": "docs/guide/images/recipes.jpg",
-      "sha": "69fe992fdb9fb8e7baacc144ea140f9c93b262fb",
-      "size": 410550
-    },
-    {
-      "path": "docs/guide/images/router.jpg",
-      "sha": "c8fba6a266505caf406d5185d7a4cc6e34be98a4",
-      "size": 450945
-    },
-    {
-      "path": "docs/guide/images/understanding.jpg",
-      "sha": "bb1b1ac15dd11da9ad047d203049a1a24abb2b46",
-      "size": 376523
-    },
-    {
-      "path": "docs/guide/images/verification.jpg",
-      "sha": "a252ae0b5e14cb6fcef2e3b806bbd66316242446",
-      "size": 331450
-    },
-    {
-      "path": "docs/harness/claude-code.md",
-      "sha": "2a59bc80edf61649b22e05cfd07a25bc7f997994",
-      "size": 6020
-    },
-    {
-      "path": "plugin.json",
-      "sha": "8e545265dc982a326e3e0ea9285220205a1ed03b",
-      "size": 619
-    },
-    {
-      "path": "skills/architect/SKILL.md",
-      "sha": "0c1a1338ff46497bf9086abab9dd9c44d244cd66",
-      "size": 722
-    },
-    {
-      "path": "skills/arena/SKILL.md",
-      "sha": "e908a7c6221cdb06d381b4621e265745955d4b2d",
-      "size": 4601
-    },
-    {
-      "path": "skills/automate-me/SKILL.md",
-      "sha": "d22dd320f0638ea7adc90cee58a3a0fa6e07201f",
-      "size": 7270
-    },
-    {
-      "path": "skills/benchmark-checklist/SKILL.md",
-      "sha": "88546fa684c003625a13d61b975ced97b8fcb90e",
-      "size": 4967
-    },
-    {
-      "path": "skills/blast-radius/SKILL.md",
-      "sha": "1f5c95140597b8aa42fadf165e1aa0bca01639ff",
-      "size": 3819
-    },
-    {
-      "path": "skills/bro/SKILL.md",
-      "sha": "b1701b778639c08bfc306291d70170c525c66a68",
-      "size": 267
-    },
-    {
-      "path": "skills/correct/SKILL.md",
-      "sha": "c45e06f48a0982ae19f92c6e83a8cd05988097a3",
-      "size": 2478
-    },
-    {
-      "path": "skills/create-formal-verification-skill/SKILL.md",
-      "sha": "92f7aa4fa966b857dd7fcc994b3c59650767c878",
-      "size": 5626
-    },
-    {
-      "path": "skills/create-verification-skill/SKILL.md",
-      "sha": "140d033a001e8d27acd14b06004506c43053b199",
-      "size": 6533
-    },
-    {
-      "path": "skills/create-verification-skill/references/feature-map-example/README.md",
-      "sha": "fb64570cfab3bbe672fe80925651933ebd57aa33",
-      "size": 2601
-    },
-    {
-      "path": "skills/create-verification-skill/references/feature-map-example/create-note.md",
-      "sha": "21357566b69223a503d6780a04fb90ce540eae22",
-      "size": 2926
-    },
-    {
-      "path": "skills/create-verification-skill/references/feature-map-example/search.md",
-      "sha": "1f8e57d3aaf19cf27a9464d55fa72e46bcbc8b0f",
-      "size": 3478
-    },
-    {
-      "path": "skills/figure-it-out/SKILL.md",
-      "sha": "625a53c4d8be54dcca071952859aeaa1e0ccff9c",
-      "size": 4084
-    },
-    {
-      "path": "skills/how/SKILL.md",
-      "sha": "dbddbecf2a911a5216c3a611f20bf95db809a938",
-      "size": 1207
-    },
-    {
-      "path": "skills/in-your-own-words/SKILL.md",
-      "sha": "4b2a476a9017863032c8dba9d12f0a2026943292",
-      "size": 315
-    },
-    {
-      "path": "skills/interrogate/SKILL.md",
-      "sha": "169f5b478f4cb53a4c5ab6046576034b4b07cfe8",
-      "size": 2314
-    },
-    {
-      "path": "skills/ketchup-video/SKILL.md",
-      "sha": "c0c614288dea9f413a418064d7e7d37791dd9e5e",
-      "size": 3887
-    },
-    {
-      "path": "skills/ketchup/SKILL.md",
-      "sha": "9eef27f92f8029137a7bfa7378305b075df9dc4f",
-      "size": 6426
-    },
-    {
-      "path": "skills/maintain-formal-verification-skill/SKILL.md",
-      "sha": "5d2f7f2228a3b771ca5b03124fc265ddfc53c5fc",
-      "size": 7012
-    },
-    {
-      "path": "skills/maintain-verification-skill/SKILL.md",
-      "sha": "a2680b91fead45a0b4963d8c367a854956bea59d",
-      "size": 4922
-    },
-    {
-      "path": "skills/make-bot-ui/SKILL.md",
-      "sha": "446342ca35a46af771271e0cd901354a61997589",
-      "size": 4649
-    },
-    {
-      "path": "skills/no-comments/SKILL.md",
-      "sha": "1789564454c627cb8d4ee8580822d7e368cef122",
-      "size": 2668
-    },
-    {
-      "path": "skills/poteto-help/SKILL.md",
-      "sha": "11bc4e47429373201c4edd371c4fbcfe428c33ab",
-      "size": 15648
-    },
-    {
-      "path": "skills/poteto-help/references/prompting.md",
-      "sha": "6b72b2e6081fdb78a3261bd77cf7334596d1ee20",
-      "size": 3166
-    },
-    {
-      "path": "skills/poteto-help/references/recipes.md",
-      "sha": "cc7a4e6828f5bfc3bcbf5954876358074718f45c",
-      "size": 3661
-    },
-    {
-      "path": "skills/poteto-mode/SKILL.md",
-      "sha": "82a1941713eb18905b93f7c5b2004664f6722898",
-      "size": 11238
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/authoring-a-skill.md",
-      "sha": "8c5a55a44f5e95bba92f652da0ac87e941c49538",
-      "size": 831
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/autonomous-run.md",
-      "sha": "853f9ecad2531610c4df1d8caf3621cb29240d6d",
-      "size": 1977
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/autopilot-full.md",
-      "sha": "be91d5ac4108da00f1a9626d7af9892b2a2361eb",
-      "size": 6832
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/autopilot-stack.md",
-      "sha": "2cca41205ce59089b2a61f9691e0f46c572a0e04",
-      "size": 854
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/babysit.md",
-      "sha": "0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a",
-      "size": 1798
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/bug-fix.md",
-      "sha": "0e9e734ed6e940a7ac512befb73f03bb7e6a150c",
-      "size": 2347
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/eval.md",
-      "sha": "5e5762500dec34b63219c9002161215fb45ec438",
-      "size": 2695
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/feature.md",
-      "sha": "27d76a56eb074ed1d8910b289b318d1aa0b80c0a",
-      "size": 2800
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/hillclimb.md",
-      "sha": "dbcff8f923eab39976bb2e34b89b328d4385e825",
-      "size": 4466
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/investigation.md",
-      "sha": "854d56f69388e24d0d9262cb6b545e1484873ca1",
-      "size": 920
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/multi-phase-plan.md",
-      "sha": "8ddcfc7aec9ab5fc5962b1037d58880e09ca7307",
-      "size": 1539
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/opening-a-pr.md",
-      "sha": "e7367ed4cc37c48caafcc1b20d1a66146e22976c",
-      "size": 845
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/pause-safely.md",
-      "sha": "9d1c5f8303976fff40de099f7f28185909430c11",
-      "size": 1135
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/perf-issue.md",
-      "sha": "f5264c29516b7c6b63369369f58e07c8db5c0773",
-      "size": 1539
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/prototype.md",
-      "sha": "18bedc7e9249d180f9198d5b4b13e3817d41d281",
-      "size": 2161
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/refactoring.md",
-      "sha": "d4db06bb057f7b8a7df68d90896d9078a0656938",
-      "size": 3243
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/runtime-forensics.md",
-      "sha": "8364ce4f1e7b0fd006f06c4bd0f70f68a902cdaf",
-      "size": 1287
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/session-pickup.md",
-      "sha": "fcde2b226265e3597b9ca8681864aa7e0868e464",
-      "size": 1755
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/shipping.md",
-      "sha": "8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223",
-      "size": 4428
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/trace-forensics.md",
-      "sha": "2aec6f16451cc939348ac65fb90aaa77d431cefa",
-      "size": 1840
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/visual-parity.md",
-      "sha": "248830ec74a593fc22143a842026388f92f1b9f4",
-      "size": 1197
-    },
-    {
-      "path": "skills/poteto-mode/playbooks/worktree-cleanup.md",
-      "sha": "5ea9079b61ffc258aa713eb571eda7c2932bd81c",
-      "size": 2920
-    },
-    {
-      "path": "skills/poteto-mode/references/bugbot-triage.md",
-      "sha": "b2fc7d35712783707607cf2f39752885c8d5105c",
-      "size": 9629
-    },
-    {
-      "path": "skills/poteto-mode/scripts/bootstrap.ts",
-      "sha": "d9c63e2007449a80000abe75ecaf7f2a0bd5826b",
-      "size": 1737
-    },
-    {
-      "path": "skills/poteto-mode/scripts/bun.lock",
-      "sha": "65f0c662f300a0f72b319ca93ea18f56219c2581",
-      "size": 6679
-    },
-    {
-      "path": "skills/poteto-mode/scripts/package.json",
-      "sha": "b79dbf4b5cc4b42de781d70899545de0e83da2c1",
-      "size": 347
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/cli.test.ts",
-      "sha": "0656b413e6c180858ca42981105944c45caf9dca",
-      "size": 6161
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/cli.ts",
-      "sha": "ec8a2f27c5ac24866b699e6395e7d1f32e595068",
-      "size": 6983
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/fakes.test-helper.ts",
-      "sha": "84ccf596b01e03e7fb77e73ea82ec3b1738026ad",
-      "size": 3357
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/github.test.ts",
-      "sha": "4e58938389bb8ac6f3728aea65c56e30ed047a5e",
-      "size": 16206
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/github.ts",
-      "sha": "123a33b19f807cff4c641fff3d44f9a02ba449e0",
-      "size": 25642
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/policy.test.ts",
-      "sha": "966b7536754602e2550bf7245eed2124af623b76",
-      "size": 14759
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/policy.ts",
-      "sha": "8179f2d8ba5bf675feb3b1449161360827031518",
-      "size": 25407
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/render.ts",
-      "sha": "0e935839357335f24ab1bbc193d761495646ea99",
-      "size": 7083
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/tsconfig.json",
-      "sha": "477af90b05cbd24fcf974fd73cf331d5ac7379cc",
-      "size": 270
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/types.compile.ts",
-      "sha": "1b53279c7f3e5da55703ed17d6ad0616254c5751",
-      "size": 2258
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/types.ts",
-      "sha": "60b9abcac983fc0a4319428c1be145dc110a8cc5",
-      "size": 12688
-    },
-    {
-      "path": "skills/poteto-mode/scripts/watch-pr/watch-pr",
-      "sha": "99807d577c3b006cfe6ee9e149cf2914bfd4afd6",
-      "size": 211
-    },
-    {
-      "path": "skills/poteto-mode/scripts/worktree-audit.sh",
-      "sha": "47e08919d7b08c32923a7bdaaa70b17ca708f5f6",
-      "size": 6317
-    },
-    {
-      "path": "skills/poteto-mode/worker.md",
-      "sha": "213fd63a4a03acf6ddb8a72429f6032b31f9b746",
-      "size": 1352
-    },
-    {
-      "path": "skills/principle-attack-the-premise/SKILL.md",
-      "sha": "5ee25b02e701ca3e304122248a412d2372ab097c",
-      "size": 958
-    },
-    {
-      "path": "skills/principle-boundary-discipline/SKILL.md",
-      "sha": "95b2209ce7d15ddbca7c2bf6ef3626ffdc8d595e",
-      "size": 911
-    },
-    {
-      "path": "skills/principle-build-the-lever/SKILL.md",
-      "sha": "8f9b5a931b10839ad5ef71ce43d5411c2c7a1f6b",
-      "size": 1127
-    },
-    {
-      "path": "skills/principle-encode-lessons-in-structure/SKILL.md",
-      "sha": "4a96f77fe70e36cb030f9c5efa142f66877bf58a",
-      "size": 558
-    },
-    {
-      "path": "skills/principle-exhaust-the-design-space/SKILL.md",
-      "sha": "395a0839126bb231430a9c9da02ebab5422557d5",
-      "size": 395
-    },
-    {
-      "path": "skills/principle-experience-first/SKILL.md",
-      "sha": "5ea51741302cf3af4cc0b90ec70815bd3208dbf2",
-      "size": 1184
-    },
-    {
-      "path": "skills/principle-explain-the-number/SKILL.md",
-      "sha": "7ff00fcf8805872cfb500308ed2bdf5fdd5d6b8b",
-      "size": 1200
-    },
-    {
-      "path": "skills/principle-fix-root-causes/SKILL.md",
-      "sha": "b5e41168eb5944f583cf1d225e39552a48473dfe",
-      "size": 1060
-    },
-    {
-      "path": "skills/principle-foundational-thinking/SKILL.md",
-      "sha": "4571b23e34a5037d44c152d966e37650450c9724",
-      "size": 807
-    },
-    {
-      "path": "skills/principle-guard-the-context-window/SKILL.md",
-      "sha": "0a1d3cfcf4539fe048887174000fecbf2fa40e81",
-      "size": 519
-    },
-    {
-      "path": "skills/principle-laziness-protocol/SKILL.md",
-      "sha": "016c3c7c8dfffd995c1a02135a62248e6625879b",
-      "size": 552
-    },
-    {
-      "path": "skills/principle-make-operations-idempotent/SKILL.md",
-      "sha": "7c61fe4b203bfae1de7db570af4c57fd0ba0a3d3",
-      "size": 1052
-    },
-    {
-      "path": "skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md",
-      "sha": "57ddd7b27d06ba4ee9e2d3811880476a18b88df6",
-      "size": 637
-    },
-    {
-      "path": "skills/principle-minimize-reader-load/SKILL.md",
-      "sha": "19dd4876d6e92c04caa2729d37ac87ac126d20ed",
-      "size": 1004
-    },
-    {
-      "path": "skills/principle-model-the-domain/SKILL.md",
-      "sha": "88ba012f47bd51b2db0758c657610d56f871e1ba",
-      "size": 1035
-    },
-    {
-      "path": "skills/principle-never-block-on-the-human/SKILL.md",
-      "sha": "4f59bdc69f79d536b30b0014a563ed3be05b8b62",
-      "size": 910
-    },
-    {
-      "path": "skills/principle-outcome-oriented-execution/SKILL.md",
-      "sha": "c49be0bc74783f0dee013101365ae09b2abb48a2",
-      "size": 1078
-    },
-    {
-      "path": "skills/principle-prove-it-works/SKILL.md",
-      "sha": "1c293b3c3ad0f7cb021858b17e7588d30a0a1acb",
-      "size": 768
-    },
-    {
-      "path": "skills/principle-redesign-from-first-principles/SKILL.md",
-      "sha": "5ca5246cbb0fa08884ce17b0d22c117ae1ad67b8",
-      "size": 758
-    },
-    {
-      "path": "skills/principle-separate-before-serializing-shared-state/SKILL.md",
-      "sha": "6a4c3b876b694097a12003996588f557d2b55d0e",
-      "size": 947
-    },
-    {
-      "path": "skills/principle-sequence-verifiable-units/SKILL.md",
-      "sha": "3998185a29f287f6f30f0909c98ac4e2af5ddb97",
-      "size": 883
-    },
-    {
-      "path": "skills/principle-subtract-before-you-add/SKILL.md",
-      "sha": "b8740ba6f06922d8e7ef3b23f9fb16e0fc4a876f",
-      "size": 909
-    },
-    {
-      "path": "skills/principle-test-behavior-not-implementation/SKILL.md",
-      "sha": "094b9427aa64294afd64d83e9495a5ee303631e0",
-      "size": 1408
-    },
-    {
-      "path": "skills/principle-type-system-discipline/SKILL.md",
-      "sha": "852aab0340246c0d0dfd59ea6be962ce40a31272",
-      "size": 1036
-    },
-    {
-      "path": "skills/recall/SKILL.md",
-      "sha": "a4ce69d2516715d7205867072d3e00d399fb3419",
-      "size": 5176
-    },
-    {
-      "path": "skills/reflect/SKILL.md",
-      "sha": "e7bcc3aa18174a4103fdafdf947c8098cc0d8e16",
-      "size": 1396
-    },
-    {
-      "path": "skills/reframe/SKILL.md",
-      "sha": "57a219851a939cfb1ee46ed74b20a5196a983539",
-      "size": 1330
-    },
-    {
-      "path": "skills/setup-pstack/SKILL.md",
-      "sha": "7358536071ed21b257da26adc1aec452c3d46466",
-      "size": 8751
-    },
-    {
-      "path": "skills/sharpen/SKILL.md",
-      "sha": "2a03402b704012a626e9351b4db9c05cfd3afd20",
-      "size": 816
-    },
-    {
-      "path": "skills/show-me-your-work/SKILL.md",
-      "sha": "bf64d5de06efce56152c4a6030a084213c69b228",
-      "size": 6522
-    },
-    {
-      "path": "skills/show-me-your-work/references/decision-log-template.tsv",
-      "sha": "db220376ecb8c582a6a4f6575a8f26469603a38d",
-      "size": 38
-    },
-    {
-      "path": "skills/show-me-your-work/scripts/log.sh",
-      "sha": "052e53b7e1090579eaec1d3d59f7a1cd2f2e452a",
-      "size": 1377
-    },
-    {
-      "path": "skills/statechart/SKILL.md",
-      "sha": "18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893",
-      "size": 9311
-    },
-    {
-      "path": "skills/statechart/references/render.md",
-      "sha": "5ef0519d6f7ae97ef7befceaf174f94f52dd42f5",
-      "size": 3716
-    },
-    {
-      "path": "skills/statechart/scripts/backends/cfg.ts",
-      "sha": "dec8b2f6671f2d110cd880f7af8d2c714cdf23a3",
-      "size": 1230
-    },
-    {
-      "path": "skills/statechart/scripts/backends/mermaid.ts",
-      "sha": "21ad39cb1efe72e4507df5c7599f32596612545f",
-      "size": 9170
-    },
-    {
-      "path": "skills/statechart/scripts/backends/plain-text.ts",
-      "sha": "1ece33e8c45995493e84bc948ad613fce15481ab",
-      "size": 2343
-    },
-    {
-      "path": "skills/statechart/scripts/backends/report.ts",
-      "sha": "62e2a853375a1141491ef54fed8fd0d81a1bcd3c",
-      "size": 7060
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/config.ts",
-      "sha": "4f6ade5a9a74c8e74a58125dc7a5d035ea2ca36b",
-      "size": 10698
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/dot.ts",
-      "sha": "09d5481e70d9cf911dc16ddf655c91c197ff1fac",
-      "size": 2596
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/marks.ts",
-      "sha": "9b1eda59f12861b8fb981d6046741417cd1be667",
-      "size": 3257
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/messages.ts",
-      "sha": "e835b065e775a1b822eede5b1515d0401ce8356b",
-      "size": 1842
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/spec.ts",
-      "sha": "3fbe34f1a6b344c56cfd5afba3b90fe9a397c405",
-      "size": 4198
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/trace.ts",
-      "sha": "43387c12b314c343d7a046de2fd095a3950b0026",
-      "size": 988
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/value.ts",
-      "sha": "d73ddec9ee3fa6077c644625002707a96d0938a1",
-      "size": 4757
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/verdict.ts",
-      "sha": "4f2ddd925332773b68918c40e62fc79a3a32571b",
-      "size": 1756
-    },
-    {
-      "path": "skills/statechart/scripts/frontends/view.ts",
-      "sha": "ed8a1b5f9f0b4104a901a966bdfd66f13102d5ce",
-      "size": 4354
-    },
-    {
-      "path": "skills/statechart/scripts/ir.ts",
-      "sha": "80fd403fe3c231b0986f239ba8c74a60b52c05f7",
-      "size": 15141
-    },
-    {
-      "path": "skills/statechart/scripts/janitor.ts",
-      "sha": "5e69fb316c9e6bd4bc1de68781b43c345381188b",
-      "size": 549
-    },
-    {
-      "path": "skills/statechart/scripts/kill.ts",
-      "sha": "014d7c35049a8786359264cb4489c0c5e0a7ff1d",
-      "size": 421
-    },
-    {
-      "path": "skills/statechart/scripts/package.json",
-      "sha": "16bd68507bac879f00d9efb90f6a5df689dbbd3a",
-      "size": 233
-    },
-    {
-      "path": "skills/statechart/scripts/passes/annotate.ts",
-      "sha": "7d95d4fb57311c26bbbaca42eb283421f56140e0",
-      "size": 3738
-    },
-    {
-      "path": "skills/statechart/scripts/passes/label.ts",
-      "sha": "cc8c197726137a0875462702e39cd07cbf55d547",
-      "size": 8555
-    },
-    {
-      "path": "skills/statechart/scripts/passes/lift.ts",
-      "sha": "15db7deda016faee9c0da33c2c419be51e528ed6",
-      "size": 2888
-    },
-    {
-      "path": "skills/statechart/scripts/passes/loop-check.ts",
-      "sha": "7e5a3825adde46e8a625ad9e167cb0ce6b712174",
-      "size": 2149
-    },
-    {
-      "path": "skills/statechart/scripts/passes/paths.ts",
-      "sha": "632a5c4ae6d6101c89f46803605c09b6a96f9b6f",
-      "size": 1900
-    },
-    {
-      "path": "skills/statechart/scripts/passes/reach.ts",
-      "sha": "d5b6a521dc970f888d615d41caf692d0f7bcb2ec",
-      "size": 4063
-    },
-    {
-      "path": "skills/statechart/scripts/passes/region-check.ts",
-      "sha": "ae499230f5ba441d704386bd24df73cad3c92af7",
-      "size": 3525
-    },
-    {
-      "path": "skills/statechart/scripts/passes/regions.ts",
-      "sha": "bb7aea062410be42c25c779ca748c2b52c3e5a82",
-      "size": 9475
-    },
-    {
-      "path": "skills/statechart/scripts/pipeline.ts",
-      "sha": "f12a2e07f6e4fe283cfd1b2fc0d3f83dd3d75758",
-      "size": 2931
-    },
-    {
-      "path": "skills/statechart/scripts/run.ts",
-      "sha": "45e13dcb4d4ee41d4437ed64e3177fe1a412ae56",
-      "size": 17946
-    },
-    {
-      "path": "skills/statechart/scripts/statechart",
-      "sha": "7d3aeb8c219bf20aea4cbc321892fca9cbd582f1",
-      "size": 991
-    },
-    {
-      "path": "skills/statechart/scripts/statechart.ts",
-      "sha": "43ee983edfa7b1fa76ddab07e0e99cba897373b9",
-      "size": 6337
-    },
-    {
-      "path": "skills/statechart/scripts/test/ConfigOracle.java",
-      "sha": "d916e540ba1d23733be5486ac2911252e49f81dc",
-      "size": 2717
-    },
-    {
-      "path": "skills/statechart/scripts/test/chart.test.ts",
-      "sha": "95ba9e86ba3f40fbe30b0a926f43bef082137af3",
-      "size": 41034
-    },
-    {
-      "path": "skills/statechart/scripts/test/charts/Braces.mmd",
-      "sha": "4cc99ed3082d412117750da757f767475daf63be",
-      "size": 312
-    },
-    {
-      "path": "skills/statechart/scripts/test/charts/Escapes.mmd",
-      "sha": "6b2de4b7aebfb644700889469c0219d10424afde",
-      "size": 244
-    },
-    {
-      "path": "skills/statechart/scripts/test/charts/Phases.mmd",
-      "sha": "1412a97ef4198500a1c730124c20e9cfc3a934f9",
-      "size": 584
-    },
-    {
-      "path": "skills/statechart/scripts/test/cli.test.ts",
-      "sha": "ee80722d6fdbb1e3c091c0c9f6f981636f61a264",
-      "size": 51410
-    },
-    {
-      "path": "skills/statechart/scripts/test/config-fuzz.test.ts",
-      "sha": "88ec2d3d0b09cd85759507aaf786722add1a2cb7",
-      "size": 8719
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus.test.ts",
-      "sha": "90a4104e9b24d3f6144fae69a8ac42ea5251299b",
-      "size": 14042
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/ChartRun.out",
-      "sha": "87dec2842dcace3f3725ab7e3570d649abb5022e",
-      "size": 2658
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/Counter.cfg",
-      "sha": "accc477b2e456e9cacee880aa8a579b7f2fb3f7d",
-      "size": 64
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/Counter.tla",
-      "sha": "c72accbb7b5d4a0fd7302607798f1d5962156e31",
-      "size": 185
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/chart.mmd",
-      "sha": "a65ea8434a27b918dd425548d1664ec02d030ab1",
-      "size": 112
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/graph.dot",
-      "sha": "19ef461866782514d24f9bbe8e07a2e40fe4d5c1",
-      "size": 633
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/report.md",
-      "sha": "76a07da6b47cebf9b629f0f3fe2031603fb9eff0",
-      "size": 243
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/sany.out",
-      "sha": "bc0268192dd95ee0e3dd197657b324e780761cec",
-      "size": 38148
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Counter/verdict-1.out",
-      "sha": "769fa7cb9a5e69a7d5820309aba8da91edab9ac9",
-      "size": 2199
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/ChartRun.out",
-      "sha": "4d04f9bfb7af5a34b663b9f98a7c6e8e9f0ca7c8",
-      "size": 2780
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/CounterAction.cfg",
-      "sha": "b1763a8ad02a313c1237039ad0ead0404716d5ec",
-      "size": 89
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/CounterAction.tla",
-      "sha": "148b1f3a0d0e7ebb30c00c164c403d6d1f2610fb",
-      "size": 255
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/chart.mmd",
-      "sha": "2142a4553be585c01cea18319acc580f0057f161",
-      "size": 518
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/graph.dot",
-      "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
-      "size": 798
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/report.md",
-      "sha": "d468ab4477bd75c9fcbb83540aebff57facceb6b",
-      "size": 436
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/sany.out",
-      "sha": "a5c0ae2483c1a80e683adef887854fcc13d91eff",
-      "size": 43961
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-1.out",
-      "sha": "446128703357032b71fbe6c4c5e48651cebb3077",
-      "size": 2152
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-2.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-2.out",
-      "sha": "232ed26873747dc21e375b725ab4282cae09dc78",
-      "size": 3148
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-3.out",
-      "sha": "f49ccadb2c33ec641c935b5dcce5a591a2d46048",
-      "size": 2690
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/ChartRun.out",
-      "sha": "abf573b92cd3aec2e2eeb759d954aac4912476b7",
-      "size": 2752
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/CounterDeadlock.cfg",
-      "sha": "64e80fff74246f1c3ad536ca2084e63a9ae1afe0",
-      "size": 63
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/CounterDeadlock.tla",
-      "sha": "67f26b04c403e2b24e682be5cba8019fbc52f755",
-      "size": 225
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/chart.mmd",
-      "sha": "9190b9fb7514f5af3275b3253e40cfd36289eabc",
-      "size": 462
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/graph.dot",
-      "sha": "19ef461866782514d24f9bbe8e07a2e40fe4d5c1",
-      "size": 633
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/report.md",
-      "sha": "d72af35b15cf5275490f6b8944681b1f7506858b",
-      "size": 624
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/sany.out",
-      "sha": "87c12d75a5d0cd2487d481ef0a0e83a09bbf8a13",
-      "size": 42836
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-1.out",
-      "sha": "fc41768fce93b978734fd3aaeb60f9ca1a6c8612",
-      "size": 2160
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-2.exit",
-      "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-2.out",
-      "sha": "1680ce4ae6586a7d86259046260f0f06435e98b7",
-      "size": 3024
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/ChartRun.out",
-      "sha": "fe624fd4f650a8164f527d2f9a0955774dfe3e61",
-      "size": 3140
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/CounterFan.cfg",
-      "sha": "27e8506dbb0a6da840cffa4a848804f312bf90f3",
-      "size": 37
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/CounterFan.tla",
-      "sha": "f2b4e5271068fe343a9d9557b145e6c7acec7c70",
-      "size": 338
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/chart.mmd",
-      "sha": "045aa4218b417aec221f3ad014c56c7c8903fff9",
-      "size": 1771
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/graph.dot",
-      "sha": "d60e23ac86f212a53dff308f4c0298fb286f1df1",
-      "size": 5433
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/report.md",
-      "sha": "1090826acf60bd5b1f1803813e3c74ebfa33e273",
-      "size": 239
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/sany.out",
-      "sha": "eac7a21ab606f3d1e092b9a182658f788d94e89f",
-      "size": 49584
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-1.out",
-      "sha": "6156d07f95185eb1951650fcebde54d482389faa",
-      "size": 2497
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-2.out",
-      "sha": "a60056632dc77ea3338584851486cc7e6be453b0",
-      "size": 2688
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.exit",
-      "sha": "78eb67cee1ab25652fe5c9e29efc173671301400",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out",
-      "sha": "bc54efe7c1b7595618b41ae1358daad63cc3c251",
-      "size": 3415
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/CounterGuard.cfg",
-      "sha": "93c95c10ff801ffcbc5da14bae1b9f4246a21433",
-      "size": 66
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/CounterGuard.tla",
-      "sha": "84b115bef2952e55814fa49d14064e3b506801c4",
-      "size": 192
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/chart.mmd",
-      "sha": "11839886fb466f8059e8683c8e886471f6298795",
-      "size": 63
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/graph.dot",
-      "sha": "8312469c683be164474194eb4dfa787597d95f85",
-      "size": 302
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/report.md",
-      "sha": "3f37ac2326595ee790200a8b796dec46521f6dbe",
-      "size": 954
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/sany.out",
-      "sha": "c057222d7b5a33880d417cef92b2bdc7f7dd6514",
-      "size": 36948
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-1.out",
-      "sha": "c3169f0752ff1ab06b0d0bb4b58bde9660c7dbc4",
-      "size": 2433
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.exit",
-      "sha": "78eb67cee1ab25652fe5c9e29efc173671301400",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out",
-      "sha": "ea9327a80672e55ceb70989234dd4abefd724352",
-      "size": 2985
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/ChartRun.out",
-      "sha": "6dab5e6f65a2328f257d7ab113577253a2c21f22",
-      "size": 2564
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/CounterInitPast.cfg",
-      "sha": "18a798096dd459b718cf51c5a9a8b6d677c37044",
-      "size": 54
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/CounterInitPast.tla",
-      "sha": "dfe3125ca4355d205330148d47b6887bcdabb8c1",
-      "size": 169
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/chart.mmd",
-      "sha": "e70633f1157c80d8f09cced99b6f381ac4e48414",
-      "size": 282
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/graph.dot",
-      "sha": "5bdffe2b5caf1984f0249589f99fa929330ea93a",
-      "size": 84
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/report.md",
-      "sha": "e6c422152821af9499fca3f2b64ed94a65965618",
-      "size": 425
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/sany.out",
-      "sha": "13471a1ab7ca435f685e66df4b2e7b6e47b17f0b",
-      "size": 36125
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-1.out",
-      "sha": "e55acaa87b29fecb8f0e3be3525d29848b9ac2c6",
-      "size": 1362
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-2.out",
-      "sha": "ae7dfd0acb2c9ce6bcc36d8acc388c6faece36ac",
-      "size": 2540
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/ChartRun.out",
-      "sha": "e8295dd7cc27b793fd56269be2f3596b4433b28a",
-      "size": 2547
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.cfg",
-      "sha": "823d31a55438107a7805ef0b92ef0d5da3f835a8",
-      "size": 50
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.tla",
-      "sha": "cb291f044b9b799e6bcb4e294b17a0ab47e88b43",
-      "size": 171
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/chart.mmd",
-      "sha": "b57b606becb0dde9c8ff1bc6ce1835de277c5bc1",
-      "size": 16
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/graph.dot",
-      "sha": "5bdffe2b5caf1984f0249589f99fa929330ea93a",
-      "size": 84
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/report.md",
-      "sha": "5ad2f21648fe6caa2ebab960deeed49afcc38e5f",
-      "size": 211
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/sany.out",
-      "sha": "f4c128b5395a4bcff1d52b3c10b3d6586c2c33d0",
-      "size": 35616
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/verdict-1.out",
-      "sha": "b8c8f34dd061f48b210e49bd5014003d902d7fad",
-      "size": 2089
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/ChartRun.out",
-      "sha": "bd9932f5cd0aaae9308e121b89892322d54eca7c",
-      "size": 2833
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterInstance.cfg",
-      "sha": "a73eb3f49699de9a2c9776368d9d1d79ba498529",
-      "size": 41
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterInstance.tla",
-      "sha": "ad5bdcb74c40f03fc0400d1eb0ce10f1c36e8bba",
-      "size": 217
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterSteps.tla",
-      "sha": "1551d5ec4db346e76ef013b90cddb07dd043ecb1",
-      "size": 113
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/chart.mmd",
-      "sha": "58eb5e285fcb7c32de4967a656f5a213252aa4ca",
-      "size": 326
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/graph.dot",
-      "sha": "6213bdaec4dd30c1af50e173b4ce62bc87ff7b89",
-      "size": 599
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/report.md",
-      "sha": "ffe2e10de17d69b211a8277cbf346d2ebb3d0e57",
-      "size": 295
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/sany.out",
-      "sha": "2b24bb54b8fcb7e92a23c4dfeb8df4b897d8a0cb",
-      "size": 75094
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/verdict-1.exit",
-      "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterInstance/verdict-1.out",
-      "sha": "e880efe7092914a114d2addc76a98ba3c7b276c2",
-      "size": 3043
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/ChartRun.out",
-      "sha": "18aedf2894414abbe939f68360d4d2f08f998022",
-      "size": 2752
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/CounterJump.cfg",
-      "sha": "bb86e2c8cc5621168f4a4a64e4eb50d33b699237",
-      "size": 57
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/CounterJump.tla",
-      "sha": "9158973604d69dced60314510ad6dd39c0f9890b",
-      "size": 303
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/chart.mmd",
-      "sha": "92d95a38f2343778641c69f500942cf1cc02146d",
-      "size": 547
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/graph.dot",
-      "sha": "a60662b180c48f9f3e51725c5ab87702f4325b14",
-      "size": 1075
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/report.md",
-      "sha": "b92624593b84eb2a11cdcf0a069f3546d0f9b3f6",
-      "size": 374
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/sany.out",
-      "sha": "92b207093eb1484a0ef0dbb6e6b7938b14a44cc8",
-      "size": 46017
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-1.out",
-      "sha": "920247b844f89238b291c643021e2bc22a0e1a4f",
-      "size": 2178
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-2.out",
-      "sha": "83457e1c6bde2a2e48f85714278fb6a95970aee9",
-      "size": 2687
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/ChartRun.out",
-      "sha": "11e7ef47867e8d2f056b1ce74d4698f698f7b0e1",
-      "size": 2674
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/CounterLoop.cfg",
-      "sha": "a73eb3f49699de9a2c9776368d9d1d79ba498529",
-      "size": 41
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/CounterLoop.tla",
-      "sha": "51a6dd2cc62245f93dd1a8ace343475df3866b55",
-      "size": 232
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/chart.mmd",
-      "sha": "9198ee16fe2f14a4541e7541a6a667fbd707b697",
-      "size": 320
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/graph.dot",
-      "sha": "4c4a31e899d8897a871007d9f11673c93dfb2f94",
-      "size": 593
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/report.md",
-      "sha": "db2cb8358dfb5adc37141d9f323e6ae9ceade117",
-      "size": 285
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/sany.out",
-      "sha": "7fc577a326189e64706e6c33ecfa2f1503393164",
-      "size": 42493
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/verdict-1.exit",
-      "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterLoop/verdict-1.out",
-      "sha": "114d60ba3e320ef621749a47bb09812cf98b21ee",
-      "size": 2866
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/ChartRun.out",
-      "sha": "b99b2956ac43a76c342e94b6d2284515b8b6fc02",
-      "size": 2734
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/CounterOrder.cfg",
-      "sha": "cadbd94c6c11b355f17f51a61ef87099fb42d6ed",
-      "size": 51
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/CounterOrder.tla",
-      "sha": "9168efe4ea204dabd327f64ee4581d4ba6c5840b",
-      "size": 194
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/chart.mmd",
-      "sha": "7dda491605eedca0200677f67265edecf0f25130",
-      "size": 406
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/graph.dot",
-      "sha": "3943d6aa2c830224e97d65ea784d3ad22cc972a4",
-      "size": 299
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/report.md",
-      "sha": "0578eb27de909c45ab5ef56d32262aa6f63fd4b4",
-      "size": 606
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/sany.out",
-      "sha": "c0d4cd2165a1dcdfbb6d052d07facfb61c2e16af",
-      "size": 39895
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-1.out",
-      "sha": "981ed353203ceb9fda0b86c11ddc389906b89c49",
-      "size": 2141
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-2.exit",
-      "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-2.out",
-      "sha": "8cc5e2d4f92272c7910bc77807cb340591d0ef92",
-      "size": 2762
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/ChartRun.out",
-      "sha": "1de92f9b10debbc6ed638dd01db1de427e4ee2fe",
-      "size": 2927
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/CounterRules.cfg",
-      "sha": "e446955693a3dfb5bcb950548396c1afc46b4241",
-      "size": 79
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/CounterRules.tla",
-      "sha": "5cc3ba1f1cab9531b39d144574e7ae30cfb8a663",
-      "size": 265
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/Moves.tla",
-      "sha": "697939d4b33ffbbab7c02b4ccc858a96e2f13c6f",
-      "size": 70
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/chart.mmd",
-      "sha": "83f65fd1be26e55bbaf479db4a36608012e239c2",
-      "size": 485
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/graph.dot",
-      "sha": "b9fbd8c57ce94daa6a09a964bfdad9420d0e54ba",
-      "size": 302
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/report.md",
-      "sha": "2c6b305701506ec6ed7cfd7bbaa6ebe8f282d323",
-      "size": 509
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/sany.out",
-      "sha": "2fa0dadff235ddb7b52eddc31d5ed37c4afde198",
-      "size": 62215
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-1.out",
-      "sha": "af93dd028ac57a23027b9970647b92bbddd9bbf4",
-      "size": 2290
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-2.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-2.out",
-      "sha": "5eb734bdabb5fdf59183e1edd29c7c40cad823dc",
-      "size": 2758
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-3.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-3.out",
-      "sha": "b1649422a90755680f382b2e3b42b96613d3b4a4",
-      "size": 3041
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-4.out",
-      "sha": "6421d1d8fc380bc021135e68dac995ac1a303f9a",
-      "size": 2824
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/ChartRun.out",
-      "sha": "ccb7ba9df755eddc62505f4ce73528f575106783",
-      "size": 2725
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/CounterStart.cfg",
-      "sha": "76c3fb0615201e903353213b74b5f8c5f65647bb",
-      "size": 53
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/CounterStart.tla",
-      "sha": "e701a8b64009098553aa32f5ff82e2f12a07b403",
-      "size": 180
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/chart.mmd",
-      "sha": "ead9269e2405193a20c160011a24c15940c156ef",
-      "size": 351
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/graph.dot",
-      "sha": "00d34c42a93d088a1d67e48bbba8a7d1c9976123",
-      "size": 466
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/report.md",
-      "sha": "d565f6c8fac4d4c44c0894989e0ed01ef01ef3b1",
-      "size": 343
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/sany.out",
-      "sha": "e3322a3edd39e50c1b075dcffbfef599cb0b84cd",
-      "size": 37436
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-1.out",
-      "sha": "273f6a9a53fe86b3441393e9565958420c535c38",
-      "size": 1353
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-2.out",
-      "sha": "8589bfb06807667f63069cf247c43fc8df72ffaa",
-      "size": 2702
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/ChartRun.out",
-      "sha": "27d7d2da037fe2aa038ab9b33752c24407786a63",
-      "size": 2674
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/CounterStop.cfg",
-      "sha": "76c3fb0615201e903353213b74b5f8c5f65647bb",
-      "size": 53
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/CounterStop.tla",
-      "sha": "15b1224b32f256b49bfd6a9fe099d3bcef746e6f",
-      "size": 172
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/chart.mmd",
-      "sha": "5b17bea12010ae2e3c2073a2cb424bc6c262ef74",
-      "size": 87
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/graph.dot",
-      "sha": "00d34c42a93d088a1d67e48bbba8a7d1c9976123",
-      "size": 466
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/report.md",
-      "sha": "3dd1d7e35d2a08892aeabe556260f984333e4123",
-      "size": 127
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/sany.out",
-      "sha": "70180967286510ba8ac18f497c3285e270435b38",
-      "size": 36919
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterStop/verdict-1.out",
-      "sha": "fd43d16c353849bb15a9126c95f8e9f2ebc5d49b",
-      "size": 2217
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/ChartRun.out",
-      "sha": "c5c8e5729b01b33a32f32f664c02f3c3ab226258",
-      "size": 2833
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/CounterTie.cfg",
-      "sha": "e05d62cfb03aadd5d24632194775c224b7648eb1",
-      "size": 96
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/CounterTie.tla",
-      "sha": "48e2ebdf1ee8227606184adfdecbf13656ee7349",
-      "size": 263
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/chart.mmd",
-      "sha": "f5a339c11c84dc72eafe4892e263be64928792b8",
-      "size": 600
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/graph.dot",
-      "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
-      "size": 798
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/report.md",
-      "sha": "df2f7a667ae0700749b33217939d31216712ffd7",
-      "size": 675
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/sany.out",
-      "sha": "7f2ea094a143757bd4c4fa346a50009601fcd931",
-      "size": 45338
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-1.out",
-      "sha": "d86c4b795ac1ffe16898f8fd90b46c2ea5234de8",
-      "size": 2137
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-2.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-2.out",
-      "sha": "dfc61e8aa5e2b576bff3525b08a32d1187172a2d",
-      "size": 2606
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-3.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-3.out",
-      "sha": "b3deb6fe0b890afa6d59c5e6851cb1fc8fa1957a",
-      "size": 3248
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-4.out",
-      "sha": "a0e5fe809bc05a6fdf5e689744aae1002d912909",
-      "size": 2682
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/ChartRun.out",
-      "sha": "4175494b4970e0c51203135e076403eeffa3d734",
-      "size": 2798
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.cfg",
-      "sha": "98f97b00a14215d2002d71616b1e8e838d722743",
-      "size": 72
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.tla",
-      "sha": "7716ca0a88b8fc19fac918a8f123aa9efa76cd9b",
-      "size": 283
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/chart.mmd",
-      "sha": "190ae24a1e79e427a87e050b51271588fc12cbf9",
-      "size": 455
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/graph.dot",
-      "sha": "931dce5aa18499ac19d824ee13834f3d54197807",
-      "size": 933
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/report.md",
-      "sha": "bb60e8ae714a4f2d65b89eba4483eb8a8fc1dc13",
-      "size": 192
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/sany.out",
-      "sha": "ec054808242db7d1746947f95050db2e672d6639",
-      "size": 47544
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-1.out",
-      "sha": "1d977efee52a3bedbcb4873505e291a65830be4c",
-      "size": 2168
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-2.out",
-      "sha": "a4cfefd2489f371b080eb905e83d1292869c5325",
-      "size": 2702
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/ChartRun.out",
-      "sha": "d9d16365e43bc2623a0fc99018e9592e1ca5bbf7",
-      "size": 2836
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/CounterView.cfg",
-      "sha": "14229fa59e582bab0f937afda511c5a4facd3533",
-      "size": 96
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/CounterView.tla",
-      "sha": "7b3f3cf6543d9eb13dac49ad5f06e10152ad6279",
-      "size": 264
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/chart.mmd",
-      "sha": "8b60a051c7a2672ab60607f4215d13dc9b690ad8",
-      "size": 502
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/graph.dot",
-      "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
-      "size": 798
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/report.md",
-      "sha": "06bc25fa1285b175be2987a91871f46c7e8e46ef",
-      "size": 686
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/sany.out",
-      "sha": "922b7fd110fbb1ab5b4d741b0aec85f510f012eb",
-      "size": 45402
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-1.out",
-      "sha": "7d9e8275a5dac9783086019d7eb7440ebb32b730",
-      "size": 2141
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-2.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-2.out",
-      "sha": "db0dcde38843ccadc4fd3f4aa3d0ddf14da7bc74",
-      "size": 2610
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-3.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-3.out",
-      "sha": "e5e174109dcc9a7784798fe82ba2fcf1f30af5cf",
-      "size": 3256
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-4.out",
-      "sha": "5531c01d2d039002e3822ca5534f8cb4df7ec6fc",
-      "size": 2683
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/CounterView/view.mjs",
-      "sha": "2f72ecea21a746d09407a6ed9b2c8f993d40c3b7",
-      "size": 67
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/ChartRun.out",
-      "sha": "acbd2bda2bdde08c1160fd87b6435cb8cb4dae6c",
-      "size": 2746
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/DieHard.cfg",
-      "sha": "cefff25119959bbef1c313fcf771d1e79657d56d",
-      "size": 51
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/DieHard.tla",
-      "sha": "52dc76c2c9f91d5c7b1b4ef763bd61e2d3959c0f",
-      "size": 900
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/chart.mmd",
-      "sha": "7fe3c0ecc8a5d58b9201106de3ae425bf2a4a37f",
-      "size": 2098
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/graph.dot",
-      "sha": "fafcf3fca9f42e3feeb9511ac22fa0911268a6e4",
-      "size": 10782
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/report.md",
-      "sha": "c08be40faa37f8d7df92967538faa4d1779cebc1",
-      "size": 427
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/sany.out",
-      "sha": "0149b3d9df5df9832f82e44a47ac14cd98b08b7e",
-      "size": 67417
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-1.out",
-      "sha": "20145d338d0f68089d31a288e3e93782ccf06893",
-      "size": 3059
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-2.out",
-      "sha": "cd1b7f22e3d772635a1a7b01464c9578e0cc1091",
-      "size": 2679
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/ChartRun.out",
-      "sha": "f35d6c82c883997fec534d0095bff01d23e64cb8",
-      "size": 2773
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/FirstRule.cfg",
-      "sha": "5a874416408b99f75366a9c429d49c4acc73a86d",
-      "size": 69
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/FirstRule.tla",
-      "sha": "a0e6353178bf9005d20d336821fe5a0aa1229998",
-      "size": 173
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/chart.mmd",
-      "sha": "c364eff2917b4b5703bfa2cdc15c7d4663af55a3",
-      "size": 523
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/graph.dot",
-      "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
-      "size": 636
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/report.md",
-      "sha": "412970238c167324dbc20f86a0fbdfec60ab6255",
-      "size": 380
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/sany.out",
-      "sha": "2a648ff2b71d24e244d9405a4fce27bb8e77d556",
-      "size": 35468
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-1.out",
-      "sha": "da83f3ad939d0384e671f34151ed0a15e957fbbd",
-      "size": 2134
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-2.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-2.out",
-      "sha": "2520b3e5904c6325ffd7369d55d0a43875af5272",
-      "size": 2607
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-3.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-3.out",
-      "sha": "c1514b60dc2b4dd33b8056d479f804a49f6e7d5c",
-      "size": 2604
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-4.exit",
-      "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-4.out",
-      "sha": "e19318748b58ba7712f88de6970f970509539019",
-      "size": 2991
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/ChartRun.out",
-      "sha": "b0c640583ba1410c84c041905e2b72ec84d8cfab",
-      "size": 2675
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/HiddenClock.cfg",
-      "sha": "7e58ae943d9526b4d453e84238c0f5002e80948e",
-      "size": 71
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/HiddenClock.tla",
-      "sha": "baf36377c680a958f88fbacdf56d39038125534b",
-      "size": 290
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/chart.mmd",
-      "sha": "78e6754ae9fdb66697644b4c719e34bfe1fb31d8",
-      "size": 277
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/graph.dot",
-      "sha": "1087ac95e2ce296b7fa2bf3a74eaf214b340e11a",
-      "size": 467
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/report.md",
-      "sha": "061c73f5500abe8c3bf1bc6e51f8eedf0dcc44d8",
-      "size": 491
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/sany.out",
-      "sha": "db2f8f586a001e654a27e778b36be23ea02a75e7",
-      "size": 44753
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/verdict-1.exit",
-      "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/HiddenClock/verdict-1.out",
-      "sha": "52d01fbc6c2f905a6364f588f631067dd009f689",
-      "size": 2716
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/ChartRun.out",
-      "sha": "b5e7e98aba9efd52c818d70499a0b6ea31f4be7c",
-      "size": 2662
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/Login.cfg",
-      "sha": "514c84e641fea64cce1cfeea28b805ee80514a33",
-      "size": 46
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/Login.tla",
-      "sha": "453215af9946e8de2747d57029a824d3f0537c65",
-      "size": 2804
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/chart.mmd",
-      "sha": "547bd3e604b8f7ec7422a1c3006b4d70428f34e4",
-      "size": 750
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/graph.dot",
-      "sha": "229abaf8f6440dc69d0e79fabc1746c9ebe21937",
-      "size": 2946
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/report.md",
-      "sha": "096dd7cb67a68a516293c622f314a3e38ce994d4",
-      "size": 304
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/sany.out",
-      "sha": "af8bc6f7975591c1f67e7aaabc0496eb0f4f2b25",
-      "size": 61094
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/verdict-1.out",
-      "sha": "f74a91c43d6565f1bfe4538806fb9d4b78482508",
-      "size": 2084
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Login/view.mjs",
-      "sha": "61b5120da1a33bd21b87f1de2ba7a32250e3aa09",
-      "size": 47
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/ChartRun.out",
-      "sha": "f6221e1efee943e4564ff0263418066812ab2e02",
-      "size": 2683
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/LoginGuarded.cfg",
-      "sha": "b8e4128c949c670da5254ebcb0309fa5910aa969",
-      "size": 56
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/LoginGuarded.tla",
-      "sha": "4c6d4d4eb94b3fafe87b51ac65b1c79d98fc33a0",
-      "size": 3297
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/chart.mmd",
-      "sha": "afb69d00ba56faf57c520e7c5eb155eaf669ad45",
-      "size": 856
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/graph.dot",
-      "sha": "68a7023bc5227504af03abe9e7339f50072d6619",
-      "size": 2836
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/report.md",
-      "sha": "1f2b2ebd98e9d5ee30f701e29070259f48df740e",
-      "size": 295
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/sany.out",
-      "sha": "20d5e4a5a1d7b5c705e6d50bafd997d41585b33a",
-      "size": 86678
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/verdict-1.out",
-      "sha": "f1f2dd15632140870ed95dd2256f87c665241a92",
-      "size": 2105
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginGuarded/view.mjs",
-      "sha": "f47da36a6ab53eea5c987f87ed0e6a226b94cbd7",
-      "size": 75
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/ChartRun.out",
-      "sha": "5072b1e8bfc2cf3e18e669c9a983d7beffa188e4",
-      "size": 2765
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/LoginParallel.cfg",
-      "sha": "4d0bd3c81bdd6b9199294c055060100f6edd035b",
-      "size": 76
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/LoginParallel.tla",
-      "sha": "1ad1667b835bed0b3fc89578eff48faee3691553",
-      "size": 2619
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/chart.mmd",
-      "sha": "add577ee963f5bbfa0e966c65fd02fad3d31fb0c",
-      "size": 1114
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/graph.dot",
-      "sha": "7e46e55eada3c043ba7b1ac64f84c50aa9e8d824",
-      "size": 5138
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/report.md",
-      "sha": "1e8c75b1b5a836feb3523eb36d5a8864809b3032",
-      "size": 696
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/sany.out",
-      "sha": "38297c6ffeafdf4d909c172c9b4e4bdc0e3bc2c8",
-      "size": 65596
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-1.out",
-      "sha": "c0f611bdd7ed6a99edc01f4f2acdcad3079be378",
-      "size": 3109
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-2.out",
-      "sha": "0f5c98a6698a44ddde55a198b314a6e02ebdce7a",
-      "size": 2697
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/LoginParallel/view.mjs",
-      "sha": "f47da36a6ab53eea5c987f87ed0e6a226b94cbd7",
-      "size": 75
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/ChartRun.out",
-      "sha": "21b790217edaabd9e7312162b02b6451929cb567",
-      "size": 2747
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/MediaPlayer.cfg",
-      "sha": "31322ca0f0a4e46cbe2d52f6a0ee8c1e9975cef9",
-      "size": 77
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/MediaPlayer.tla",
-      "sha": "4e4b02d7117a0a48c336563b59eda5fbdfb16d03",
-      "size": 3514
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/chart.mmd",
-      "sha": "b75e94dd1e020a359458f3721f504147a47984b9",
-      "size": 1202
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/graph.dot",
-      "sha": "c183699297118b011e08f24f2fcb99aa526fe548",
-      "size": 8433
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/report.md",
-      "sha": "051f70750c6d96ccb9fb010ef225fd73dd0de77d",
-      "size": 506
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/sany.out",
-      "sha": "f074d321e6d183444b3c5a1e8e58998ab8367268",
-      "size": 106159
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-1.out",
-      "sha": "4312101cdf93b7408aca9b28c90f61bf39cce884",
-      "size": 2239
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-2.out",
-      "sha": "f87fac119bdde872dd0729590b2b2c65bb3b13ae",
-      "size": 3573
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayer/view.mjs",
-      "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
-      "size": 195
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/ChartRun.out",
-      "sha": "7385b348ad153091c96f4c99f24f91746344e355",
-      "size": 2698
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.cfg",
-      "sha": "d1743be9fda1b1d507580dc339820dc889e99e39",
-      "size": 52
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.tla",
-      "sha": "27139f152c35f996eb59f37bc8d36bbd0443bc62",
-      "size": 3472
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/chart.mmd",
-      "sha": "ab1e4ef168aa403dd24b96c50b1df3e46273335c",
-      "size": 880
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/graph.dot",
-      "sha": "a5ea519beee423c2ee44369598df913db82e392f",
-      "size": 7629
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/report.md",
-      "sha": "3dad98dca298694d82fcdee58650e4c50e127640",
-      "size": 363
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/sany.out",
-      "sha": "23b0edaa34642fe8b30dce09ed55f887eac47fff",
-      "size": 107448
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/verdict-1.out",
-      "sha": "a919ca8c22beb3169d7054a4db37b37cbe6ee3c7",
-      "size": 2120
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/view.mjs",
-      "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
-      "size": 195
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/ChartRun.out",
-      "sha": "632b6fa6b928bdfbde2116ca996c3b88aa13f4a9",
-      "size": 2853
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayer.tla",
-      "sha": "4e4b02d7117a0a48c336563b59eda5fbdfb16d03",
-      "size": 3514
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.cfg",
-      "sha": "a3aa6caf6cf143933e7aeac37f679c8bfc897883",
-      "size": 107
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.tla",
-      "sha": "7291bce507eef12b129bfe9eb3f29fa3da6cd9ad",
-      "size": 164
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/chart.mmd",
-      "sha": "008a152d52c80d7be8eb5facde9c5d96ac9f444a",
-      "size": 1125
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/graph.dot",
-      "sha": "c183699297118b011e08f24f2fcb99aa526fe548",
-      "size": 8433
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/report.md",
-      "sha": "98681ff8c279450cd493e52139a93d46710f97ab",
-      "size": 766
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/sany.out",
-      "sha": "3dbc0429166f6e34096f04a6fd8a2ac450f6beb4",
-      "size": 110999
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-1.out",
-      "sha": "b2be9190b4d72215291ab909c35d756f0d892398",
-      "size": 2408
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-2.out",
-      "sha": "71c88cdbabaffcf4e46d8739e5f7e5a98c90bc28",
-      "size": 2861
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-3.out",
-      "sha": "9add0fabc6a694d0f03c4a3c9b7af61dd98391f6",
-      "size": 2828
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-4.exit",
-      "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-4.out",
-      "sha": "4e24e1a21db8177eba11f0de96ae98db91e6861b",
-      "size": 2669
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-5.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-5.out",
-      "sha": "f318b72fc79d215c97fa77652a4f8baa1831a594",
-      "size": 2292
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-6.out",
-      "sha": "68ae9cf11e110c81e419133741dec229cbf9d507",
-      "size": 2274
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/view.mjs",
-      "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
-      "size": 195
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/ChartRun.out",
-      "sha": "23c3f60bb4b9962b0b94b6c2052e27a6fe5c8e5d",
-      "size": 2672
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/PickWorker.cfg",
-      "sha": "ebfa53e9c21e7e2fad3b714290f42040190bc57d",
-      "size": 125
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/PickWorker.tla",
-      "sha": "914dc2b6bb0e41d4d1f4df03b5bbaf23f72d237f",
-      "size": 298
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/chart.mmd",
-      "sha": "1d044ad68cae5ed9b4ce596b03596db86546067a",
-      "size": 67
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/graph.dot",
-      "sha": "72e7e24b8ba253ede0685395183828211c0848e9",
-      "size": 403
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/report.md",
-      "sha": "505b488b189ed1d344d410eae4a998fb3cbcab2d",
-      "size": 303
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/sany.out",
-      "sha": "454e2639b0c7e821db7928fe7e7254048a7b5b42",
-      "size": 262944
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/PickWorker/verdict-1.out",
-      "sha": "a524316408e37b31d509f36b4c93e1a4a8b7d61a",
-      "size": 3349
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/ChartRun.out",
-      "sha": "f57a6ebb1f7049a46886574ba878a872c1bd6db8",
-      "size": 2935
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/Shadow.cfg",
-      "sha": "d01d1b8c8738a9a80b016301bd231be2c9bff014",
-      "size": 88
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/Shadow.tla",
-      "sha": "16204f0662e5602600f79ffa15ab5752f1b6a416",
-      "size": 225
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/ShadowLib.tla",
-      "sha": "ecdaa11f60fed1233844a259d86c14a684f492c7",
-      "size": 146
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/ShadowSub.tla",
-      "sha": "36bc01662741ca8fc3a17c2ece47b66990a652ed",
-      "size": 43
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/chart.mmd",
-      "sha": "d84b4d7f217246ceffb12c4265833e9a240f5e20",
-      "size": 115
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/graph.dot",
-      "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
-      "size": 636
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/report.md",
-      "sha": "2a68d874d5edf410bbccf9e4004f9741e8e2f7a6",
-      "size": 372
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/sany.out",
-      "sha": "3326567a7ca4a6600507b6dddd9b671cca50e21d",
-      "size": 44875
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/Shadow/verdict-1.out",
-      "sha": "8f001abc6ffcd3b0ca9b86d67c0774de2fea7ecb",
-      "size": 3026
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/ChartRun.out",
-      "sha": "0d420bcb48ce7536207f636835cc821d05d20ff1",
-      "size": 2745
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/SpacedNames.cfg",
-      "sha": "a0df4743315913a449f5347236c7992d06f4d9c3",
-      "size": 35
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/SpacedNames.tla",
-      "sha": "d25f887b04afd74046c021096cf6ba78d4bbadb6",
-      "size": 268
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/chart.mmd",
-      "sha": "998ab69d9a58e7f327470c8b92dd3b7133af593b",
-      "size": 513
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/graph.dot",
-      "sha": "9b447cde43848bde6ca52f8cdbb7aa4bc9aba71a",
-      "size": 855
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/report.md",
-      "sha": "88410eb6b4ab158b3b1c6053cd138f2bc55fa88b",
-      "size": 297
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/sany.out",
-      "sha": "046371b2720c68a2d4531bfb67a71d89db5bfc62",
-      "size": 24142
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-1.out",
-      "sha": "c0d2006acec6da3a54ac5af8535c94a2fd3e1aa0",
-      "size": 2353
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-2.exit",
-      "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-2.out",
-      "sha": "13add5fd5e487dc64177b972bc5b36072fb305f9",
-      "size": 2928
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/ChartRun.out",
-      "sha": "5211d3384f1d1f565ed6fdeea5619d85e1cb63d6",
-      "size": 3023
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/TwoPhase.cfg",
-      "sha": "bbecf5002218920224d95830c738117990045ccf",
-      "size": 76
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/TwoPhase.tla",
-      "sha": "e7504b7bfe17a37b79f4af00d1d2f715ddc21899",
-      "size": 2140
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/chart.mmd",
-      "sha": "0cb65843c51dd8aab620f8a5291ee74f20219880",
-      "size": 1878
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/graph.dot",
-      "sha": "66cb1a2d55f88ac2f3ee32231a5a724b0c128e96",
-      "size": 38927
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/report.md",
-      "sha": "5319d1a992f76c36161e2606ddd6e3c7c7263ef8",
-      "size": 818
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/sany.out",
-      "sha": "291ac638280d2fb145633f1fdd0acdf82846776d",
-      "size": 89545
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-1.out",
-      "sha": "65bace05d6847bba05ebb0bd2056f664024a0f4c",
-      "size": 3529
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-2.out",
-      "sha": "4536a30bb05e1b98a49194b123cbd2caec642f41",
-      "size": 2685
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhase/view.mjs",
-      "sha": "c8c0cce069ad756075a46d67f6f2a90b8874113d",
-      "size": 90
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/ChartRun.out",
-      "sha": "52bd87a04b4afff4cc7c8f11b6b5100da87ba4bd",
-      "size": 2692
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.cfg",
-      "sha": "bbecf5002218920224d95830c738117990045ccf",
-      "size": 76
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.tla",
-      "sha": "9cec1f87ca23424fea63685d010c729e3bb494da",
-      "size": 2108
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/chart.mmd",
-      "sha": "78ae397f0115b2897616148c2675a1d40f77cc7e",
-      "size": 1068
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/graph.dot",
-      "sha": "f79b82c8e815ec41128056e93c0517449fca3e2c",
-      "size": 28548
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/report.md",
-      "sha": "5b007b5a6bbbb471ada6cbfe11ece1a7b4ddf258",
-      "size": 468
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/sany.out",
-      "sha": "3926f23e49a5e4a375a6c1af3e63eb185c3d56f1",
-      "size": 90332
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/verdict-1.out",
-      "sha": "790d0918a63648d639a77e1b701e696c79c2db3d",
-      "size": 2113
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/view.mjs",
-      "sha": "c8c0cce069ad756075a46d67f6f2a90b8874113d",
-      "size": 90
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.exit",
-      "sha": "dd475631baeff3ce652b97d921c1cc43c917b9e2",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out",
-      "sha": "51681e080fc79b3a5f47675082754ad3e2daa727",
-      "size": 2966
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/TypeGuard.cfg",
-      "sha": "5c621b4371370780884e4fdef9d4a70266116b76",
-      "size": 54
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/TypeGuard.tla",
-      "sha": "efb5952f04091e0f6120da8853540baf90698ddb",
-      "size": 187
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/chart.mmd",
-      "sha": "68f61ab9012738d1ca7d6ee4bd7a13ef72f6c413",
-      "size": 370
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/graph.dot",
-      "sha": "1ef8e69e9d7164078e5ec8ef89f83d01b2902476",
-      "size": 560
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/report.md",
-      "sha": "014071988b3d273e6e80bc02ec4d981029c6f501",
-      "size": 738
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/sany.out",
-      "sha": "18f6d2a04af169ad1065b59e625df7275433fc2e",
-      "size": 37427
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-1.out",
-      "sha": "1e9be9502f219b810c9b0e46c46dfa328e6bf6a0",
-      "size": 2419
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.exit",
-      "sha": "dd475631baeff3ce652b97d921c1cc43c917b9e2",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out",
-      "sha": "0e682f17a7839bb0f16641e45a630b1a7615eccd",
-      "size": 2975
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/ChartRun.out",
-      "sha": "ea07460f3c120ec854186a51c2246719ec07a575",
-      "size": 2713
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.cfg",
-      "sha": "86617d00fb7f53ebc2eee4bd5f413bc2d1d2cf94",
-      "size": 40
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.tla",
-      "sha": "e18662ad543ab0239cb6257fdde68955b45e8d9f",
-      "size": 154
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/chart.mmd",
-      "sha": "539790a87bab5bd8ba8d1d150af613264fc516ae",
-      "size": 477
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/graph.dot",
-      "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
-      "size": 636
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/report.md",
-      "sha": "31274731ca2f0c34b505b9e77d22b8e7b94fae62",
-      "size": 254
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/sany.out",
-      "sha": "a3c622cb4c7bba0d9994f290bc036e1da35220c2",
-      "size": 35387
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-1.exit",
-      "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-1.out",
-      "sha": "3f12e86b80f1c5f76374b3b445e758355987f22b",
-      "size": 2158
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-2.exit",
-      "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
-      "size": 3
-    },
-    {
-      "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-2.out",
-      "sha": "972408774099989024edb827f6a1b6f37d8ba385",
-      "size": 3022
-    },
-    {
-      "path": "skills/statechart/scripts/test/differential.test.ts",
-      "sha": "c6aff9cadcc724202d7308a93fe2e17cc9aa64f4",
-      "size": 18644
-    },
-    {
-      "path": "skills/statechart/scripts/test/drawn.ts",
-      "sha": "1290403c9f1a30f8832f8fbf2635482486ffb8f9",
-      "size": 980
-    },
-    {
-      "path": "skills/statechart/scripts/test/grid/Grid.cfg",
-      "sha": "d0ee570affdd4f5c4a26cff74d7fcace15898db1",
-      "size": 40
-    },
-    {
-      "path": "skills/statechart/scripts/test/grid/Grid.tla",
-      "sha": "362afc474250b6d8892d7feb5b553bca3dc5d9ee",
-      "size": 205
-    },
-    {
-      "path": "skills/statechart/scripts/test/grid/sany.out",
-      "sha": "79e7f1243077292f954650ba757ca13f5565fee1",
-      "size": 40105
-    },
-    {
-      "path": "skills/statechart/scripts/test/java.ts",
-      "sha": "b6634ad7ac998851cbce400bf5a52b37ee96ea80",
-      "size": 2639
-    },
-    {
-      "path": "skills/statechart/scripts/test/labels.ts",
-      "sha": "82497246cf25f2f11892c1ecca2a7a33cf36ef75",
-      "size": 19980
-    },
-    {
-      "path": "skills/statechart/scripts/test/messages.test.ts",
-      "sha": "4e0d3c358809a2c3b17a171b3e4601f3f2790992",
-      "size": 8468
-    },
-    {
-      "path": "skills/statechart/scripts/test/pipeline.test.ts",
-      "sha": "81a5056a37276e38bb4f68993378a82fb55036f5",
-      "size": 9720
-    },
-    {
-      "path": "skills/statechart/scripts/test/plain-tlc.test.ts",
-      "sha": "434e25612db133034c5a9f7e04965906488ef01c",
-      "size": 7180
-    },
-    {
-      "path": "skills/statechart/scripts/test/render.test.ts",
-      "sha": "57ff41e926875b65a455e0694c743a5c3562c4d5",
-      "size": 5684
-    },
-    {
-      "path": "skills/statechart/scripts/test/tlc-out.test.ts",
-      "sha": "7f27d04ee195e05d0ccea6c9e024a7b2890fde45",
-      "size": 3630
-    },
-    {
-      "path": "skills/statechart/scripts/test/tlc.ts",
-      "sha": "f659423d24c489616168096695ecfde1714bf45d",
-      "size": 5743
-    },
-    {
-      "path": "skills/statechart/scripts/tsconfig.json",
-      "sha": "9b16905d0a049715f942bdbe4bf3a3a80be02bad",
-      "size": 225
-    },
-    {
-      "path": "skills/statechart/scripts/worker.ts",
-      "sha": "9559314668f6573e17db7c278d05f5776b235ebc",
-      "size": 1095
-    },
-    {
-      "path": "skills/swarm/SKILL.md",
-      "sha": "cf1deb77e2c7b83f9bda0551430ea166bf062977",
-      "size": 2718
-    },
-    {
-      "path": "skills/tdd/SKILL.md",
-      "sha": "ca6f24c963001d9d518db2936dfe3d12f29b4e94",
-      "size": 3143
-    },
-    {
-      "path": "skills/teach/SKILL.md",
-      "sha": "6146b65c4543af52c2693e844fc0ac4e4c010fae",
-      "size": 5370
-    },
-    {
-      "path": "skills/technical-writing/SKILL.md",
-      "sha": "6f53776d935064370738bebe79f9fc8f39987ade",
-      "size": 4437
-    },
-    {
-      "path": "skills/typescript-best-practices/SKILL.md",
-      "sha": "e1e5aa7c97ed39c425d60d933a96424a3f14539e",
-      "size": 2765
-    },
-    {
-      "path": "skills/typescript-best-practices/references/patterns.md",
-      "sha": "f8dd99b63ecb469a090b8fa0a7e235d3239cb9ec",
-      "size": 9287
-    },
-    {
-      "path": "skills/unslop/SKILL.md",
-      "sha": "583fe48499c8f8f71bd2deef4228d1f0129c03c7",
-      "size": 2380
-    },
-    {
-      "path": "skills/why/SKILL.md",
-      "sha": "99397830ddc11c8d7118272a4a3b2e59c8803891",
-      "size": 551
-    }
-  ]
+ "repository": "cursor/plugins",
+ "commit": "67f6abcbeaa4b549c30f7fd7074424b3f747dcab",
+ "prefix": "pstack/",
+ "observed_date": "2026-12-13",
+ "tree_sha": "defc4895e1ba72b7192d051a9560ee9d0c6ad363",
+ "truncated": false,
+ "source_url": "https://api.github.com/repos/cursor/plugins/git/trees/defc4895e1ba72b7192d051a9560ee9d0c6ad363?recursive=1",
+ "files": [
+  {
+   "path": ".cursor-plugin/plugin.json",
+   "sha": "5d0e628fbe7a901cd38ed877c97dd7587e493120",
+   "size": 722
+  },
+  {
+   "path": ".gitignore",
+   "sha": "aafcb345668bd80cbb256b066898d4df8988da0e",
+   "size": 30
+  },
+  {
+   "path": "LICENSE",
+   "sha": "6b5400237fdf6545be0b8fae370d6f2fcff8fb25",
+   "size": 1067
+  },
+  {
+   "path": "README.md",
+   "sha": "487a3e1fcf1c1ff41b028d11dd6e94faa31e70e2",
+   "size": 28946
+  },
+  {
+   "path": "agents/comment-sicko.md",
+   "sha": "14c2402f3d8c81b39d75747d6eb892f343e6a903",
+   "size": 2219
+  },
+  {
+   "path": "agents/poteto-agent.md",
+   "sha": "801b01c36067cdfb8bed8bc256bf9307fd7e22b1",
+   "size": 1350
+  },
+  {
+   "path": "assets/logo.png",
+   "sha": "3754e87cb0e1362f17428bc84c661166ee145156",
+   "size": 361140
+  },
+  {
+   "path": "automations/benny/FOR_AGENTS.md",
+   "sha": "04cb10f5a21dcc33e9c5238b13fb92049c15810b",
+   "size": 7446
+  },
+  {
+   "path": "automations/benny/README.md",
+   "sha": "76804c8c566aae1a70734725416ae2f251a7ae30",
+   "size": 1321
+  },
+  {
+   "path": "automations/benny/skills/reproduce-and-fix-issues/SKILL.md",
+   "sha": "4217748c59f599c4763a0f436ad8a123f6ce3681",
+   "size": 14225
+  },
+  {
+   "path": "automations/benny/skills/reproduce-and-fix-issues/references/control-adapter.md",
+   "sha": "3399491eddbc458f3a7ceb6fd62b8f89266b07ef",
+   "size": 5517
+  },
+  {
+   "path": "automations/benny/skills/reproduce-and-fix-issues/references/feature-map.example.md",
+   "sha": "620ddedba3c13d603974b1d78754e36946dacf81",
+   "size": 5646
+  },
+  {
+   "path": "automations/benny/skills/reproduce-and-fix-issues/references/verify-existing-fix.md",
+   "sha": "e3cda3c06a48432fd932b32318ade4e6178ef4ed",
+   "size": 3149
+  },
+  {
+   "path": "automations/benny/skills/setup-benny/SKILL.md",
+   "sha": "8e65a6c8c6cafdf257148fb3c8a1699e02e12c07",
+   "size": 13984
+  },
+  {
+   "path": "automations/benny/skills/triage-issue-reports/SKILL.md",
+   "sha": "93c138d2378cff1cdc4f8a9c01e651eb627b626c",
+   "size": 10307
+  },
+  {
+   "path": "automations/benny/skills/triage-issue-reports/references/routing.example.md",
+   "sha": "d71aea768c7d9452270ca4f11091a47e5750038c",
+   "size": 1892
+  },
+  {
+   "path": "automations/benny/templates/configuration.example.yaml",
+   "sha": "8616f5fcced0ac57964467dd537a6ba80560a271",
+   "size": 2424
+  },
+  {
+   "path": "automations/benny/templates/reproduce-automation-prompt.md",
+   "sha": "5c66c922d69f7323d0c78461480baaf45d7b1284",
+   "size": 1822
+  },
+  {
+   "path": "automations/benny/templates/triage-automation-prompt.md",
+   "sha": "939e5e15c09f57d17cee00c9ed58b3679a268e0f",
+   "size": 1569
+  },
+  {
+   "path": "docs/guide/01-setup.md",
+   "sha": "c5813550d4e8fa8a844a9dd557307c8f7c0e2891",
+   "size": 5601
+  },
+  {
+   "path": "docs/guide/02-poteto-mode.md",
+   "sha": "665f935ca675f29dcec6afef5d88dd7c59599caa",
+   "size": 8678
+  },
+  {
+   "path": "docs/guide/03-understand.md",
+   "sha": "ee23324b363908fce4c0cbbf6253a11773e6e42b",
+   "size": 5062
+  },
+  {
+   "path": "docs/guide/04-design.md",
+   "sha": "4c5ebc27ca7f6f9b481a9027a9e99b720b8aa999",
+   "size": 8553
+  },
+  {
+   "path": "docs/guide/05-build-and-clean.md",
+   "sha": "ce191d1150b567e96d5487de5af8b4132780b171",
+   "size": 5720
+  },
+  {
+   "path": "docs/guide/06-verify-and-ship.md",
+   "sha": "13d05372c84ca815eaedb213527cbeb3fb79342b",
+   "size": 13484
+  },
+  {
+   "path": "docs/guide/07-overnight.md",
+   "sha": "3f9ee8bdde67b1baa302f85e2ff0b395c05de7cc",
+   "size": 9506
+  },
+  {
+   "path": "docs/guide/08-principles.md",
+   "sha": "d2921500bb44643ac3f841fa03e19e0b3a240c8b",
+   "size": 5868
+  },
+  {
+   "path": "docs/guide/09-make-it-yours.md",
+   "sha": "b43de185adc5aa5bcd6f3d1ef04bd1755a7471c8",
+   "size": 8822
+  },
+  {
+   "path": "docs/guide/10-recipes-and-pitfalls.md",
+   "sha": "3f339a80a99eac2b618f8deb30c3edfa8919432c",
+   "size": 8784
+  },
+  {
+   "path": "docs/guide/README.md",
+   "sha": "17422b9921f1179b2a2b7137805267225ab271c2",
+   "size": 2649
+  },
+  {
+   "path": "docs/guide/images/design.jpg",
+   "sha": "f86909437f8b5a83da3cba7bc35a018c9d4887c8",
+   "size": 402373
+  },
+  {
+   "path": "docs/guide/images/overnight.jpg",
+   "sha": "d64e1c63066c9f088da909160f5e136049e9a512",
+   "size": 347071
+  },
+  {
+   "path": "docs/guide/images/recipes.jpg",
+   "sha": "69fe992fdb9fb8e7baacc144ea140f9c93b262fb",
+   "size": 410550
+  },
+  {
+   "path": "docs/guide/images/router.jpg",
+   "sha": "c8fba6a266505caf406d5185d7a4cc6e34be98a4",
+   "size": 450945
+  },
+  {
+   "path": "docs/guide/images/understanding.jpg",
+   "sha": "bb1b1ac15dd11da9ad047d203049a1a24abb2b46",
+   "size": 376523
+  },
+  {
+   "path": "docs/guide/images/verification.jpg",
+   "sha": "a252ae0b5e14cb6fcef2e3b806bbd66316242446",
+   "size": 331450
+  },
+  {
+   "path": "docs/harness/claude-code.md",
+   "sha": "2a59bc80edf61649b22e05cfd07a25bc7f997994",
+   "size": 6020
+  },
+  {
+   "path": "plugin.json",
+   "sha": "23a5e844c3d9fd940aacb645c79956f2e6885060",
+   "size": 619
+  },
+  {
+   "path": "skills/architect/SKILL.md",
+   "sha": "0c1a1338ff46497bf9086abab9dd9c44d244cd66",
+   "size": 722
+  },
+  {
+   "path": "skills/arena/SKILL.md",
+   "sha": "e908a7c6221cdb06d381b4621e265745955d4b2d",
+   "size": 4601
+  },
+  {
+   "path": "skills/automate-me/SKILL.md",
+   "sha": "d22dd320f0638ea7adc90cee58a3a0fa6e07201f",
+   "size": 7270
+  },
+  {
+   "path": "skills/benchmark-checklist/SKILL.md",
+   "sha": "88546fa684c003625a13d61b975ced97b8fcb90e",
+   "size": 4967
+  },
+  {
+   "path": "skills/blast-radius/SKILL.md",
+   "sha": "1f5c95140597b8aa42fadf165e1aa0bca01639ff",
+   "size": 3819
+  },
+  {
+   "path": "skills/bro/SKILL.md",
+   "sha": "b1701b778639c08bfc306291d70170c525c66a68",
+   "size": 267
+  },
+  {
+   "path": "skills/correct/SKILL.md",
+   "sha": "c45e06f48a0982ae19f92c6e83a8cd05988097a3",
+   "size": 2478
+  },
+  {
+   "path": "skills/create-formal-verification-skill/SKILL.md",
+   "sha": "92f7aa4fa966b857dd7fcc994b3c59650767c878",
+   "size": 5626
+  },
+  {
+   "path": "skills/create-verification-skill/SKILL.md",
+   "sha": "140d033a001e8d27acd14b06004506c43053b199",
+   "size": 6533
+  },
+  {
+   "path": "skills/create-verification-skill/references/feature-map-example/README.md",
+   "sha": "fb64570cfab3bbe672fe80925651933ebd57aa33",
+   "size": 2601
+  },
+  {
+   "path": "skills/create-verification-skill/references/feature-map-example/create-note.md",
+   "sha": "21357566b69223a503d6780a04fb90ce540eae22",
+   "size": 2926
+  },
+  {
+   "path": "skills/create-verification-skill/references/feature-map-example/search.md",
+   "sha": "1f8e57d3aaf19cf27a9464d55fa72e46bcbc8b0f",
+   "size": 3478
+  },
+  {
+   "path": "skills/figure-it-out/SKILL.md",
+   "sha": "625a53c4d8be54dcca071952859aeaa1e0ccff9c",
+   "size": 4084
+  },
+  {
+   "path": "skills/how/SKILL.md",
+   "sha": "dbddbecf2a911a5216c3a611f20bf95db809a938",
+   "size": 1207
+  },
+  {
+   "path": "skills/in-your-own-words/SKILL.md",
+   "sha": "4b2a476a9017863032c8dba9d12f0a2026943292",
+   "size": 315
+  },
+  {
+   "path": "skills/interrogate/SKILL.md",
+   "sha": "169f5b478f4cb53a4c5ab6046576034b4b07cfe8",
+   "size": 2314
+  },
+  {
+   "path": "skills/ketchup-video/SKILL.md",
+   "sha": "c0c614288dea9f413a418064d7e7d37791dd9e5e",
+   "size": 3887
+  },
+  {
+   "path": "skills/ketchup/SKILL.md",
+   "sha": "9eef27f92f8029137a7bfa7378305b075df9dc4f",
+   "size": 6426
+  },
+  {
+   "path": "skills/maintain-formal-verification-skill/SKILL.md",
+   "sha": "5d2f7f2228a3b771ca5b03124fc265ddfc53c5fc",
+   "size": 7012
+  },
+  {
+   "path": "skills/maintain-verification-skill/SKILL.md",
+   "sha": "a2680b91fead45a0b4963d8c367a854956bea59d",
+   "size": 4922
+  },
+  {
+   "path": "skills/make-bot-ui/SKILL.md",
+   "sha": "446342ca35a46af771271e0cd901354a61997589",
+   "size": 4649
+  },
+  {
+   "path": "skills/no-comments/SKILL.md",
+   "sha": "1789564454c627cb8d4ee8580822d7e368cef122",
+   "size": 2668
+  },
+  {
+   "path": "skills/no-prose/SKILL.md",
+   "sha": "fb8360ac759260d643a7e66bfb97d9ed2b7d07b4",
+   "size": 4332
+  },
+  {
+   "path": "skills/poteto-help/SKILL.md",
+   "sha": "62d7b73db5306800761025fd969cac52354ac6b6",
+   "size": 15960
+  },
+  {
+   "path": "skills/poteto-help/references/prompting.md",
+   "sha": "6b72b2e6081fdb78a3261bd77cf7334596d1ee20",
+   "size": 3166
+  },
+  {
+   "path": "skills/poteto-help/references/recipes.md",
+   "sha": "e2cebc3e0fb86c4b56c5590421b2398a614a67df",
+   "size": 3860
+  },
+  {
+   "path": "skills/poteto-mode/SKILL.md",
+   "sha": "82a1941713eb18905b93f7c5b2004664f6722898",
+   "size": 11238
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/authoring-a-skill.md",
+   "sha": "8c5a55a44f5e95bba92f652da0ac87e941c49538",
+   "size": 831
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/autonomous-run.md",
+   "sha": "853f9ecad2531610c4df1d8caf3621cb29240d6d",
+   "size": 1977
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/autopilot-full.md",
+   "sha": "be91d5ac4108da00f1a9626d7af9892b2a2361eb",
+   "size": 6832
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/autopilot-stack.md",
+   "sha": "2cca41205ce59089b2a61f9691e0f46c572a0e04",
+   "size": 854
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/babysit.md",
+   "sha": "0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a",
+   "size": 1798
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/bug-fix.md",
+   "sha": "0e9e734ed6e940a7ac512befb73f03bb7e6a150c",
+   "size": 2347
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/eval.md",
+   "sha": "89d25f58f342bdb36bff2d5921925463b30c22ae",
+   "size": 4185
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/feature.md",
+   "sha": "27d76a56eb074ed1d8910b289b318d1aa0b80c0a",
+   "size": 2800
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/hillclimb.md",
+   "sha": "dbcff8f923eab39976bb2e34b89b328d4385e825",
+   "size": 4466
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/investigation.md",
+   "sha": "854d56f69388e24d0d9262cb6b545e1484873ca1",
+   "size": 920
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/multi-phase-plan.md",
+   "sha": "8ddcfc7aec9ab5fc5962b1037d58880e09ca7307",
+   "size": 1539
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/opening-a-pr.md",
+   "sha": "e7367ed4cc37c48caafcc1b20d1a66146e22976c",
+   "size": 845
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/pause-safely.md",
+   "sha": "9d1c5f8303976fff40de099f7f28185909430c11",
+   "size": 1135
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/perf-issue.md",
+   "sha": "f5264c29516b7c6b63369369f58e07c8db5c0773",
+   "size": 1539
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/prototype.md",
+   "sha": "18bedc7e9249d180f9198d5b4b13e3817d41d281",
+   "size": 2161
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/refactoring.md",
+   "sha": "d4db06bb057f7b8a7df68d90896d9078a0656938",
+   "size": 3243
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/runtime-forensics.md",
+   "sha": "8364ce4f1e7b0fd006f06c4bd0f70f68a902cdaf",
+   "size": 1287
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/session-pickup.md",
+   "sha": "fcde2b226265e3597b9ca8681864aa7e0868e464",
+   "size": 1755
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/shipping.md",
+   "sha": "8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223",
+   "size": 4428
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/trace-forensics.md",
+   "sha": "2aec6f16451cc939348ac65fb90aaa77d431cefa",
+   "size": 1840
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/visual-parity.md",
+   "sha": "248830ec74a593fc22143a842026388f92f1b9f4",
+   "size": 1197
+  },
+  {
+   "path": "skills/poteto-mode/playbooks/worktree-cleanup.md",
+   "sha": "5ea9079b61ffc258aa713eb571eda7c2932bd81c",
+   "size": 2920
+  },
+  {
+   "path": "skills/poteto-mode/references/bugbot-triage.md",
+   "sha": "b2fc7d35712783707607cf2f39752885c8d5105c",
+   "size": 9629
+  },
+  {
+   "path": "skills/poteto-mode/scripts/bootstrap.ts",
+   "sha": "d9c63e2007449a80000abe75ecaf7f2a0bd5826b",
+   "size": 1737
+  },
+  {
+   "path": "skills/poteto-mode/scripts/bun.lock",
+   "sha": "65f0c662f300a0f72b319ca93ea18f56219c2581",
+   "size": 6679
+  },
+  {
+   "path": "skills/poteto-mode/scripts/package.json",
+   "sha": "b79dbf4b5cc4b42de781d70899545de0e83da2c1",
+   "size": 347
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/cli.test.ts",
+   "sha": "0656b413e6c180858ca42981105944c45caf9dca",
+   "size": 6161
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/cli.ts",
+   "sha": "ec8a2f27c5ac24866b699e6395e7d1f32e595068",
+   "size": 6983
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/fakes.test-helper.ts",
+   "sha": "84ccf596b01e03e7fb77e73ea82ec3b1738026ad",
+   "size": 3357
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/github.test.ts",
+   "sha": "4e58938389bb8ac6f3728aea65c56e30ed047a5e",
+   "size": 16206
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/github.ts",
+   "sha": "123a33b19f807cff4c641fff3d44f9a02ba449e0",
+   "size": 25642
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/policy.test.ts",
+   "sha": "966b7536754602e2550bf7245eed2124af623b76",
+   "size": 14759
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/policy.ts",
+   "sha": "8179f2d8ba5bf675feb3b1449161360827031518",
+   "size": 25407
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/render.ts",
+   "sha": "0e935839357335f24ab1bbc193d761495646ea99",
+   "size": 7083
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/tsconfig.json",
+   "sha": "477af90b05cbd24fcf974fd73cf331d5ac7379cc",
+   "size": 270
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/types.compile.ts",
+   "sha": "1b53279c7f3e5da55703ed17d6ad0616254c5751",
+   "size": 2258
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/types.ts",
+   "sha": "60b9abcac983fc0a4319428c1be145dc110a8cc5",
+   "size": 12688
+  },
+  {
+   "path": "skills/poteto-mode/scripts/watch-pr/watch-pr",
+   "sha": "99807d577c3b006cfe6ee9e149cf2914bfd4afd6",
+   "size": 211
+  },
+  {
+   "path": "skills/poteto-mode/scripts/worktree-audit.sh",
+   "sha": "47e08919d7b08c32923a7bdaaa70b17ca708f5f6",
+   "size": 6317
+  },
+  {
+   "path": "skills/poteto-mode/worker.md",
+   "sha": "213fd63a4a03acf6ddb8a72429f6032b31f9b746",
+   "size": 1352
+  },
+  {
+   "path": "skills/principle-attack-the-premise/SKILL.md",
+   "sha": "5ee25b02e701ca3e304122248a412d2372ab097c",
+   "size": 958
+  },
+  {
+   "path": "skills/principle-boundary-discipline/SKILL.md",
+   "sha": "95b2209ce7d15ddbca7c2bf6ef3626ffdc8d595e",
+   "size": 911
+  },
+  {
+   "path": "skills/principle-build-the-lever/SKILL.md",
+   "sha": "8f9b5a931b10839ad5ef71ce43d5411c2c7a1f6b",
+   "size": 1127
+  },
+  {
+   "path": "skills/principle-encode-lessons-in-structure/SKILL.md",
+   "sha": "4a96f77fe70e36cb030f9c5efa142f66877bf58a",
+   "size": 558
+  },
+  {
+   "path": "skills/principle-exhaust-the-design-space/SKILL.md",
+   "sha": "395a0839126bb231430a9c9da02ebab5422557d5",
+   "size": 395
+  },
+  {
+   "path": "skills/principle-experience-first/SKILL.md",
+   "sha": "5ea51741302cf3af4cc0b90ec70815bd3208dbf2",
+   "size": 1184
+  },
+  {
+   "path": "skills/principle-explain-the-number/SKILL.md",
+   "sha": "7ff00fcf8805872cfb500308ed2bdf5fdd5d6b8b",
+   "size": 1200
+  },
+  {
+   "path": "skills/principle-fix-root-causes/SKILL.md",
+   "sha": "b5e41168eb5944f583cf1d225e39552a48473dfe",
+   "size": 1060
+  },
+  {
+   "path": "skills/principle-foundational-thinking/SKILL.md",
+   "sha": "4571b23e34a5037d44c152d966e37650450c9724",
+   "size": 807
+  },
+  {
+   "path": "skills/principle-guard-the-context-window/SKILL.md",
+   "sha": "0a1d3cfcf4539fe048887174000fecbf2fa40e81",
+   "size": 519
+  },
+  {
+   "path": "skills/principle-laziness-protocol/SKILL.md",
+   "sha": "016c3c7c8dfffd995c1a02135a62248e6625879b",
+   "size": 552
+  },
+  {
+   "path": "skills/principle-make-operations-idempotent/SKILL.md",
+   "sha": "7c61fe4b203bfae1de7db570af4c57fd0ba0a3d3",
+   "size": 1052
+  },
+  {
+   "path": "skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md",
+   "sha": "57ddd7b27d06ba4ee9e2d3811880476a18b88df6",
+   "size": 637
+  },
+  {
+   "path": "skills/principle-minimize-reader-load/SKILL.md",
+   "sha": "19dd4876d6e92c04caa2729d37ac87ac126d20ed",
+   "size": 1004
+  },
+  {
+   "path": "skills/principle-model-the-domain/SKILL.md",
+   "sha": "88ba012f47bd51b2db0758c657610d56f871e1ba",
+   "size": 1035
+  },
+  {
+   "path": "skills/principle-never-block-on-the-human/SKILL.md",
+   "sha": "4f59bdc69f79d536b30b0014a563ed3be05b8b62",
+   "size": 910
+  },
+  {
+   "path": "skills/principle-outcome-oriented-execution/SKILL.md",
+   "sha": "c49be0bc74783f0dee013101365ae09b2abb48a2",
+   "size": 1078
+  },
+  {
+   "path": "skills/principle-prove-it-works/SKILL.md",
+   "sha": "1c293b3c3ad0f7cb021858b17e7588d30a0a1acb",
+   "size": 768
+  },
+  {
+   "path": "skills/principle-redesign-from-first-principles/SKILL.md",
+   "sha": "5ca5246cbb0fa08884ce17b0d22c117ae1ad67b8",
+   "size": 758
+  },
+  {
+   "path": "skills/principle-separate-before-serializing-shared-state/SKILL.md",
+   "sha": "6a4c3b876b694097a12003996588f557d2b55d0e",
+   "size": 947
+  },
+  {
+   "path": "skills/principle-sequence-verifiable-units/SKILL.md",
+   "sha": "3998185a29f287f6f30f0909c98ac4e2af5ddb97",
+   "size": 883
+  },
+  {
+   "path": "skills/principle-subtract-before-you-add/SKILL.md",
+   "sha": "b8740ba6f06922d8e7ef3b23f9fb16e0fc4a876f",
+   "size": 909
+  },
+  {
+   "path": "skills/principle-test-behavior-not-implementation/SKILL.md",
+   "sha": "094b9427aa64294afd64d83e9495a5ee303631e0",
+   "size": 1408
+  },
+  {
+   "path": "skills/principle-type-system-discipline/SKILL.md",
+   "sha": "852aab0340246c0d0dfd59ea6be962ce40a31272",
+   "size": 1036
+  },
+  {
+   "path": "skills/recall/SKILL.md",
+   "sha": "a4ce69d2516715d7205867072d3e00d399fb3419",
+   "size": 5176
+  },
+  {
+   "path": "skills/reflect/SKILL.md",
+   "sha": "e7bcc3aa18174a4103fdafdf947c8098cc0d8e16",
+   "size": 1396
+  },
+  {
+   "path": "skills/reframe/SKILL.md",
+   "sha": "57a219851a939cfb1ee46ed74b20a5196a983539",
+   "size": 1330
+  },
+  {
+   "path": "skills/setup-pstack/SKILL.md",
+   "sha": "7358536071ed21b257da26adc1aec452c3d46466",
+   "size": 8751
+  },
+  {
+   "path": "skills/sharpen/SKILL.md",
+   "sha": "2a03402b704012a626e9351b4db9c05cfd3afd20",
+   "size": 816
+  },
+  {
+   "path": "skills/show-me-your-work/SKILL.md",
+   "sha": "bf64d5de06efce56152c4a6030a084213c69b228",
+   "size": 6522
+  },
+  {
+   "path": "skills/show-me-your-work/references/decision-log-template.tsv",
+   "sha": "db220376ecb8c582a6a4f6575a8f26469603a38d",
+   "size": 38
+  },
+  {
+   "path": "skills/show-me-your-work/scripts/log.sh",
+   "sha": "052e53b7e1090579eaec1d3d59f7a1cd2f2e452a",
+   "size": 1377
+  },
+  {
+   "path": "skills/statechart/SKILL.md",
+   "sha": "700c456cc9d63e5dc29dcf25a9f1dfc4f9bccbd3",
+   "size": 13297
+  },
+  {
+   "path": "skills/statechart/references/render.md",
+   "sha": "e7174ac7f68659caa1a0934010e4185d2f8af257",
+   "size": 8525
+  },
+  {
+   "path": "skills/statechart/scripts/backends/cfg.ts",
+   "sha": "dec8b2f6671f2d110cd880f7af8d2c714cdf23a3",
+   "size": 1230
+  },
+  {
+   "path": "skills/statechart/scripts/backends/mermaid.ts",
+   "sha": "21ad39cb1efe72e4507df5c7599f32596612545f",
+   "size": 9170
+  },
+  {
+   "path": "skills/statechart/scripts/backends/plain-text.ts",
+   "sha": "1ece33e8c45995493e84bc948ad613fce15481ab",
+   "size": 2343
+  },
+  {
+   "path": "skills/statechart/scripts/backends/report.ts",
+   "sha": "62e2a853375a1141491ef54fed8fd0d81a1bcd3c",
+   "size": 7060
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/config.ts",
+   "sha": "4f6ade5a9a74c8e74a58125dc7a5d035ea2ca36b",
+   "size": 10698
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/dot.ts",
+   "sha": "09d5481e70d9cf911dc16ddf655c91c197ff1fac",
+   "size": 2596
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/marks.ts",
+   "sha": "9b1eda59f12861b8fb981d6046741417cd1be667",
+   "size": 3257
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/messages.ts",
+   "sha": "e835b065e775a1b822eede5b1515d0401ce8356b",
+   "size": 1842
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/spec.ts",
+   "sha": "3fbe34f1a6b344c56cfd5afba3b90fe9a397c405",
+   "size": 4198
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/trace.ts",
+   "sha": "43387c12b314c343d7a046de2fd095a3950b0026",
+   "size": 988
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/value.ts",
+   "sha": "d73ddec9ee3fa6077c644625002707a96d0938a1",
+   "size": 4757
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/verdict.ts",
+   "sha": "4f2ddd925332773b68918c40e62fc79a3a32571b",
+   "size": 1756
+  },
+  {
+   "path": "skills/statechart/scripts/frontends/view.ts",
+   "sha": "ed8a1b5f9f0b4104a901a966bdfd66f13102d5ce",
+   "size": 4354
+  },
+  {
+   "path": "skills/statechart/scripts/ir.ts",
+   "sha": "80fd403fe3c231b0986f239ba8c74a60b52c05f7",
+   "size": 15141
+  },
+  {
+   "path": "skills/statechart/scripts/janitor.ts",
+   "sha": "5e69fb316c9e6bd4bc1de68781b43c345381188b",
+   "size": 549
+  },
+  {
+   "path": "skills/statechart/scripts/kill.ts",
+   "sha": "014d7c35049a8786359264cb4489c0c5e0a7ff1d",
+   "size": 421
+  },
+  {
+   "path": "skills/statechart/scripts/lean/Extract.lean",
+   "sha": "50927e7fd6a96a74e28ebca93eca47d37c099e8d",
+   "size": 58389
+  },
+  {
+   "path": "skills/statechart/scripts/lean/backends/lemma-chart.ts",
+   "sha": "119d1b509f36c4a71831c12b1b3f9427bfb70b36",
+   "size": 9134
+  },
+  {
+   "path": "skills/statechart/scripts/lean/backends/mermaid.ts",
+   "sha": "2e1b8cf4378c1957128b2f4e50c2df5e59eac07b",
+   "size": 6277
+  },
+  {
+   "path": "skills/statechart/scripts/lean/backends/proof-chart.ts",
+   "sha": "d29ab5c701fed5f6333929e673773701dfe98396",
+   "size": 17670
+  },
+  {
+   "path": "skills/statechart/scripts/lean/backends/report.ts",
+   "sha": "338bfdd981710126a8c241b28d774451d5e9a1fb",
+   "size": 8016
+  },
+  {
+   "path": "skills/statechart/scripts/lean/frontends/facts.ts",
+   "sha": "bc926dc4df2e532a4612fd13622a5735e6d95541",
+   "size": 8850
+  },
+  {
+   "path": "skills/statechart/scripts/lean/frontends/view.ts",
+   "sha": "3789ad7c181b381ec6726ea12be261ed58e06d61",
+   "size": 7340
+  },
+  {
+   "path": "skills/statechart/scripts/lean/ir.ts",
+   "sha": "8fb9e1c6acbca4dd9e7281e5cdfd4a194633003d",
+   "size": 13983
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/attribute.ts",
+   "sha": "6df20d03cd2c3e676615dd70eaf6c21888e78777",
+   "size": 4921
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/blocks.ts",
+   "sha": "85c29432099ed35b3bef8c041b4f419b782e37ae",
+   "size": 853
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/budget.ts",
+   "sha": "baad0230718c212f33410ea437119ab22838d471",
+   "size": 5038
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/check.ts",
+   "sha": "86c2fa7c05f7964b0d226f8768b3cddd5eb04c1c",
+   "size": 2973
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/contract.ts",
+   "sha": "554ea1cdc59b6063c968f14fdef2ca3623843613",
+   "size": 5008
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/fold.ts",
+   "sha": "9d16bfb38596fb6b941eb590fe0bf7c091e4a74e",
+   "size": 7403
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/inline.ts",
+   "sha": "7abfcb0eb6500e8734ce8b4cc9efb3398e3e2109",
+   "size": 3268
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/mark.ts",
+   "sha": "24fd520fab22c5632877c76b375cd2c0cc8dea4f",
+   "size": 14159
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/reduce.ts",
+   "sha": "760d8ed7e93781a723945191d560485abfddd9e2",
+   "size": 1994
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/trust.ts",
+   "sha": "ebd109de18b7465cfe33b756509378b82d3dbd9b",
+   "size": 3029
+  },
+  {
+   "path": "skills/statechart/scripts/lean/passes/view-lemmas.ts",
+   "sha": "92e0b1d96aaa28395387db32b20e6c57505e9218",
+   "size": 4898
+  },
+  {
+   "path": "skills/statechart/scripts/lean/pipeline.ts",
+   "sha": "ac791a1a0f22cf2634c066b1bed2641d669ef6b3",
+   "size": 4949
+  },
+  {
+   "path": "skills/statechart/scripts/lean/run.ts",
+   "sha": "447ba24ec57571eb7f53fe7f61c46ccdc514fa8a",
+   "size": 12867
+  },
+  {
+   "path": "skills/statechart/scripts/lean/toolchain.ts",
+   "sha": "509cf3e92114417c5012d18efbb92519806aedc9",
+   "size": 2740
+  },
+  {
+   "path": "skills/statechart/scripts/package.json",
+   "sha": "16bd68507bac879f00d9efb90f6a5df689dbbd3a",
+   "size": 233
+  },
+  {
+   "path": "skills/statechart/scripts/passes/annotate.ts",
+   "sha": "7d95d4fb57311c26bbbaca42eb283421f56140e0",
+   "size": 3738
+  },
+  {
+   "path": "skills/statechart/scripts/passes/label.ts",
+   "sha": "cc8c197726137a0875462702e39cd07cbf55d547",
+   "size": 8555
+  },
+  {
+   "path": "skills/statechart/scripts/passes/lift.ts",
+   "sha": "15db7deda016faee9c0da33c2c419be51e528ed6",
+   "size": 2888
+  },
+  {
+   "path": "skills/statechart/scripts/passes/loop-check.ts",
+   "sha": "7e5a3825adde46e8a625ad9e167cb0ce6b712174",
+   "size": 2149
+  },
+  {
+   "path": "skills/statechart/scripts/passes/paths.ts",
+   "sha": "632a5c4ae6d6101c89f46803605c09b6a96f9b6f",
+   "size": 1900
+  },
+  {
+   "path": "skills/statechart/scripts/passes/reach.ts",
+   "sha": "d5b6a521dc970f888d615d41caf692d0f7bcb2ec",
+   "size": 4063
+  },
+  {
+   "path": "skills/statechart/scripts/passes/region-check.ts",
+   "sha": "ae499230f5ba441d704386bd24df73cad3c92af7",
+   "size": 3525
+  },
+  {
+   "path": "skills/statechart/scripts/passes/regions.ts",
+   "sha": "bb7aea062410be42c25c779ca748c2b52c3e5a82",
+   "size": 9475
+  },
+  {
+   "path": "skills/statechart/scripts/pipeline.ts",
+   "sha": "f12a2e07f6e4fe283cfd1b2fc0d3f83dd3d75758",
+   "size": 2931
+  },
+  {
+   "path": "skills/statechart/scripts/run.ts",
+   "sha": "45e13dcb4d4ee41d4437ed64e3177fe1a412ae56",
+   "size": 17946
+  },
+  {
+   "path": "skills/statechart/scripts/statechart",
+   "sha": "7d3aeb8c219bf20aea4cbc321892fca9cbd582f1",
+   "size": 991
+  },
+  {
+   "path": "skills/statechart/scripts/statechart.ts",
+   "sha": "7ca45e769b782fb0022feca4935d59d0a9768826",
+   "size": 8635
+  },
+  {
+   "path": "skills/statechart/scripts/test/ConfigOracle.java",
+   "sha": "d916e540ba1d23733be5486ac2911252e49f81dc",
+   "size": 2717
+  },
+  {
+   "path": "skills/statechart/scripts/test/chart.test.ts",
+   "sha": "95ba9e86ba3f40fbe30b0a926f43bef082137af3",
+   "size": 41034
+  },
+  {
+   "path": "skills/statechart/scripts/test/charts/Braces.mmd",
+   "sha": "4cc99ed3082d412117750da757f767475daf63be",
+   "size": 312
+  },
+  {
+   "path": "skills/statechart/scripts/test/charts/Escapes.mmd",
+   "sha": "6b2de4b7aebfb644700889469c0219d10424afde",
+   "size": 244
+  },
+  {
+   "path": "skills/statechart/scripts/test/charts/Phases.mmd",
+   "sha": "1412a97ef4198500a1c730124c20e9cfc3a934f9",
+   "size": 584
+  },
+  {
+   "path": "skills/statechart/scripts/test/cli.test.ts",
+   "sha": "ee80722d6fdbb1e3c091c0c9f6f981636f61a264",
+   "size": 51410
+  },
+  {
+   "path": "skills/statechart/scripts/test/config-fuzz.test.ts",
+   "sha": "88ec2d3d0b09cd85759507aaf786722add1a2cb7",
+   "size": 8719
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus.test.ts",
+   "sha": "90a4104e9b24d3f6144fae69a8ac42ea5251299b",
+   "size": 14042
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/ChartRun.out",
+   "sha": "87dec2842dcace3f3725ab7e3570d649abb5022e",
+   "size": 2658
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/Counter.cfg",
+   "sha": "accc477b2e456e9cacee880aa8a579b7f2fb3f7d",
+   "size": 64
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/Counter.tla",
+   "sha": "c72accbb7b5d4a0fd7302607798f1d5962156e31",
+   "size": 185
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/chart.mmd",
+   "sha": "a65ea8434a27b918dd425548d1664ec02d030ab1",
+   "size": 112
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/graph.dot",
+   "sha": "19ef461866782514d24f9bbe8e07a2e40fe4d5c1",
+   "size": 633
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/report.md",
+   "sha": "76a07da6b47cebf9b629f0f3fe2031603fb9eff0",
+   "size": 243
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/sany.out",
+   "sha": "bc0268192dd95ee0e3dd197657b324e780761cec",
+   "size": 38148
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Counter/verdict-1.out",
+   "sha": "769fa7cb9a5e69a7d5820309aba8da91edab9ac9",
+   "size": 2199
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/ChartRun.out",
+   "sha": "4d04f9bfb7af5a34b663b9f98a7c6e8e9f0ca7c8",
+   "size": 2780
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/CounterAction.cfg",
+   "sha": "b1763a8ad02a313c1237039ad0ead0404716d5ec",
+   "size": 89
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/CounterAction.tla",
+   "sha": "148b1f3a0d0e7ebb30c00c164c403d6d1f2610fb",
+   "size": 255
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/chart.mmd",
+   "sha": "2142a4553be585c01cea18319acc580f0057f161",
+   "size": 518
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/graph.dot",
+   "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
+   "size": 798
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/report.md",
+   "sha": "d468ab4477bd75c9fcbb83540aebff57facceb6b",
+   "size": 436
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/sany.out",
+   "sha": "a5c0ae2483c1a80e683adef887854fcc13d91eff",
+   "size": 43961
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-1.out",
+   "sha": "446128703357032b71fbe6c4c5e48651cebb3077",
+   "size": 2152
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-2.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-2.out",
+   "sha": "232ed26873747dc21e375b725ab4282cae09dc78",
+   "size": 3148
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterAction/verdict-3.out",
+   "sha": "f49ccadb2c33ec641c935b5dcce5a591a2d46048",
+   "size": 2690
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/ChartRun.out",
+   "sha": "abf573b92cd3aec2e2eeb759d954aac4912476b7",
+   "size": 2752
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/CounterDeadlock.cfg",
+   "sha": "64e80fff74246f1c3ad536ca2084e63a9ae1afe0",
+   "size": 63
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/CounterDeadlock.tla",
+   "sha": "67f26b04c403e2b24e682be5cba8019fbc52f755",
+   "size": 225
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/chart.mmd",
+   "sha": "9190b9fb7514f5af3275b3253e40cfd36289eabc",
+   "size": 462
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/graph.dot",
+   "sha": "19ef461866782514d24f9bbe8e07a2e40fe4d5c1",
+   "size": 633
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/report.md",
+   "sha": "d72af35b15cf5275490f6b8944681b1f7506858b",
+   "size": 624
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/sany.out",
+   "sha": "87c12d75a5d0cd2487d481ef0a0e83a09bbf8a13",
+   "size": 42836
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-1.out",
+   "sha": "fc41768fce93b978734fd3aaeb60f9ca1a6c8612",
+   "size": 2160
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-2.exit",
+   "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterDeadlock/verdict-2.out",
+   "sha": "1680ce4ae6586a7d86259046260f0f06435e98b7",
+   "size": 3024
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/ChartRun.out",
+   "sha": "fe624fd4f650a8164f527d2f9a0955774dfe3e61",
+   "size": 3140
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/CounterFan.cfg",
+   "sha": "27e8506dbb0a6da840cffa4a848804f312bf90f3",
+   "size": 37
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/CounterFan.tla",
+   "sha": "f2b4e5271068fe343a9d9557b145e6c7acec7c70",
+   "size": 338
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/chart.mmd",
+   "sha": "045aa4218b417aec221f3ad014c56c7c8903fff9",
+   "size": 1771
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/graph.dot",
+   "sha": "d60e23ac86f212a53dff308f4c0298fb286f1df1",
+   "size": 5433
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/report.md",
+   "sha": "1090826acf60bd5b1f1803813e3c74ebfa33e273",
+   "size": 239
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/sany.out",
+   "sha": "eac7a21ab606f3d1e092b9a182658f788d94e89f",
+   "size": 49584
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-1.out",
+   "sha": "6156d07f95185eb1951650fcebde54d482389faa",
+   "size": 2497
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterFan/verdict-2.out",
+   "sha": "a60056632dc77ea3338584851486cc7e6be453b0",
+   "size": 2688
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.exit",
+   "sha": "78eb67cee1ab25652fe5c9e29efc173671301400",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out",
+   "sha": "bc54efe7c1b7595618b41ae1358daad63cc3c251",
+   "size": 3415
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/CounterGuard.cfg",
+   "sha": "93c95c10ff801ffcbc5da14bae1b9f4246a21433",
+   "size": 66
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/CounterGuard.tla",
+   "sha": "84b115bef2952e55814fa49d14064e3b506801c4",
+   "size": 192
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/chart.mmd",
+   "sha": "11839886fb466f8059e8683c8e886471f6298795",
+   "size": 63
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/graph.dot",
+   "sha": "8312469c683be164474194eb4dfa787597d95f85",
+   "size": 302
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/report.md",
+   "sha": "3f37ac2326595ee790200a8b796dec46521f6dbe",
+   "size": 954
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/sany.out",
+   "sha": "c057222d7b5a33880d417cef92b2bdc7f7dd6514",
+   "size": 36948
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-1.out",
+   "sha": "c3169f0752ff1ab06b0d0bb4b58bde9660c7dbc4",
+   "size": 2433
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.exit",
+   "sha": "78eb67cee1ab25652fe5c9e29efc173671301400",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out",
+   "sha": "ea9327a80672e55ceb70989234dd4abefd724352",
+   "size": 2985
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/ChartRun.out",
+   "sha": "6dab5e6f65a2328f257d7ab113577253a2c21f22",
+   "size": 2564
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/CounterInitPast.cfg",
+   "sha": "18a798096dd459b718cf51c5a9a8b6d677c37044",
+   "size": 54
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/CounterInitPast.tla",
+   "sha": "dfe3125ca4355d205330148d47b6887bcdabb8c1",
+   "size": 169
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/chart.mmd",
+   "sha": "e70633f1157c80d8f09cced99b6f381ac4e48414",
+   "size": 282
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/graph.dot",
+   "sha": "5bdffe2b5caf1984f0249589f99fa929330ea93a",
+   "size": 84
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/report.md",
+   "sha": "e6c422152821af9499fca3f2b64ed94a65965618",
+   "size": 425
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/sany.out",
+   "sha": "13471a1ab7ca435f685e66df4b2e7b6e47b17f0b",
+   "size": 36125
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-1.out",
+   "sha": "e55acaa87b29fecb8f0e3be3525d29848b9ac2c6",
+   "size": 1362
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPast/verdict-2.out",
+   "sha": "ae7dfd0acb2c9ce6bcc36d8acc388c6faece36ac",
+   "size": 2540
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/ChartRun.out",
+   "sha": "e8295dd7cc27b793fd56269be2f3596b4433b28a",
+   "size": 2547
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.cfg",
+   "sha": "823d31a55438107a7805ef0b92ef0d5da3f835a8",
+   "size": 50
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.tla",
+   "sha": "cb291f044b9b799e6bcb4e294b17a0ab47e88b43",
+   "size": 171
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/chart.mmd",
+   "sha": "b57b606becb0dde9c8ff1bc6ce1835de277c5bc1",
+   "size": 16
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/graph.dot",
+   "sha": "5bdffe2b5caf1984f0249589f99fa929330ea93a",
+   "size": 84
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/report.md",
+   "sha": "5ad2f21648fe6caa2ebab960deeed49afcc38e5f",
+   "size": 211
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/sany.out",
+   "sha": "f4c128b5395a4bcff1d52b3c10b3d6586c2c33d0",
+   "size": 35616
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInitPastHolds/verdict-1.out",
+   "sha": "b8c8f34dd061f48b210e49bd5014003d902d7fad",
+   "size": 2089
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/ChartRun.out",
+   "sha": "bd9932f5cd0aaae9308e121b89892322d54eca7c",
+   "size": 2833
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterInstance.cfg",
+   "sha": "a73eb3f49699de9a2c9776368d9d1d79ba498529",
+   "size": 41
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterInstance.tla",
+   "sha": "ad5bdcb74c40f03fc0400d1eb0ce10f1c36e8bba",
+   "size": 217
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/CounterSteps.tla",
+   "sha": "1551d5ec4db346e76ef013b90cddb07dd043ecb1",
+   "size": 113
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/chart.mmd",
+   "sha": "58eb5e285fcb7c32de4967a656f5a213252aa4ca",
+   "size": 326
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/graph.dot",
+   "sha": "6213bdaec4dd30c1af50e173b4ce62bc87ff7b89",
+   "size": 599
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/report.md",
+   "sha": "ffe2e10de17d69b211a8277cbf346d2ebb3d0e57",
+   "size": 295
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/sany.out",
+   "sha": "2b24bb54b8fcb7e92a23c4dfeb8df4b897d8a0cb",
+   "size": 75094
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/verdict-1.exit",
+   "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterInstance/verdict-1.out",
+   "sha": "e880efe7092914a114d2addc76a98ba3c7b276c2",
+   "size": 3043
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/ChartRun.out",
+   "sha": "18aedf2894414abbe939f68360d4d2f08f998022",
+   "size": 2752
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/CounterJump.cfg",
+   "sha": "bb86e2c8cc5621168f4a4a64e4eb50d33b699237",
+   "size": 57
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/CounterJump.tla",
+   "sha": "9158973604d69dced60314510ad6dd39c0f9890b",
+   "size": 303
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/chart.mmd",
+   "sha": "92d95a38f2343778641c69f500942cf1cc02146d",
+   "size": 547
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/graph.dot",
+   "sha": "a60662b180c48f9f3e51725c5ab87702f4325b14",
+   "size": 1075
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/report.md",
+   "sha": "b92624593b84eb2a11cdcf0a069f3546d0f9b3f6",
+   "size": 374
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/sany.out",
+   "sha": "92b207093eb1484a0ef0dbb6e6b7938b14a44cc8",
+   "size": 46017
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-1.out",
+   "sha": "920247b844f89238b291c643021e2bc22a0e1a4f",
+   "size": 2178
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterJump/verdict-2.out",
+   "sha": "83457e1c6bde2a2e48f85714278fb6a95970aee9",
+   "size": 2687
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/ChartRun.out",
+   "sha": "11e7ef47867e8d2f056b1ce74d4698f698f7b0e1",
+   "size": 2674
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/CounterLoop.cfg",
+   "sha": "a73eb3f49699de9a2c9776368d9d1d79ba498529",
+   "size": 41
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/CounterLoop.tla",
+   "sha": "51a6dd2cc62245f93dd1a8ace343475df3866b55",
+   "size": 232
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/chart.mmd",
+   "sha": "9198ee16fe2f14a4541e7541a6a667fbd707b697",
+   "size": 320
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/graph.dot",
+   "sha": "4c4a31e899d8897a871007d9f11673c93dfb2f94",
+   "size": 593
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/report.md",
+   "sha": "db2cb8358dfb5adc37141d9f323e6ae9ceade117",
+   "size": 285
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/sany.out",
+   "sha": "7fc577a326189e64706e6c33ecfa2f1503393164",
+   "size": 42493
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/verdict-1.exit",
+   "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterLoop/verdict-1.out",
+   "sha": "114d60ba3e320ef621749a47bb09812cf98b21ee",
+   "size": 2866
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/ChartRun.out",
+   "sha": "b99b2956ac43a76c342e94b6d2284515b8b6fc02",
+   "size": 2734
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/CounterOrder.cfg",
+   "sha": "cadbd94c6c11b355f17f51a61ef87099fb42d6ed",
+   "size": 51
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/CounterOrder.tla",
+   "sha": "9168efe4ea204dabd327f64ee4581d4ba6c5840b",
+   "size": 194
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/chart.mmd",
+   "sha": "7dda491605eedca0200677f67265edecf0f25130",
+   "size": 406
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/graph.dot",
+   "sha": "3943d6aa2c830224e97d65ea784d3ad22cc972a4",
+   "size": 299
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/report.md",
+   "sha": "0578eb27de909c45ab5ef56d32262aa6f63fd4b4",
+   "size": 606
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/sany.out",
+   "sha": "c0d4cd2165a1dcdfbb6d052d07facfb61c2e16af",
+   "size": 39895
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-1.out",
+   "sha": "981ed353203ceb9fda0b86c11ddc389906b89c49",
+   "size": 2141
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-2.exit",
+   "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterOrder/verdict-2.out",
+   "sha": "8cc5e2d4f92272c7910bc77807cb340591d0ef92",
+   "size": 2762
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/ChartRun.out",
+   "sha": "1de92f9b10debbc6ed638dd01db1de427e4ee2fe",
+   "size": 2927
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/CounterRules.cfg",
+   "sha": "e446955693a3dfb5bcb950548396c1afc46b4241",
+   "size": 79
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/CounterRules.tla",
+   "sha": "5cc3ba1f1cab9531b39d144574e7ae30cfb8a663",
+   "size": 265
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/Moves.tla",
+   "sha": "697939d4b33ffbbab7c02b4ccc858a96e2f13c6f",
+   "size": 70
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/chart.mmd",
+   "sha": "83f65fd1be26e55bbaf479db4a36608012e239c2",
+   "size": 485
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/graph.dot",
+   "sha": "b9fbd8c57ce94daa6a09a964bfdad9420d0e54ba",
+   "size": 302
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/report.md",
+   "sha": "2c6b305701506ec6ed7cfd7bbaa6ebe8f282d323",
+   "size": 509
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/sany.out",
+   "sha": "2fa0dadff235ddb7b52eddc31d5ed37c4afde198",
+   "size": 62215
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-1.out",
+   "sha": "af93dd028ac57a23027b9970647b92bbddd9bbf4",
+   "size": 2290
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-2.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-2.out",
+   "sha": "5eb734bdabb5fdf59183e1edd29c7c40cad823dc",
+   "size": 2758
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-3.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-3.out",
+   "sha": "b1649422a90755680f382b2e3b42b96613d3b4a4",
+   "size": 3041
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterRules/verdict-4.out",
+   "sha": "6421d1d8fc380bc021135e68dac995ac1a303f9a",
+   "size": 2824
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/ChartRun.out",
+   "sha": "ccb7ba9df755eddc62505f4ce73528f575106783",
+   "size": 2725
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/CounterStart.cfg",
+   "sha": "76c3fb0615201e903353213b74b5f8c5f65647bb",
+   "size": 53
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/CounterStart.tla",
+   "sha": "e701a8b64009098553aa32f5ff82e2f12a07b403",
+   "size": 180
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/chart.mmd",
+   "sha": "ead9269e2405193a20c160011a24c15940c156ef",
+   "size": 351
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/graph.dot",
+   "sha": "00d34c42a93d088a1d67e48bbba8a7d1c9976123",
+   "size": 466
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/report.md",
+   "sha": "d565f6c8fac4d4c44c0894989e0ed01ef01ef3b1",
+   "size": 343
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/sany.out",
+   "sha": "e3322a3edd39e50c1b075dcffbfef599cb0b84cd",
+   "size": 37436
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-1.out",
+   "sha": "273f6a9a53fe86b3441393e9565958420c535c38",
+   "size": 1353
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStart/verdict-2.out",
+   "sha": "8589bfb06807667f63069cf247c43fc8df72ffaa",
+   "size": 2702
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/ChartRun.out",
+   "sha": "27d7d2da037fe2aa038ab9b33752c24407786a63",
+   "size": 2674
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/CounterStop.cfg",
+   "sha": "76c3fb0615201e903353213b74b5f8c5f65647bb",
+   "size": 53
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/CounterStop.tla",
+   "sha": "15b1224b32f256b49bfd6a9fe099d3bcef746e6f",
+   "size": 172
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/chart.mmd",
+   "sha": "5b17bea12010ae2e3c2073a2cb424bc6c262ef74",
+   "size": 87
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/graph.dot",
+   "sha": "00d34c42a93d088a1d67e48bbba8a7d1c9976123",
+   "size": 466
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/report.md",
+   "sha": "3dd1d7e35d2a08892aeabe556260f984333e4123",
+   "size": 127
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/sany.out",
+   "sha": "70180967286510ba8ac18f497c3285e270435b38",
+   "size": 36919
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterStop/verdict-1.out",
+   "sha": "fd43d16c353849bb15a9126c95f8e9f2ebc5d49b",
+   "size": 2217
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/ChartRun.out",
+   "sha": "c5c8e5729b01b33a32f32f664c02f3c3ab226258",
+   "size": 2833
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/CounterTie.cfg",
+   "sha": "e05d62cfb03aadd5d24632194775c224b7648eb1",
+   "size": 96
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/CounterTie.tla",
+   "sha": "48e2ebdf1ee8227606184adfdecbf13656ee7349",
+   "size": 263
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/chart.mmd",
+   "sha": "f5a339c11c84dc72eafe4892e263be64928792b8",
+   "size": 600
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/graph.dot",
+   "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
+   "size": 798
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/report.md",
+   "sha": "df2f7a667ae0700749b33217939d31216712ffd7",
+   "size": 675
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/sany.out",
+   "sha": "7f2ea094a143757bd4c4fa346a50009601fcd931",
+   "size": 45338
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-1.out",
+   "sha": "d86c4b795ac1ffe16898f8fd90b46c2ea5234de8",
+   "size": 2137
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-2.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-2.out",
+   "sha": "dfc61e8aa5e2b576bff3525b08a32d1187172a2d",
+   "size": 2606
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-3.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-3.out",
+   "sha": "b3deb6fe0b890afa6d59c5e6851cb1fc8fa1957a",
+   "size": 3248
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTie/verdict-4.out",
+   "sha": "a0e5fe809bc05a6fdf5e689744aae1002d912909",
+   "size": 2682
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/ChartRun.out",
+   "sha": "4175494b4970e0c51203135e076403eeffa3d734",
+   "size": 2798
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.cfg",
+   "sha": "98f97b00a14215d2002d71616b1e8e838d722743",
+   "size": 72
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.tla",
+   "sha": "7716ca0a88b8fc19fac918a8f123aa9efa76cd9b",
+   "size": 283
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/chart.mmd",
+   "sha": "190ae24a1e79e427a87e050b51271588fc12cbf9",
+   "size": 455
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/graph.dot",
+   "sha": "931dce5aa18499ac19d824ee13834f3d54197807",
+   "size": 933
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/report.md",
+   "sha": "bb60e8ae714a4f2d65b89eba4483eb8a8fc1dc13",
+   "size": 192
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/sany.out",
+   "sha": "ec054808242db7d1746947f95050db2e672d6639",
+   "size": 47544
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-1.out",
+   "sha": "1d977efee52a3bedbcb4873505e291a65830be4c",
+   "size": 2168
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterTieInGraph/verdict-2.out",
+   "sha": "a4cfefd2489f371b080eb905e83d1292869c5325",
+   "size": 2702
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/ChartRun.out",
+   "sha": "d9d16365e43bc2623a0fc99018e9592e1ca5bbf7",
+   "size": 2836
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/CounterView.cfg",
+   "sha": "14229fa59e582bab0f937afda511c5a4facd3533",
+   "size": 96
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/CounterView.tla",
+   "sha": "7b3f3cf6543d9eb13dac49ad5f06e10152ad6279",
+   "size": 264
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/chart.mmd",
+   "sha": "8b60a051c7a2672ab60607f4215d13dc9b690ad8",
+   "size": 502
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/graph.dot",
+   "sha": "39f2651e18efcdf3da400eb5239175e340f2e6b7",
+   "size": 798
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/report.md",
+   "sha": "06bc25fa1285b175be2987a91871f46c7e8e46ef",
+   "size": 686
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/sany.out",
+   "sha": "922b7fd110fbb1ab5b4d741b0aec85f510f012eb",
+   "size": 45402
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-1.out",
+   "sha": "7d9e8275a5dac9783086019d7eb7440ebb32b730",
+   "size": 2141
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-2.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-2.out",
+   "sha": "db0dcde38843ccadc4fd3f4aa3d0ddf14da7bc74",
+   "size": 2610
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-3.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-3.out",
+   "sha": "e5e174109dcc9a7784798fe82ba2fcf1f30af5cf",
+   "size": 3256
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/verdict-4.out",
+   "sha": "5531c01d2d039002e3822ca5534f8cb4df7ec6fc",
+   "size": 2683
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/CounterView/view.mjs",
+   "sha": "2f72ecea21a746d09407a6ed9b2c8f993d40c3b7",
+   "size": 67
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/ChartRun.out",
+   "sha": "acbd2bda2bdde08c1160fd87b6435cb8cb4dae6c",
+   "size": 2746
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/DieHard.cfg",
+   "sha": "cefff25119959bbef1c313fcf771d1e79657d56d",
+   "size": 51
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/DieHard.tla",
+   "sha": "52dc76c2c9f91d5c7b1b4ef763bd61e2d3959c0f",
+   "size": 900
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/chart.mmd",
+   "sha": "7fe3c0ecc8a5d58b9201106de3ae425bf2a4a37f",
+   "size": 2098
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/graph.dot",
+   "sha": "fafcf3fca9f42e3feeb9511ac22fa0911268a6e4",
+   "size": 10782
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/report.md",
+   "sha": "c08be40faa37f8d7df92967538faa4d1779cebc1",
+   "size": 427
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/sany.out",
+   "sha": "0149b3d9df5df9832f82e44a47ac14cd98b08b7e",
+   "size": 67417
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-1.out",
+   "sha": "20145d338d0f68089d31a288e3e93782ccf06893",
+   "size": 3059
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/DieHard/verdict-2.out",
+   "sha": "cd1b7f22e3d772635a1a7b01464c9578e0cc1091",
+   "size": 2679
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/ChartRun.out",
+   "sha": "f35d6c82c883997fec534d0095bff01d23e64cb8",
+   "size": 2773
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/FirstRule.cfg",
+   "sha": "5a874416408b99f75366a9c429d49c4acc73a86d",
+   "size": 69
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/FirstRule.tla",
+   "sha": "a0e6353178bf9005d20d336821fe5a0aa1229998",
+   "size": 173
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/chart.mmd",
+   "sha": "c364eff2917b4b5703bfa2cdc15c7d4663af55a3",
+   "size": 523
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/graph.dot",
+   "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
+   "size": 636
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/report.md",
+   "sha": "412970238c167324dbc20f86a0fbdfec60ab6255",
+   "size": 380
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/sany.out",
+   "sha": "2a648ff2b71d24e244d9405a4fce27bb8e77d556",
+   "size": 35468
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-1.out",
+   "sha": "da83f3ad939d0384e671f34151ed0a15e957fbbd",
+   "size": 2134
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-2.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-2.out",
+   "sha": "2520b3e5904c6325ffd7369d55d0a43875af5272",
+   "size": 2607
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-3.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-3.out",
+   "sha": "c1514b60dc2b4dd33b8056d479f804a49f6e7d5c",
+   "size": 2604
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-4.exit",
+   "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/FirstRule/verdict-4.out",
+   "sha": "e19318748b58ba7712f88de6970f970509539019",
+   "size": 2991
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/ChartRun.out",
+   "sha": "b0c640583ba1410c84c041905e2b72ec84d8cfab",
+   "size": 2675
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/HiddenClock.cfg",
+   "sha": "7e58ae943d9526b4d453e84238c0f5002e80948e",
+   "size": 71
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/HiddenClock.tla",
+   "sha": "baf36377c680a958f88fbacdf56d39038125534b",
+   "size": 290
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/chart.mmd",
+   "sha": "78e6754ae9fdb66697644b4c719e34bfe1fb31d8",
+   "size": 277
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/graph.dot",
+   "sha": "1087ac95e2ce296b7fa2bf3a74eaf214b340e11a",
+   "size": 467
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/report.md",
+   "sha": "061c73f5500abe8c3bf1bc6e51f8eedf0dcc44d8",
+   "size": 491
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/sany.out",
+   "sha": "db2f8f586a001e654a27e778b36be23ea02a75e7",
+   "size": 44753
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/verdict-1.exit",
+   "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/HiddenClock/verdict-1.out",
+   "sha": "52d01fbc6c2f905a6364f588f631067dd009f689",
+   "size": 2716
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/ChartRun.out",
+   "sha": "b5e7e98aba9efd52c818d70499a0b6ea31f4be7c",
+   "size": 2662
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/Login.cfg",
+   "sha": "514c84e641fea64cce1cfeea28b805ee80514a33",
+   "size": 46
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/Login.tla",
+   "sha": "453215af9946e8de2747d57029a824d3f0537c65",
+   "size": 2804
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/chart.mmd",
+   "sha": "547bd3e604b8f7ec7422a1c3006b4d70428f34e4",
+   "size": 750
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/graph.dot",
+   "sha": "229abaf8f6440dc69d0e79fabc1746c9ebe21937",
+   "size": 2946
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/report.md",
+   "sha": "096dd7cb67a68a516293c622f314a3e38ce994d4",
+   "size": 304
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/sany.out",
+   "sha": "af8bc6f7975591c1f67e7aaabc0496eb0f4f2b25",
+   "size": 61094
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/verdict-1.out",
+   "sha": "f74a91c43d6565f1bfe4538806fb9d4b78482508",
+   "size": 2084
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Login/view.mjs",
+   "sha": "61b5120da1a33bd21b87f1de2ba7a32250e3aa09",
+   "size": 47
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/ChartRun.out",
+   "sha": "f6221e1efee943e4564ff0263418066812ab2e02",
+   "size": 2683
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/LoginGuarded.cfg",
+   "sha": "b8e4128c949c670da5254ebcb0309fa5910aa969",
+   "size": 56
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/LoginGuarded.tla",
+   "sha": "4c6d4d4eb94b3fafe87b51ac65b1c79d98fc33a0",
+   "size": 3297
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/chart.mmd",
+   "sha": "afb69d00ba56faf57c520e7c5eb155eaf669ad45",
+   "size": 856
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/graph.dot",
+   "sha": "68a7023bc5227504af03abe9e7339f50072d6619",
+   "size": 2836
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/report.md",
+   "sha": "1f2b2ebd98e9d5ee30f701e29070259f48df740e",
+   "size": 295
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/sany.out",
+   "sha": "20d5e4a5a1d7b5c705e6d50bafd997d41585b33a",
+   "size": 86678
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/verdict-1.out",
+   "sha": "f1f2dd15632140870ed95dd2256f87c665241a92",
+   "size": 2105
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginGuarded/view.mjs",
+   "sha": "f47da36a6ab53eea5c987f87ed0e6a226b94cbd7",
+   "size": 75
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/ChartRun.out",
+   "sha": "5072b1e8bfc2cf3e18e669c9a983d7beffa188e4",
+   "size": 2765
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/LoginParallel.cfg",
+   "sha": "4d0bd3c81bdd6b9199294c055060100f6edd035b",
+   "size": 76
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/LoginParallel.tla",
+   "sha": "1ad1667b835bed0b3fc89578eff48faee3691553",
+   "size": 2619
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/chart.mmd",
+   "sha": "add577ee963f5bbfa0e966c65fd02fad3d31fb0c",
+   "size": 1114
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/graph.dot",
+   "sha": "7e46e55eada3c043ba7b1ac64f84c50aa9e8d824",
+   "size": 5138
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/report.md",
+   "sha": "1e8c75b1b5a836feb3523eb36d5a8864809b3032",
+   "size": 696
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/sany.out",
+   "sha": "38297c6ffeafdf4d909c172c9b4e4bdc0e3bc2c8",
+   "size": 65596
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-1.out",
+   "sha": "c0f611bdd7ed6a99edc01f4f2acdcad3079be378",
+   "size": 3109
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/verdict-2.out",
+   "sha": "0f5c98a6698a44ddde55a198b314a6e02ebdce7a",
+   "size": 2697
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/LoginParallel/view.mjs",
+   "sha": "f47da36a6ab53eea5c987f87ed0e6a226b94cbd7",
+   "size": 75
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/ChartRun.out",
+   "sha": "21b790217edaabd9e7312162b02b6451929cb567",
+   "size": 2747
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/MediaPlayer.cfg",
+   "sha": "31322ca0f0a4e46cbe2d52f6a0ee8c1e9975cef9",
+   "size": 77
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/MediaPlayer.tla",
+   "sha": "4e4b02d7117a0a48c336563b59eda5fbdfb16d03",
+   "size": 3514
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/chart.mmd",
+   "sha": "b75e94dd1e020a359458f3721f504147a47984b9",
+   "size": 1202
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/graph.dot",
+   "sha": "c183699297118b011e08f24f2fcb99aa526fe548",
+   "size": 8433
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/report.md",
+   "sha": "051f70750c6d96ccb9fb010ef225fd73dd0de77d",
+   "size": 506
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/sany.out",
+   "sha": "f074d321e6d183444b3c5a1e8e58998ab8367268",
+   "size": 106159
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-1.out",
+   "sha": "4312101cdf93b7408aca9b28c90f61bf39cce884",
+   "size": 2239
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/verdict-2.out",
+   "sha": "f87fac119bdde872dd0729590b2b2c65bb3b13ae",
+   "size": 3573
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayer/view.mjs",
+   "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
+   "size": 195
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/ChartRun.out",
+   "sha": "7385b348ad153091c96f4c99f24f91746344e355",
+   "size": 2698
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.cfg",
+   "sha": "d1743be9fda1b1d507580dc339820dc889e99e39",
+   "size": 52
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.tla",
+   "sha": "27139f152c35f996eb59f37bc8d36bbd0443bc62",
+   "size": 3472
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/chart.mmd",
+   "sha": "ab1e4ef168aa403dd24b96c50b1df3e46273335c",
+   "size": 880
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/graph.dot",
+   "sha": "a5ea519beee423c2ee44369598df913db82e392f",
+   "size": 7629
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/report.md",
+   "sha": "3dad98dca298694d82fcdee58650e4c50e127640",
+   "size": 363
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/sany.out",
+   "sha": "23b0edaa34642fe8b30dce09ed55f887eac47fff",
+   "size": 107448
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/verdict-1.out",
+   "sha": "a919ca8c22beb3169d7054a4db37b37cbe6ee3c7",
+   "size": 2120
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerFixed/view.mjs",
+   "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
+   "size": 195
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/ChartRun.out",
+   "sha": "632b6fa6b928bdfbde2116ca996c3b88aa13f4a9",
+   "size": 2853
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayer.tla",
+   "sha": "4e4b02d7117a0a48c336563b59eda5fbdfb16d03",
+   "size": 3514
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.cfg",
+   "sha": "a3aa6caf6cf143933e7aeac37f679c8bfc897883",
+   "size": 107
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.tla",
+   "sha": "7291bce507eef12b129bfe9eb3f29fa3da6cd9ad",
+   "size": 164
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/chart.mmd",
+   "sha": "008a152d52c80d7be8eb5facde9c5d96ac9f444a",
+   "size": 1125
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/graph.dot",
+   "sha": "c183699297118b011e08f24f2fcb99aa526fe548",
+   "size": 8433
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/report.md",
+   "sha": "98681ff8c279450cd493e52139a93d46710f97ab",
+   "size": 766
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/sany.out",
+   "sha": "3dbc0429166f6e34096f04a6fd8a2ac450f6beb4",
+   "size": 110999
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-1.out",
+   "sha": "b2be9190b4d72215291ab909c35d756f0d892398",
+   "size": 2408
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-2.out",
+   "sha": "71c88cdbabaffcf4e46d8739e5f7e5a98c90bc28",
+   "size": 2861
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-3.out",
+   "sha": "9add0fabc6a694d0f03c4a3c9b7af61dd98391f6",
+   "size": 2828
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-4.exit",
+   "sha": "b1bd38b62a0800a4f6a80c34e21c5acffae52c7e",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-4.out",
+   "sha": "4e24e1a21db8177eba11f0de96ae98db91e6861b",
+   "size": 2669
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-5.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-5.out",
+   "sha": "f318b72fc79d215c97fa77652a4f8baa1831a594",
+   "size": 2292
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/verdict-6.out",
+   "sha": "68ae9cf11e110c81e419133741dec229cbf9d507",
+   "size": 2274
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/MediaPlayerProps/view.mjs",
+   "sha": "276e21fec5f54c760b9c70cc8fdbc836f3802b9c",
+   "size": 195
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/ChartRun.out",
+   "sha": "23c3f60bb4b9962b0b94b6c2052e27a6fe5c8e5d",
+   "size": 2672
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/PickWorker.cfg",
+   "sha": "ebfa53e9c21e7e2fad3b714290f42040190bc57d",
+   "size": 125
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/PickWorker.tla",
+   "sha": "914dc2b6bb0e41d4d1f4df03b5bbaf23f72d237f",
+   "size": 298
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/chart.mmd",
+   "sha": "1d044ad68cae5ed9b4ce596b03596db86546067a",
+   "size": 67
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/graph.dot",
+   "sha": "72e7e24b8ba253ede0685395183828211c0848e9",
+   "size": 403
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/report.md",
+   "sha": "505b488b189ed1d344d410eae4a998fb3cbcab2d",
+   "size": 303
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/sany.out",
+   "sha": "454e2639b0c7e821db7928fe7e7254048a7b5b42",
+   "size": 262944
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/PickWorker/verdict-1.out",
+   "sha": "a524316408e37b31d509f36b4c93e1a4a8b7d61a",
+   "size": 3349
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/ChartRun.out",
+   "sha": "f57a6ebb1f7049a46886574ba878a872c1bd6db8",
+   "size": 2935
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/Shadow.cfg",
+   "sha": "d01d1b8c8738a9a80b016301bd231be2c9bff014",
+   "size": 88
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/Shadow.tla",
+   "sha": "16204f0662e5602600f79ffa15ab5752f1b6a416",
+   "size": 225
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/ShadowLib.tla",
+   "sha": "ecdaa11f60fed1233844a259d86c14a684f492c7",
+   "size": 146
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/ShadowSub.tla",
+   "sha": "36bc01662741ca8fc3a17c2ece47b66990a652ed",
+   "size": 43
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/chart.mmd",
+   "sha": "d84b4d7f217246ceffb12c4265833e9a240f5e20",
+   "size": 115
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/graph.dot",
+   "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
+   "size": 636
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/report.md",
+   "sha": "2a68d874d5edf410bbccf9e4004f9741e8e2f7a6",
+   "size": 372
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/sany.out",
+   "sha": "3326567a7ca4a6600507b6dddd9b671cca50e21d",
+   "size": 44875
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/Shadow/verdict-1.out",
+   "sha": "8f001abc6ffcd3b0ca9b86d67c0774de2fea7ecb",
+   "size": 3026
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/ChartRun.out",
+   "sha": "0d420bcb48ce7536207f636835cc821d05d20ff1",
+   "size": 2745
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/SpacedNames.cfg",
+   "sha": "a0df4743315913a449f5347236c7992d06f4d9c3",
+   "size": 35
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/SpacedNames.tla",
+   "sha": "d25f887b04afd74046c021096cf6ba78d4bbadb6",
+   "size": 268
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/chart.mmd",
+   "sha": "998ab69d9a58e7f327470c8b92dd3b7133af593b",
+   "size": 513
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/graph.dot",
+   "sha": "9b447cde43848bde6ca52f8cdbb7aa4bc9aba71a",
+   "size": 855
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/report.md",
+   "sha": "88410eb6b4ab158b3b1c6053cd138f2bc55fa88b",
+   "size": 297
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/sany.out",
+   "sha": "046371b2720c68a2d4531bfb67a71d89db5bfc62",
+   "size": 24142
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-1.out",
+   "sha": "c0d2006acec6da3a54ac5af8535c94a2fd3e1aa0",
+   "size": 2353
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-2.exit",
+   "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/SpacedNames/verdict-2.out",
+   "sha": "13add5fd5e487dc64177b972bc5b36072fb305f9",
+   "size": 2928
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/ChartRun.out",
+   "sha": "5211d3384f1d1f565ed6fdeea5619d85e1cb63d6",
+   "size": 3023
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/TwoPhase.cfg",
+   "sha": "bbecf5002218920224d95830c738117990045ccf",
+   "size": 76
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/TwoPhase.tla",
+   "sha": "e7504b7bfe17a37b79f4af00d1d2f715ddc21899",
+   "size": 2140
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/chart.mmd",
+   "sha": "0cb65843c51dd8aab620f8a5291ee74f20219880",
+   "size": 1878
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/graph.dot",
+   "sha": "66cb1a2d55f88ac2f3ee32231a5a724b0c128e96",
+   "size": 38927
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/report.md",
+   "sha": "5319d1a992f76c36161e2606ddd6e3c7c7263ef8",
+   "size": 818
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/sany.out",
+   "sha": "291ac638280d2fb145633f1fdd0acdf82846776d",
+   "size": 89545
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-1.out",
+   "sha": "65bace05d6847bba05ebb0bd2056f664024a0f4c",
+   "size": 3529
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/verdict-2.out",
+   "sha": "4536a30bb05e1b98a49194b123cbd2caec642f41",
+   "size": 2685
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhase/view.mjs",
+   "sha": "c8c0cce069ad756075a46d67f6f2a90b8874113d",
+   "size": 90
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/ChartRun.out",
+   "sha": "52bd87a04b4afff4cc7c8f11b6b5100da87ba4bd",
+   "size": 2692
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.cfg",
+   "sha": "bbecf5002218920224d95830c738117990045ccf",
+   "size": 76
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.tla",
+   "sha": "9cec1f87ca23424fea63685d010c729e3bb494da",
+   "size": 2108
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/chart.mmd",
+   "sha": "78ae397f0115b2897616148c2675a1d40f77cc7e",
+   "size": 1068
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/graph.dot",
+   "sha": "f79b82c8e815ec41128056e93c0517449fca3e2c",
+   "size": 28548
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/report.md",
+   "sha": "5b007b5a6bbbb471ada6cbfe11ece1a7b4ddf258",
+   "size": 468
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/sany.out",
+   "sha": "3926f23e49a5e4a375a6c1af3e63eb185c3d56f1",
+   "size": 90332
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/verdict-1.out",
+   "sha": "790d0918a63648d639a77e1b701e696c79c2db3d",
+   "size": 2113
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TwoPhaseFixed/view.mjs",
+   "sha": "c8c0cce069ad756075a46d67f6f2a90b8874113d",
+   "size": 90
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.exit",
+   "sha": "dd475631baeff3ce652b97d921c1cc43c917b9e2",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out",
+   "sha": "51681e080fc79b3a5f47675082754ad3e2daa727",
+   "size": 2966
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/TypeGuard.cfg",
+   "sha": "5c621b4371370780884e4fdef9d4a70266116b76",
+   "size": 54
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/TypeGuard.tla",
+   "sha": "efb5952f04091e0f6120da8853540baf90698ddb",
+   "size": 187
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/chart.mmd",
+   "sha": "68f61ab9012738d1ca7d6ee4bd7a13ef72f6c413",
+   "size": 370
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/graph.dot",
+   "sha": "1ef8e69e9d7164078e5ec8ef89f83d01b2902476",
+   "size": 560
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/report.md",
+   "sha": "014071988b3d273e6e80bc02ec4d981029c6f501",
+   "size": 738
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/sany.out",
+   "sha": "18f6d2a04af169ad1065b59e625df7275433fc2e",
+   "size": 37427
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-1.out",
+   "sha": "1e9be9502f219b810c9b0e46c46dfa328e6bf6a0",
+   "size": 2419
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.exit",
+   "sha": "dd475631baeff3ce652b97d921c1cc43c917b9e2",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out",
+   "sha": "0e682f17a7839bb0f16641e45a630b1a7615eccd",
+   "size": 2975
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/ChartRun.out",
+   "sha": "ea07460f3c120ec854186a51c2246719ec07a575",
+   "size": 2713
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.cfg",
+   "sha": "86617d00fb7f53ebc2eee4bd5f413bc2d1d2cf94",
+   "size": 40
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.tla",
+   "sha": "e18662ad543ab0239cb6257fdde68955b45e8d9f",
+   "size": 154
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/chart.mmd",
+   "sha": "539790a87bab5bd8ba8d1d150af613264fc516ae",
+   "size": 477
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/graph.dot",
+   "sha": "3b0721e409983954a3a2c8e5083b2d5868446f2e",
+   "size": 636
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/report.md",
+   "sha": "31274731ca2f0c34b505b9e77d22b8e7b94fae62",
+   "size": 254
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/sany.out",
+   "sha": "a3c622cb4c7bba0d9994f290bc036e1da35220c2",
+   "size": 35387
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-1.exit",
+   "sha": "48082f72f087ce7e6fa75b9c41d7387daecd447b",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-1.out",
+   "sha": "3f12e86b80f1c5f76374b3b445e758355987f22b",
+   "size": 2158
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-2.exit",
+   "sha": "b4de3947675361a7770d29b8982c407b0ec6b2a0",
+   "size": 3
+  },
+  {
+   "path": "skills/statechart/scripts/test/corpus/UserNoDeadlock/verdict-2.out",
+   "sha": "972408774099989024edb827f6a1b6f37d8ba385",
+   "size": 3022
+  },
+  {
+   "path": "skills/statechart/scripts/test/differential.test.ts",
+   "sha": "c6aff9cadcc724202d7308a93fe2e17cc9aa64f4",
+   "size": 18644
+  },
+  {
+   "path": "skills/statechart/scripts/test/drawn.ts",
+   "sha": "1290403c9f1a30f8832f8fbf2635482486ffb8f9",
+   "size": 980
+  },
+  {
+   "path": "skills/statechart/scripts/test/grid/Grid.cfg",
+   "sha": "d0ee570affdd4f5c4a26cff74d7fcace15898db1",
+   "size": 40
+  },
+  {
+   "path": "skills/statechart/scripts/test/grid/Grid.tla",
+   "sha": "362afc474250b6d8892d7feb5b553bca3dc5d9ee",
+   "size": 205
+  },
+  {
+   "path": "skills/statechart/scripts/test/grid/sany.out",
+   "sha": "79e7f1243077292f954650ba757ca13f5565fee1",
+   "size": 40105
+  },
+  {
+   "path": "skills/statechart/scripts/test/java.ts",
+   "sha": "b6634ad7ac998851cbce400bf5a52b37ee96ea80",
+   "size": 2639
+  },
+  {
+   "path": "skills/statechart/scripts/test/labels.ts",
+   "sha": "82497246cf25f2f11892c1ecca2a7a33cf36ef75",
+   "size": 19980
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-attribute.test.ts",
+   "sha": "c515862b239757e1d3553bb053874485c0855b16",
+   "size": 13552
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-cli.test.ts",
+   "sha": "f8d801283a3d9bfd49d3a0bcb8c96e3bcd2e8893",
+   "size": 14736
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/BranchFold.lean",
+   "sha": "88c1992bb8abb683986f6db3426c2615fea89d5c",
+   "size": 232
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json",
+   "sha": "2f5eebbf8878871aef8a4d531cb80dc038deb0b2",
+   "size": 9913
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/lemmas.mmd",
+   "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+   "size": 223
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/proof.mmd",
+   "sha": "8a619d8645e3e01e0245abd5efc44d7c3d5d8e8c",
+   "size": 492
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/BranchFold/report.md",
+   "sha": "a657cc3d4c239877c5b4ca4db818c7bed9727738",
+   "size": 800
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/Clean.lean",
+   "sha": "ea034d5c39470c286deb7f8a558f69637d9a9d34",
+   "size": 572
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/facts.json",
+   "sha": "4f44a0ffdb405d06588fd4df45380ace929dc4e7",
+   "size": 18952
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/lemmas.mmd",
+   "sha": "c648087a504c082fe085d65d757fe5d09f0b03e6",
+   "size": 533
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/proof.mmd",
+   "sha": "921e55f950e71288a2b660cca7e6dcfbef4191ff",
+   "size": 742
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Clean/report.md",
+   "sha": "ebac96d2f7c5a4123ecaa6bf29fb0a7345a5ba48",
+   "size": 2180
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/CustomAxiom.lean",
+   "sha": "691f0faa4a8a1af4b8d1b8beda5bbff1712d190e",
+   "size": 172
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/expected.exit",
+   "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json",
+   "sha": "fac5ce376f8c2d8294cd367a1b3a2b85782b86fa",
+   "size": 2553
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/lemmas.mmd",
+   "sha": "9b7c2108590a76b787f4441ae5ac03f881677bb3",
+   "size": 686
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/proof.mmd",
+   "sha": "70e0052829a6483800fb8fe80dff9c9107a56c7c",
+   "size": 454
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md",
+   "sha": "35b3d466800d2e7ef2d010c511877dd9b87e52a1",
+   "size": 665
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/EquationArms.lean",
+   "sha": "15a1933149f128fc5bbd83c55d375c46cbf9384b",
+   "size": 144
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json",
+   "sha": "8a12e3d34d371686b37a5923b9ed47d6ab7b5288",
+   "size": 9796
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/lemmas.mmd",
+   "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+   "size": 223
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/proof.mmd",
+   "sha": "fb4b86eb54ad06ecc7594e8a341dbcf241c0b4ff",
+   "size": 444
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/EquationArms/report.md",
+   "sha": "dbf242d34e0229dcb7da0032f87e7eb1e0b1e457",
+   "size": 1050
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/ErrorTactic.lean",
+   "sha": "52915cf699a2b4db2f96be46f15a7dd307487771",
+   "size": 142
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/expected.exit",
+   "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json",
+   "sha": "deb60bb5f94f4c0ad75c2265771282b50a137fb9",
+   "size": 4717
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/lemmas.mmd",
+   "sha": "e244031e7f3983cfaa2ba14a442d730d6fde776d",
+   "size": 377
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/proof.mmd",
+   "sha": "15f9e55e1b39580fce40e3e87f25475307a8d236",
+   "size": 705
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md",
+   "sha": "f5e0508099b42f886e0e90e4e82d03a146af9b6a",
+   "size": 1110
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/InlineSubproof.lean",
+   "sha": "39a0179688248143ab04cdce73e6ded5949b2114",
+   "size": 143
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json",
+   "sha": "9b230ac1e3aa29b09440218e8ecad3bd623e9ab4",
+   "size": 9901
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/lemmas.mmd",
+   "sha": "c600049829fc2129efb38e3e60ff2fa2cc14c52f",
+   "size": 223
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/proof.mmd",
+   "sha": "0d946e8e511e958be866b891c88aa1d4b4e3040d",
+   "size": 318
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md",
+   "sha": "fec122e6f7e558b079066f40a0965021a0f81f58",
+   "size": 1008
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/Mutual.lean",
+   "sha": "7001ece9890ac234a2895da5832b395fc302597f",
+   "size": 475
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/facts.json",
+   "sha": "290e8bdd9d9b353a4894715b93be681f7dbdd505",
+   "size": 11932
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/lemmas.mmd",
+   "sha": "7008f9d43d5aca2ffcc250d14e9d3eff41566d87",
+   "size": 547
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/proof.mmd",
+   "sha": "7c13b49c023cc6d6921f52360d23cdd6ab158015",
+   "size": 306
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/Mutual/report.md",
+   "sha": "0d12a0b2bb3f430640dd1735769dc7722593e18a",
+   "size": 1793
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/NativeDecide.lean",
+   "sha": "48939498bc753e02fee07d134c7a53143c8f51fd",
+   "size": 89
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/expected.exit",
+   "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json",
+   "sha": "f276503b71b63e46ada1f1146ebc4c138f3f6169",
+   "size": 2752
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/lemmas.mmd",
+   "sha": "b2197571f84ba8ef67ddadd75418ab4befd76eef",
+   "size": 560
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/proof.mmd",
+   "sha": "cf2e27616325d54a9c68aaa8da244da9b170a96c",
+   "size": 444
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md",
+   "sha": "b06a585025adcbdd101a474370231123d3957e2d",
+   "size": 715
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/TermMode/TermMode.lean",
+   "sha": "993f94d32200c0d02eedce6315f7835b6a90ae8d",
+   "size": 167
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/TermMode/expected.exit",
+   "sha": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/TermMode/facts.json",
+   "sha": "23a4700dc0e7dec185b9c28c22765ae02ed56c14",
+   "size": 1362
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/TermMode/lemmas.mmd",
+   "sha": "048c1146628b298edb4b35fc3322f1cd112d62de",
+   "size": 378
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/TermMode/report.md",
+   "sha": "43d246fc26f2ed2410a1ba6eb40cb623d3adb163",
+   "size": 476
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/WithSorry.lean",
+   "sha": "17e24ee6618ca23651580748531a56dc73cfc122",
+   "size": 249
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/expected.exit",
+   "sha": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+   "size": 2
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json",
+   "sha": "0acc4e0fff6a41b44897b5f22e4562988e5525fd",
+   "size": 5188
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/lemmas.mmd",
+   "sha": "b1e27da331902985b562c3e0fbda132c0c215f22",
+   "size": 617
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/proof.mmd",
+   "sha": "852f22b748dff3a0309f13f3e20c74bb5d7f2fe7",
+   "size": 667
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-corpus/WithSorry/report.md",
+   "sha": "a0690e7fae65d4f60a23d5d0c3fadb66b046dade",
+   "size": 975
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-deps.test.ts",
+   "sha": "ff2863fa6227245d3b90f94e0b9f70623b7cf51c",
+   "size": 10778
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-live.test.ts",
+   "sha": "50080c5531131f9bb337076d87109980bb7b7105",
+   "size": 37000
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-render.test.ts",
+   "sha": "a70a5c2336c06f681a88169794e444678f34d3df",
+   "size": 6857
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-steps.test.ts",
+   "sha": "01a0f444f1d520335e6625cd2fc72c605fc951cf",
+   "size": 21453
+  },
+  {
+   "path": "skills/statechart/scripts/test/lean-view.test.ts",
+   "sha": "255c5e77e78867939f3e26bb3135ce25d98178a9",
+   "size": 16521
+  },
+  {
+   "path": "skills/statechart/scripts/test/messages.test.ts",
+   "sha": "4e0d3c358809a2c3b17a171b3e4601f3f2790992",
+   "size": 8468
+  },
+  {
+   "path": "skills/statechart/scripts/test/pipeline.test.ts",
+   "sha": "01a76e3b39c9d29e86198a45bbf370290b523631",
+   "size": 11733
+  },
+  {
+   "path": "skills/statechart/scripts/test/plain-tlc.test.ts",
+   "sha": "434e25612db133034c5a9f7e04965906488ef01c",
+   "size": 7180
+  },
+  {
+   "path": "skills/statechart/scripts/test/render.test.ts",
+   "sha": "57ff41e926875b65a455e0694c743a5c3562c4d5",
+   "size": 5684
+  },
+  {
+   "path": "skills/statechart/scripts/test/tlc-out.test.ts",
+   "sha": "7f27d04ee195e05d0ccea6c9e024a7b2890fde45",
+   "size": 3630
+  },
+  {
+   "path": "skills/statechart/scripts/test/tlc.ts",
+   "sha": "f659423d24c489616168096695ecfde1714bf45d",
+   "size": 5743
+  },
+  {
+   "path": "skills/statechart/scripts/tsconfig.json",
+   "sha": "9b16905d0a049715f942bdbe4bf3a3a80be02bad",
+   "size": 225
+  },
+  {
+   "path": "skills/statechart/scripts/worker.ts",
+   "sha": "1d5a1a66ae7080f9ebf81b0f84718c654f4b6061",
+   "size": 2061
+  },
+  {
+   "path": "skills/swarm/SKILL.md",
+   "sha": "cf1deb77e2c7b83f9bda0551430ea166bf062977",
+   "size": 2718
+  },
+  {
+   "path": "skills/tdd/SKILL.md",
+   "sha": "ca6f24c963001d9d518db2936dfe3d12f29b4e94",
+   "size": 3143
+  },
+  {
+   "path": "skills/teach/SKILL.md",
+   "sha": "6146b65c4543af52c2693e844fc0ac4e4c010fae",
+   "size": 5370
+  },
+  {
+   "path": "skills/technical-writing/SKILL.md",
+   "sha": "6f53776d935064370738bebe79f9fc8f39987ade",
+   "size": 4437
+  },
+  {
+   "path": "skills/typescript-best-practices/SKILL.md",
+   "sha": "e1e5aa7c97ed39c425d60d933a96424a3f14539e",
+   "size": 2765
+  },
+  {
+   "path": "skills/typescript-best-practices/references/patterns.md",
+   "sha": "f8dd99b63ecb469a090b8fa0a7e235d3239cb9ec",
+   "size": 9287
+  },
+  {
+   "path": "skills/unslop/SKILL.md",
+   "sha": "583fe48499c8f8f71bd2deef4228d1f0129c03c7",
+   "size": 2380
+  },
+  {
+   "path": "skills/why/SKILL.md",
+   "sha": "99397830ddc11c8d7118272a4a3b2e59c8803891",
+   "size": 551
+  }
+ ]
 }

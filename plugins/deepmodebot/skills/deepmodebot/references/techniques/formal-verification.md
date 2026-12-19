@@ -19,9 +19,10 @@
 
 ## Rules that keep verification honest
 
-- **Statement Alignment & `Challenge.lean` isolation.** Lean compilation proves internal consistency of the *formalized* file, not alignment with prose:
-  - Keep target statements immutable in `Challenge.lean` with `formalization.yaml` mapping every hypothesis and quantifier ($\forall\exists$ vs $\exists\forall$, regularity bounds), and run **sme-review** (`references/techniques/sme-review.md`) against the prose spec.
-  - Run `dmb verify-proof audit-static --challenge Challenge.lean --solution Solution.lean` (`Comparator` gate: zero `sorry`, `admit`, custom `axiom`, `native_decide`, or `[extern]`).
+- **Statement Alignment, `Challenge.lean` isolation & transitive axiom audit.** Lean 4 kernel acceptance without `sorry` proves internal consistency of the formalized file, NOT alignment with the intended prose specification — AI-generated formalizations still misstate, oversimplify, or specialize definitions and theorem statements (`https://github.com/google-deepmind/formal-papers`, Apache-2.0; `https://www.youtube.com/watch?v=8lfNEwiC9z0`, 25:43–26:55):
+  - `MUST DO:` Keep target statements immutable in `Challenge.lean` with `formalization.yaml` mapping every hypothesis and quantifier ($\forall\exists$ vs $\exists\forall$, regularity bounds), and run **sme-review** (`references/techniques/sme-review.md`) against the prose spec.
+  - `MUST DO:` Record the full transitive axiom union (`status.axioms` via `Lean.collectAxioms`) across all project declarations including appendices and any tagged temporary background axioms (`@[megatheorem]` / `@[megatheorem_corollary]`), because an appendix can introduce an unproved axiom absent from the main theorem (`NEVER DO:` audit only top-level main-theorem declarations).
+  - `MUST DO:` Run `dmb verify-proof audit-static --challenge Challenge.lean --solution Solution.lean` (`Comparator` gate: zero `sorry`, `admit`, custom `axiom`, `native_decide`, or `[extern]`).
 - **Proven able to fail.** A check never seen failing proves nothing. Enforce `dmb verify-proof able-to-fail` (`--mutate` breaks a bound, sign, or guard and must exit non-zero) and keep `.scratch/formal-verification/<slug>-receipt.json`.
 - **Dual audit for informal lemmas.** In mixed or informal proofs (`dag update`), never mark a lemma proved without either kernel verification (`kernel_verified`) or two independent line-by-line auditor passes (`proved_dual_verified`, `Siege` rule).
 - **Never weaken a property to pass, and replay every counterexample.** Report counterexamples in plain terms and replay each trace against real code.
