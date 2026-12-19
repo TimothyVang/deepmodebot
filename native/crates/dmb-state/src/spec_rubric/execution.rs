@@ -5,7 +5,13 @@ use std::fs::{File, OpenOptions};
 
 pub(super) type EvidenceCache = HashMap<String, (i32, String)>;
 
-pub(super) struct VerificationFence { _file: File }
+pub(super) struct VerificationFence { file: File }
+
+impl Drop for VerificationFence {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
 
 fn fence_path(root: &Path) -> PathBuf {
     root.join(".scratch/spec-rubric/verification.lock")
@@ -32,7 +38,7 @@ impl VerificationFence {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
                     thread::sleep(Duration::from_millis(250).min(wait.saturating_sub(start.elapsed())));
                 }
@@ -45,8 +51,13 @@ impl VerificationFence {
 /// Only retry on a live holder. A missing, inaccessible or redirected lock
 /// must not keep an agent in a wait loop.
 pub fn verification_in_progress(root: &Path) -> bool {
-    open_fence(root, false).is_ok_and(|file| {
-        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    open_fence(root, false).is_ok_and(|file| match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(_) => false,
     })
 }
 
@@ -56,7 +67,10 @@ pub(super) fn fence_reason(root: &Path) -> Option<String> {
         return None;
     }
     match open_fence(root, false) {
-        Ok(file) if file.try_lock().is_ok() => None,
+        Ok(file) if file.try_lock().is_ok() => {
+            let _ = file.unlock();
+            None
+        }
         _ => Some("Repository edits are fenced while proof verification is active or its lock is unavailable; wait for verification to finish or cancel its owning process. Scratch work remains allowed.".into()),
     }
 }

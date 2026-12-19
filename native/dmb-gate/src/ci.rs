@@ -743,18 +743,12 @@ fn executed_tests(runner: &str, report: u8) -> bool {
 }
 
 fn go_json_report(line: &str) -> u8 {
-    use crate::sim::{parse_json, Json};
-    if let Ok(Json::Obj(event)) = parse_json(line) {
-        if let Some(Json::Str(action)) = event.get("Action") {
-            if action == "build-fail" || action == "fail" {
-                return ERROR;
-            }
-            if action == "pass" && matches!(event.get("Test"), Some(Json::Str(test)) if !test.is_empty()) {
-                return RAN;
-            }
-        }
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else { return 0 };
+    match event.get("Action").and_then(|a| a.as_str()) {
+        Some("build-fail" | "fail") => ERROR,
+        Some("pass") if event.get("Test").and_then(|t| t.as_str()).is_some_and(|t| !t.is_empty()) => RAN,
+        _ => 0,
     }
-    0
 }
 
 fn test_count_failure(command: &str, output: &str) -> Option<String> {

@@ -4,7 +4,7 @@ use crate::common::{
 };
 use dmb_core::paths::lexically_normalize;
 use dmb_core::process::new_command;
-use regex::Regex;
+use regex::{Regex, RegexSet, RegexSetBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::env;
@@ -138,10 +138,21 @@ fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
     Ok(rules)
 }
 
-fn default_rules() -> &'static Vec<Rule> {
-    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+struct DefaultRuleSet {
+    rules: Vec<Rule>,
+    set: RegexSet,
+}
+
+fn default_rules() -> &'static DefaultRuleSet {
+    static RULES: OnceLock<DefaultRuleSet> = OnceLock::new();
     RULES.get_or_init(|| {
-        parse_rules(DEFAULT_GIT_GUARD_PATTERNS).expect("valid embedded git-guard-patterns")
+        let rules = parse_rules(DEFAULT_GIT_GUARD_PATTERNS).expect("valid embedded git-guard-patterns");
+        let set = RegexSetBuilder::new(rules.iter().map(|r| r.command.as_str()))
+            .size_limit(1 << 28)
+            .dfa_size_limit(1 << 28)
+            .build()
+            .expect("embedded git-guard patterns form a regex set");
+        DefaultRuleSet { rules, set }
     })
 }
 
@@ -735,7 +746,43 @@ fn first_blocking_match<'a>(
     })
 }
 
-fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule], payload: &Value) -> Option<String> {
+fn is_git_rule(rule: &Rule) -> bool {
+    rule.command.as_str().trim_start_matches("(?m)").starts_with("git(")
+}
+
+fn select_candidate_rules<'a>(
+    rules: &'a [Rule],
+    prefilter: Option<&RegexSet>,
+    git_lines: &[String],
+    norm_lines: &[String],
+) -> Vec<&'a Rule> {
+    let Some(set) = prefilter else {
+        return rules.iter().collect();
+    };
+    let git_hits = set.matches(&git_lines.join("\n"));
+    let norm_hits = set.matches(&norm_lines.join("\n"));
+    rules
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, r)| {
+            let hit = if is_git_rule(r) { git_hits.matched(idx) } else { norm_hits.matched(idx) };
+            hit.then_some(r)
+        })
+        .collect()
+}
+
+fn check_default_rules(command: &str, base_cwd: &Path, payload: &Value) -> Option<String> {
+    let defaults = default_rules();
+    check_with_rules(command, base_cwd, &defaults.rules, Some(&defaults.set), payload)
+}
+
+fn check_with_rules(
+    command: &str,
+    base_cwd: &Path,
+    rules: &[Rule],
+    prefilter: Option<&RegexSet>,
+    payload: &Value,
+) -> Option<String> {
     if command.is_empty() {
         return None;
     }
@@ -744,9 +791,8 @@ fn check_with_rules(command: &str, base_cwd: &Path, rules: &[Rule], payload: &Va
         Err(reason) => return Some(reason),
     };
     let mut branch_cache = HashMap::new();
-    for rule in rules {
-        let git_rule = rule.command.as_str().trim_start_matches("(?m)").starts_with("git(");
-        let scan = if git_rule { &git_lines } else { &norm_lines };
+    for rule in select_candidate_rules(rules, prefilter, &git_lines, &norm_lines) {
+        let scan = if is_git_rule(rule) { &git_lines } else { &norm_lines };
         let Some(matched) = scan.iter().enumerate().find_map(|(idx, line)| {
             first_blocking_match(rule, &scan[..idx], line, base_cwd, &mut branch_cache)
         }) else { continue };
@@ -768,13 +814,13 @@ fn check_git_event(command: &str, base_cwd: &Path, payload: &Value) -> Option<St
     let override_path = env::var("DEEPMODEBOT_GIT_GUARD_PATTERNS").unwrap_or_default();
     let path = override_path.trim();
     if path.is_empty() {
-        return check_with_rules(command, base_cwd, default_rules(), payload);
+        return check_default_rules(command, base_cwd, payload);
     }
     let Ok(text) = fs::read_to_string(path) else {
         return Some(format!("git guard: cannot read {path}; blocking until it is restored."));
     };
     match parse_rules(&text) {
-        Ok(rules) => check_with_rules(command, base_cwd, &rules, &Value::Null),
+        Ok(rules) => check_with_rules(command, base_cwd, &rules, None, &Value::Null),
         Err(e) => Some(format!("git guard: invalid pattern file {path} ({e}); blocking until it is restored.")),
     }
 }
