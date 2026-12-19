@@ -204,11 +204,11 @@ fn merge_worktree(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
         return Err(format!("Merge directory {dir} must be one plain path. Use `cd <worktree> && gh pr merge ...` with no other shell syntax."));
     }
     let root = real_path(&dmb_core::paths::absolute(unquoted, cwd));
-    let shared = root.is_dir().then(|| git_common_dir(&root)).flatten();
-    if shared.is_none() || shared != git_common_dir(cwd) {
+    let info = root.is_dir().then(|| git_repo_info(&root)).flatten();
+    let Some((toplevel, _, _)) = info.filter(|(_, shared, _)| Some(shared) == git_common_dir(cwd).as_ref()) else {
         return Err(format!("Merge directory {} is missing or belongs to a different repository. Merge from a worktree of this checkout.", root.display()));
-    }
-    if git_toplevel(&root) != Some(norm_compare_key(&root)) {
+    };
+    if toplevel != norm_compare_key(&root) {
         return Err(format!("Merge directory {} must be the worktree root, not a subdirectory.", root.display()));
     }
     Ok(root)
@@ -219,18 +219,34 @@ fn git_common_dir(dir: &Path) -> Option<String> {
     (out.code == 0).then(|| norm_compare_key(&real_path(Path::new(out.stdout.trim()))))
 }
 
-fn git_toplevel(dir: &Path) -> Option<String> {
-    let out = dmb_core::git::git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel"]);
-    (out.code == 0).then(|| norm_compare_key(&real_path(Path::new(out.stdout.trim()))))
+fn git_repo_info(dir: &Path) -> Option<(String, String, Option<String>)> {
+    use dmb_core::git::git;
+    let full = git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "HEAD"]);
+    let has_head = full.code == 0;
+    let out = if has_head {
+        full
+    } else {
+        git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])
+    };
+    if out.code != 0 {
+        return None;
+    }
+    let mut lines = out.stdout.lines().map(str::trim);
+    let key = |line: &str| norm_compare_key(&real_path(Path::new(line)));
+    let toplevel = key(lines.next()?);
+    let common = key(lines.next()?);
+    let head = if has_head { lines.next().map(String::from) } else { None };
+    Some((toplevel, common, head))
 }
 
 fn verify_merge_checkout(root: &Path, repo: &str, sha: &str) -> Result<(), String> {
     use dmb_core::git::git;
-    if git_toplevel(root) != Some(norm_compare_key(root)) {
+    let info = git_repo_info(root);
+    if info.as_ref().map(|(toplevel, _, _)| toplevel) != Some(&norm_compare_key(root)) {
         return Err(format!("Run this merge from the worktree root, not subdirectory {}.", root.display()));
     }
-    let head = git(root, &["rev-parse", "--verify", "HEAD"]);
-    if head.code != 0 || !head.stdout.trim().eq_ignore_ascii_case(sha) {
+    let head = info.and_then(|(_, _, head)| head);
+    if !head.is_some_and(|h| h.eq_ignore_ascii_case(sha)) {
         return Err(format!("Run this merge from the verified worktree with HEAD at {sha}. Set the tool cwd there or prefix `cd <worktree> &&`, then retry."));
     }
     let origin = git(root, &["remote", "get-url", "origin"]);

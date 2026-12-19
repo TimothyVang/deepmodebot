@@ -118,6 +118,16 @@ impl Drop for LockFileGuard {
     }
 }
 
+struct UpgradeLock {
+    file: fs::File,
+}
+
+impl Drop for UpgradeLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 fn lock_is_stale(lock: &Path, now_ms: i64) -> bool {
     if let Some(ts) = fs::read_to_string(lock)
         .ok()
@@ -135,9 +145,10 @@ fn lock_is_stale(lock: &Path, now_ms: i64) -> bool {
 
 fn with_lock_in<T, F: FnOnce() -> T>(lock_dir: &Path, f: F) -> Option<T> {
     fs::create_dir_all(lock_dir).ok()?;
-    let guard = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(lock_dir.join("upgrade.guard")).ok()?;
-    guard.try_lock().ok()?;
+    file.try_lock().ok()?;
+    let _upgrade = UpgradeLock { file };
     let lock = lock_dir.join("update.lock");
     let now = dmb_core::time::now_unix_ms();
     for attempt in 0..2 {

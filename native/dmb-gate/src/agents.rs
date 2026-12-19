@@ -2,6 +2,7 @@ use crate::util::{json_escape, SKIP_DIRS};
 use dmb_core::paths::{atomic_write_text, home_dir, real_path};
 use regex::Regex;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,7 +32,7 @@ const FRONTEND_SKIP_DIRS: &[&str] = &[
 
 fn block_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\r\n]*-->\r?\n.*?<!-- deepmodebot:end -->(?:\r?\n)?").expect("valid regex"))
+    RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\r\n]*-->\r?\n.*<!-- deepmodebot:end -->(?:\r?\n)?").expect("valid regex"))
 }
 
 fn import_re() -> &'static Regex {
@@ -397,6 +398,106 @@ fn upsert(text: &str, block: &str) -> Result<String, String> {
     Ok(format!("{}\n\n{block}", text.trim_end_matches('\n')))
 }
 
+const VERIFY_SKILL_PREFIX: &str = "verify-";
+const CANONICAL_SKILLS: &str = ".omp/skills";
+const MIRROR_SKILLS: &str = ".agents/skills";
+
+fn skill_files(base: &Path) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let mut stack = vec![base.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let kind = entry.file_type().ok();
+            let path = entry.path();
+            if kind.is_some_and(|k| k.is_dir()) {
+                stack.push(path);
+            } else if kind.is_some_and(|k| k.is_file()) {
+                let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                found.insert(rel, path);
+            }
+        }
+    }
+    found
+}
+
+fn verify_skill_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join(CANONICAL_SKILLS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| n.starts_with(VERIFY_SKILL_PREFIX))
+        .collect();
+    names.sort();
+    names
+}
+
+fn mirror_drift(root: &Path, name: &str) -> Vec<String> {
+    let src = skill_files(&root.join(CANONICAL_SKILLS).join(name));
+    let dst = skill_files(&root.join(MIRROR_SKILLS).join(name));
+    let mut drift: Vec<String> = src
+        .iter()
+        .filter(|(rel, path)| dst.get(*rel).is_none_or(|other| fs::read(path).ok() != fs::read(other).ok()))
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    drift.extend(dst.keys().filter(|rel| !src.contains_key(*rel)).cloned());
+    drift.sort();
+    drift
+}
+
+fn mirror_issues(root: &Path) -> Vec<String> {
+    verify_skill_names(root)
+        .into_iter()
+        .filter(|name| root.join(MIRROR_SKILLS).join(name).is_dir())
+        .filter_map(|name| {
+            let drift = mirror_drift(root, &name);
+            (!drift.is_empty()).then(|| {
+                let shown: Vec<&str> = drift.iter().take(5).map(String::as_str).collect();
+                format!(
+                    "{MIRROR_SKILLS}/{name} differs from {CANONICAL_SKILLS}/{name} ({} file(s): {})",
+                    drift.len(),
+                    shown.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
+fn apply_mirror(source: Option<&PathBuf>, target: &Path) -> Result<&'static str, String> {
+    let Some(from) = source else {
+        fs::remove_file(target).map_err(|e| e.to_string())?;
+        return Ok("removed");
+    };
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = fs::read(from).map_err(|e| e.to_string())?;
+    fs::write(target, bytes).map_err(|e| e.to_string())?;
+    Ok("written")
+}
+
+fn sync_skill_mirrors(root: &Path, dry_run: bool) -> Result<Vec<Value>, String> {
+    let mut statuses = Vec::new();
+    for name in verify_skill_names(root) {
+        let src = skill_files(&root.join(CANONICAL_SKILLS).join(&name));
+        for rel in mirror_drift(root, &name) {
+            let target = safe_target(root, &format!("{MIRROR_SKILLS}/{name}/{rel}"))?;
+            let status = if dry_run { "would change" } else { apply_mirror(src.get(&rel), &target)? };
+            statuses.push(json!({"file": format!("{MIRROR_SKILLS}/{name}/{rel}"), "status": status, "preview": ""}));
+        }
+    }
+    Ok(statuses)
+}
+
+fn marker_issue(name: &str, text: &str) -> Option<String> {
+    let begins = text.matches("<!-- deepmodebot:begin").count();
+    let ends = text.matches("<!-- deepmodebot:end -->").count();
+    (begins > 1 || ends > 1).then(|| {
+        format!("{name} has duplicate or nested deepmodebot block markers ({begins} begin, {ends} end); run `dmb gate agents build`")
+    })
+}
+
 fn safe_target(root: &Path, name: &str) -> Result<PathBuf, String> {
     let mut cur = root.to_path_buf();
     for part in name.split('/') {
@@ -471,6 +572,7 @@ pub fn build(root: &Path, overwrite: bool, dry_run: bool) -> Result<Value, Strin
         };
         statuses.push(json!({"file": name, "status": status, "preview": if dry_run { wanted.as_str() } else { "" }}));
     }
+    statuses.extend(sync_skill_mirrors(&resolved, dry_run)?);
     Ok(json!({
         "ok": true,
         "dry_run": dry_run,
@@ -520,6 +622,7 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
                 issues.push("AGENTS.md missing managed deepmodebot block markers".to_string());
             }
+            issues.extend(marker_issue("AGENTS.md", &txt));
         }
         Err(_) => issues.push("AGENTS.md is missing".to_string()),
     }
@@ -529,6 +632,7 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.lines().any(|l| l.trim() == "@AGENTS.md") {
                 issues.push("CLAUDE.md does not import @AGENTS.md".to_string());
             }
+            issues.extend(marker_issue("CLAUDE.md", &txt));
         }
         Err(_) => issues.push("CLAUDE.md is missing".to_string()),
     }
@@ -542,9 +646,11 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
                 issues.push(".omp/RULES.md missing managed deepmodebot block markers".into());
             }
+            issues.extend(marker_issue(".omp/RULES.md", &txt));
         }
         Err(_) => issues.push(".omp/RULES.md is missing".into()),
     }
+    issues.extend(mirror_issues(root));
     issues
 }
 
@@ -731,6 +837,44 @@ mod tests {
         let res = build(&root.0, false, false).unwrap();
         assert_eq!(res["ok"], true);
         assert!(check(&root.0).is_empty());
+    }
+
+    #[test]
+    fn nested_duplicate_blocks_are_reported_and_healed() {
+        let root = crate::tests::TestRepo::new("agents-nested");
+        let nested = format!("{BEGIN}\n{BEGIN}\nold\n{END}\n{END}\n");
+        fs::write(root.0.join("CLAUDE.md"), &nested).unwrap();
+        fs::write(root.0.join("AGENTS.md"), wrap_block("body")).unwrap();
+        fs::create_dir(root.0.join(".omp")).unwrap();
+        fs::write(root.0.join(".omp/RULES.md"), wrap_block("rules")).unwrap();
+        let issues = check(&root.0);
+        assert!(issues.iter().any(|s| s.starts_with("CLAUDE.md has duplicate or nested")), "{issues:?}");
+        let healed = upsert(&nested, &wrap_block("@AGENTS.md")).unwrap();
+        assert_eq!(healed, wrap_block("@AGENTS.md"));
+        build(&root.0, false, false).unwrap();
+        assert!(check(&root.0).is_empty(), "{:?}", check(&root.0));
+    }
+
+    #[test]
+    fn verify_skills_mirror_from_omp_to_agents() {
+        let root = crate::tests::TestRepo::new("agents-mirror");
+        let skill = |base: &str, file: &str, body: &str| {
+            let path = root.0.join(base).join("verify-demo").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        skill(".omp/skills", "SKILL.md", "canonical\n");
+        skill(".omp/skills", "features/a.md", "a\n");
+        skill(".agents/skills", "SKILL.md", "canonical\n");
+        skill(".agents/skills", "features/a.md", "drifted\n");
+        skill(".agents/skills", "stale.md", "extra\n");
+        build(&root.0, false, true).unwrap();
+        assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "drifted\n");
+        assert!(mirror_issues(&root.0)[0].contains("features/a.md, stale.md"), "{:?}", mirror_issues(&root.0));
+        build(&root.0, false, false).unwrap();
+        assert!(mirror_issues(&root.0).is_empty());
+        assert!(!root.0.join(".agents/skills/verify-demo/stale.md").exists());
+        assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "a\n");
     }
 
     #[test]

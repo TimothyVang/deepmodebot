@@ -1326,6 +1326,21 @@ fn has_tautological_assert(line: &str) -> bool {
             .any(|v| c.contains(&format!("assert_eq!({},{})", v, v)))
 }
 
+fn is_js_expect_assertion(line: &str) -> bool {
+    let mut from = 0;
+    while let Some(rel) = line[from..].find("expect(") {
+        let pos = from + rel;
+        from = pos + 7;
+        let prev = pos.checked_sub(1).and_then(|i| line.as_bytes().get(i)).copied();
+        let fn_decl = line[..pos].trim_end().ends_with("fn");
+        if matches!(prev, Some(b'.' | b'_')) || prev.is_some_and(|b| b.is_ascii_alphanumeric()) || fn_decl {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 fn is_real_assert_line(line: &str) -> bool {
     let t = line.trim_start();
     if t.starts_with('"') || t.starts_with('\'') || has_tautological_assert(t) {
@@ -1333,7 +1348,7 @@ fn is_real_assert_line(line: &str) -> bool {
     }
     t.starts_with("assert ")
         || line.contains("self.assert")
-        || line.contains("expect(")
+        || is_js_expect_assertion(line)
         || line.contains("assert_eq!(")
         || line.contains("assert_ne!(")
         || line.contains("assert!(")
@@ -3018,5 +3033,38 @@ pub fn prod_gate() -> bool {
             diff_hunks.iter().any(|(rem, _)| rem.iter().any(|l| l == "--old;")),
             "removed -- line dropped: {diff_hunks:?}"
         );
+
+        let mut rust_hunk = Vec::new();
+        scan_hunk_weakening(
+            "src/parser.rs",
+            &[(
+                vec![
+                    "fn expect(&mut self, c: char) -> Result<(), String> {".into(),
+                    "    self.expect('{')?;".into(),
+                    "    val.expect(\"checked invariant\");".into(),
+                ],
+                Vec::new(),
+            )],
+            true,
+            true,
+            &mut rust_hunk,
+        );
+        assert!(rust_hunk.is_empty(), "Rust .expect/fn expect must not count as deleted test assertions: {rust_hunk:?}");
+
+        let mut js_hunk = Vec::new();
+        scan_hunk_weakening(
+            "test/app.test.ts",
+            &[(
+                vec![
+                    "  expect(res.status).toBe(200);".into(),
+                    "  await expect(page).toHaveTitle('ok');".into(),
+                ],
+                Vec::new(),
+            )],
+            true,
+            true,
+            &mut js_hunk,
+        );
+        assert!(js_hunk.iter().any(|f| f.rule == "reward-hack-assertions-deleted"));
     }
 }

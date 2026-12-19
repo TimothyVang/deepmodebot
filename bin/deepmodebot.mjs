@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,19 @@ const ext = process.platform === "win32" ? ".exe" : "";
 
 function isExistingFile(path) {
   try { return !!path && statSync(path).isFile(); } catch { return false; }
+}
+
+const skippedNativeDirs = new Set(["target", ".git", "node_modules"]);
+function newestSourceMtime(dir) {
+  let newest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!skippedNativeDirs.has(entry.name)) newest = Math.max(newest, newestSourceMtime(join(dir, entry.name)));
+    } else if (entry.isFile()) {
+      newest = Math.max(newest, statSync(join(dir, entry.name)).mtimeMs);
+    }
+  }
+  return newest;
 }
 
 function findRustBinary() {
@@ -29,11 +42,13 @@ function findRustBinary() {
     if (probe.status !== 0 || probe.stdout.trim() !== version) throw new Error("prebuilt binary version mismatch");
     return binary;
   }
-  const manifest = join(pkgRoot, "native", "Cargo.toml");
+  const nativeDir = join(pkgRoot, "native");
+  const manifest = join(nativeDir, "Cargo.toml");
   if (!isExistingFile(manifest)) throw new Error("native source is unavailable for this platform");
+  const built = join(process.env.CARGO_TARGET_DIR || join(nativeDir, "target"), "release", `dmb${ext}`);
+  if (isExistingFile(built) && statSync(built).mtimeMs >= newestSourceMtime(nativeDir)) return built;
   const build = spawnSync("cargo", ["build", "--release", "--locked", "--manifest-path", manifest, "--bin", "dmb"],
     { stdio: ["ignore", 2, 2], windowsHide: true });
-  const built = join(process.env.CARGO_TARGET_DIR || join(pkgRoot, "native", "target"), "release", `dmb${ext}`);
   if (build.status !== 0 || !isExistingFile(built)) throw new Error("native source build failed");
   return built;
 }

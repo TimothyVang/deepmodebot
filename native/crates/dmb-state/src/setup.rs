@@ -80,7 +80,7 @@ struct SetupRegexes {
 fn srx() -> &'static SetupRegexes {
     static RE: OnceLock<SetupRegexes> = OnceLock::new();
     RE.get_or_init(|| SetupRegexes {
-        block_re: Regex::new(r"(?s)<!-- deepmodebot:begin[^\n]*-->\n.*?<!-- deepmodebot:end -->\n?").expect("valid regex"),
+        block_re: Regex::new(r"(?s)<!-- deepmodebot:begin[^\n]*-->\n.*<!-- deepmodebot:end -->\n?").expect("valid regex"),
         import_re: Regex::new(r"(?m)^@AGENTS\.md\s*$").expect("valid regex"),
         test_name_re: Regex::new(r"(?i)^test_|(?:[_.]test|[_.]spec)$").expect("valid regex"),
         pyproject_tool_re: Regex::new(r"(?m)^\s*\[tool\.([A-Za-z0-9_-]+)").expect("valid regex"),
