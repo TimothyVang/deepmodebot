@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { dmbBin, envWithoutDmbBin, testEnv } from "./dmb-bin.mjs";
 
 const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
 const cliBin = join(repoRoot, "bin", "deepmodebot.mjs");
@@ -13,17 +14,31 @@ const tmp = mkdtempSync(join(scratchRoot, "rust-cli-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("Rust dmb CLI serves version, help, net, studio, and hooks with zero Python/Go", () => {
-  const ver = spawnSync(process.execPath, [cliBin, "version"], { encoding: "utf8" });
+  const ver = spawnSync(process.execPath, [cliBin, "version"], { encoding: "utf8", env: testEnv() });
   assert.equal(ver.status, 0, ver.stdout + ver.stderr);
   assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
 
-  const netHelp = spawnSync(process.execPath, [cliBin, "net", "--help"], { encoding: "utf8" });
+  const netHelp = spawnSync(process.execPath, [cliBin, "net", "--help"], { encoding: "utf8", env: testEnv() });
   assert.equal(netHelp.status, 0, netHelp.stdout + netHelp.stderr);
   assert.match(netHelp.stdout, /trending/);
 
-  const studioHelp = spawnSync(process.execPath, [cliBin, "studio", "--help"], { encoding: "utf8" });
+  const studioHelp = spawnSync(process.execPath, [cliBin, "studio", "--help"], { encoding: "utf8", env: testEnv() });
   assert.equal(studioHelp.status, 0, studioHelp.stdout + studioHelp.stderr);
   assert.match(studioHelp.stdout, /dmb-studio|Deepmode Studio/i);
+});
+
+test("bin/deepmodebot.mjs resolves its own binary when DMB_BIN is unset", () => {
+  const fakeTarget = join(tmp, "fresh-release-target");
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const releaseBin = join(fakeTarget, "release", `dmb${ext}`);
+  mkdirSync(join(fakeTarget, "release"), { recursive: true });
+  copyFileSync(dmbBin(), releaseBin);
+  const future = new Date(Date.now() + 60_000);
+  utimesSync(releaseBin, future, future);
+  const env = { ...envWithoutDmbBin(), CARGO_TARGET_DIR: fakeTarget };
+  const ver = spawnSync(process.execPath, [cliBin, "version"], { encoding: "utf8", env });
+  assert.equal(ver.status, 0, ver.stdout + ver.stderr);
+  assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
 });
 
 test("Rust dmb hook agy enforces rust-only-no-python policy on write_file", () => {
@@ -44,7 +59,7 @@ test("Rust dmb hook agy enforces rust-only-no-python policy on write_file", () =
   });
   const res = spawnSync(process.execPath, [cliBin, "hook", "agy", "enforce"], {
     input: payload,
-    encoding: "utf8",
+    encoding: "utf8", env: testEnv(),
   });
   assert.equal(res.status, 0, res.stderr);
   const out = JSON.parse(res.stdout.trim());
@@ -59,7 +74,7 @@ test("Rust dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
   ].join("\n") + "\n";
   const res = spawnSync(process.execPath, [cliBin, "mcp", "omp"], {
     input: reqs,
-    encoding: "utf8",
+    encoding: "utf8", env: testEnv(),
     timeout: 10_000,
   });
   assert.equal(res.status, 0, res.stderr);
@@ -99,7 +114,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
       `S1|Answer returns 42|cmd:${proofCmd}`,
       "--json",
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(startRes.status, 0, startRes.stdout + startRes.stderr);
   const startData = JSON.parse(startRes.stdout);
@@ -117,7 +132,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
     const noteRes = spawnSync(
       process.execPath,
       [cliBin, "note", "--root", demo, "--slug", "dw-test", "--spec-id", "S1", flagName, text, "--json"],
-      { encoding: "utf8", timeout: 30_000 },
+      { encoding: "utf8", env: testEnv(), timeout: 30_000 },
     );
     assert.equal(noteRes.status, 0, noteRes.stdout + noteRes.stderr);
     const noteData = JSON.parse(noteRes.stdout);
@@ -129,7 +144,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const pauseRes = spawnSync(
     process.execPath,
     [cliBin, "checkpoint", "--root", demo, "--slug", "dw-test", "--pause", "--reason", "handoff break", "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(pauseRes.status, 0, pauseRes.stdout + pauseRes.stderr);
   assert.equal(JSON.parse(pauseRes.stdout).paused, true);
@@ -137,7 +152,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const statusChk = spawnSync(
     process.execPath,
     [cliBin, "checkpoint", "--root", demo, "--slug", "dw-test", "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(statusChk.status, 0, statusChk.stdout + statusChk.stderr);
   const chkData = JSON.parse(statusChk.stdout);
@@ -148,7 +163,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const resumeRes = spawnSync(
     process.execPath,
     [cliBin, "resume", "--root", demo, "--slug", "dw-test", "--session", "sess-2"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(resumeRes.status, 0, resumeRes.stdout + resumeRes.stderr);
   const bannerLines = resumeRes.stdout.trim().split(/\r?\n/);
@@ -159,7 +174,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const aliasRes = spawnSync(
     process.execPath,
     [cliBin, "spec-rubric", "status", "--root", demo, "--slug", "dw-test", "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(aliasRes.status, 0, aliasRes.stdout + aliasRes.stderr);
   assert.equal(JSON.parse(aliasRes.stdout).slug, "dw-test");
@@ -169,7 +184,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const proveIdRes = spawnSync(
     process.execPath,
     [cliBin, "prove", "--root", demo, "--slug", "dw-test", "--id", "S1", "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(proveIdRes.status, 0, proveIdRes.stdout + proveIdRes.stderr);
   const proveIdData = JSON.parse(proveIdRes.stdout);
@@ -179,7 +194,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   const proveAllRes = spawnSync(
     process.execPath,
     [cliBin, "prove", "--root", demo, "--slug", "dw-test", "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(proveAllRes.status, 0, proveAllRes.stdout + proveAllRes.stderr);
   assert.equal(JSON.parse(proveAllRes.stdout).ok, true);
@@ -207,7 +222,7 @@ test("Rust dmb research forwards to gap research ledger (init-research, record-c
       "README.md",
       "--json",
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(initRes.status, 0, initRes.stdout + initRes.stderr);
 
@@ -235,7 +250,7 @@ test("Rust dmb research forwards to gap research ledger (init-research, record-c
       "survived",
       "--json",
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(claimRes.status, 0, claimRes.stdout + claimRes.stderr);
 
@@ -265,7 +280,7 @@ test("Rust dmb research forwards to gap research ledger (init-research, record-c
       "Zero-friction CLI routing",
       "--json",
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(gapRes.status, 0, gapRes.stdout + gapRes.stderr);
 
@@ -282,7 +297,7 @@ test("Rust dmb research forwards to gap research ledger (init-research, record-c
       "--strict",
       "--json",
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(verifyRes.status, 0, verifyRes.stdout + verifyRes.stderr);
   const vdata = JSON.parse(verifyRes.stdout);
@@ -298,7 +313,7 @@ test("Rust dmb check --json emits strictly valid JSON without agents banner poll
   const res = spawnSync(
     process.execPath,
     [cliBin, "check", "--root", demo, "--json"],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", env: testEnv(), timeout: 30_000 },
   );
   assert.equal(res.status, 0, res.stdout + res.stderr);
   const parsed = JSON.parse(res.stdout);
@@ -310,7 +325,7 @@ test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo
   const deepmodeBin = join(repoRoot, "bin", "deepmode.mjs");
   const isoHome = join(tmp, "deepmode-cli-home");
   mkdirSync(isoHome, { recursive: true });
-  const isoEnv = { ...process.env, DEEPMODEBOT_HOME: isoHome };
+  const isoEnv = { ...testEnv(), DEEPMODEBOT_HOME: isoHome };
 
   const help = spawnSync(process.execPath, [deepmodeBin, "--help"], {
     encoding: "utf8",

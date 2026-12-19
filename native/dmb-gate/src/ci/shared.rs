@@ -45,7 +45,13 @@ pub(super) struct Session {
     pub head: String,
     common: PathBuf,
     path: PathBuf,
-    _lock: fs::File,
+    lock: fs::File,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Session {
@@ -77,7 +83,7 @@ impl Session {
                 Err(_) => return None,
             }
         }
-        let session = Self { jobs, head, common, path, _lock: lock };
+        let session = Self { jobs, head, common, path, lock };
         session.current(root).then_some(session)
     }
 
@@ -95,9 +101,9 @@ impl Session {
     pub fn finish(self, root: &Path, cache: &BTreeMap<String, String>) {
         if !self.current(root) || fs::symlink_metadata(&self.path).is_ok_and(|m| !m.is_file()) { return; }
         let mut records = load_cache(&self.path);
-        for id in self.jobs {
-            records.remove(&id);
-            if let Some(hash) = cache.get(&id) { records.insert(id, hash.clone()); }
+        for id in &self.jobs {
+            records.remove(id);
+            if let Some(hash) = cache.get(id) { records.insert(id.clone(), hash.clone()); }
         }
         let data = records.iter().map(|(k,v)| format!("{k}={v}\n")).collect::<String>();
         let _ = atomic_write_text(&self.path, &data);

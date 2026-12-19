@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "sharded-sim-unflake-fast-hooks",
+    "cause_key": "P-a702a525",
+    "domain": "harness",
+    "files": [
+      "bin/deepmodebot.mjs",
+      "native/dmb-gate/src/sim.rs",
+      "native/dmb-gate/src/reward.rs",
+      "native/dmb-gate/src/agents.rs",
+      "native/crates/dmb-state/src/setup.rs",
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [
+      "pr200-round2-reward-agents-sim-hardening"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "pr200-round2-reward-agents-sim-hardening"
+    ],
+    "proposal_sha256": "c372b3c18e519167e7f95ed32f50e60d292d0f84c7551709f50a663097e9c070",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Scope .expect exclusion to .rs files in reward.rs, use line-anchored balanced block spans and full verify-* union parity in agents.rs/setup.rs, harden SIM shard depth/symlink/schema checks, and include plugins/ + package.json in launcher freshness."
+  },
+  "name": "Monolithic sim.json forces rebase conflicts on parallel PRs, un-unlocked flock FDs flake CI on fork, and npm test rebuilds dmb 35 times",
+  "opened_round": 2,
+  "problem_id": "P-a702a525",
+  "proposal_id": "r2-s1-c372b3c18e",
+  "schema_version": 1
+}

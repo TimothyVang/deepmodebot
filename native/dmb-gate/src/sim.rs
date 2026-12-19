@@ -3,6 +3,7 @@
 
 use crate::slop::Finding;
 use crate::util::{json_escape, sha256_hex};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,253 +24,39 @@ const HARNESS_DIRS: &[&str] = &[
 const FIX_INIT: &str = "Run `dmb sim init` and record harness edits.";
 const FIX_RECORD: &str = "Run `dmb sim read`, `dmb sim propose` before evaluating, then `dmb sim record` with the evolve-set outcome.";
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Json {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(BTreeMap<String, Json>),
-}
-
-impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Obj(map) => map.get(key),
-            _ => None,
-        }
-    }
-    fn as_arr(&self) -> Option<&Vec<Json>> {
-        match self {
-            Json::Arr(items) => Some(items),
-            _ => None,
-        }
-    }
-    fn as_int(&self) -> Option<i64> {
-        match self {
-            Json::Int(n) => Some(*n),
-            _ => None,
-        }
-    }
-    fn truthy(&self) -> bool {
-        match self {
-            Json::Null => false,
-            Json::Bool(b) => *b,
-            Json::Int(n) => *n != 0,
-            Json::Float(f) => *f != 0.0,
-            Json::Str(s) => !s.is_empty(),
-            Json::Arr(a) => !a.is_empty(),
-            Json::Obj(o) => !o.is_empty(),
-        }
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
     }
 }
 
 /// Python `str(value)` for the scalars SIM stores.
-fn py_str(value: &Json) -> String {
+fn py_str(value: &Value) -> String {
     match value {
-        Json::Null => "None".to_string(),
-        Json::Bool(true) => "True".to_string(),
-        Json::Bool(false) => "False".to_string(),
-        Json::Int(n) => n.to_string(),
-        Json::Float(f) => format!("{:?}", f),
-        Json::Str(s) => s.clone(),
-        other => serialize(other),
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
 }
 
 /// Python `str(value or "")`.
-fn py_text(value: Option<&Json>) -> String {
+fn py_text(value: Option<&Value>) -> String {
     match value {
-        Some(v) if v.truthy() => py_str(v),
+        Some(v) if truthy(v) => py_str(v),
         _ => String::new(),
     }
 }
 
 /// Python `str(att.get(key, default))`: a missing key gives the default, an explicit null gives "None".
-fn py_get(obj: &Json, key: &str, default: &str) -> String {
+fn py_get(obj: &Value, key: &str, default: &str) -> String {
     obj.get(key).map(py_str).unwrap_or_else(|| default.to_string())
-}
-
-struct Parser {
-    chars: Vec<char>,
-    pos: usize,
-}
-
-pub fn parse_json(src: &str) -> Result<Json, String> {
-    let mut p = Parser { chars: src.chars().collect(), pos: 0 };
-    p.ws();
-    let value = p.value()?;
-    p.ws();
-    if p.pos != p.chars.len() {
-        return Err(format!("trailing data at char {}", p.pos));
-    }
-    Ok(value)
-}
-
-impl Parser {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
-    }
-    fn ws(&mut self) {
-        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
-            self.pos += 1;
-        }
-    }
-    fn expect(&mut self, c: char) -> Result<(), String> {
-        if self.peek() == Some(c) {
-            self.pos += 1;
-            Ok(())
-        } else {
-            Err(format!("expected {:?} at char {}", c, self.pos))
-        }
-    }
-    fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
-        for c in word.chars() {
-            self.expect(c)?;
-        }
-        Ok(value)
-    }
-    fn value(&mut self) -> Result<Json, String> {
-        match self.peek() {
-            Some('{') => self.object(),
-            Some('[') => self.array(),
-            Some('"') => self.string().map(Json::Str),
-            Some('t') => self.literal("true", Json::Bool(true)),
-            Some('f') => self.literal("false", Json::Bool(false)),
-            Some('n') => self.literal("null", Json::Null),
-            Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
-            _ => Err(format!("unexpected input at char {}", self.pos)),
-        }
-    }
-    fn object(&mut self) -> Result<Json, String> {
-        self.expect('{')?;
-        let mut map = BTreeMap::new();
-        self.ws();
-        if self.peek() == Some('}') {
-            self.pos += 1;
-            return Ok(Json::Obj(map));
-        }
-        loop {
-            self.ws();
-            let key = self.string()?;
-            self.ws();
-            self.expect(':')?;
-            self.ws();
-            let value = self.value()?;
-            map.insert(key, value);
-            self.ws();
-            match self.peek() {
-                Some(',') => self.pos += 1,
-                Some('}') => {
-                    self.pos += 1;
-                    return Ok(Json::Obj(map));
-                }
-                _ => return Err(format!("expected ',' or '}}' at char {}", self.pos)),
-            }
-        }
-    }
-    fn array(&mut self) -> Result<Json, String> {
-        self.expect('[')?;
-        let mut items = Vec::new();
-        self.ws();
-        if self.peek() == Some(']') {
-            self.pos += 1;
-            return Ok(Json::Arr(items));
-        }
-        loop {
-            self.ws();
-            items.push(self.value()?);
-            self.ws();
-            match self.peek() {
-                Some(',') => self.pos += 1,
-                Some(']') => {
-                    self.pos += 1;
-                    return Ok(Json::Arr(items));
-                }
-                _ => return Err(format!("expected ',' or ']' at char {}", self.pos)),
-            }
-        }
-    }
-    fn hex4(&mut self) -> Result<u32, String> {
-        let mut n = 0u32;
-        for _ in 0..4 {
-            let c = self.peek().ok_or("truncated \\u escape")?;
-            n = n * 16 + c.to_digit(16).ok_or("bad \\u escape")?;
-            self.pos += 1;
-        }
-        Ok(n)
-    }
-    fn string(&mut self) -> Result<String, String> {
-        self.expect('"')?;
-        let mut out = String::new();
-        loop {
-            let c = self.peek().ok_or("unterminated string")?;
-            self.pos += 1;
-            match c {
-                '"' => return Ok(out),
-                '\\' => {
-                    let e = self.peek().ok_or("unterminated escape")?;
-                    self.pos += 1;
-                    match e {
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        '/' => out.push('/'),
-                        'b' => out.push('\u{8}'),
-                        'f' => out.push('\u{c}'),
-                        'n' => out.push('\n'),
-                        'r' => out.push('\r'),
-                        't' => out.push('\t'),
-                        'u' => {
-                            let hi = self.hex4()?;
-                            let code = if (0xD800..0xDC00).contains(&hi)
-                                && self.peek() == Some('\\')
-                                && self.chars.get(self.pos + 1) == Some(&'u')
-                            {
-                                self.pos += 2;
-                                let lo = self.hex4()?;
-                                0x10000 + ((hi - 0xD800) << 10) + (lo.wrapping_sub(0xDC00) & 0x3FF)
-                            } else {
-                                hi
-                            };
-                            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-                        }
-                        _ => return Err(format!("bad escape at char {}", self.pos)),
-                    }
-                }
-                c => out.push(c),
-            }
-        }
-    }
-    fn number(&mut self) -> Result<Json, String> {
-        let start = self.pos;
-        while matches!(self.peek(), Some(c) if c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' || c.is_ascii_digit()) {
-            self.pos += 1;
-        }
-        let text: String = self.chars[start..self.pos].iter().collect();
-        if !text.contains(['.', 'e', 'E']) {
-            if let Ok(n) = text.parse::<i64>() {
-                return Ok(Json::Int(n));
-            }
-        }
-        text.parse::<f64>().map(Json::Float).map_err(|_| format!("bad number {:?}", text))
-    }
-}
-
-fn serialize(value: &Json) -> String {
-    match value {
-        Json::Null => "null".to_string(),
-        Json::Bool(b) => b.to_string(),
-        Json::Int(n) => n.to_string(),
-        Json::Float(f) => format!("{:?}", f),
-        Json::Str(s) => json_escape(s),
-        Json::Arr(items) => format!("[{}]", items.iter().map(serialize).collect::<Vec<_>>().join(",")),
-        Json::Obj(map) => format!(
-            "{{{}}}",
-            map.iter().map(|(k, v)| format!("{}:{}", json_escape(k), serialize(v))).collect::<Vec<_>>().join(",")
-        ),
-    }
 }
 
 pub fn norm_rel(raw: &str) -> String {
@@ -437,26 +224,25 @@ pub fn is_harness_file(rel_raw: &str, include: &[String], exclude: &[String]) ->
     HARNESS_DIRS.iter().any(|d| low.starts_with(d) || slashed.contains(&format!("/{}", d)))
 }
 
-fn proposal_digest(att: &Json) -> String {
+fn proposal_digest(att: &Value) -> String {
     let mut files: Vec<String> = att
         .get("files")
-        .and_then(Json::as_arr)
+        .and_then(Value::as_array)
         .map(|fs| fs.iter().map(|f| norm_rel(&py_str(f))).filter(|f| !f.is_empty()).collect())
         .unwrap_or_default();
     files.sort();
     files.dedup();
     let mut predicted: Vec<String> = att
         .get("predicted")
-        .and_then(Json::as_arr)
+        .and_then(Value::as_array)
         .map(|ps| ps.iter().map(|p| py_str(p).trim().to_string()).filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
     predicted.sort();
     predicted.dedup();
     let round = match att.get("round") {
-        Some(Json::Int(n)) => *n,
-        Some(Json::Float(f)) => *f as i64,
-        Some(Json::Bool(b)) => *b as i64,
-        Some(Json::Str(s)) => s.trim().parse().unwrap_or(0),
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0),
+        Some(Value::Bool(b)) => *b as i64,
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
         _ => 0,
     };
     let payload = [
@@ -481,10 +267,21 @@ fn finding(severity: &'static str, rule: &'static str, file: &str, message: Stri
 
 fn is_problem_id(pid: &str) -> Option<u64> {
     let digits = pid.strip_prefix('P')?;
+    if digits.strip_prefix('-').is_some_and(is_hashed_suffix) {
+        return Some(0);
+    }
     if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     digits.parse().ok()
+}
+
+fn is_hashed_suffix(suffix: &str) -> bool {
+    suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hashed_problem_id(root_cause: &str) -> String {
+    format!("P-{}", &sha256_hex(normalize_cause(root_cause).as_bytes())[..8])
 }
 
 fn is_wildcard_only_pattern(raw: &str) -> bool {
@@ -508,18 +305,18 @@ fn validate_proposal_id(id: &str) -> Result<(), String> {
     }
 }
 
-fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
+fn validate_attempt(pid: &str, idx: usize, att: &Value, out: &mut Vec<Finding>) {
     let at = format!("{} attempt[{}]", pid, idx);
-    if !matches!(att, Json::Obj(_)) {
+    if !att.is_object() {
         out.push(finding("P0", "sim-schema-invalid", SIM_REL, format!("{} must be an object.", at), "Record attempts with `dmb sim record`."));
         return;
     }
-    let split = att.get("split").filter(|v| v.truthy()).map(py_str).unwrap_or_else(|| "evolve".to_string());
+    let split = att.get("split").filter(|v| truthy(v)).map(py_str).unwrap_or_else(|| "evolve".to_string());
     if split.trim().to_lowercase() != "evolve" {
         out.push(finding("P0", "sim-holdout-leakage", SIM_REL, format!("{} uses split={:?}.", at, split),
             "SIM takes evolve-set feedback only; keep held-out evaluation outside the loop."));
     }
-    if att.get("accepted") != Some(&Json::Bool(true)) {
+    if att.get("accepted") != Some(&Value::Bool(true)) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} is not an accepted edit.", at),
             "SIM stores the selected candidate only; record rejected ones with `--no-accepted`."));
     }
@@ -527,21 +324,21 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} lacks the modification and rationale (`what`).", at),
             "State what changed and why."));
     }
-    let files_arr = att.get("files").and_then(Json::as_arr);
+    let files_arr = att.get("files").and_then(Value::as_array);
     let files_ok = files_arr.map(|fs| {
-        !fs.is_empty() && fs.iter().all(|f| matches!(f, Json::Str(s) if !norm_rel(s).is_empty()))
+        !fs.is_empty() && fs.iter().all(|f| matches!(f, Value::String(s) if !norm_rel(s).is_empty()))
     });
     if files_ok != Some(true) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} needs a non-empty `files` list.", at),
             "List the harness files the edit changed."));
-    } else if files_arr.is_some_and(|fs| fs.iter().any(|f| matches!(f, Json::Str(s) if is_wildcard_only_pattern(s)))) {
+    } else if files_arr.is_some_and(|fs| fs.iter().any(|f| matches!(f, Value::String(s) if is_wildcard_only_pattern(s)))) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} uses wildcard-only `files` entry.", at),
             "List specific harness files or scoped paths, not `*`, `**`, or `./*`."));
     }
-    let (passed, total) = (att.get("passed").and_then(Json::as_int), att.get("total").and_then(Json::as_int));
+    let (passed, total) = (att.get("passed").and_then(Value::as_i64), att.get("total").and_then(Value::as_i64));
     let trials_ok = matches!((passed, total), (Some(p), Some(t)) if 0 <= p && p <= t && t > 0);
     if !trials_ok {
-        let show = |v: Option<&Json>| v.map(py_str).unwrap_or_else(|| "None".to_string());
+        let show = |v: Option<&Value>| v.map(py_str).unwrap_or_else(|| "None".to_string());
         out.push(finding("P1", "sim-schema-invalid", SIM_REL,
             format!("{} has invalid passed/total ({}/{}).", at, show(att.get("passed")), show(att.get("total"))),
             "Record evolve-set trials with 0 <= passed <= total and total > 0."));
@@ -550,7 +347,7 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} lacks `domain` or `policy` provenance.", at),
             "Record the benchmark domain and the policy model that executed the tasks."));
     }
-    let lists: Vec<Option<&Vec<Json>>> = ["predicted", "fixed", "missed"].iter().map(|k| att.get(k).and_then(Json::as_arr)).collect();
+    let lists: Vec<Option<&Vec<Value>>> = ["predicted", "fixed", "missed"].iter().map(|k| att.get(k).and_then(Value::as_array)).collect();
     let (Some(pred), Some(fixed), Some(missed)) = (lists[0], lists[1], lists[2]) else {
         out.push(finding("P1", "sim-schema-invalid", SIM_REL, format!("{} needs `predicted`, `fixed`, `missed` lists.", at),
             "Record predictions before evaluation and both outcome lists after it."));
@@ -562,7 +359,7 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
         out.push(finding("P1", "sim-prediction-mismatch", SIM_REL, format!("{} drops or double-counts a prediction.", at),
             "Keep each predicted task in exactly one of `fixed` or `missed`, unresolved ones included."));
     }
-    if !att.get("backfilled").map(Json::truthy).unwrap_or(false) {
+    if !att.get("backfilled").map(truthy).unwrap_or(false) {
         let sha = py_text(att.get("proposal_sha256"));
         let well_formed = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         if !well_formed || sha != proposal_digest(att) {
@@ -573,16 +370,16 @@ fn validate_attempt(pid: &str, idx: usize, att: &Json, out: &mut Vec<Finding>) {
     }
 }
 
-pub fn validate_store(data: &Json) -> Vec<Finding> {
+pub fn validate_store(data: &Value) -> Vec<Finding> {
     let mut out = Vec::new();
-    let next_id = data.get("next_id").and_then(Json::as_int);
+    let next_id = data.get("next_id").and_then(Value::as_i64);
     if !matches!(next_id, Some(n) if n >= 1) {
         out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`next_id` must be a positive integer.".into(), "Run `dmb sim init`."));
     }
-    if !matches!(data.get("aliases"), Some(Json::Obj(_))) {
+    if !data.get("aliases").is_some_and(Value::is_object) {
         out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`aliases` must be an object.".into(), "Set `aliases` to `{}`."));
     }
-    let Some(problems) = data.get("problems").and_then(Json::as_arr) else {
+    let Some(problems) = data.get("problems").and_then(Value::as_array) else {
         out.push(finding("P0", "sim-schema-invalid", SIM_REL, "`problems` must be a list.".into(), "Restore the SIM store."));
         return out;
     };
@@ -591,7 +388,7 @@ pub fn validate_store(data: &Json) -> Vec<Finding> {
     let mut seen_causes: BTreeMap<String, String> = BTreeMap::new();
     let mut max_num = 0u64;
     for (idx, prob) in problems.iter().enumerate() {
-        let pid = if matches!(prob, Json::Obj(_)) { py_text(prob.get("id")) } else { String::new() };
+        let pid = if prob.is_object() { py_text(prob.get("id")) } else { String::new() };
         let num = is_problem_id(&pid);
         if num.is_none() || seen_ids.contains(&pid) {
             out.push(finding("P0", "sim-schema-invalid", SIM_REL,
@@ -610,7 +407,7 @@ pub fn validate_store(data: &Json) -> Vec<Finding> {
         } else {
             seen_causes.insert(cause, pid.clone());
         }
-        match prob.get("attempts").and_then(Json::as_arr) {
+        match prob.get("attempts").and_then(Value::as_array) {
             Some(atts) if !atts.is_empty() || carried_mode == "problem-only" => {
                 for (a_idx, att) in atts.iter().enumerate() {
                     validate_attempt(&pid, a_idx, att, &mut out);
@@ -629,7 +426,7 @@ pub fn validate_store(data: &Json) -> Vec<Finding> {
     out
 }
 
-fn resolve_alias(aliases: Option<&Json>, pid: &str) -> String {
+fn resolve_alias(aliases: Option<&Value>, pid: &str) -> String {
     let mut cur = pid.trim().to_string();
     let mut seen: Vec<String> = Vec::new();
     while let Some(next) = aliases.and_then(|a| a.get(&cur)) {
@@ -645,18 +442,18 @@ fn resolve_alias(aliases: Option<&Json>, pid: &str) -> String {
 /// Committed attempts are immutable; returns history findings and the attempts the current store adds.
 fn reconcile_problem_attempts(
     pid: &str,
-    prob: &Json,
-    mut pending: Vec<&Json>,
+    prob: &Value,
+    mut pending: Vec<&Value>,
     out: &mut Vec<Finding>,
-    new_attempts: &mut Vec<Json>,
+    new_attempts: &mut Vec<Value>,
 ) {
-    for att in prob.get("attempts").and_then(Json::as_arr).into_iter().flatten() {
-        if !matches!(att, Json::Obj(_)) {
+    for att in prob.get("attempts").and_then(Value::as_array).into_iter().flatten() {
+        if !att.is_object() {
             continue;
         }
         if let Some(i) = pending.iter().position(|p| *p == att) {
             pending.remove(i);
-        } else if att.get("backfilled").map(Json::truthy).unwrap_or(false) {
+        } else if att.get("backfilled").map(truthy).unwrap_or(false) {
             out.push(finding(
                 "P0",
                 "sim-history-tamper",
@@ -679,17 +476,17 @@ fn reconcile_problem_attempts(
     }
 }
 
-pub fn compare_with_base(base: &Json, cur: &Json) -> (Vec<Finding>, Vec<Json>) {
+pub fn compare_with_base(base: &Value, cur: &Value) -> (Vec<Finding>, Vec<Value>) {
     let mut out = Vec::new();
-    if let (Some(b), Some(c)) = (base.get("next_id").and_then(Json::as_int), cur.get("next_id").and_then(Json::as_int)) {
+    if let (Some(b), Some(c)) = (base.get("next_id").and_then(Value::as_i64), cur.get("next_id").and_then(Value::as_i64)) {
         if c < b {
             out.push(finding("P0", "sim-history-tamper", SIM_REL, "`next_id` went backwards.".into(), "Keep `next_id` monotonic."));
         }
     }
-    let aliases = cur.get("aliases").filter(|a| matches!(a, Json::Obj(_)));
-    let mut cur_by_id: Vec<(String, &Json)> = Vec::new();
-    for prob in cur.get("problems").and_then(Json::as_arr).into_iter().flatten() {
-        if matches!(prob, Json::Obj(_)) {
+    let aliases = cur.get("aliases").filter(|a| a.is_object());
+    let mut cur_by_id: Vec<(String, &Value)> = Vec::new();
+    for prob in cur.get("problems").and_then(Value::as_array).into_iter().flatten() {
+        if prob.is_object() {
             let id = py_get(prob, "id", "None");
             match cur_by_id.iter_mut().find(|(k, _)| *k == id) {
                 Some(slot) => slot.1 = prob,
@@ -697,9 +494,9 @@ pub fn compare_with_base(base: &Json, cur: &Json) -> (Vec<Finding>, Vec<Json>) {
             }
         }
     }
-    let mut expected: BTreeMap<String, Vec<&Json>> = BTreeMap::new();
-    for bprob in base.get("problems").and_then(Json::as_arr).into_iter().flatten() {
-        if !matches!(bprob, Json::Obj(_)) {
+    let mut expected: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for bprob in base.get("problems").and_then(Value::as_array).into_iter().flatten() {
+        if !bprob.is_object() {
             continue;
         }
         let bid = py_get(bprob, "id", "None");
@@ -709,7 +506,7 @@ pub fn compare_with_base(base: &Json, cur: &Json) -> (Vec<Finding>, Vec<Json>) {
                 "SIM is append-only; merge duplicates through `aliases` instead of deleting."));
             continue;
         }
-        let atts = bprob.get("attempts").and_then(Json::as_arr).into_iter().flatten().filter(|a| matches!(a, Json::Obj(_)));
+        let atts = bprob.get("attempts").and_then(Value::as_array).into_iter().flatten().filter(|a| a.is_object());
         expected.entry(target).or_default().extend(atts);
     }
     let mut new_attempts = Vec::new();
@@ -751,11 +548,216 @@ pub fn changed_files(root: &Path, staged: bool, base_ref: Option<&str>) -> Vec<S
     found
 }
 
-fn base_store(root: &Path, base_ref: Option<&str>) -> Option<Json> {
+const SHARDS_REL: &str = ".deepmodebot/sim/shards";
+const SIM_DIR_REL: &str = ".deepmodebot/sim";
+const FIX_RESTORE: &str = "Restore the store from git.";
+
+type StoreError = (String, &'static str);
+
+#[derive(Clone, Copy)]
+pub enum StoreSource<'a> {
+    Disk,
+    Index,
+    Commit(&'a str),
+}
+
+pub struct MergedStore {
+    pub value: Value,
+    pub sha: String,
+}
+
+#[derive(Default)]
+struct RawStore {
+    sim: Option<Vec<u8>>,
+    shards: Vec<(String, Vec<u8>)>,
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+fn list_disk_shard_names(shards_dir: &Path) -> Result<Vec<String>, StoreError> {
+    let Ok(rd) = fs::read_dir(shards_dir) else { return Ok(Vec::new()) };
+    let mut names = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = shards_dir.join(&name);
+        if is_symlink(&path) {
+            return Err((format!("SIM shard {name} must not be a symlink."), "Use regular files."));
+        }
+        if path.is_dir() || !name.ends_with(".json") {
+            return Err((format!("Unexpected non-shard entry {name} under `{SHARDS_REL}`."), "Keep only top-level `<proposal_id>.json` shard files."));
+        }
+        names.push(name);
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn disk_raw(sim_file: &Path, shards_dir: &Path) -> Result<RawStore, StoreError> {
+    if is_symlink(sim_file) || sim_file.parent().is_some_and(is_symlink) {
+        return Err(("SIM store or `.deepmodebot` directory must not be a symlink.".into(), "Use regular directories and files."));
+    }
+    if is_symlink(shards_dir) || shards_dir.parent().is_some_and(is_symlink) {
+        return Err(("SIM shard directory must not be a symlink.".into(), "Use regular directories."));
+    }
+    let names = list_disk_shard_names(shards_dir)?;
+    let mut shards = Vec::with_capacity(names.len());
+    for name in names {
+        let bytes = fs::read(shards_dir.join(&name))
+            .map_err(|e| (format!("Cannot read SIM shard {name}: {e}"), FIX_RESTORE))?;
+        shards.push((name, bytes));
+    }
+    Ok(RawStore { sim: fs::read(sim_file).ok(), shards })
+}
+
+fn direct_shard_name(path: &str) -> Result<&str, StoreError> {
+    let rel = path
+        .strip_prefix(SHARDS_REL)
+        .and_then(|s| s.strip_prefix('/'))
+        .ok_or_else(|| (format!("Invalid SIM shard path {path}."), FIX_RESTORE))?;
+    if rel.contains('/') || !rel.ends_with(".json") {
+        return Err((format!("Nested or non-JSON SIM shard {path} is forbidden."), "Keep shards directly under `.deepmodebot/sim/shards/<proposal_id>.json`."));
+    }
+    Ok(rel)
+}
+
+fn git_raw(root: &Path, source: StoreSource) -> Result<RawStore, StoreError> {
+    let (sim_spec, names, prefix) = match source {
+        StoreSource::Disk => return disk_raw(&root.join(SIM_REL), &root.join(SHARDS_REL)),
+        StoreSource::Index => (
+            format!(":{SIM_REL}"),
+            git(root, &["ls-files", "-z", "--", SHARDS_REL]),
+            String::from(":"),
+        ),
+        StoreSource::Commit(reference) => {
+            if git(root, &["rev-parse", "--verify", reference]).is_none() {
+                return Ok(RawStore::default());
+            }
+            (
+                format!("{reference}:{SIM_REL}"),
+                git(root, &["ls-tree", "-r", "-z", "--name-only", reference, "--", SHARDS_REL]),
+                format!("{reference}:"),
+            )
+        }
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for path in nul_paths_of(names) {
+        let fname = direct_shard_name(&path)?.to_string();
+        pairs.push((fname, path));
+    }
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut shards = Vec::with_capacity(pairs.len());
+    for (fname, path) in pairs {
+        let blob = git(root, &["show", &format!("{prefix}{path}")])
+            .ok_or_else(|| (format!("Cannot read SIM shard {path}."), FIX_RESTORE))?;
+        shards.push((fname, blob.into_bytes()));
+    }
+    Ok(RawStore { sim: git(root, &["show", &sim_spec]).map(String::into_bytes), shards })
+}
+
+fn parse_store_object(bytes: &[u8]) -> Result<Value, StoreError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| (format!("Invalid JSON: {e}"), FIX_RESTORE))?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(("Invalid JSON: root must be an object".into(), FIX_RESTORE))
+    }
+}
+
+fn parse_valid_shard(file: &str, bytes: &[u8]) -> Result<(Value, String, String), StoreError> {
+    let bad = |what: &str| (format!("SIM shard {file} {what}."), FIX_RESTORE);
+    let shard: Value = serde_json::from_slice(bytes)
+        .map_err(|e| (format!("Invalid JSON in SIM shard {file}: {e}"), FIX_RESTORE))?;
+    if shard.get("schema_version").and_then(Value::as_i64) != Some(1) {
+        return Err(bad("must have `schema_version: 1`"));
+    }
+    let stem = file.strip_suffix(".json").unwrap_or(file);
+    if shard.get("proposal_id").and_then(Value::as_str) != Some(stem) {
+        return Err(bad("`proposal_id` must match shard filename"));
+    }
+    let (Some(id), Some(name)) = (shard["problem_id"].as_str(), shard["name"].as_str()) else {
+        return Err(bad("needs string `problem_id` and `name`"));
+    };
+    if !shard["attempt"].is_object() {
+        return Err(bad("needs an `attempt` object"));
+    }
+    Ok((shard.clone(), id.to_string(), name.to_string()))
+}
+
+fn find_shard_problem_idx(problems: &[Value], target: &str, cause: &str) -> Option<usize> {
+    problems
+        .iter()
+        .position(|p| p.is_object() && p["id"].as_str() == Some(target))
+        .or_else(|| {
+            (!cause.is_empty())
+                .then(|| problems.iter().position(|p| p.is_object() && normalize_cause(p["name"].as_str().unwrap_or("")) == cause))
+                .flatten()
+        })
+}
+
+fn fold_shard(store: &mut Value, file: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let (shard, id, name) = parse_valid_shard(file, bytes)?;
+    let target = store["aliases"].as_object().map_or(id, |a| resolve_alias_value(a, &id));
+    let cause = normalize_cause(&name);
+    let problems = store["problems"]
+        .as_array_mut()
+        .ok_or_else(|| (format!("SIM shard {file} cannot attach to a store without `problems`."), FIX_RESTORE))?;
+    let attempt = shard["attempt"].clone();
+    match find_shard_problem_idx(problems, &target, &cause) {
+        Some(i) => {
+            let obj = problems[i].as_object_mut().expect("checked is_object");
+            match obj.get_mut("attempts").and_then(Value::as_array_mut) {
+                Some(list) => list.push(attempt),
+                None => {
+                    obj.insert("attempts".into(), serde_json::json!([attempt]));
+                }
+            }
+        }
+        None => problems.push(serde_json::json!({
+            "id": target,
+            "name": normalize_ws(&name),
+            "opened_round": shard["opened_round"],
+            "attempts": [attempt],
+        })),
+    }
+    Ok(())
+}
+
+fn fold_raw(raw: RawStore) -> Result<Option<MergedStore>, StoreError> {
+    if raw.sim.is_none() && raw.shards.is_empty() {
+        return Ok(None);
+    }
+    let (mut value, base_sha) = match &raw.sim {
+        Some(bytes) => (parse_store_object(bytes)?, sha256_hex(bytes)),
+        None => (empty_store_value(Value::Null), "empty".to_string()),
+    };
+    if raw.shards.is_empty() {
+        return Ok(Some(MergedStore { value, sha: base_sha }));
+    }
+    let mut digest_input = base_sha;
+    for (file, bytes) in &raw.shards {
+        fold_shard(&mut value, file, bytes)?;
+        digest_input.push_str(&format!("\n{file}:{}", sha256_hex(bytes)));
+    }
+    Ok(Some(MergedStore { value, sha: sha256_hex(digest_input.as_bytes()) }))
+}
+
+pub fn load_merged_store(root: &Path) -> Result<Option<MergedStore>, StoreError> {
+    git_merged_store(root, StoreSource::Disk)
+}
+
+pub fn git_merged_store(root: &Path, source: StoreSource) -> Result<Option<MergedStore>, StoreError> {
+    fold_raw(git_raw(root, source)?)
+}
+
+fn base_store(root: &Path, base_ref: Option<&str>) -> Option<Value> {
     let reference = base_ref.unwrap_or("HEAD");
-    git(root, &["rev-parse", "--verify", reference])?;
-    let blob = git(root, &["show", &format!("{}:{}", reference, SIM_REL)])?;
-    parse_json(&blob).ok().filter(|v| matches!(v, Json::Obj(_)))
+    git_merged_store(root, StoreSource::Commit(reference)).ok().flatten().map(|m| m.value)
+}
+
+fn store_present(root: &Path) -> bool {
+    [SIM_REL, SIM_DIR_REL].iter().any(|rel| fs::symlink_metadata(root.join(rel)).is_ok())
 }
 
 fn main_root(root: &Path) -> PathBuf {
@@ -786,31 +788,29 @@ fn report(enforced: bool, harness: Vec<String>, findings: Vec<Finding>) -> SimRe
     SimReport { enforced, harness_files_changed: harness, findings }
 }
 
+fn load_checked_store(root: &Path, source: StoreSource, has_base: bool) -> Result<Value, Finding> {
+    let raw = git_raw(root, source)
+        .map_err(|(msg, fix)| finding("P0", "sim-schema-invalid", SIM_REL, msg, fix))?;
+    if raw.sim.is_none() {
+        let (sev, rule) = if has_base { ("P0", "sim-history-tamper") } else { ("P1", "sim-missing-store") };
+        return Err(finding(sev, rule, SIM_REL, format!("`{}` is missing.", SIM_REL), FIX_INIT));
+    }
+    fold_raw(raw)
+        .map(|opt| opt.expect("checked raw.sim.is_some()").value)
+        .map_err(|(msg, fix)| finding("P0", "sim-schema-invalid", SIM_REL, msg, fix))
+}
+
 pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Option<&str>) -> SimReport {
     let cfg = policy_config(root);
-    let store = root.join(SIM_REL);
-    let store_meta = fs::symlink_metadata(&store).ok();
     let base = base_store(root, base_ref);
-    let enforced = store_meta.is_some() || cfg.required;
+    let enforced = store_present(root) || cfg.required;
     if !(enforced || base.is_some()) {
         return report(false, Vec::new(), Vec::new());
     }
-    if store_meta.as_ref().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-        return report(true, Vec::new(), vec![finding("P0", "sim-schema-invalid", SIM_REL, "SIM store must not be a symlink.".into(), "Use a regular file.")]);
-    }
-    let text = if staged {
-        git(root, &["show", &format!(":{}", SIM_REL)])
-    } else {
-        fs::read_to_string(&store).ok()
-    };
-    let Some(text) = text else {
-        let (sev, rule) = if base.is_some() { ("P0", "sim-history-tamper") } else { ("P1", "sim-missing-store") };
-        return report(true, Vec::new(), vec![finding(sev, rule, SIM_REL, format!("`{}` is missing.", SIM_REL), FIX_INIT)]);
-    };
-    let cur = match parse_json(&text) {
-        Ok(v @ Json::Obj(_)) => v,
-        Ok(_) => return report(true, Vec::new(), vec![finding("P0", "sim-schema-invalid", SIM_REL, "Invalid JSON: root must be an object".into(), "Restore the store from git.")]),
-        Err(e) => return report(true, Vec::new(), vec![finding("P0", "sim-schema-invalid", SIM_REL, format!("Invalid JSON: {}", e), "Restore the store from git.")]),
+    let source = if staged { StoreSource::Index } else { StoreSource::Disk };
+    let cur = match load_checked_store(root, source, base.is_some()) {
+        Ok(val) => val,
+        Err(f) => return report(true, Vec::new(), vec![f]),
     };
     let mut findings = validate_store(&cur);
     let new_attempts = match &base {
@@ -819,9 +819,9 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
             findings.extend(history);
             added
         }
-        None => cur.get("problems").and_then(Json::as_arr).into_iter().flatten()
-            .flat_map(|p| p.get("attempts").and_then(Json::as_arr).into_iter().flatten())
-            .filter(|a| matches!(a, Json::Obj(_))).cloned().collect(),
+        None => cur.get("problems").and_then(Value::as_array).into_iter().flatten()
+            .flat_map(|p| p.get("attempts").and_then(Value::as_array).into_iter().flatten())
+            .filter(|a| a.is_object()).cloned().collect(),
     };
     let files: Vec<String> = match changed {
         Some(list) => list.iter().map(|f| norm_rel(f)).collect(),
@@ -831,7 +831,7 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
     if base.is_some() {
         let uncovered: Vec<&String> = harness.iter().filter(|f| {
             !new_attempts.iter().any(|att| {
-                att.get("files").and_then(Json::as_arr).into_iter().flatten().any(|p| {
+                att.get("files").and_then(Value::as_array).into_iter().flatten().any(|p| {
                     let pat = norm_rel(&py_str(p));
                     !is_wildcard_only_pattern(&pat) && (**f == pat || fnmatch(f, &pat))
                 })
@@ -849,8 +849,8 @@ pub fn check(root: &Path, changed: Option<&[String]>, staged: bool, base_ref: Op
             .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false)).collect();
         entries.sort();
         for path in entries {
-            let Some(prop) = fs::read_to_string(&path).ok().and_then(|t| parse_json(&t).ok()) else { continue };
-            let split = prop.get("split").filter(|v| v.truthy()).map(py_str).unwrap_or_else(|| "evolve".into()).trim().to_lowercase();
+            let Some(prop) = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+            let split = prop.get("split").filter(|v| truthy(v)).map(py_str).unwrap_or_else(|| "evolve".into()).trim().to_lowercase();
             if split != "evolve" {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 findings.push(finding("P0", "sim-holdout-leakage", &format!(".scratch/sim/proposals/{}", name),
@@ -912,25 +912,36 @@ fn write_value_atomic(path: &Path, val: &serde_json::Value) -> Result<String, St
     Ok(sha256_hex(encoded.as_bytes()))
 }
 
-fn load_value_store(path: &Path) -> Result<(serde_json::Value, String), String> {
-    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-        return Err(format!("refusing symlinked SIM store: {}", path.display()));
+fn load_or_empty_value(root: &Path) -> Result<(serde_json::Value, String), String> {
+    match load_merged_store(root).map_err(|(message, _)| message)? {
+        Some(merged) => Ok((merged.value, merged.sha)),
+        None => Ok((empty_store_value(serde_json::Value::Null), "empty".to_string())),
     }
-    let raw = fs::read(path).map_err(|e| e.to_string())?;
-    let val: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    if !val.is_object() {
-        return Err("SIM store root must be a JSON object".to_string());
-    }
-    Ok((val, sha256_hex(&raw)))
 }
 
-fn load_or_empty_value(root: &Path) -> Result<(serde_json::Value, String), String> {
-    let store = root.join(SIM_REL);
-    if store.is_file() {
-        load_value_store(&store)
-    } else {
-        Ok((empty_store_value(serde_json::Value::Null), "empty".to_string()))
+fn find_existing_problem(data: &Value, cited: Option<&str>, root_cause: &str) -> Option<String> {
+    let aliases = data["aliases"].as_object();
+    let cited = cited.map(|c| aliases.map_or_else(|| c.to_string(), |a| resolve_alias_value(a, c)));
+    let problems = data["problems"].as_array()?;
+    let by_id = cited.and_then(|c| problems.iter().find(|p| p["id"].as_str() == Some(c.as_str())));
+    let cause = normalize_cause(root_cause);
+    by_id
+        .or_else(|| problems.iter().find(|p| normalize_cause(p["name"].as_str().unwrap_or("")) == cause))
+        .and_then(|p| p["id"].as_str().map(String::from))
+}
+
+fn write_shard(root: &Path, proposal_id: &str, shard: &Value) -> Result<(), String> {
+    let sim_dir = root.join(SIM_DIR_REL);
+    let shards_dir = root.join(SHARDS_REL);
+    if is_symlink(&root.join(".deepmodebot")) || is_symlink(&sim_dir) || is_symlink(&shards_dir) {
+        return Err(format!("refusing symlinked SIM shard directory: {}", shards_dir.display()));
     }
+    let path = shards_dir.join(format!("{proposal_id}.json"));
+    if path.exists() {
+        return Err(format!("SIM shard for proposal {proposal_id:?} already exists"));
+    }
+    fs::create_dir_all(&shards_dir).map_err(|e| e.to_string())?;
+    write_value_atomic(&path, shard).map(|_| ())
 }
 
 fn stamp_read_receipt(root: &Path, sim_sha: &str, role: &str) -> Result<(), String> {
@@ -1025,7 +1036,7 @@ pub fn init_store(root: &Path, force: bool) -> Result<serde_json::Value, String>
     let resolved = dmb_core::paths::real_path(root);
     let store = resolved.join(SIM_REL);
     if store.exists() && !force {
-        let (data, sha) = load_value_store(&store)?;
+        let (data, sha) = load_or_empty_value(&resolved)?;
         let n = data["problems"].as_array().map_or(0, |a| a.len());
         return Ok(serde_json::json!({
             "ok": true, "created": false, "path": store.to_string_lossy(), "sha256": sha, "problems": n
@@ -1327,12 +1338,7 @@ pub fn record_outcome(
         return Err("staged proposal was edited after staging; stage it again".to_string());
     }
 
-    let store = resolved.join(SIM_REL);
-    let mut data = if store.is_file() {
-        load_value_store(&store)?.0
-    } else {
-        empty_store_value(serde_json::Value::Null)
-    };
+    let (data, _) = load_or_empty_value(&resolved)?;
     let attempt = serde_json::json!({
         "round": round_num,
         "sample": sample,
@@ -1353,47 +1359,19 @@ pub fn record_outcome(
         "proposal_sha256": expected_sha,
     });
 
-    let target_pid_opt = prop["problem_id"].as_str().map(String::from);
     let root_cause = prop["root_cause"].as_str().unwrap_or("").to_string();
-    let aliases_clone = data["aliases"].as_object().cloned().unwrap_or_default();
-    let probs = data["problems"].as_array_mut().ok_or("invalid problems array")?;
-    let existing_idx = if let Some(ref tp) = target_pid_opt {
-        let resolved_id = resolve_alias_value(&aliases_clone, tp);
-        probs.iter().position(|p| p["id"].as_str() == Some(resolved_id.as_str()))
-    } else {
-        None
-    }
-    .or_else(|| {
-        let nc = normalize_cause(&root_cause);
-        probs.iter().position(|p| normalize_cause(p["name"].as_str().unwrap_or("")) == nc)
+    let recorded_pid = find_existing_problem(&data, prop["problem_id"].as_str(), &root_cause)
+        .unwrap_or_else(|| hashed_problem_id(&root_cause));
+    let shard = serde_json::json!({
+        "schema_version": 1,
+        "proposal_id": pid_str,
+        "problem_id": recorded_pid,
+        "name": normalize_ws(&root_cause),
+        "opened_round": round_num,
+        "attempt": attempt,
     });
-
-    let recorded_pid = if let Some(idx) = existing_idx {
-        let id_s = probs[idx]["id"].as_str().unwrap_or("P1").to_string();
-        if let Some(arr) = probs[idx]["attempts"].as_array_mut() {
-            arr.push(attempt);
-        }
-        id_s
-    } else {
-        let max_num = probs
-            .iter()
-            .filter_map(|p| p["id"].as_str().and_then(|s| s.strip_prefix('P')).and_then(|n| n.parse::<i64>().ok()))
-            .max()
-            .unwrap_or(0);
-        let cur_next = data["next_id"].as_i64().unwrap_or(1);
-        let next_id = cur_next.max(max_num + 1);
-        let new_id = format!("P{next_id}");
-        data["problems"].as_array_mut().expect("checked invariant").push(serde_json::json!({
-            "id": new_id,
-            "name": normalize_ws(&root_cause),
-            "opened_round": round_num,
-            "attempts": [attempt],
-        }));
-        data["next_id"] = serde_json::json!(next_id + 1);
-        new_id
-    };
-
-    let sim_sha = write_value_atomic(&store, &data)?;
+    write_shard(&resolved, &pid_str, &shard)?;
+    let (_, sim_sha) = load_or_empty_value(&resolved)?;
     stamp_read_receipt(&resolved, &sim_sha, "recorder")?;
     prop["status"] = serde_json::json!("recorded");
     prop["recorded_problem_id"] = serde_json::json!(recorded_pid);
@@ -1422,7 +1400,7 @@ pub fn transfer_store(
     if !matches!(mode, "full" | "problem-only" | "none") {
         return Err(format!("mode must be full, problem-only, or none (got {mode:?})"));
     }
-    let (src, src_sha) = load_value_store(source)?;
+    let (src, src_sha) = load_transfer_source(source)?;
     let carried = serde_json::json!({
         "arm": if source_arm.is_empty() { "source" } else { source_arm },
         "into": into,
@@ -1479,12 +1457,29 @@ pub fn transfer_store(
     }))
 }
 
+fn load_transfer_source(source: &Path) -> Result<(Value, String), String> {
+    let shards_dir = source.parent().map(|p| p.join("sim/shards")).filter(|d| d.is_dir());
+    let sim_named = source.file_name().is_some_and(|n| n == "sim.json");
+    let raw = match shards_dir.filter(|_| sim_named) {
+        Some(dir) => disk_raw(source, &dir),
+        None => disk_raw(source, Path::new("")),
+    }
+    .map_err(|(message, _)| message)?;
+    if raw.sim.is_none() {
+        return Err(format!("cannot read SIM store: {}", source.display()));
+    }
+    fold_raw(raw)
+        .map_err(|(message, _)| message)?
+        .map(|m| (m.value, m.sha))
+        .ok_or_else(|| format!("cannot read SIM store: {}", source.display()))
+}
+
 pub fn store_status(root: &Path) -> Result<serde_json::Value, String> {
     let resolved = dmb_core::paths::real_path(root);
     let store = resolved.join(SIM_REL);
     let cfg = policy_config(&resolved);
-    let enforced = store.exists() || fs::symlink_metadata(&store).is_ok() || cfg.required;
-    if !store.is_file() {
+    let enforced = store_present(&resolved) || cfg.required;
+    let Some(MergedStore { value: data, sha }) = load_merged_store(&resolved).map_err(|(message, _)| message)? else {
         return Ok(serde_json::json!({
             "exists": false,
             "path": store.to_string_lossy(),
@@ -1496,8 +1491,7 @@ pub fn store_status(root: &Path) -> Result<serde_json::Value, String> {
             "carried_from": null,
             "read_receipt_fresh": false,
         }));
-    }
-    let (data, sha) = load_value_store(&store)?;
+    };
     let probs = data["problems"].as_array().cloned().unwrap_or_default();
     let attempts: usize = probs
         .iter()
@@ -1768,8 +1762,22 @@ mod tests {
 
     use super::*;
 
-    fn obj(src: &str) -> Json {
-        parse_json(src).expect("valid test JSON")
+    fn obj(src: &str) -> Value {
+        serde_json::from_str(src).expect("valid test JSON")
+    }
+
+    fn sealed(mut att: Value) -> Value {
+        let sha = proposal_digest(&att);
+        att["proposal_sha256"] = Value::String(sha);
+        att
+    }
+
+    fn store_with(atts: Vec<Value>) -> Value {
+        serde_json::json!({
+            "next_id": 2,
+            "aliases": {},
+            "problems": [{"id": "P1", "name": "completion without evidence", "opened_round": 1, "attempts": atts}],
+        })
     }
 
     #[test]
@@ -1785,12 +1793,25 @@ mod tests {
     #[test]
     fn json_parser_handles_escapes_numbers_and_rejects_garbage() {
         let v = obj(r#"{"a":[1,-2.5e1,true,null],"s":"x\"\u00e9\ud83d\ude00\n"}"#);
-        assert_eq!(v.get("a"), Some(&Json::Arr(vec![Json::Int(1), Json::Float(-25.0), Json::Bool(true), Json::Null])));
-        assert_eq!(v.get("s"), Some(&Json::Str("x\"é😀\n".into())));
-        assert!(parse_json("{\"a\":1,}").is_err());
-        assert!(parse_json("[1] 2").is_err());
+        assert_eq!(v.get("a"), Some(&serde_json::json!([1, -25.0, true, null])));
+        assert_eq!(v.get("s"), Some(&Value::String("x\"é😀\n".into())));
+        assert!(serde_json::from_str::<Value>("{\"a\":1,}").is_err());
+        assert!(serde_json::from_str::<Value>("[1] 2").is_err());
         assert_ne!(obj("{\"n\":5}"), obj("{\"n\":5.0}"));
         assert_eq!(obj("{\"a\":1,\"b\":2}"), obj("{\"b\":2,\"a\":1}"));
+    }
+
+    #[test]
+    fn problem_ids_accept_legacy_numeric_and_content_addressed_hex() {
+        assert_eq!(is_problem_id("P76"), Some(76));
+        assert_eq!(is_problem_id("P-0a1b2c3d"), Some(0));
+        for bad in ["P0", "P01", "P-0A1B2C3D", "P-0a1b2c3", "P-0a1b2c3d4", "P-", "Q1", "P"] {
+            assert_eq!(is_problem_id(bad), None, "{bad}");
+        }
+        let mut store = store_with(vec![]);
+        store["problems"][0]["id"] = Value::String("P-0a1b2c3d".into());
+        store["next_id"] = serde_json::json!(1);
+        assert!(!validate_store(&store).iter().any(|f| f.message.contains("invalid or duplicate id") || f.message.contains("next_id")));
     }
 
     #[test]
@@ -1814,33 +1835,16 @@ mod tests {
         let att = r#"{"round":1,"sample":"s1","accepted":true,"backfilled":false,"what":"Gate completion on executed evidence.",
             "files":["AGENTS.md"],"predicted":["t1"],"fixed":["t1"],"missed":[],"passed":1,"total":1,"domain":"coding",
             "benchmark":"","policy":"m","split":"evolve","cause_key":"completion without evidence","proposal_sha256":"SHA"}"#;
-        let mut a = obj(att);
-        let sha = proposal_digest(&a);
-        if let Json::Obj(m) = &mut a {
-            m.insert("proposal_sha256".into(), Json::Str(sha));
-        }
-        let store = |atts: Vec<Json>| {
-            let mut root = BTreeMap::new();
-            let mut prob = BTreeMap::new();
-            prob.insert("id".into(), Json::Str("P1".into()));
-            prob.insert("name".into(), Json::Str("completion without evidence".into()));
-            prob.insert("opened_round".into(), Json::Int(1));
-            prob.insert("attempts".into(), Json::Arr(atts));
-            root.insert("next_id".into(), Json::Int(2));
-            root.insert("aliases".into(), Json::Obj(BTreeMap::new()));
-            root.insert("problems".into(), Json::Arr(vec![Json::Obj(prob)]));
-            Json::Obj(root)
-        };
+        let a = sealed(obj(att));
+        let store = store_with;
         let good = store(vec![a.clone()]);
         assert!(validate_store(&good).is_empty(), "{:?}", validate_store(&good));
 
         let mut forged = a.clone();
         let mut leaked = a.clone();
-        if let (Json::Obj(f), Json::Obj(l)) = (&mut forged, &mut leaked) {
-            f.insert("predicted".into(), Json::Arr(vec![]));
-            l.insert("split".into(), Json::Str("held_out".into()));
-        }
-        let rules = |s: &Json| validate_store(s).iter().map(|f| f.rule).collect::<Vec<_>>();
+        forged["predicted"] = serde_json::json!([]);
+        leaked["split"] = Value::String("held_out".into());
+        let rules = |s: &Value| validate_store(s).iter().map(|f| f.rule).collect::<Vec<_>>();
         assert!(rules(&store(vec![forged.clone()])).contains(&"sim-proposal-digest-invalid"));
         assert!(rules(&store(vec![leaked])).contains(&"sim-holdout-leakage"));
 
@@ -1889,7 +1893,15 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(rec["problem_id"], "P1");
+        let expected_pid = hashed_problem_id("premature completion without evidence");
+        assert_eq!(rec["problem_id"], expected_pid.as_str());
+        assert!(expected_pid.starts_with("P-") && expected_pid.len() == 10);
+        assert!(root.join(SHARDS_REL).join(format!("{}.json", prop["proposal_id"].as_str().unwrap())).is_file());
+        let stored: Value = serde_json::from_str(&fs::read_to_string(root.join(SIM_REL)).unwrap()).unwrap();
+        assert_eq!(stored["problems"].as_array().unwrap().len(), 0, "record must not mutate sim.json");
+        let st1 = store_status(root).unwrap();
+        assert_eq!((st1["problems"].as_u64(), st1["attempts"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(st1["read_receipt_fresh"], true);
         assert_eq!(rec["updated_sim"], true);
 
         // Validate store via existing native checker
@@ -1911,7 +1923,7 @@ mod tests {
         .unwrap();
         assert_eq!(tr["problems"], 1);
         let tr_raw = fs::read_to_string(&dest).unwrap();
-        let tr_json = parse_json(&tr_raw).unwrap();
+        let tr_json = obj(&tr_raw);
         assert!(validate_store(&tr_json).is_empty(), "{:?}", validate_store(&tr_json));
 
         // Non-evolve split must be rejected
@@ -1929,25 +1941,9 @@ mod tests {
                 "files":{files},"predicted":["t1"],"fixed":["t1"],"missed":[],"passed":1,"total":1,"domain":"coding",
                 "benchmark":"","policy":"m","split":"evolve","cause_key":"completion without evidence","proposal_sha256":"SHA"}}"#
             );
-            let mut a = obj(&raw);
-            let sha = proposal_digest(&a);
-            if let Json::Obj(m) = &mut a {
-                m.insert("proposal_sha256".into(), Json::Str(sha));
-            }
-            a
+            sealed(obj(&raw))
         };
-        let store = |atts: Vec<Json>| {
-            let mut root = BTreeMap::new();
-            let mut prob = BTreeMap::new();
-            prob.insert("id".into(), Json::Str("P1".into()));
-            prob.insert("name".into(), Json::Str("completion without evidence".into()));
-            prob.insert("opened_round".into(), Json::Int(1));
-            prob.insert("attempts".into(), Json::Arr(atts));
-            root.insert("next_id".into(), Json::Int(2));
-            root.insert("aliases".into(), Json::Obj(BTreeMap::new()));
-            root.insert("problems".into(), Json::Arr(vec![Json::Obj(prob)]));
-            Json::Obj(root)
-        };
+        let store = store_with;
 
         // Already-committed backfilled attempt is preserved, but adding a NEW backfilled attempt is forbidden.
         let old_backfilled = mk_att(r#"["AGENTS.md"]"#, true);
@@ -2013,5 +2009,76 @@ mod tests {
             files.iter().any(|f| f == "café.rs"),
             "expected non-ASCII file via git -z, got {files:?}"
         );
+    }
+
+    #[test]
+    fn parallel_branches_recording_different_problems_merge_without_conflict() {
+        let repo = crate::tests::TestRepo::new("sim-merge");
+        let root = &repo.0;
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q", "-b", "main"]);
+        fs::write(root.join("AGENTS.md"), "base\n").unwrap();
+        init_store(root, false).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let record = |cause: &str, id: &str| {
+            let prop = stage_proposal(
+                root, None, Some(cause), "Tighten harness guidance for this cause.",
+                &["AGENTS.md".into()], &[], "coding", "tb4", "m", 1, "s1", "evolve", Some(id),
+            )
+            .unwrap();
+            record_outcome(root, prop["proposal_id"].as_str(), true, None, None, Some(1), Some(1), None).unwrap();
+        };
+        for (branch, cause, id) in [("a", "alpha harness cause", "pa"), ("b", "beta harness cause", "pb")] {
+            run(&["checkout", "-q", "-b", branch, "main"]);
+            record(cause, id);
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", branch]);
+        }
+        run(&["checkout", "-q", "a"]);
+        run(&["merge", "-q", "--no-edit", "b"]);
+
+        let merged = load_merged_store(root).unwrap().unwrap().value;
+        assert_eq!(merged["problems"].as_array().unwrap().len(), 2);
+        let on_b = git_merged_store(root, StoreSource::Commit("b")).unwrap().unwrap().value;
+        assert_eq!(on_b["problems"].as_array().unwrap().len(), 1);
+        let on_main = git_merged_store(root, StoreSource::Commit("main")).unwrap().unwrap().value;
+        assert_eq!(on_main["problems"].as_array().unwrap().len(), 0);
+        let chk = check(root, Some(&["AGENTS.md".into()]), false, Some("main"));
+        assert!(chk.ok(), "merged shards must pass against main: {:?}", chk.findings);
+        assert_eq!(chk.harness_files_changed, vec!["AGENTS.md".to_string()]);
+        let shards = fs::read_dir(root.join(SHARDS_REL)).unwrap().count();
+        assert_eq!(shards, 2);
+    }
+
+    #[test]
+    fn shard_store_changes_read_receipt_digest_and_rejects_malformed_shards() {
+        let repo = crate::tests::TestRepo::new("sim-shard-sha");
+        let root = &repo.0;
+        init_store(root, false).unwrap();
+        let before = load_merged_store(root).unwrap().unwrap().sha;
+        let dir = root.join(SHARDS_REL);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("bad.json"), "{\"problem_id\":\"P-00000000\"}").unwrap();
+        let (message, _) = load_merged_store(root).err().expect("malformed shard must be rejected");
+        assert!(message.contains("bad.json"), "{message}");
+        fs::write(
+            dir.join("ok.json"),
+            r#"{"schema_version":1,"proposal_id":"ok","problem_id":"P-00000000","name":"some root cause","opened_round":1,"attempt":{"round":1}}"#,
+        )
+        .unwrap();
+        fs::remove_file(dir.join("bad.json")).unwrap();
+        let after = load_merged_store(root).unwrap().unwrap();
+        assert_ne!(before, after.sha);
+        assert_eq!(after.value["problems"][0]["id"], "P-00000000");
     }
 }
