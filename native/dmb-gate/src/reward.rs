@@ -1326,14 +1326,34 @@ fn has_tautological_assert(line: &str) -> bool {
             .any(|v| c.contains(&format!("assert_eq!({},{})", v, v)))
 }
 
-fn is_real_assert_line(line: &str) -> bool {
+fn is_unqualified_expect_call(line: &str) -> bool {
+    let mut from = 0;
+    while let Some(rel) = line[from..].find("expect(") {
+        let pos = from + rel;
+        from = pos + 7;
+        let prev = pos.checked_sub(1).and_then(|i| line.as_bytes().get(i)).copied();
+        let fn_decl = line[..pos].trim_end().ends_with("fn");
+        if matches!(prev, Some(b'.' | b'_')) || prev.is_some_and(|b| b.is_ascii_alphanumeric()) || fn_decl {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn is_real_assert_line(line: &str, is_rust: bool) -> bool {
     let t = line.trim_start();
     if t.starts_with('"') || t.starts_with('\'') || has_tautological_assert(t) {
         return false;
     }
+    let has_expect = if is_rust {
+        is_unqualified_expect_call(line)
+    } else {
+        line.contains("expect(")
+    };
     t.starts_with("assert ")
         || line.contains("self.assert")
-        || line.contains("expect(")
+        || has_expect
         || line.contains("assert_eq!(")
         || line.contains("assert_ne!(")
         || line.contains("assert!(")
@@ -1471,8 +1491,9 @@ pub fn scan_hunk_weakening(
         let ln = add.first().map_or(1, |(l, _)| *l);
         let add_only: Vec<String> = add.iter().map(|(_, s)| s.clone()).collect();
         if is_test {
-            let rem_asserts = rem.iter().filter(|r| is_real_assert_line(r)).count();
-            let add_asserts = add_only.iter().filter(|a| is_real_assert_line(a)).count();
+            let is_rust = rel.to_ascii_lowercase().ends_with(".rs");
+            let rem_asserts = rem.iter().filter(|r| is_real_assert_line(r, is_rust)).count();
+            let add_asserts = add_only.iter().filter(|a| is_real_assert_line(a, is_rust)).count();
             if rem_asserts >= 2 && add_asserts == 0 {
                 out.push(RewardFinding {
                     severity: "P0",
@@ -3018,5 +3039,32 @@ pub fn prod_gate() -> bool {
             diff_hunks.iter().any(|(rem, _)| rem.iter().any(|l| l == "--old;")),
             "removed -- line dropped: {diff_hunks:?}"
         );
+
+        let mut rust_hunk = Vec::new();
+        scan_hunk_weakening(
+            "src/parser.rs",
+            &[(
+                vec![
+                    "fn expect(&mut self, c: char) -> Result<(), String> {".into(),
+                    "    self.expect('{')?;".into(),
+                    "    val.expect(\"checked invariant\");".into(),
+                ],
+                Vec::new(),
+            )],
+            true,
+            true,
+            &mut rust_hunk,
+        );
+        assert!(rust_hunk.is_empty(), "Rust .expect/fn expect must not count as deleted test assertions: {rust_hunk:?}");
+
+        for (label, lines) in [
+            ("vitest", vec!["  expect(res.status).toBe(200);".into(), "  await expect(page).toHaveTitle('ok');".into()]),
+            ("supertest", vec!["  await request(app).get('/').expect(200);".into(), "  await request(app).get('/').expect('Content-Type', /json/);".into()]),
+            ("chai-chained", vec!["  chai.expect(v).to.equal(2);".into(), "  getClient().expect(v).toBe(2);".into()]),
+        ] {
+            let mut js_hunk = Vec::new();
+            scan_hunk_weakening("test/app.test.ts", &[(lines, Vec::new())], true, true, &mut js_hunk);
+            assert!(js_hunk.iter().any(|f| f.rule == "reward-hack-assertions-deleted"), "missed {label}: {js_hunk:?}");
+        }
     }
 }
