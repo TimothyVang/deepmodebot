@@ -37,7 +37,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
         .unwrap_or_default();
 
     if matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs") {
-        scan_js_perf(rel, text, &mut out);
+        scan_js_perf(rel, text, &ext, &mut out);
     }
 
     let mut in_async_py = false;
@@ -201,77 +201,104 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
     out
 }
 
-fn has_serial_await(line: &str) -> bool {
-    static AWAIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?:^|[^\w$.])await\s+").expect("valid await boundary")
-    });
-    static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^(?:null\b|(?:sleep|setTimeout|requestAnimationFrame)\s*\()").expect("valid timer call")
-    });
-    line.contains("await") && AWAIT.find_iter(line).any(|m| !TIMER.is_match(&line[m.end()..]))
+fn inside_js_loop(mut node: tree_sitter::Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "for_statement" | "for_in_statement" | "while_statement" | "do_statement" => {
+                if parent.child_by_field_name("body") == Some(node) {
+                    return true;
+                }
+            }
+            "arrow_function" | "function_expression" | "function_declaration"
+            | "method_definition" | "generator_function" | "generator_function_declaration" => {
+                let mut expr = parent;
+                while let Some(group) = expr.parent().filter(|p| p.kind() == "parenthesized_expression") {
+                    expr = group;
+                }
+                if expr.parent().and_then(|p| p.child_by_field_name("function")) != Some(expr) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        node = parent;
+    }
+    false
 }
 
-fn is_js_db_call(trim: &str) -> bool {
-    [".query(", ".execute(", ".findUnique(", ".findFirst(", ".findMany(", ".findOne("]
-        .iter()
-        .any(|p| trim.contains(p))
+fn js_timer(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let Some(value) = node.named_child(0) else { return false };
+    match value.kind() {
+        "null" => true,
+        "call_expression" => value.child_by_field_name("function").is_some_and(|name| {
+            matches!(&source[name.byte_range()], "sleep" | "setTimeout" | "requestAnimationFrame")
+        }),
+        "new_expression" => {
+            static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"^new\s+Promise\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:setTimeout|requestAnimationFrame)\s*\(\s*([\w$]+)\s*(?:,\s*[\w$.]+\s*)?\)\s*\)$").expect("valid Promise timer")
+            });
+            TIMER.captures(&source[value.byte_range()]).is_some_and(|c| c[1] == c[2])
+        }
+        _ => false,
+    }
 }
 
-fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
-    let mut brace_depth: i32 = 0;
-    let mut loop_frames: Vec<i32> = Vec::new();
-    let mut async_fn_depths: Vec<i32> = Vec::new();
+fn js_db_call(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    node.child_by_field_name("function")
+        .and_then(|callee| callee.child_by_field_name("property"))
+        .is_some_and(|method| matches!(&source[method.byte_range()],
+            "query" | "execute" | "findUnique" | "findFirst" | "findMany" | "findOne"))
+}
 
-    for (idx, raw) in text.lines().enumerate() {
-        let ln = idx + 1;
-        let trim = raw.trim();
-        if trim.is_empty() || trim.starts_with("//") || trim.starts_with('*') {
+fn report_js_loop_hit(out: &mut Vec<PerfFinding>, rel: &str, line: usize, db: bool) {
+    let (rule_id, message) = if db {
+        ("PERF-DB-001", "Database/ORM query inside loop triggers N+1 round trips; batch queries.")
+    } else {
+        ("PERF-ASYNC-002", "Serial `await` inside loop causes latency waterfall; batch or bound concurrency.")
+    };
+    if let Some(last) = out.last_mut().filter(|last| last.line == line) {
+        if db {
+            last.rule_id = rule_id;
+            last.message = message;
+        }
+    } else {
+        out.push(PerfFinding { rule_id, severity: "high", file: rel.to_string(), line, message });
+    }
+}
+
+fn scan_js_perf(rel: &str, text: &str, ext: &str, out: &mut Vec<PerfFinding>) {
+    if !text.contains("for") && !text.contains("while") {
+        return;
+    }
+    let language = match ext {
+        "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX,
+        _ => tree_sitter_javascript::LANGUAGE,
+    };
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language.into()).expect("compatible pinned JS grammar");
+    let Some(tree) = parser.parse(text, None) else { return };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        let db = node.kind() == "call_expression" && js_db_call(node, text);
+        let serial = match node.kind() {
+            "await_expression" => !js_timer(node, text),
+            "call_expression" => node.child_by_field_name("function")
+                .is_some_and(|callee| &text[callee.byte_range()] == "await"),
+            _ => false,
+        };
+        if (db || serial) && inside_js_loop(node) {
+            report_js_loop_hit(out, rel, node.start_position().row + 1, db);
+        }
+        if cursor.goto_first_child() {
             continue;
         }
-        let is_pattern_def = trim.contains("re.compile(") || trim.contains("low.contains(");
-        let opens = trim.matches('{').count() as i32;
-        let closes = trim.matches('}').count() as i32;
-        let async_start = trim.find("async ").or_else(|| trim.find("async("));
-        let outer = match async_start {
-            Some(start) if trim[start..].contains("=>") || trim[start..].contains("function") => {
-                if opens > closes {
-                    async_fn_depths.push(brace_depth + 1);
-                }
-                &trim[..start]
-            }
-            _ => trim,
-        };
-        let active_loop = loop_frames.last().copied();
-        let nested_async = active_loop.is_some_and(|ld| {
-            async_fn_depths.iter().rev().any(|&ad| ad <= brace_depth && ad > ld)
-        });
-
-        if active_loop.is_some() && !nested_async && !is_pattern_def {
-            if is_js_db_call(outer) {
-                out.push(PerfFinding {
-                    rule_id: "PERF-DB-001",
-                    severity: "high",
-                    file: rel.to_string(),
-                    line: ln,
-                    message: "Database/ORM query inside loop triggers N+1 round trips; batch queries.",
-                });
-            } else if has_serial_await(outer) {
-                out.push(PerfFinding {
-                    rule_id: "PERF-ASYNC-002",
-                    severity: "high",
-                    file: rel.to_string(),
-                    line: ln,
-                    message: "Serial `await` inside loop causes latency waterfall; batch or bound concurrency.",
-                });
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
             }
         }
-
-        if (trim.starts_with("for ") || trim.starts_with("for(") || trim.starts_with("while ") || trim.starts_with("while(")) && opens > 0 {
-            loop_frames.push(brace_depth + 1);
-        }
-        brace_depth += opens - closes;
-        loop_frames.retain(|&d| d <= brace_depth);
-        async_fn_depths.retain(|&d| d <= brace_depth);
     }
 }
 
@@ -387,6 +414,28 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_perf_respects_syntax_and_deferred_scopes() {
+        let source = r#"async function run(urls) {
+  for (const url of urls) { if (url) await fetch(url); }
+  for (const url of urls) {
+    if (url === "async function") await fetch(url);
+    await sleep(5).then(() => fetch(url));
+    const obj = { async handleEvent() { await fetch(url); } };
+    const handler = async () =>
+      { await fetch(url); };
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await (async () => { await fetch(url); })();
+    await db.query(url);
+  }
+}"#;
+        for path in ["src/io.js", "src/io.ts", "src/io.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11]);
+            assert_eq!(hits[4].rule_id, "PERF-DB-001");
+        }
+    }
 
     #[test]
     fn js_perf_catches_real_n_plus_one_while_ignoring_timers_and_nested_handlers() {

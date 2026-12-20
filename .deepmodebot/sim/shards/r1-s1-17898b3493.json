@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "maven-panel205",
+    "cause_key": "Blind panel found line and string sensitive awaits, parseable cache corruption and same-day alias order dependence",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs",
+      "native/dmb-gate/Cargo.toml",
+      "native/Cargo.toml",
+      "native/Cargo.lock"
+    ],
+    "fixed": [
+      "scoped-js",
+      "cache-integrity",
+      "alias-history"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "maven",
+    "predicted": [
+      "scoped-js",
+      "cache-integrity",
+      "alias-history"
+    ],
+    "proposal_sha256": "17898b349383892ed3a45c416c33a1246d14dcdea6964ea40a346ff45b683824",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Parse JS and TypeScript loop scopes, validate persistent AST integrity, and reconcile same-day identity snapshots before resolving names"
+  },
+  "name": "Blind panel found line and string sensitive awaits, parseable cache corruption and same-day alias order dependence",
+  "opened_round": 1,
+  "problem_id": "P-499a9f71",
+  "proposal_id": "r1-s1-17898b3493",
+  "schema_version": 1
+}

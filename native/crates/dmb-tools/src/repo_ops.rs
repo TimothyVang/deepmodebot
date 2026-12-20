@@ -267,7 +267,7 @@ pub struct Catalog {
     pub sources: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_revision: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_catalog_rows")]
     pub repos: BTreeMap<String, CatalogEntry>,
 }
 
@@ -278,7 +278,7 @@ pub fn load_catalog(path: &Path) -> Catalog {
     let Ok(mut cat) = serde_json::from_str::<Catalog>(&raw) else {
         return Catalog::default();
     };
-    normalize_catalog(&mut cat);
+    validate_catalog_references(&mut cat);
     cat
 }
 
@@ -300,9 +300,7 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
 }
 
 fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
-    if incoming.last_seen > dst.last_seen
-        || (incoming.last_seen == dst.last_seen && incoming.stars > dst.stars)
-    {
+    if incoming.last_seen >= dst.last_seen {
         dst.name = incoming.name;
         dst.url = incoming.url;
         dst.stars = incoming.stars;
@@ -354,27 +352,73 @@ fn find_matching_catalog_key(
     repos.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned()
 }
 
-fn deduplicate_catalog_repos(repos: &mut BTreeMap<String, CatalogEntry>) {
-    let old_repos = std::mem::take(repos);
-    for (_, mut entry) in old_repos {
-        entry.description = entry.description.trim().to_string();
-        let matched = find_matching_catalog_key(repos, &entry.name, entry.github_id)
-            .and_then(|key| repos.remove(&key));
-        let Some(mut existing) = matched else {
-            repos.insert(entry.name.clone(), entry);
+fn read_catalog_rows<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, CatalogEntry>, D::Error> {
+    struct Rows;
+    impl<'de> serde::de::Visitor<'de> for Rows {
+        type Value = BTreeMap<String, CatalogEntry>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("repository name to catalog entry map")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut rows = Vec::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((_, entry)) = map.next_entry::<serde::de::IgnoredAny, CatalogEntry>()? {
+                rows.push(entry);
+            }
+            Ok(normalize_rows(rows))
+        }
+    }
+    deserializer.deserialize_map(Rows)
+}
+
+fn reconcile_ids(rows: impl IntoIterator<Item = CatalogEntry>) -> Vec<(usize, CatalogEntry)> {
+    let mut by_id = BTreeMap::<u64, (usize, CatalogEntry)>::new();
+    let mut pending = Vec::new();
+    for (index, mut entry) in rows.into_iter().enumerate() {
+        entry.description.truncate(entry.description.trim_end().len());
+        let Some(id) = entry.github_id else {
+            pending.push((index, entry));
             continue;
         };
-        if !matches!((existing.github_id, entry.github_id), (Some(a), Some(b)) if a != b) {
-            merge_duplicate_catalog_entry(&mut existing, entry);
-        } else if entry.last_seen > existing.last_seen {
-            existing = entry;
+        let Some((position, prior)) = by_id.get_mut(&id) else {
+            by_id.insert(id, (index, entry));
+            continue;
+        };
+        if entry.last_seen >= prior.last_seen {
+            *position = index;
         }
-        repos.insert(existing.name.clone(), existing);
+        merge_duplicate_catalog_entry(prior, entry);
     }
+    pending.extend(by_id.into_values());
+    pending.sort_unstable_by_key(|row| row.0);
+    pending
+}
+
+fn normalize_rows(rows: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<String, CatalogEntry> {
+    let mut names = BTreeMap::<String, CatalogEntry>::new();
+    for (_, entry) in reconcile_ids(rows) {
+        let key = entry.name.to_ascii_lowercase();
+        let Some(mut prior) = names.remove(&key) else {
+            names.insert(key, entry);
+            continue;
+        };
+        if !matches!((prior.github_id, entry.github_id), (Some(a), Some(b)) if a != b) {
+            merge_duplicate_catalog_entry(&mut prior, entry);
+        } else if entry.last_seen >= prior.last_seen {
+            prior = entry;
+        }
+        names.insert(key, prior);
+    }
+    names.into_values().map(|row| (row.name.clone(), row)).collect()
 }
 
 pub fn normalize_catalog(cat: &mut Catalog) {
-    deduplicate_catalog_repos(&mut cat.repos);
+    cat.repos = normalize_rows(std::mem::take(&mut cat.repos).into_values());
+    validate_catalog_references(cat);
+}
+
+fn validate_catalog_references(cat: &mut Catalog) {
     let mut drop_rev = false;
     for entry in cat.repos.values_mut() {
         if let Some(ref ref_info) = entry.reference {
@@ -2281,6 +2325,14 @@ mod tests {
         cat.repos.insert(alias.name.clone(), alias);
         normalize_catalog(&mut cat);
         assert_eq!(cat.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut earlier = cat.repos["NewOwner/Scrapling"].clone();
+        earlier.name = "zz/old".into();
+        earlier.stars = 80_000;
+        let historical = format!(r#"{{"repos":{{"zz/old":{},"NewOwner/Scrapling":{}}}}}"#,
+            serde_json::to_string(&earlier).unwrap(),
+            serde_json::to_string(&cat.repos["NewOwner/Scrapling"]).unwrap());
+        let parsed: Catalog = serde_json::from_str(&historical).unwrap();
+        assert_eq!(parsed.repos["NewOwner/Scrapling"].stars, 65_000);
         let mut moved = refresh.clone();
         moved.full_name = "OtherOwner/Scrapling".into();
         refresh.id = Some(99);

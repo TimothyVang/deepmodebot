@@ -4683,6 +4683,7 @@ struct CachedAstEntry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AstCacheDisk<T = BTreeMap<String, CachedAstEntry>> {
     schema: String,
+    checksum: String,
     entries: T,
 }
 
@@ -4714,13 +4715,14 @@ fn load_ast_cache(cache_path: Option<&Path>) -> BTreeMap<String, CachedAstEntry>
     let Some(p) = cache_path else {
         return BTreeMap::new();
     };
-    let expected = ast_cache_schema();
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<AstCacheDisk>(&s).ok())
-        .filter(|d| d.schema == expected)
-        .map(|d| d.entries)
-        .unwrap_or_default()
+    fs::read_to_string(p).ok().and_then(|text| {
+        let disk: AstCacheDisk<&serde_json::value::RawValue> = serde_json::from_str(&text).ok()?;
+        let entries = disk.entries.get();
+        if disk.schema != ast_cache_schema() || disk.checksum != sha256_hex(entries.as_bytes()) {
+            return None;
+        }
+        serde_json::from_str(entries).ok()
+    }).unwrap_or_default()
 }
 
 fn update_ast_cache(
@@ -4735,9 +4737,12 @@ fn update_ast_cache(
     if !cache_location_safe(cache_path) {
         return;
     }
+    let rows = valid.map(|(rel, entry, _)| (rel, entry)).collect::<BTreeMap<_, _>>();
+    let Ok(entries) = serde_json::value::to_raw_value(&rows) else { return };
     let disk = AstCacheDisk {
         schema: ast_cache_schema().to_string(),
-        entries: valid.map(|(rel, entry, _)| (rel, entry)).collect::<BTreeMap<_, _>>(),
+        checksum: sha256_hex(entries.get().as_bytes()),
+        entries,
     };
     if let Ok(payload) = serde_json::to_vec(&disk) {
         let _ = dmb_core::paths::atomic_write_bytes(cache_path, &payload);
@@ -7658,6 +7663,15 @@ pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
         assert_eq!(r_with_t.overview.functions, 2, "include_tests=true must upgrade test-only cached entry");
         let mut forged: AstCacheDisk = serde_json::from_slice(&fs::read(&cache_file).unwrap()).unwrap();
         forged.entries.get_mut("lib.rs").unwrap().functions = Some(Vec::new());
+        let bytes = serde_json::to_vec(&forged).unwrap();
+        fs::write(&cache_file, &bytes).unwrap();
+        assert_eq!(analyze_root(&clean_repo.0, &[], true), r_with_t, "corrupt metrics must be recomputed");
+        assert_ne!(fs::read(&cache_file).unwrap(), bytes);
+        let mut stale: AstCacheDisk = serde_json::from_slice(&fs::read(&cache_file).unwrap()).unwrap();
+        stale.schema = "old-analyzer".into();
+        fs::write(&cache_file, serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(load_ast_cache(Some(&cache_file)).is_empty());
+        forged.checksum = sha256_hex(&serde_json::to_vec(&forged.entries).unwrap());
         let bytes = serde_json::to_vec(&forged).unwrap();
         fs::write(&cache_file, &bytes).unwrap();
         assert_eq!(dmb_git(&clean_repo.0, &["add", "-f", ".scratch/code-quality/ast-cache-v1.json"]).code, 0);
