@@ -22,7 +22,7 @@ The workflow that must never break is installing the plugin, running `/deep <tas
 Read `plugins/deepmodebot/.claude-plugin/plugin.json` for the release version. Both marketplace manifests must agree with it. Do not copy a version number into this brief.
 
 Run evidence lives in `evals/results/` and merged PR threads. A reseller must obtain its own deployment evidence. Contributor PRs receive review comments only; their code is not run by write-enabled agents, and a maintainer decides whether to merge.
-Post-overhaul evaluation status (0.11.x): committed 2026-11-12 and 2026-11-15 eval reports predate the pure-Rust `dmb` migration. Post-overhaul routing evals (`dmb eval-routing`, `evals/routing/cases.json`) and live agent journeys for newer features (`dmb start`/`note`/`prove`/`checkpoint`/`resume`, `sme-review`, `dmb map`, `dmb loop` sprint/fallback gates, native Antigravity plugin) have not yet been re-run against the compacted `<15 KB` `SKILL.md`.
+Post-overhaul evaluation status (0.11.x): committed 2026-11-12 and 2026-11-15 eval reports predate the pure-Rust `dmb` migration. Post-overhaul routing evals (`dmb eval-routing`, `evals/routing/cases.json`) and live agent journeys for newer features (`dmb start`/`note`/`prove`/`checkpoint`/`resume`, `sme-review`, `dmb map`, `dmb loop` sprint/fallback gates, native Antigravity plugin) have not yet been re-run against the compacted `<16 KB` `SKILL.md`.
 
 Known gaps reserved for contributors:
 

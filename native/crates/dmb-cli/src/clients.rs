@@ -60,6 +60,9 @@ pub fn install_omp_contain_extension(pkg_root: &Path, home: &Path) -> bool {
         return false;
     }
     let dst = ext_dir.join("omp-contain-link.ts");
+    if ext_dir.join("omp-contain-link.ts.disabled").exists() && !dst.exists() {
+        return false;
+    }
     let Ok(src_bytes) = fs::read(&src) else {
         return false;
     };
@@ -639,6 +642,11 @@ mod tests {
         let installed = home.join(".omp/agent/extensions/omp-contain-link.ts");
         assert!(installed.is_file(), "expected omp-contain-link.ts to be installed");
         assert_eq!(fs::read_to_string(&installed).unwrap(), "export default {};\n");
+
+        fs::rename(&installed, installed.with_extension("ts.disabled")).unwrap();
+        let res = ensure_client("omp", &run, &pkg, "1.0.0", &home);
+        assert!(res.ok, "{}", res.detail);
+        assert!(!installed.exists(), "a hook the user disabled is not reinstalled");
         let _ = fs::remove_dir_all(&tmp);
     }
 

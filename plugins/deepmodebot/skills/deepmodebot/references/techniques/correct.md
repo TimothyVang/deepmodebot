@@ -1,6 +1,6 @@
 # correct
 
-**Use when:** agents keep repeating the same mistakes in this repo, each time the operator corrects you, or during codebase gardening ("garden the codebase", "pattern buffer", "ban this anti-pattern"). Make each mistake impossible. The codebase is an agent's largest input: any workaround, deprecated API, or anti-pattern left behind gets copied by every future agent as the established pattern.
+**Use when:** agents keep repeating the same mistakes in this repo, each time the operator corrects you, or during codebase gardening ("garden the codebase", "pattern buffer", "ban this anti-pattern"). Make each mistake impossible. The codebase is memory (`O_zcc6Xl12g`, `2:57`): every workaround spreads like a weed rhizome (`4:24`, one `setTimeout(..., 0)` hack cloned to `183` timers in 38 days at `7:27`), whereas encoding each correction as a lint or structural boundary compounds monotonically (`7 -> 167` checks in four months at `9:28`). Use `references/techniques/no-prose.md` for top-down markdown pruning alongside `correct`'s bottom-up gardening.
 
 1. **Watch and buffer (the gardener loop).** Read recent commits, reverts, review comments, agent instruction files, and workaround comments. For recurring smells across many PRs, append findings to a lightweight pattern buffer before spawning fixes so you see the shared root cause instead of patching individual symptoms. A class counts once it happened twice; skip one-offs.
    Done when each class is listed with at least two cited occurrences.
@@ -16,6 +16,8 @@
 4. Keep a rule table in the agent instruction file pairing each rule with its enforcer. On a correction: fix the mistake, add the rule; an existing unenforced rule is a repeat → enforce it at the highest level in the same change. Drop rules whose mistake can no longer happen.
    Before changing the instruction file or an enforcer, read Self-Improvement Memory (**sim**, `references/techniques/sim.md`): an earlier attempt at the same class may already explain it. Record the new attempt with the past mistakes it should catch as predictions.
    Done when every rule in the table names an enforcer, or is a judgment call marked as docs-only.
+
+**Provenance:** [`O_zcc6Xl12g`](https://www.youtube.com/watch?v=O_zcc6Xl12g&t=177s) (`2:57`–`9:28`), [`oUxt3qG3QvE`](https://www.youtube.com/watch?v=oUxt3qG3QvE&t=222s) (`3:42`–`16:28`), and archived Drive bundle [`1vWc8VVuVACKTiZvkDrL6YIjxNgsCAdt6`](https://drive.google.com/drive/folders/1vWc8VVuVACKTiZvkDrL6YIjxNgsCAdt6) (`references.zip` -> `videos/O_zcc6Xl12g.md`, `videos/oUxt3qG3QvE.md`).
 
 **Output:** each class with its evidence, the level picked, and why a higher level didn't work.
 
