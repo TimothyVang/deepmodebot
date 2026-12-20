@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "catalog-history",
+    "cause_key": "Recent catalog rendering filters by last_seen without excluding explicit reference-only provenance",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "observed-rendering"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "observed-rendering"
+    ],
+    "proposal_sha256": "f90eea809a3f956ff9bb87497cfa4ed38c395c09ce9b519e7a79d69c6332994a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Apply observation classification to recent observation sections while preserving access to reference entries"
+  },
+  "name": "Recent catalog rendering filters by last_seen without excluding explicit reference-only provenance",
+  "opened_round": 1,
+  "problem_id": "P-7db3240a",
+  "proposal_id": "r1-s1-f90eea809a",
+  "schema_version": 1
+}

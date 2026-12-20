@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "review205",
+    "cause_key": "Maven review found restored mtime stale AST hits, tracked cache trust, pump false negatives and order-sensitive identity reuse",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "restored-mtime",
+      "tracked-cache",
+      "serial-io",
+      "identity-reuse"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "maven",
+    "predicted": [
+      "restored-mtime",
+      "tracked-cache",
+      "serial-io",
+      "identity-reuse"
+    ],
+    "proposal_sha256": "c178410ba1b66d1e63f5eb9d4d87c16d7642c31110c817248bcc053925a9ed8f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Bind cache entries to file bytes and local nontracked storage; preserve serial network calls, newest observations and simultaneous repository renames"
+  },
+  "name": "Maven review found restored mtime stale AST hits, tracked cache trust, pump false negatives and order-sensitive identity reuse",
+  "opened_round": 1,
+  "problem_id": "P-de4e0380",
+  "proposal_id": "r1-s1-c178410ba1",
+  "schema_version": 1
+}

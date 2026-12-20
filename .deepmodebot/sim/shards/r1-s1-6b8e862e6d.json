@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-arity",
+    "cause_key": "A bare requestAnimationFrame resolver receives a browser-generated timestamp, unlike an argument-free wrapper",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "bare-frame-payload"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "bare-frame-payload"
+    ],
+    "proposal_sha256": "6b8e862e6df6cb7a45fb83a8b69fc6ec29f9c513ac1f5fc404c36ceef3d90c5c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep frame timer exemptions only for wrappers that explicitly resolve without forwarding a timestamp"
+  },
+  "name": "A bare requestAnimationFrame resolver receives a browser-generated timestamp, unlike an argument-free wrapper",
+  "opened_round": 1,
+  "problem_id": "P-936c3034",
+  "proposal_id": "r1-s1-6b8e862e6d",
+  "schema_version": 1
+}

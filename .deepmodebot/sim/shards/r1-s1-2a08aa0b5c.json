@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "Scheduler recognition compared source spelling despite using canonical identifiers for lexical checks",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "canonical-scheduler"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "canonical-scheduler"
+    ],
+    "proposal_sha256": "2a08aa0b5cadc411fc617f26cf3f8fb04c1ac19b82ab1b0b2d3037fae87ad523",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use canonical identifier matching for actual scheduler classification across direct and Promise timer paths"
+  },
+  "name": "Scheduler recognition compared source spelling despite using canonical identifiers for lexical checks",
+  "opened_round": 1,
+  "problem_id": "P-c5c9daf5",
+  "proposal_id": "r1-s1-2a08aa0b5c",
+  "schema_version": 1
+}

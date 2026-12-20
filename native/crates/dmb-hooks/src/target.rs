@@ -298,7 +298,7 @@ mod efficiency_fence {
         let attempts = root.join(".scratch/attempts");
         fs::write(&target, "ready\n").unwrap();
         fs::write(root.join(".gitignore"), "/.scratch/\n").unwrap();
-        fs::write(root.join("proof.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('ready.txt', 'utf8').trim() !== 'ready') { fs.appendFileSync('.scratch/attempts', 'attempt\\n'); setTimeout(() => { process.exitCode = 1; }, 5000); }").unwrap();
+        fs::write(root.join("proof.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('ready.txt', 'utf8').trim() !== 'ready') { fs.appendFileSync('.scratch/attempts', 'attempt\\n'); setInterval(() => {}, 1000); }").unwrap();
         let args = |command: &str, extra: &[&str]| {
             let mut args = vec![command.to_owned(), "--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "deadline".into()];
             args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -308,14 +308,21 @@ mod efficiency_fence {
         assert_eq!(args("verify", &["--id", "S1"]), std::process::ExitCode::SUCCESS);
         fs::write(&target, "changed\n").unwrap();
         let mut gates = TargetGates::default();
-        let (first, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(3))).unwrap();
+        let timeout_deadline = Instant::now() + Duration::from_secs(45);
+        let (first, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(timeout_deadline)).unwrap();
         assert!(!pause && first.contains("did not finish"), "{first}");
         assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
         let (second, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(20))).unwrap();
         assert!(pause && second.contains("did not finish"), "{second}");
         assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
-        fs::write(&target, "ready\n").unwrap();
-        assert_eq!(gates.stop_recovering(&root, sid, true, true, true), None);
+        fs::write(&target, "ready\n\n").unwrap();
+        let (expired, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now())).unwrap();
+        assert!(!pause && expired.contains("STALE"), "{expired}");
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
+        let recovery_deadline = Instant::now() + Duration::from_secs(90);
+        assert_eq!(gates.stop_with_deadline(&root, sid, true, true, true, Some(recovery_deadline)), None);
+        assert_eq!(gates.stop(&root, sid, true, true, true), None);
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -380,6 +387,7 @@ mod efficiency_fence {
             };
             assert!(dmb_state::spec_rubric::hook_check(&request).block);
         }
+        let _ = lock.unlock();
         drop(lock);
         assert!(!dmb_state::spec_rubric::verification_in_progress(&root));
         assert!(verification_write_deny_reason(&target).is_none());

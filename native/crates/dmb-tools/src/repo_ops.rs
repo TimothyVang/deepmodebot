@@ -267,7 +267,7 @@ pub struct Catalog {
     pub sources: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_revision: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_catalog_rows")]
     pub repos: BTreeMap<String, CatalogEntry>,
 }
 
@@ -278,11 +278,182 @@ pub fn load_catalog(path: &Path) -> Catalog {
     let Ok(mut cat) = serde_json::from_str::<Catalog>(&raw) else {
         return Catalog::default();
     };
-    normalize_catalog(&mut cat);
+    validate_catalog_references(&mut cat);
     cat
 }
 
+fn merge_unique_strings(dst: &mut Vec<String>, src: &[String]) {
+    for item in src {
+        if !item.is_empty() && !dst.iter().any(|existing| existing == item) {
+            dst.push(item.clone());
+        }
+    }
+}
+
+fn pick_earlier_date(a: &str, b: &str) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => a.to_string(),
+        (true, false) => b.to_string(),
+        (false, false) => a.min(b).to_string(),
+    }
+}
+
+fn observation_rank(row: &CatalogEntry) -> (bool, &str) {
+    let reference_only = !row.seen_in.is_empty()
+        && row.seen_in.iter().all(|source| source == "reference-library");
+    (!reference_only, &row.last_seen)
+}
+
+fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, mut incoming: CatalogEntry) -> bool {
+    let (observed, current_date) = observation_rank(dst);
+    let (incoming_observed, incoming_date) = observation_rank(&incoming);
+    let replace = (incoming_observed, incoming_date) >= (observed, current_date);
+    let earlier_history = !incoming.first_seen.is_empty()
+        && (dst.first_seen.is_empty() || incoming.first_seen < dst.first_seen);
+    if (incoming_observed && !observed) || (incoming_observed == observed && earlier_history) {
+        dst.first_seen = std::mem::take(&mut incoming.first_seen);
+        dst.stars_first_seen = incoming.stars_first_seen;
+    }
+    let unlabelled = if replace { incoming.seen_in.is_empty() } else { dst.seen_in.is_empty() };
+    if replace {
+        dst.name = incoming.name;
+        dst.url = incoming.url;
+        dst.stars = incoming.stars;
+        dst.last_seen = incoming.last_seen;
+    }
+    if dst.github_id.is_none() {
+        dst.github_id = incoming.github_id;
+    }
+    if dst.description.is_empty() || incoming.description.trim().len() > dst.description.trim().len() {
+        dst.description = incoming.description.trim().to_string();
+    } else {
+        dst.description = dst.description.trim().to_string();
+    }
+    if dst.language.is_none() {
+        dst.language = incoming.language;
+    }
+    if dst.license.is_none() {
+        dst.license = incoming.license;
+    }
+    dst.created = pick_earlier_date(&dst.created, &incoming.created);
+    if incoming.pushed > dst.pushed {
+        dst.pushed = incoming.pushed;
+    }
+    merge_unique_strings(&mut dst.topics, &incoming.topics);
+    merge_unique_strings(&mut dst.seen_in, &incoming.seen_in);
+    if unlabelled && !observation_rank(dst).0 {
+        dst.seen_in.clear();
+    }
+    if dst.reference.is_none() {
+        dst.reference = incoming.reference;
+    }
+    replace
+}
+
+fn find_matching_catalog_key(
+    repos: &BTreeMap<String, CatalogEntry>,
+    name: &str,
+    github_id: Option<u64>,
+) -> Option<String> {
+    if let Some(id) = github_id {
+        if let Some((key, _)) = repos.iter().find(|(_, entry)| entry.github_id == Some(id)) {
+            return Some(key.clone());
+        }
+    }
+    repos.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned()
+}
+
+fn read_catalog_rows<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, CatalogEntry>, D::Error> {
+    struct Rows;
+    impl<'de> serde::de::Visitor<'de> for Rows {
+        type Value = BTreeMap<String, CatalogEntry>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("repository name to catalog entry map")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut rows = Vec::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((_, entry)) = map.next_entry::<serde::de::IgnoredAny, CatalogEntry>()? {
+                rows.push(entry);
+            }
+            Ok(normalize_rows(rows))
+        }
+    }
+    deserializer.deserialize_map(Rows)
+}
+
+fn unique_alias_ids(rows: &[CatalogEntry]) -> BTreeMap<String, Option<u64>> {
+    let mut aliases = BTreeMap::new();
+    for row in rows {
+        if let Some(id) = row.github_id {
+            aliases.entry(row.name.to_ascii_lowercase())
+                .and_modify(|known| {
+                    if *known != Some(id) {
+                        *known = None;
+                    }
+                })
+                .or_insert(Some(id));
+        }
+    }
+    aliases
+}
+
+fn reconcile_ids(mut rows: Vec<CatalogEntry>) -> Vec<(usize, CatalogEntry)> {
+    let aliases = unique_alias_ids(&rows);
+    for row in &mut rows {
+        if row.github_id.is_none() {
+            row.github_id = aliases.get(&row.name.to_ascii_lowercase()).copied().flatten();
+        }
+    }
+    let mut by_id = BTreeMap::<u64, (usize, CatalogEntry)>::new();
+    let mut pending = Vec::new();
+    for (index, mut entry) in rows.into_iter().enumerate() {
+        entry.description.truncate(entry.description.trim_end().len());
+        let Some(id) = entry.github_id else {
+            pending.push((index, entry));
+            continue;
+        };
+        let Some((position, prior)) = by_id.get_mut(&id) else {
+            by_id.insert(id, (index, entry));
+            continue;
+        };
+        if merge_duplicate_catalog_entry(prior, entry) {
+            *position = index;
+        }
+    }
+    pending.extend(by_id.into_values());
+    pending.sort_unstable_by_key(|row| row.0);
+    pending
+}
+
+fn normalize_rows(rows: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<String, CatalogEntry> {
+    let mut names = BTreeMap::<String, CatalogEntry>::new();
+    for (_, entry) in reconcile_ids(rows.into_iter().collect()) {
+        let key = entry.name.to_ascii_lowercase();
+        let Some(mut prior) = names.remove(&key) else {
+            names.insert(key, entry);
+            continue;
+        };
+        if prior.github_id == entry.github_id {
+            merge_duplicate_catalog_entry(&mut prior, entry);
+        } else if (entry.github_id.is_some(), observation_rank(&entry))
+            >= (prior.github_id.is_some(), observation_rank(&prior))
+        {
+            prior = entry;
+        }
+        names.insert(key, prior);
+    }
+    names.into_values().map(|row| (row.name.clone(), row)).collect()
+}
+
 pub fn normalize_catalog(cat: &mut Catalog) {
+    cat.repos = normalize_rows(std::mem::take(&mut cat.repos).into_values());
+    validate_catalog_references(cat);
+}
+
+fn validate_catalog_references(cat: &mut Catalog) {
     let mut drop_rev = false;
     for entry in cat.repos.values_mut() {
         if let Some(ref ref_info) = entry.reference {
@@ -351,22 +522,30 @@ pub fn category_of(entry: &CatalogEntry) -> &'static str {
     OTHER_CATEGORY
 }
 
+fn catalog_observation_labels(entry: &CatalogEntry) -> (String, String) {
+    let mut stars = format!("★{}", short_count(entry.stars));
+    if !observation_rank(entry).0 {
+        return (stars, "reference only".into());
+    }
+    let gained = entry.stars.saturating_sub(entry.stars_first_seen);
+    if gained > 0 {
+        use std::fmt::Write as _;
+        let _ = write!(stars, " (+{} since seen)", short_count(gained));
+    }
+    (stars, format!("first seen {}", entry.first_seen))
+}
+
 pub fn format_catalog_line(entry: &CatalogEntry, wrap_bytes: Option<usize>) -> String {
-    let gained = entry.stars - entry.stars_first_seen;
-    let star_str = if gained > 0 {
-        format!("★{} (+{} since seen)", short_count(entry.stars), short_count(gained))
-    } else {
-        format!("★{}", short_count(entry.stars))
-    };
+    let (stars, activity) = catalog_observation_labels(entry);
     let mut parts = vec![
         format!("[{}]({})", entry.name, entry.url),
-        star_str,
+        stars,
         entry.language.clone().unwrap_or_else(|| "?".into()),
         entry
             .license
             .clone()
             .unwrap_or_else(|| "license not detected".into()),
-        format!("first seen {}", entry.first_seen),
+        activity,
     ];
     if !entry.description.is_empty() {
         parts.push(entry.description.clone());
@@ -443,7 +622,7 @@ pub fn render_catalog_readme(cat: &Catalog, today: NaiveDate) -> String {
 
     let recent_created: Vec<String> = entries
         .iter()
-        .filter(|e| e.created.as_str() >= new_cutoff.as_str())
+        .filter(|e| !e.created.is_empty() && e.created.as_str() >= new_cutoff.as_str())
         .take(PER_SECTION * 2)
         .map(|e| format_catalog_line(e, Some(700)))
         .collect();
@@ -460,7 +639,8 @@ pub fn render_catalog_readme(cat: &Catalog, today: NaiveDate) -> String {
     sections.push((OTHER_CATEGORY, Vec::new()));
 
     for e in &entries {
-        if e.last_seen.as_str() >= recent.as_str() {
+        let (observed, last_seen) = observation_rank(e);
+        if observed && last_seen >= recent.as_str() {
             let cat_name = category_of(e);
             if let Some((_, list)) = sections.iter_mut().find(|(t, _)| *t == cat_name) {
                 list.push(e);
@@ -611,7 +791,8 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
                 caution,
             };
 
-            let entry = cat.repos.entry(name.clone()).or_insert_with(|| CatalogEntry {
+            let key = find_matching_catalog_key(&cat.repos, name, gid).unwrap_or_else(|| name.clone());
+            let entry = cat.repos.entry(key).or_insert_with(|| CatalogEntry {
                 name: name.clone(),
                 url: format!("https://github.com/{name}"),
                 github_id: gid,
@@ -633,7 +814,7 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
             if entry.github_id.is_none() || entry.github_id == gid {
                 entry.github_id = gid;
                 entry.reference = Some(ref_info);
-                if !entry.seen_in.iter().any(|s| s == "reference-library") {
+                if !entry.seen_in.is_empty() && !entry.seen_in.iter().any(|s| s == "reference-library") {
                     entry.seen_in.push("reference-library".to_string());
                 }
             }
@@ -644,63 +825,110 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
     Ok(count)
 }
 
+fn new_trending_catalog_entry(
+    item: &dmb_net::trending::RepoItem,
+    clean_desc: &str,
+    parsed_created: &str,
+    parsed_pushed: &str,
+    label: &str,
+    today_s: &str,
+) -> CatalogEntry {
+    CatalogEntry {
+        name: item.full_name.clone(),
+        url: if item.html_url.is_empty() {
+            format!("https://github.com/{}", item.full_name)
+        } else {
+            item.html_url.clone()
+        },
+        github_id: item.id,
+        description: clean_desc.to_string(),
+        language: (!item.language.is_empty()).then(|| item.language.clone()),
+        license: None,
+        topics: (!item.topic.is_empty()).then(|| vec![item.topic.clone()]).unwrap_or_default(),
+        stars: item.stargazers_count,
+        created: parsed_created.to_string(),
+        pushed: if parsed_pushed.is_empty() { today_s.to_string() } else { parsed_pushed.to_string() },
+        first_seen: today_s.to_string(),
+        stars_first_seen: item.stargazers_count,
+        last_seen: today_s.to_string(),
+        seen_in: vec![label.to_string()],
+        archived: false,
+        fork: false,
+        reference: None,
+    }
+}
+
+fn update_trending_catalog_entry(
+    entry: &mut CatalogEntry,
+    item: &dmb_net::trending::RepoItem,
+    clean_desc: String,
+    parsed_created: &str,
+    parsed_pushed: &str,
+    label: String,
+    today_s: &str,
+) {
+    if !entry.name.eq_ignore_ascii_case(&item.full_name) {
+        entry.name.clone_from(&item.full_name);
+        entry.url = format!("https://github.com/{}", item.full_name);
+    }
+    if entry.github_id.is_none() {
+        entry.github_id = item.id;
+    }
+    if !parsed_created.is_empty() {
+        entry.created = pick_earlier_date(&entry.created, parsed_created);
+    }
+    if !parsed_pushed.is_empty() && parsed_pushed > entry.pushed.as_str() {
+        entry.pushed = parsed_pushed.to_string();
+    }
+    if !observation_rank(entry).0 {
+        entry.first_seen = today_s.to_string();
+        entry.stars_first_seen = item.stargazers_count;
+    }
+    entry.stars = item.stargazers_count;
+    if !clean_desc.is_empty() {
+        entry.description = clean_desc;
+    }
+    if !item.language.is_empty() {
+        entry.language = Some(item.language.clone());
+    }
+    entry.last_seen = today_s.to_string();
+    if !entry.seen_in.iter().any(|s| s == &label) {
+        entry.seen_in.push(label);
+    }
+}
+
 pub fn merge_trending_items(
     cat: &mut Catalog,
     items: &[dmb_net::trending::RepoItem],
     today: NaiveDate,
 ) {
     let today_s = today.format("%Y-%m-%d").to_string();
+    let incoming: HashSet<_> = items.iter().filter_map(|item| item.id).collect();
+    let mut history: BTreeMap<_, _> = cat.repos
+        .extract_if(.., |_, entry| entry.github_id.is_some_and(|id| incoming.contains(&id)))
+        .filter_map(|(_, entry)| entry.github_id.map(|id| (id, entry)))
+        .collect();
     for item in items {
         let label = if item.topic.is_empty() {
             "github-search".to_string()
         } else {
             format!("github-search:{}", item.topic)
         };
-        let entry = cat
-            .repos
-            .entry(item.full_name.clone())
-            .or_insert_with(|| CatalogEntry {
-                name: item.full_name.clone(),
-                url: if item.html_url.is_empty() {
-                    format!("https://github.com/{}", item.full_name)
-                } else {
-                    item.html_url.clone()
-                },
-                github_id: None,
-                description: item.description.chars().take(DESCRIPTION_CHARS).collect(),
-                language: if item.language.is_empty() {
-                    None
-                } else {
-                    Some(item.language.clone())
-                },
-                license: None,
-                topics: if item.topic.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![item.topic.clone()]
-                },
-                stars: item.stargazers_count,
-                created: today_s.clone(),
-                pushed: today_s.clone(),
-                first_seen: today_s.clone(),
-                stars_first_seen: item.stargazers_count,
-                last_seen: today_s.clone(),
-                seen_in: vec![label.clone()],
-                archived: false,
-                fork: false,
-                reference: None,
-            });
-        entry.stars = item.stargazers_count;
-        if !item.description.is_empty() {
-            entry.description = item.description.chars().take(DESCRIPTION_CHARS).collect();
-        }
-        if !item.language.is_empty() {
-            entry.language = Some(item.language.clone());
-        }
-        entry.last_seen = today_s.clone();
-        if !entry.seen_in.iter().any(|s| s == &label) {
-            entry.seen_in.push(label);
-        }
+        let parsed_created = item.created_at.get(..10).unwrap_or("");
+        let parsed_pushed = item.pushed_at.get(..10).unwrap_or("");
+        let clean_desc: String = item.description.trim().chars().take(DESCRIPTION_CHARS).collect();
+        let clean_desc = clean_desc.trim().to_string();
+        let named = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
+            .and_then(|key| cat.repos.remove(&key))
+            .filter(|entry| !matches!((entry.github_id, item.id), (Some(a), Some(b)) if a != b));
+        let prior = item.id.and_then(|id| history.remove(&id)).or(named);
+        let entry = if let Some(mut entry) = prior {
+            update_trending_catalog_entry(&mut entry, item, clean_desc, parsed_created, parsed_pushed, label, &today_s);
+            entry
+        } else {
+            new_trending_catalog_entry(item, &clean_desc, parsed_created, parsed_pushed, &label, &today_s)
+        };
+        cat.repos.insert(entry.name.clone(), entry);
     }
     cat.updated = Some(today_s);
 }
@@ -1961,10 +2189,13 @@ mod tests {
             &mut cat,
             &[dmb_net::trending::RepoItem {
                 full_name: "acme/rust-agent".into(),
+                id: None,
                 stargazers_count: 1500,
                 language: "Rust".into(),
                 description: "Fast MCP server and coding agent harness".into(),
                 html_url: "https://github.com/acme/rust-agent".into(),
+                created_at: "2026-11-20T00:00:00Z".into(),
+                pushed_at: "2026-11-26T00:00:00Z".into(),
                 topic: "mcp".into(),
             }],
             today,
@@ -2041,5 +2272,241 @@ mod tests {
         assert!(md.contains("@alice"));
         assert!(md.contains("## In review"));
         assert!(md.contains("[#42](https://github.com/acme/demo/pull/42) by @carol"));
+    }
+
+    #[test]
+    fn test_trending_separates_reference_metadata_from_recent_observations() {
+        let cat: Catalog = serde_json::from_str(r#"{"repos":{
+            "acme/reference-probe":{"name":"acme/reference-probe","url":"https://github.com/acme/reference-probe","stars":99,"stars_first_seen":10,"first_seen":"2026-12-03","last_seen":"2026-12-18","created":"2026-12-03","seen_in":["reference-library"]},
+            "acme/observed-probe":{"name":"acme/observed-probe","url":"https://github.com/acme/observed-probe","stars":14,"stars_first_seen":5,"first_seen":"2026-12-03","last_seen":"2026-12-18","seen_in":["reference-library","github-search"]}
+        }}"#).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let md = render_catalog_readme(&cat, today);
+        let (created, observed) = md.split_once("\n## Created in the last 30 days\n").unwrap().1.split_once("\n## ").unwrap();
+        assert!(created.contains("acme/reference-probe"));
+        assert!(created.contains("reference only"));
+        assert!(!created.contains("since seen"));
+        assert!(!observed.contains("acme/reference-probe"));
+        assert!(observed.contains("acme/observed-probe"));
+        assert!(observed.contains("+9 since seen"));
+        let matches = search_catalog(&cat, &["reference-probe".into()], 5);
+        assert_eq!(matches[0].name, "acme/reference-probe");
+    }
+
+    #[test]
+    fn test_trending_reference_dates_do_not_contaminate_observation_baselines() {
+        let a = r#""Example/Probe":{"name":"Example/Probe","url":"https://github.com/Example/Probe","github_id":991,"stars":31,"stars_first_seen":26,"first_seen":"2026-12-10","last_seen":"2026-12-19"}"#;
+        let b = r#""EXAMPLE/Probe":{"name":"EXAMPLE/Probe","url":"https://github.com/EXAMPLE/Probe","github_id":991,"stars":29,"stars_first_seen":11,"first_seen":"2026-12-05","last_seen":"2026-12-19"}"#;
+        let zero = r#""example/probe":{"name":"example/probe","url":"https://github.com/example/probe","stars":0,"last_seen":"2026-12-19"}"#;
+        let reference = r#""EXAMPLE/PROBE":{"name":"EXAMPLE/PROBE","url":"https://github.com/EXAMPLE/PROBE","github_id":991,"stars":0,"stars_first_seen":1,"first_seen":"2026-12-01","last_seen":"2026-12-19","seen_in":["reference-library"]}"#;
+        for r in [reference.to_string(), reference.replace("\"stars\":0", "\"stars\":99").replace("2026-12-19", "2026-12-20")] {
+            for (b, expected) in [(b.to_string(), 11), (b.replace("\"stars_first_seen\":11", "\"stars_first_seen\":0"), 0)] {
+                for rows in [[&r, a, &b, zero], [a, &r, &b, zero], [a, &b, zero, &r], [a, &b, &r, zero], [&b, &r, a, zero]] {
+                    let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
+                    assert_eq!(cat.repos.len(), 1);
+                    let row = &cat.repos["example/probe"];
+                    assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(991), 0, expected));
+                    assert_eq!(row.first_seen, "2026-12-05");
+                }
+            }
+        }
+        let mut cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{reference}}}}}"#)).unwrap();
+        let item: dmb_net::trending::RepoItem = serde_json::from_str(r#"{"full_name":"example/probe","id":991,"stargazers_count":18}"#).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        merge_trending_items(&mut cat, &[item], today);
+        let row = &cat.repos["EXAMPLE/PROBE"];
+        assert_eq!((row.first_seen.as_str(), row.stars_first_seen), ("2026-12-20", 18));
+    }
+
+    #[test]
+    fn test_trending_links_idless_observations_to_unambiguous_historical_names() {
+        let older = r#""sable/new-probe":{"name":"sable/new-probe","url":"https://github.com/sable/new-probe","github_id":3801,"stars":15,"first_seen":"2026-11-03","stars_first_seen":9,"last_seen":"2026-12-01","created":"2021-09-02"}"#;
+        let newer = r#""sable/old-probe":{"name":"sable/old-probe","url":"https://github.com/sable/old-probe","github_id":3801,"stars":16,"first_seen":"2026-11-04","stars_first_seen":10,"last_seen":"2026-12-14"}"#;
+        let decline = r#""SABLE/NEW-PROBE":{"name":"SABLE/NEW-PROBE","url":"https://github.com/SABLE/NEW-PROBE","stars":0,"first_seen":"2026-12-15","last_seen":"2026-12-15"}"#;
+        let reuse = r#""SABLE/new-probe":{"name":"SABLE/new-probe","url":"https://github.com/SABLE/new-probe","github_id":3802,"stars":3,"last_seen":"2026-12-14","created":"2025-01-01"}"#;
+        let parse = |rows: &[&str]| -> Catalog {
+            serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap()
+        };
+        for rows in [[older, newer, decline], [decline, newer, older]] {
+            let cat = parse(&rows);
+            assert_eq!(cat.repos.len(), 1);
+            let row = &cat.repos["SABLE/NEW-PROBE"];
+            assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(3801), 0, 9));
+            assert_eq!(row.first_seen, "2026-11-03");
+            assert_eq!(row.created, "2021-09-02");
+        }
+        for rows in [[older, reuse, newer, decline], [decline, newer, reuse, older]] {
+            let cat = parse(&rows);
+            assert_eq!(cat.repos.len(), 2);
+            assert_eq!(cat.repos["sable/old-probe"].stars_first_seen, 9);
+            let replacement = &cat.repos["SABLE/new-probe"];
+            assert_eq!((replacement.github_id, replacement.stars, replacement.created.as_str()), (Some(3802), 3, "2025-01-01"));
+        }
+    }
+
+    #[test]
+    fn test_trending_alias_identity_does_not_override_observation_order() {
+        let old = r#""Acme/Probe":{"name":"Acme/Probe","url":"https://github.com/Acme/Probe","github_id":77,"stars":31,"stars_first_seen":12,"first_seen":"2026-11-01","created":"2024-01-01","last_seen":"2026-12-19"}"#;
+        let latest = r#""acme/probe":{"name":"acme/probe","url":"https://github.com/acme/probe","stars":0,"last_seen":"2026-12-19"}"#;
+        let reference = r#""ACME/PROBE":{"name":"ACME/PROBE","url":"https://github.com/ACME/PROBE","github_id":77,"stars":0,"seen_in":["reference-library"],"last_seen":"2026-12-19"}"#;
+        for (rows, key, stars) in [
+            (vec![old, latest], "acme/probe", 0),
+            (vec![latest, old], "Acme/Probe", 31),
+            (vec![old, latest, reference], "acme/probe", 0),
+            (vec![old, reference, latest], "acme/probe", 0),
+            (vec![reference, old, latest], "acme/probe", 0),
+            (vec![latest, reference, old], "Acme/Probe", 31),
+        ] {
+            let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
+            assert_eq!(cat.repos.len(), 1);
+            let row = &cat.repos[key];
+            assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(77), stars, 12));
+            assert_eq!(row.first_seen, "2026-11-01");
+            assert_eq!(row.created, "2024-01-01");
+        }
+    }
+
+    #[test]
+    fn test_trending_deduplicates_case_insensitively_and_preserves_created_dates() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let mut cat = Catalog::default();
+        cat.repos.insert(
+            "D4Vinci/Scrapling".into(),
+            CatalogEntry {
+                name: "D4Vinci/Scrapling".into(),
+                url: "https://github.com/D4Vinci/Scrapling".into(),
+                github_id: Some(77),
+                description: "Web scraping ".into(),
+                language: Some("Python".into()),
+                license: Some("BSD-3-Clause".into()),
+                topics: vec!["scraping".into()],
+                stars: 80_000,
+                created: "2024-10-13".into(),
+                pushed: "2026-11-26".into(),
+                first_seen: "2026-11-11".into(),
+                stars_first_seen: 70_000,
+                last_seen: "2026-11-26".into(),
+                seen_in: vec!["github-trending".into()],
+                archived: false,
+                fork: false,
+                reference: None,
+            },
+        );
+        cat.repos.insert(
+            "futuremls-lab/flashstates".into(),
+            CatalogEntry {
+                name: "futuremls-lab/flashstates".into(),
+                url: "https://github.com/futuremls-lab/flashstates".into(),
+                github_id: None,
+                description: String::new(),
+                language: None,
+                license: None,
+                topics: vec!["ml".into()],
+                stars: 0,
+                created: String::new(),
+                pushed: String::new(),
+                first_seen: "2026-12-19".into(),
+                stars_first_seen: 0,
+                last_seen: "2026-12-19".into(),
+                seen_in: vec!["reference-library".into()],
+                archived: false,
+                fork: false,
+                reference: None,
+            },
+        );
+        normalize_catalog(&mut cat);
+        let scraped = vec![
+            dmb_net::trending::RepoItem {
+                full_name: "d4vinci/scrapling".into(),
+                id: Some(77),
+                stargazers_count: 109_900,
+                language: "Python".into(),
+                description: "Web scraping framework  ".into(),
+                html_url: "https://github.com/D4Vinci/Scrapling".into(),
+                created_at: String::new(),
+                pushed_at: String::new(),
+                topic: "agents".into(),
+            },
+            dmb_net::trending::RepoItem {
+                full_name: "FutureMLS-Lab/FlashStates".into(),
+                id: Some(88),
+                stargazers_count: 325,
+                language: "Python".into(),
+                description: "FlashStates".into(),
+                html_url: "https://github.com/FutureMLS-Lab/FlashStates".into(),
+                created_at: String::new(),
+                pushed_at: String::new(),
+                topic: "deep-learning".into(),
+            },
+        ];
+        merge_trending_items(&mut cat, &scraped, today);
+        normalize_catalog(&mut cat);
+        assert_eq!(cat.repos.len(), 2, "case-insensitive duplicates must merge into single entries");
+        let scrap = cat.repos.get("D4Vinci/Scrapling").expect("preserved casing");
+        assert_eq!(scrap.created, "2024-10-13", "known historical creation date must not be overwritten with today");
+        assert_eq!(scrap.stars, 109_900);
+        assert!(!scrap.description.ends_with(' '));
+        let readme = render_catalog_readme(&cat, today);
+        let created_sec = readme.split("## Created in the last 30 days").nth(1).unwrap().split("\n## ").next().unwrap();
+        assert!(!created_sec.contains("Scrapling"), "2024 repo must not appear in Created in the last 30 days");
+        assert!(!created_sec.contains("FlashStates"), "repo with unknown created_at must not appear in Created in the last 30 days");
+        let mut refresh = scraped[0].clone();
+        refresh.stargazers_count = 65_000;
+        refresh.full_name = "NewOwner/Scrapling".into();
+        merge_trending_items(&mut cat, std::slice::from_ref(&refresh), today);
+        let renamed = &cat.repos["NewOwner/Scrapling"];
+        assert_eq!((renamed.stars, renamed.stars_first_seen), (65_000, 70_000));
+        assert_eq!(renamed.created, "2024-10-13");
+        assert!(!cat.repos.contains_key("D4Vinci/Scrapling"));
+        let mut alias = renamed.clone();
+        alias.name = "OldOwner/Scrapling".into();
+        alias.last_seen = "2026-12-18".into();
+        alias.stars = 80_000;
+        cat.repos.insert(alias.name.clone(), alias);
+        normalize_catalog(&mut cat);
+        assert_eq!(cat.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut earlier = cat.repos["NewOwner/Scrapling"].clone();
+        earlier.name = "zz/old".into();
+        earlier.stars = 80_000;
+        let historical = format!(r#"{{"repos":{{"zz/old":{},"NewOwner/Scrapling":{}}}}}"#,
+            serde_json::to_string(&earlier).unwrap(),
+            serde_json::to_string(&cat.repos["NewOwner/Scrapling"]).unwrap());
+        let parsed: Catalog = serde_json::from_str(&historical).unwrap();
+        assert_eq!(parsed.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut zero = earlier.clone();
+        zero.name = "aa/new".into();
+        zero.stars = 0;
+        zero.seen_in.clear();
+        let declined = normalize_rows([earlier.clone(), zero.clone()]);
+        assert_eq!(declined["aa/new"].stars, 0);
+        assert_eq!(declined["aa/new"].stars_first_seen, 70_000);
+        let reversed = normalize_rows([zero, earlier.clone()]);
+        assert_eq!(reversed["zz/old"].stars, 80_000);
+        let mut placeholder = earlier.clone();
+        placeholder.name = "newowner/scrapling".into();
+        placeholder.github_id = None;
+        placeholder.stars = 0;
+        placeholder.seen_in = vec!["reference-library".into()];
+        let observed = parsed.repos["NewOwner/Scrapling"].clone();
+        for order in [[observed.clone(), placeholder.clone()], [placeholder, observed]] {
+            let rows = normalize_rows(order);
+            assert_eq!(rows["NewOwner/Scrapling"].stars, 65_000);
+            assert_eq!(rows["NewOwner/Scrapling"].github_id, Some(77));
+        }
+        let mut moved = refresh.clone();
+        moved.full_name = "OtherOwner/Scrapling".into();
+        refresh.id = Some(99);
+        refresh.stargazers_count = 10;
+        let mut reverse = cat.clone();
+        merge_trending_items(&mut cat, &[moved.clone(), refresh.clone()], today);
+        merge_trending_items(&mut reverse, &[refresh, moved], today);
+        assert_eq!(cat.repos, reverse.repos);
+        let moved = &cat.repos["OtherOwner/Scrapling"];
+        assert_eq!(moved.stars_first_seen, 70_000);
+        assert_eq!(moved.created, "2024-10-13");
+        let replacement = &cat.repos["NewOwner/Scrapling"];
+        assert_eq!(replacement.github_id, Some(99));
+        assert_eq!(replacement.stars_first_seen, 10);
+        assert!(replacement.created.is_empty());
     }
 }

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "panel2",
+    "cause_key": "Timer Promise executor syntax changes can alter gate classification; zero-star observations without optional labels were treated as placeholders",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "timer-forms",
+      "zero-star"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "maven",
+    "predicted": [
+      "timer-forms",
+      "zero-star"
+    ],
+    "proposal_sha256": "bbf5c9dff4dba9d504cd03ba6375be476ccbc36210382ebdf4d306108116f551",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use parsed timer executors and distinguish explicit reference-only rows from unlabeled zero-star observations"
+  },
+  "name": "Timer Promise executor syntax changes can alter gate classification; zero-star observations without optional labels were treated as placeholders",
+  "opened_round": 1,
+  "problem_id": "P-d956c799",
+  "proposal_id": "r1-s1-bbf5c9dff4",
+  "schema_version": 1
+}

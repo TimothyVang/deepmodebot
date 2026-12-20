@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "The timer argument walker treated rest formals and TypeScript-only annotations as executable syntax",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "erased-type-and-rest"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "erased-type-and-rest"
+    ],
+    "proposal_sha256": "ab4b824309009cc342917d0cd6fca18dac49fc9f33ff4f7f3265684d6c97a4bb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Ignore erased type syntax and accept inert rest formals without overlooking runtime defaults or calls"
+  },
+  "name": "The timer argument walker treated rest formals and TypeScript-only annotations as executable syntax",
+  "opened_round": 1,
+  "problem_id": "P-eb5a6cab",
+  "proposal_id": "r1-s1-ab4b824309",
+  "schema_version": 1
+}

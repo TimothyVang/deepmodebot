@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "The JS grammar parses await (scheduler)(...) as a call to await with a following call; the extractor treated direct calls as chained effects",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "grouped-await-timer"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "grouped-await-timer"
+    ],
+    "proposal_sha256": "6f73a050f1401462599b03fafe07f9e09b9e3cfb3aeb5c60782a7883a053a23d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Normalize grouped timer callees in the await spelling fallback while retaining effectful arguments and actual chaining"
+  },
+  "name": "The JS grammar parses await (scheduler)(...) as a call to await with a following call; the extractor treated direct calls as chained effects",
+  "opened_round": 1,
+  "problem_id": "P-75091327",
+  "proposal_id": "r1-s1-6f73a050f1",
+  "schema_version": 1
+}

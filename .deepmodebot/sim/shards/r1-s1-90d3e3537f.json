@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "follow205",
+    "cause_key": "Syntax-tree review identified synchronous collection callbacks, block timer promises and placeholder aliases overwriting observations",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "callback-db",
+      "block-timer",
+      "placeholder-merge"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "maven",
+    "predicted": [
+      "callback-db",
+      "block-timer",
+      "placeholder-merge"
+    ],
+    "proposal_sha256": "90d3e3537f036aea5d1e4519b64bfef7fa62b8449f453e591a3b5349607d12c8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Preserve ID-backed snapshots on placeholder collisions; detect in-loop synchronous callback queries; validate expression and block Promise timers"
+  },
+  "name": "Syntax-tree review identified synchronous collection callbacks, block timer promises and placeholder aliases overwriting observations",
+  "opened_round": 1,
+  "problem_id": "P-fbe88c24",
+  "proposal_id": "r1-s1-90d3e3537f",
+  "schema_version": 1
+}

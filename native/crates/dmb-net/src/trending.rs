@@ -18,6 +18,8 @@ const MAX_BODY_BYTES: usize = 4 << 20;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoItem {
     pub full_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     #[serde(default)]
     pub stargazers_count: i64,
     #[serde(default, deserialize_with = "null_to_default")]
@@ -26,6 +28,10 @@ pub struct RepoItem {
     pub description: String,
     #[serde(default, deserialize_with = "null_to_default")]
     pub html_url: String,
+    #[serde(default, deserialize_with = "null_to_default", skip_serializing_if = "String::is_empty")]
+    pub created_at: String,
+    #[serde(default, deserialize_with = "null_to_default", skip_serializing_if = "String::is_empty")]
+    pub pushed_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
 }

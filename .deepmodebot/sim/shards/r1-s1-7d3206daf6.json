@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "resolver-arity",
+    "cause_key": "Resolver wrapper matching accepted arguments that are effect free even when the contract requires zero arguments",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "zero-arity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "zero-arity"
+    ],
+    "proposal_sha256": "7d3206daf6925f28560d6c8017c7164bce58998af05f8f57d0554a198f0b9c41",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Require a zero-argument resolver call and reject parameter defaults that can execute work before a timer fires"
+  },
+  "name": "Resolver wrapper matching accepted arguments that are effect free even when the contract requires zero arguments",
+  "opened_round": 1,
+  "problem_id": "P-daf4c512",
+  "proposal_id": "r1-s1-7d3206daf6",
+  "schema_version": 1
+}

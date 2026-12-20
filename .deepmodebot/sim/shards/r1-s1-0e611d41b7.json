@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "Recognizing scheduler names by spelling ignored their shadowing by the Promise executor itself",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "timer-shadowing"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "timer-shadowing"
+    ],
+    "proposal_sha256": "0e611d41b7f9739430b259a1cf4898effae69df4688d8f51bcde2f4f10006716",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use canonical binding checks for the scheduler and resolver in the same executor before granting a timer exemption"
+  },
+  "name": "Recognizing scheduler names by spelling ignored their shadowing by the Promise executor itself",
+  "opened_round": 1,
+  "problem_id": "P-aa497695",
+  "proposal_id": "r1-s1-0e611d41b7",
+  "schema_version": 1
+}

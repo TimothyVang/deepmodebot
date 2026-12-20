@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "The shared runtime wrapper classifier did not recognize TypeScript generic instantiation syntax",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "erased-instantiation"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "erased-instantiation"
+    ],
+    "proposal_sha256": "64ec0bbb278a33d4f915d28aef0255aaea6f89dee4f390d366f3cdd879c368e2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Preserve the runtime expression behind generic instantiation and ignore only its type argument subtree"
+  },
+  "name": "The shared runtime wrapper classifier did not recognize TypeScript generic instantiation syntax",
+  "opened_round": 1,
+  "problem_id": "P-b9db66b2",
+  "proposal_id": "r1-s1-64ec0bbb27",
+  "schema_version": 1
+}
