@@ -264,10 +264,30 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
     if !matches!(executor.kind(), "arrow_function" | "function_expression") {
         return None;
     }
-    let param = executor.child_by_field_name("parameter")
-        .or_else(|| js_child(executor.child_by_field_name("parameters")?, false))?;
-    let resolve = param.child_by_field_name("pattern").unwrap_or(param);
+    let resolve = if let Some(param) = executor.child_by_field_name("parameter") {
+        plain_timer_parameter(param)?
+    } else {
+        let params = executor.child_by_field_name("parameters")?;
+        let mut cursor = params.walk();
+        let mut bindings = params.named_children(&mut cursor).filter(|n| !n.is_extra());
+        let resolve = plain_timer_parameter(bindings.next()?)?;
+        if !bindings.all(|binding| plain_timer_parameter(binding).is_some()) {
+            return None;
+        }
+        resolve
+    };
     Some((resolve, js_expression(executor.child_by_field_name("body")?)))
+}
+
+fn plain_timer_parameter(param: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    let binding = match param.kind() {
+        "identifier" => param,
+        "required_parameter" | "optional_parameter" if param.child_by_field_name("value").is_none() => {
+            param.child_by_field_name("pattern")?
+        }
+        _ => return None,
+    };
+    (binding.kind() == "identifier").then_some(binding)
 }
 
 fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
@@ -285,15 +305,17 @@ fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -
     let Some(call) = callback.child_by_field_name("body").map(js_expression) else { return false };
     call.kind() == "call_expression"
         && call.child_by_field_name("function").is_some_and(|f| &source[js_expression(f).byte_range()] == resolve)
-        && call.child_by_field_name("arguments").is_some_and(pure_timer_arguments)
+        && call.child_by_field_name("arguments").is_some_and(|args| js_child(args, false).is_none())
 }
 
 fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some((resolve, call)) = timer_executor(value, source) else { return false };
     let Some(timer) = call.child_by_field_name("function") else { return false };
-    if !matches!(&source[js_expression(timer).byte_range()], "setTimeout" | "requestAnimationFrame") {
-        return false;
-    }
+    let max_args = match &source[js_expression(timer).byte_range()] {
+        "setTimeout" => 2,
+        "requestAnimationFrame" => 1,
+        _ => return false,
+    };
     let Some(args) = call.child_by_field_name("arguments") else { return false };
     let Some(callback) = js_child(args, false) else { return false };
     if !resolves_only(callback, &source[resolve.byte_range()], source) {
@@ -301,7 +323,7 @@ fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     }
     let mut cursor = args.walk();
     let mut remaining = args.named_children(&mut cursor).filter(|n| !n.is_extra()).skip(1);
-    remaining.all(pure_timer_arguments)
+    remaining.by_ref().take(max_args - 1).all(pure_timer_arguments) && remaining.next().is_none()
 }
 
 fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
@@ -554,11 +576,15 @@ mod tests {
     await new Promise(ok => setTimeout(() => ok(fetch(url)), 10));
     await new Promise(ok => setTimeout(() => { fetch(url); ok(); }, 10));
     await new Promise(ok => setTimeout(() => ok(), fetch(url)));
+    await new Promise(ok => setTimeout(() => ok(123), 5));
+    await new Promise(ok => setTimeout(ok, 5, 123));
+    await new Promise((ok, reject, init = fetch(url)) => setTimeout(ok, 5));
+    await new Promise(ok => setTimeout(() => ok(/* no payload */), 5));
   }
 }"#;
         for path in ["jobs.js", "jobs.ts", "jobs.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8, 11, 12, 13], "{path}: {hits:?}");
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8, 11, 12, 13, 14, 15, 16], "{path}: {hits:?}");
         }
     }
 
