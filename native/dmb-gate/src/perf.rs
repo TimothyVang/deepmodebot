@@ -253,7 +253,7 @@ fn js_runtime_operand(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'
     match node.kind() {
         "parenthesized_expression" | "non_null_expression" => js_child(node, true),
         "as_expression" | "satisfies_expression" => js_child(node, false),
-        "type_assertion" => {
+        "type_assertion" | "instantiation_expression" => {
             let mut cursor = node.walk();
             let mut runtime = node.named_children(&mut cursor)
                 .filter(|child| !child.is_extra() && child.kind() != "type_arguments");
@@ -414,7 +414,7 @@ fn erased_timer_subtree(node: tree_sitter::Node<'_>) -> bool {
     node.parent().is_some_and(|parent| match parent.kind() {
         "as_expression" | "satisfies_expression" => node.is_named() && !node.is_extra()
             && js_child(parent, false) != Some(node),
-        "type_assertion" => node.kind() == "type_arguments",
+        "type_assertion" | "instantiation_expression" => node.kind() == "type_arguments",
         "arrow_function" | "function_expression" => matches!(node.kind(), "type_annotation" | "type_parameters"),
         _ => false,
     })
@@ -442,7 +442,7 @@ fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
                 | "ternary_expression" | "member_expression" | "subscript_expression"
                 | "arrow_function" | "function_expression" | "statement_block"
                 | "expression_statement" | "return_statement" | "as_expression" | "satisfies_expression"
-                | "type_assertion" | "non_null_expression")) {
+                | "type_assertion" | "non_null_expression" | "instantiation_expression")) {
             return false;
         }
         if !skip_children && cursor.goto_first_child() {
@@ -900,12 +900,17 @@ async function run(batches: string[][], button: EventTarget) {
     (batch.forEach)((((row) => (db.query)(row)) satisfies Work)!);
     await (((async () => await fetch(batch[0])) as () => Promise<Response>))();
     (button.addEventListener)('click', ((() => (db.query)(batch)) as EventListener));
+    batch.forEach(((<T,>(x: T) => db.query(x))<string>));
+    (((<T,>(x: T) => db.query(x))<string>))(batch[0]);
+    (((async <T,>(x: T) => { await fetch(x); })<string>))(batch[0]);
+    button.addEventListener('click', (((<T,>(x: T) => db.query(x))<Event>)));
   }
 }"#;
         for path in ["src/io.ts", "src/io.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| (hit.line, hit.rule_id)).collect::<Vec<_>>(),
-                [(4, "PERF-DB-001"), (5, "PERF-DB-001"), (6, "PERF-ASYNC-002")]);
+                [(4, "PERF-DB-001"), (5, "PERF-DB-001"), (6, "PERF-ASYNC-002"),
+                 (8, "PERF-DB-001"), (9, "PERF-DB-001"), (10, "PERF-ASYNC-002")]);
         }
     }
 
