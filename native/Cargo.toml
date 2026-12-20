@@ -32,6 +32,7 @@ dmb-studio = { path = "crates/dmb-studio" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
 serde_yaml = "0.9"
+toml = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 regex = "1"
 sha2 = "0.10"
