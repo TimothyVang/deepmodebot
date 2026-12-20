@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "renewal205",
+    "cause_key": "Array callback position used the first named child even if it was a comment",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "commented-callback"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "commented-callback"
+    ],
+    "proposal_sha256": "9ba5b400be0035f3df7d78727d6882c05c667dc0cce965762e23efe7448917b7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Apply the shared non-extra child selection to callback position and test comments before grouped callback parameters"
+  },
+  "name": "Array callback position used the first named child even if it was a comment",
+  "opened_round": 1,
+  "problem_id": "P-fc51d38c",
+  "proposal_id": "r1-s1-9ba5b400be",
+  "schema_version": 1
+}

@@ -209,7 +209,7 @@ fn invoked_in_place(mut expr: tree_sitter::Node<'_>, source: &str, db: bool) -> 
     if parent.child_by_field_name("function") == Some(expr) {
         return true;
     }
-    if !db || parent.kind() != "arguments" || parent.named_child(0) != Some(expr) {
+    if !db || parent.kind() != "arguments" || js_child(parent, false) != Some(expr) {
         return false;
     }
     parent.parent()
@@ -551,13 +551,16 @@ mod tests {
     urls.forEach(id => db.query(id));
     await new Promise(resolve => { setTimeout(resolve, 5); });
     await new Promise(resolve => { fetch(url); setTimeout(resolve, 5); });
+    urls.forEach(/* per row */ (id => db.query(id)));
+    urls.map(/* per row */ id => db.query(id));
+    button.addEventListener("click", () => db.query(url));
   }
 }"#;
         for path in ["src/io.js", "src/io.ts", "src/io.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14]);
-            assert_eq!(hits[4].rule_id, "PERF-DB-001");
-            assert_eq!(hits[5].rule_id, "PERF-DB-001");
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14, 15, 16]);
+            let queries: Vec<_> = hits.iter().filter(|f| f.rule_id == "PERF-DB-001").map(|f| f.line).collect();
+            assert_eq!(queries, [11, 12, 15, 16]);
         }
     }
 
