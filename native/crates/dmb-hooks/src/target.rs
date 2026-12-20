@@ -292,7 +292,6 @@ mod efficiency_fence {
         let root = std::env::temp_dir().join(format!("dmb-stop-timeout-{}", dmb_core::crypto::random_hex(6)));
         fs::create_dir_all(root.join(".scratch")).unwrap();
         let root = real_path(&root);
-        assert_eq!(dmb_core::git::git(&root, &["init", "-q"]).code, 0);
         let sid = "deadline-recovery";
         let target = root.join("ready.txt");
         let attempts = root.join(".scratch/attempts");
@@ -316,6 +315,14 @@ mod efficiency_fence {
         assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
         fs::write(&target, "ready\n").unwrap();
         assert_eq!(gates.stop_recovering(&root, sid, true, true, true), None);
+
+        assert_eq!(dmb_core::git::git(&root, &["init", "-q"]).code, 0);
+        fs::write(&target, "ready\n\n").unwrap();
+        let (expired, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now())).unwrap();
+        assert!(!pause && expired.contains("STALE"), "{expired}");
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
+        assert_eq!(gates.stop_recovering(&root, sid, true, true, true), None);
+        assert_eq!(gates.stop(&root, sid, true, true, true), None);
         fs::remove_dir_all(root).unwrap();
     }
 

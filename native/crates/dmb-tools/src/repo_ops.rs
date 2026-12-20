@@ -299,11 +299,16 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
     }
 }
 
-fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
-    let observed = |row: &CatalogEntry| {
-        row.stars != 0 || row.seen_in.is_empty() || row.seen_in.iter().any(|source| source != "reference-library")
-    };
-    if (observed(&incoming), &incoming.last_seen) >= (observed(dst), &dst.last_seen) {
+fn observation_rank(row: &CatalogEntry) -> (bool, &str) {
+    let reference_only = row.stars == 0 && !row.seen_in.is_empty()
+        && row.seen_in.iter().all(|source| source == "reference-library");
+    (!reference_only, &row.last_seen)
+}
+
+fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) -> bool {
+    let replace = observation_rank(&incoming) >= observation_rank(dst);
+    let unlabelled = if replace { incoming.seen_in.is_empty() } else { dst.seen_in.is_empty() };
+    if replace {
         dst.name = incoming.name;
         dst.url = incoming.url;
         dst.stars = incoming.stars;
@@ -335,9 +340,13 @@ fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry)
     }
     merge_unique_strings(&mut dst.topics, &incoming.topics);
     merge_unique_strings(&mut dst.seen_in, &incoming.seen_in);
+    if unlabelled && !observation_rank(dst).0 {
+        dst.seen_in.clear();
+    }
     if dst.reference.is_none() {
         dst.reference = incoming.reference;
     }
+    replace
 }
 
 fn find_matching_catalog_key(
@@ -386,10 +395,9 @@ fn reconcile_ids(rows: impl IntoIterator<Item = CatalogEntry>) -> Vec<(usize, Ca
             by_id.insert(id, (index, entry));
             continue;
         };
-        if entry.last_seen >= prior.last_seen {
+        if merge_duplicate_catalog_entry(prior, entry) {
             *position = index;
         }
-        merge_duplicate_catalog_entry(prior, entry);
     }
     pending.extend(by_id.into_values());
     pending.sort_unstable_by_key(|row| row.0);
@@ -406,7 +414,7 @@ fn normalize_rows(rows: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<Stri
         };
         if !matches!((prior.github_id, entry.github_id), (Some(a), Some(b)) if a != b) {
             merge_duplicate_catalog_entry(&mut prior, entry);
-        } else if entry.last_seen >= prior.last_seen {
+        } else if observation_rank(&entry) >= observation_rank(&prior) {
             prior = entry;
         }
         names.insert(key, prior);
@@ -2231,11 +2239,16 @@ mod tests {
     fn test_trending_alias_identity_does_not_override_observation_order() {
         let old = r#""Acme/Probe":{"name":"Acme/Probe","url":"https://github.com/Acme/Probe","github_id":77,"stars":31,"stars_first_seen":12,"first_seen":"2026-11-01","created":"2024-01-01","last_seen":"2026-12-19"}"#;
         let latest = r#""acme/probe":{"name":"acme/probe","url":"https://github.com/acme/probe","stars":0,"last_seen":"2026-12-19"}"#;
-        for (first, second, key, stars) in [
-            (old, latest, "acme/probe", 0),
-            (latest, old, "Acme/Probe", 31),
+        let reference = r#""ACME/PROBE":{"name":"ACME/PROBE","url":"https://github.com/ACME/PROBE","github_id":77,"stars":0,"seen_in":["reference-library"],"last_seen":"2026-12-19"}"#;
+        for (rows, key, stars) in [
+            (vec![old, latest], "acme/probe", 0),
+            (vec![latest, old], "Acme/Probe", 31),
+            (vec![old, latest, reference], "acme/probe", 0),
+            (vec![old, reference, latest], "acme/probe", 0),
+            (vec![reference, old, latest], "acme/probe", 0),
+            (vec![latest, reference, old], "Acme/Probe", 31),
         ] {
-            let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{first},{second}}}}}"#)).unwrap();
+            let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
             assert_eq!(cat.repos.len(), 1);
             let row = &cat.repos[key];
             assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(77), stars, 12));

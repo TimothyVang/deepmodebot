@@ -270,6 +270,24 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
     Some((resolve, js_expression(executor.child_by_field_name("body")?)))
 }
 
+fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
+    let callback = js_expression(callback);
+    if callback.kind() == "identifier" {
+        return &source[callback.byte_range()] == resolve;
+    }
+    if !matches!(callback.kind(), "arrow_function" | "function_expression") {
+        return false;
+    }
+    let Some(params) = callback.child_by_field_name("parameters") else { return false };
+    if js_child(params, false).is_some() {
+        return false;
+    }
+    let Some(call) = callback.child_by_field_name("body").map(js_expression) else { return false };
+    call.kind() == "call_expression"
+        && call.child_by_field_name("function").is_some_and(|f| &source[js_expression(f).byte_range()] == resolve)
+        && call.child_by_field_name("arguments").is_some_and(pure_timer_arguments)
+}
+
 fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some((resolve, call)) = timer_executor(value, source) else { return false };
     let Some(timer) = call.child_by_field_name("function") else { return false };
@@ -278,8 +296,12 @@ fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     }
     let Some(args) = call.child_by_field_name("arguments") else { return false };
     let Some(callback) = js_child(args, false) else { return false };
-    source[js_expression(callback).byte_range()] == source[resolve.byte_range()]
-        && pure_timer_arguments(args)
+    if !resolves_only(callback, &source[resolve.byte_range()], source) {
+        return false;
+    }
+    let mut cursor = args.walk();
+    let mut remaining = args.named_children(&mut cursor).filter(|n| !n.is_extra()).skip(1);
+    remaining.all(pure_timer_arguments)
 }
 
 fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
@@ -527,11 +549,16 @@ mod tests {
     await new Promise(resolve => setTimeout(resolve, fetch(url)));
     await new Promise(resolve => { setTimeout(resolve, 5); fetch(url); });
     await (new Promise(resolve => setTimeout(resolve, 5))).then(() => fetch(url));
+    await new Promise(ok => setTimeout(/* callback */ (() => ((ok))()), (10 + step) * 2));
+    await new Promise(function (ok) { requestAnimationFrame(function () { return (ok)(); }); });
+    await new Promise(ok => setTimeout(() => ok(fetch(url)), 10));
+    await new Promise(ok => setTimeout(() => { fetch(url); ok(); }, 10));
+    await new Promise(ok => setTimeout(() => ok(), fetch(url)));
   }
 }"#;
         for path in ["jobs.js", "jobs.ts", "jobs.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8], "{path}: {hits:?}");
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8, 11, 12, 13], "{path}: {hits:?}");
         }
     }
 
