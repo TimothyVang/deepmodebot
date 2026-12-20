@@ -51,7 +51,7 @@ deepmodebot is written for omp first; other harnesses get a translation map of o
 - Write guard: omp has no sandbox, so the `omp-contain` pre-hook blocks `write`, `edit` and `ast_edit` outside the project in every session; `.deepmodebot.json` `extraWriteRoots` allows a folder you name. The hook does not parse shell commands, so the skill's rule covers `bash`.
 - Quota discipline: before delegating it picks the smallest model tier that fits and checks `omp usage`, so a rate limit pauses work instead of losing it.
 - PR bots: omp is the default ACP agent for owner-controlled bot roles, and reviews of outside contributors' pull requests currently require omp's sealed, tool-free mode.
-- Size: 27 skills, 30 playbooks, 26 principles, 77 techniques, 9 commands, 5 agents (`comment-sicko`, `researcher`, `reviewer`, `scout`, `security-reviewer`). MIT licensed, version 0.11.2.
+- Size: 27 skills, 34 playbooks, 26 principles, 79 techniques, 9 commands, 5 agents (`comment-sicko`, `researcher`, `reviewer`, `scout`, `security-reviewer`). MIT licensed, version 0.11.2.
 - Honest limit: on the one measured feature fixture a plain agent also finished 5/5 runs at lower median usage; deepmodebot adds review gates and proof, not speed.
 
 ## Docs
@@ -62,8 +62,8 @@ deepmodebot is written for omp first; other harnesses get a translation map of o
 - [github-app technique](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/techniques/github-app.md): setup with `dmb github-app install`, running the poller, bot.json, opt-out, safety
 - [pr-conversation technique](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/techniques/pr-conversation.md): the author, reviewer and verifier turns over ACP, the panel, and every merge gate
 - [issue-conversation technique](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/techniques/issue-conversation.md): plan, critique and answer in the issue thread, then build on the owner's issues
-- [SKILL.md](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/SKILL.md): the compact (<15 KB) router, core rules, and pointers of the deepmodebot skill
-- [Catalog](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/catalog.md): full lookup tables for the 30 playbooks, 26 principles, and 77 techniques
+- [SKILL.md](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/SKILL.md): the compact (<16 KB) router, core rules, and pointers of the deepmodebot skill
+- [Catalog](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/catalog.md): full lookup tables for the 34 playbooks, 26 principles, and 79 techniques
 - [Workspace map](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/techniques/workspace-map.md): automatic zero-bloat memory-mapped SQLite/FTS5 index (fast offline git-only overview auto-injected on deepmodebot slash commands in Antigravity, writing `.scratch/workspace-map.db` and skipping creation on read-only commands when absent; Route Step 1 across harnesses; live Orca/PR state on demand via `workspaces`/`prs`) for ~300-token repo orientation, worktrees, own PRs, and manifest state
 - [Tool routing](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/deepmodebot/references/techniques/tool-routing.md): select supporting skills and available capabilities without widening permissions
 - [LangChain ecosystem](https://github.com/TimothyVang/deepmodebot/blob/main/plugins/deepmodebot/skills/agent-harnesses/references/langchain-ecosystem.md): LangChain, LangGraph, Deep Agents and LangSmith decisions

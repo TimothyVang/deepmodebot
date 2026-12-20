@@ -32,8 +32,7 @@ pub const FLEXIBLE_SIZE_MODES: &[&str] = &[
     "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
     "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
     "create-formal-verification-skill", "maintain-formal-verification-skill", "outer-loop-intake",
-    "automate-me", "motion-graphics", "no-prose", "typescript-best-practices", "autonomous-run",
-    "autopilot-full", "autopilot-stack",
+    "automate-me", "motion-graphics", "no-prose", "typescript-best-practices",
 ];
 
 fn size_rank(size: &str) -> usize {

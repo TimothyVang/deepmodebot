@@ -2501,6 +2501,10 @@ fn test_autoroute_surfaces_no_prose_typescript_and_multi_phase_plan() {
     assert!(!near_hints.iter().any(|v| v.as_str() == Some("no-prose")));
     assert!(!near_hints.iter().any(|v| v.as_str() == Some("typescript-best-practices")));
     assert!(!near_hints.iter().any(|v| v.as_str() == Some("multi-phase-plan")));
+
+    assert!(!autoroute::FLEXIBLE_SIZE_MODES.contains(&"autonomous-run"));
+    assert!(!autoroute::FLEXIBLE_SIZE_MODES.contains(&"autopilot-full"));
+    assert!(!autoroute::FLEXIBLE_SIZE_MODES.contains(&"autopilot-stack"));
 }
 
 #[test]
