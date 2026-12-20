@@ -202,8 +202,8 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
 }
 
 fn invoked_in_place(mut expr: tree_sitter::Node<'_>, source: &str, db: bool) -> bool {
-    while let Some(group) = expr.parent().filter(|p| p.kind() == "parenthesized_expression") {
-        expr = group;
+    while let Some(wrapper) = expr.parent().filter(|p| js_runtime_operand(*p) == Some(expr)) {
+        expr = wrapper;
     }
     let Some(parent) = expr.parent() else { return false };
     if parent.child_by_field_name("function") == Some(expr) {
@@ -246,19 +246,28 @@ fn js_child(node: tree_sitter::Node<'_>, only: bool) -> Option<tree_sitter::Node
     (!only || children.next().is_none()).then_some(first)
 }
 
+fn js_runtime_operand(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    if node.has_error() {
+        return None;
+    }
+    match node.kind() {
+        "parenthesized_expression" | "non_null_expression" => js_child(node, true),
+        "as_expression" | "satisfies_expression" => js_child(node, false),
+        "type_assertion" => {
+            let mut cursor = node.walk();
+            let mut runtime = node.named_children(&mut cursor)
+                .filter(|child| !child.is_extra() && child.kind() != "type_arguments");
+            runtime.next().filter(|_| runtime.next().is_none())
+        }
+        _ => None,
+    }
+}
+
 fn js_expression(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
     while !node.has_error() {
         let inner = match node.kind() {
-            "parenthesized_expression" | "statement_block" | "expression_statement"
-            | "return_statement" | "non_null_expression" => js_child(node, true),
-            "as_expression" | "satisfies_expression" => js_child(node, false),
-            "type_assertion" => {
-                let mut cursor = node.walk();
-                let mut runtime = node.named_children(&mut cursor)
-                    .filter(|child| !child.is_extra() && child.kind() != "type_arguments");
-                runtime.next().filter(|_| runtime.next().is_none())
-            }
-            _ => None,
+            "statement_block" | "expression_statement" | "return_statement" => js_child(node, true),
+            _ => js_runtime_operand(node),
         };
         let Some(inner) = inner else { break };
         node = inner;
@@ -879,6 +888,24 @@ mod tests {
             assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14, 15, 16, 18, 19]);
             let queries: Vec<_> = hits.iter().filter(|f| f.rule_id == "PERF-DB-001").map(|f| f.line).collect();
             assert_eq!(queries, [11, 12, 15, 16, 18, 19]);
+        }
+    }
+
+    #[test]
+    fn js_perf_detects_queries_in_type_wrapped_callbacks() {
+        let source = r#"type Work = (row: string) => void;
+async function run(batches: string[][], button: EventTarget) {
+  for (const batch of batches) {
+    (batch.forEach)(/* per row */ (((row) => db.query(row)) as Work));
+    (batch.forEach)((((row) => (db.query)(row)) satisfies Work)!);
+    await (((async () => await fetch(batch[0])) as () => Promise<Response>))();
+    (button.addEventListener)('click', ((() => (db.query)(batch)) as EventListener));
+  }
+}"#;
+        for path in ["src/io.ts", "src/io.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|hit| (hit.line, hit.rule_id)).collect::<Vec<_>>(),
+                [(4, "PERF-DB-001"), (5, "PERF-DB-001"), (6, "PERF-ASYNC-002")]);
         }
     }
 
