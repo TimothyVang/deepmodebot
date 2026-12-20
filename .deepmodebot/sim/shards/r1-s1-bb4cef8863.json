@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "release-0118",
+    "cause_key": "Unsynchronized package and plugin versions leave users on old marketplace payloads after npm publication",
+    "domain": "harness",
+    "files": [
+      ".agents/plugins/marketplace.json",
+      "plugins/deepmodebot/.antigravity-plugin/plugin.json"
+    ],
+    "fixed": [
+      "plugin-upgrade",
+      "version-parity"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "maven",
+    "predicted": [
+      "plugin-upgrade",
+      "version-parity"
+    ],
+    "proposal_sha256": "bb4cef8863ef03a0deba2548938c8593fd589a21b6d568b82c3d0ef934620a55",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Synchronize plugin release metadata with npm and Cargo 0.11.8 for verified existing marketplace upgrades"
+  },
+  "name": "Unsynchronized package and plugin versions leave users on old marketplace payloads after npm publication",
+  "opened_round": 1,
+  "problem_id": "P-7250cc71",
+  "proposal_id": "r1-s1-bb4cef8863",
+  "schema_version": 1
+}
