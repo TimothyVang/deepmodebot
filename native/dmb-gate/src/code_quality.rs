@@ -4663,7 +4663,13 @@ fn summarize_metrics(
     summary
 }
 
-const AST_CACHE_SCHEMA: &str = "deepmodebot.ast-cache.v1";
+fn ast_cache_schema() -> &'static str {
+    static SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let analyzer_hash = sha256_hex(include_bytes!("code_quality.rs"));
+        format!("deepmodebot.ast-cache.v1:{}:{}", dmb_core::VERSION, &analyzer_hash[..16])
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedAstEntry {
@@ -4683,14 +4689,14 @@ fn stat_fingerprint_and_non_racy(fp: &Path) -> Option<(u64, u128, bool)> {
     let modified = meta.modified().ok()?;
     let mtime_ns = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let now_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let non_racy = mtime_ns > 0 && now_ns.saturating_sub(mtime_ns) > 2_000_000_000;
+    let non_racy = mtime_ns > 0 && now_ns.saturating_sub(mtime_ns) > 2_500_000_000;
     Some((meta.len(), mtime_ns, non_racy))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct AstCacheDisk {
+struct AstCacheDisk<T = BTreeMap<String, CachedAstEntry>> {
     schema: String,
-    entries: BTreeMap<String, CachedAstEntry>,
+    entries: T,
 }
 
 fn ast_cache_file(resolved_root: &Path, paths: &[String]) -> Option<PathBuf> {
@@ -4698,44 +4704,53 @@ fn ast_cache_file(resolved_root: &Path, paths: &[String]) -> Option<PathBuf> {
         return None;
     }
     let scratch = resolved_root.join(".scratch");
-    let meta = fs::symlink_metadata(&scratch).ok()?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return None;
-    }
-    Some(scratch.join("code-quality").join("ast-cache-v1.json"))
+    let file = scratch.join("code-quality").join("ast-cache-v1.json");
+    cache_location_safe(&file).then_some(file)
+}
+
+fn cache_location_safe(file: &Path) -> bool {
+    let Some(dir) = file.parent() else { return false };
+    let Some(scratch) = dir.parent() else { return false };
+    let valid_or_absent = |path: &Path, is_dir: bool| match fs::symlink_metadata(path) {
+        Ok(meta) => if is_dir { meta.is_dir() } else { meta.is_file() },
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    };
+    fs::symlink_metadata(scratch).is_ok_and(|meta| meta.is_dir())
+        && valid_or_absent(dir, true)
+        && valid_or_absent(file, false)
 }
 
 fn load_ast_cache(cache_path: Option<&Path>) -> BTreeMap<String, CachedAstEntry> {
     let Some(p) = cache_path else {
         return BTreeMap::new();
     };
+    let expected = ast_cache_schema();
     fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str::<AstCacheDisk>(&s).ok())
-        .filter(|d| d.schema == AST_CACHE_SCHEMA)
+        .filter(|d| d.schema == expected)
         .map(|d| d.entries)
         .unwrap_or_default()
 }
 
-fn save_ast_cache(cache_path: &Path, entries: BTreeMap<String, CachedAstEntry>) {
-    let Some(parent) = cache_path.parent() else {
+fn update_ast_cache(
+    cache_path: &Path,
+    outcomes: &[Option<(String, CachedAstEntry, bool)>],
+    previous_count: usize,
+) {
+    let valid = outcomes.iter().flatten();
+    if !valid.clone().any(|(_, _, changed)| *changed) && valid.clone().count() == previous_count {
         return;
-    };
-    if fs::create_dir_all(parent).is_err() {
+    }
+    if !cache_location_safe(cache_path) {
         return;
     }
     let disk = AstCacheDisk {
-        schema: AST_CACHE_SCHEMA.to_string(),
-        entries,
+        schema: ast_cache_schema().to_string(),
+        entries: valid.map(|(rel, entry, _)| (rel, entry)).collect::<BTreeMap<_, _>>(),
     };
-    let Ok(payload) = serde_json::to_vec(&disk) else {
-        return;
-    };
-    let tmp = parent.join(format!("ast-cache-v1.json.tmp.{}", dmb_core::crypto::random_hex(6)));
-    if fs::write(&tmp, payload).is_ok() && fs::rename(&tmp, cache_path).is_err() {
-        let _ = fs::remove_file(cache_path);
-        let _ = fs::rename(&tmp, cache_path);
-        let _ = fs::remove_file(&tmp);
+    if let Ok(payload) = serde_json::to_vec(&disk) {
+        let _ = dmb_core::paths::atomic_write_bytes(cache_path, &payload);
     }
 }
 
@@ -4773,18 +4788,26 @@ fn analyze_one_source_file(
     let is_test = is_test_path(&rel);
     let want_full = !is_test || include_tests;
     let stat_info = stat_fingerprint_and_non_racy(fp);
-    if let (Some((f_len, f_mtime, true)), Some(hit)) = (stat_info, prior_cache.get(&rel)) {
-        if hit.len == f_len && hit.mtime_ns == f_mtime && hit.is_test == is_test && (!want_full || (hit.summary.is_some() && hit.functions.is_some())) {
+    let prior = prior_cache.get(&rel).filter(|hit| {
+        hit.is_test == is_test && (!want_full || (hit.summary.is_some() && hit.functions.is_some()))
+    });
+    if let (Some((len, mtime, true)), Some(hit)) = (stat_info, prior) {
+        if hit.len == len && hit.mtime_ns == mtime {
             return Some((rel, hit.clone(), false));
         }
     }
     let text = read_capped_source_file(fp)?;
-    let (f_len, f_mtime, _) = stat_info.unwrap_or((text.len() as u64, 0, false));
+    let (f_len, f_mtime) = match stat_info {
+        Some((l, m, true)) => (l, m),
+        Some((l, _, false)) => (l, 0),
+        None => (text.len() as u64, 0),
+    };
     let content_sha = sha256_hex(text.as_bytes());
-    if let Some(hit) = prior_cache.get(&rel) {
-        if hit.sha256 == content_sha && hit.is_test == is_test && (!want_full || (hit.summary.is_some() && hit.functions.is_some())) {
-            return Some((rel, hit.clone(), false));
-        }
+    if let Some(hit) = prior.filter(|hit| hit.sha256 == content_sha) {
+        let mut entry = hit.clone();
+        entry.len = f_len;
+        entry.mtime_ns = f_mtime;
+        return Some((rel, entry, hit.len != f_len || hit.mtime_ns != f_mtime));
     }
     let ext = file_ext_lower(&rel);
     let raw_lines: Vec<&str> = text.lines().collect();
@@ -4821,33 +4844,24 @@ pub fn analyze_root(root: &Path, paths: &[String], include_tests: bool) -> ScanR
         analyze_one_source_file(&resolved, fp, include_tests, &prior_cache)
     });
 
+    if let Some(path) = cache_path {
+        update_ast_cache(&path, &outcomes, prior_cache.len());
+    }
     let mut prod_functions = Vec::new();
     let mut file_summaries = Vec::new();
     let mut prod_files = 0usize;
     let mut prod_lines = 0usize;
     let mut test_files = 0usize;
     let mut test_lines = 0usize;
-    let mut next_cache = BTreeMap::new();
-    let mut any_recomputed = false;
-
-    for item in outcomes.into_iter().flatten() {
-        let (rel, entry, recomputed) = item;
-        any_recomputed |= recomputed;
+    for (_, entry, _) in outcomes.into_iter().flatten() {
         if entry.is_test && !include_tests {
             test_files += 1;
             test_lines += entry.sloc;
-        } else if let (Some(summary), Some(functions)) = (entry.summary.clone(), entry.functions.clone()) {
+        } else if let (Some(summary), Some(functions)) = (entry.summary, entry.functions) {
             prod_files += 1;
             prod_lines += summary.lines;
             file_summaries.push(summary);
             prod_functions.extend(functions);
-        }
-        next_cache.insert(rel, entry);
-    }
-
-    if let Some(ref cp) = cache_path {
-        if any_recomputed || next_cache.len() != prior_cache.len() {
-            save_ast_cache(cp, next_cache);
         }
     }
 
@@ -7641,12 +7655,23 @@ pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
         let r1 = analyze_root(&clean_repo.0, &[], false);
         let cache_file = clean_repo.0.join(".scratch/code-quality/ast-cache-v1.json");
         assert!(cache_file.is_file(), "expected ast-cache-v1.json when .scratch exists");
+        let racy_disk: AstCacheDisk = serde_json::from_str(&fs::read_to_string(&cache_file).unwrap()).unwrap();
+        assert_eq!(racy_disk.entries["lib.rs"].mtime_ns, 0, "racily-recent write must record mtime_ns=0 so lookup checks sha256");
         let r2 = analyze_root(&clean_repo.0, &[], false);
         assert_eq!(r1, r2, "cached ScanReport must match cold ScanReport identically");
 
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        fs::File::options().write(true).open(clean_repo.0.join("lib.rs")).unwrap().set_modified(old_time).unwrap();
+        let r_old1 = analyze_root(&clean_repo.0, &[], false);
+        assert_eq!(r_old1, r1, "unchanged content must promote to the stat fast path");
+        let non_racy_disk: AstCacheDisk = serde_json::from_str(&fs::read_to_string(&cache_file).unwrap()).unwrap();
+        assert!(non_racy_disk.entries["lib.rs"].mtime_ns > 0, "older file must record non-zero mtime_ns for stat fast-path");
+        let r_old2 = analyze_root(&clean_repo.0, &[], false);
+        assert_eq!(r_old1, r_old2, "stat fast-path must match cold ScanReport");
+
         fs::write(clean_repo.0.join("lib.rs"), "pub fn alpha(x: i32) -> i32 { x + 1                     }\n").unwrap();
         let r3 = analyze_root(&clean_repo.0, &[], false);
-        assert!(r3.functions[0].cyclomatic < r1.functions[0].cyclomatic, "same-byte-length edit must invalidate sha256 cache");
+        assert!(r3.functions[0].cyclomatic < r1.functions[0].cyclomatic, "same-byte-length edit must invalidate cache");
 
         fs::create_dir_all(clean_repo.0.join("tests")).unwrap();
         fs::write(clean_repo.0.join("tests/t_test.rs"), "pub fn helper() -> i32 { 42 }\n").unwrap();

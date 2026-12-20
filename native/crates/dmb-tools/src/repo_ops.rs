@@ -344,25 +344,30 @@ fn find_matching_catalog_key(
     name: &str,
     github_id: Option<u64>,
 ) -> Option<String> {
-    let low = name.to_ascii_lowercase();
-    repos
-        .iter()
-        .find(|(k, v)| k.to_ascii_lowercase() == low || (github_id.is_some() && v.github_id == github_id))
-        .map(|(k, _)| k.clone())
+    if let Some(id) = github_id {
+        if let Some((key, _)) = repos.iter().find(|(_, entry)| entry.github_id == Some(id)) {
+            return Some(key.clone());
+        }
+    }
+    repos.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned()
 }
 
 fn deduplicate_catalog_repos(repos: &mut BTreeMap<String, CatalogEntry>) {
     let old_repos = std::mem::take(repos);
     for (_, mut entry) in old_repos {
         entry.description = entry.description.trim().to_string();
-        if let Some(existing_key) = find_matching_catalog_key(repos, &entry.name, entry.github_id) {
-            if let Some(mut merged) = repos.remove(&existing_key) {
-                merge_duplicate_catalog_entry(&mut merged, entry);
-                repos.insert(merged.name.clone(), merged);
-            }
-        } else {
+        let matched = find_matching_catalog_key(repos, &entry.name, entry.github_id)
+            .and_then(|key| repos.remove(&key));
+        let Some(mut existing) = matched else {
             repos.insert(entry.name.clone(), entry);
+            continue;
+        };
+        if !matches!((existing.github_id, entry.github_id), (Some(a), Some(b)) if a != b) {
+            merge_duplicate_catalog_entry(&mut existing, entry);
+        } else if entry.last_seen > existing.last_seen {
+            existing = entry;
         }
+        repos.insert(existing.name.clone(), existing);
     }
 }
 
@@ -772,6 +777,10 @@ fn update_trending_catalog_entry(
     label: String,
     today_s: &str,
 ) {
+    if !entry.name.eq_ignore_ascii_case(&item.full_name) {
+        entry.name.clone_from(&item.full_name);
+        entry.url = format!("https://github.com/{}", item.full_name);
+    }
     if entry.github_id.is_none() {
         entry.github_id = item.id;
     }
@@ -781,7 +790,7 @@ fn update_trending_catalog_entry(
     if !parsed_pushed.is_empty() && parsed_pushed > entry.pushed.as_str() {
         entry.pushed = parsed_pushed.to_string();
     }
-    entry.stars = entry.stars.max(item.stargazers_count);
+    entry.stars = item.stargazers_count;
     if !clean_desc.is_empty() {
         entry.description = clean_desc;
     }
@@ -810,12 +819,16 @@ pub fn merge_trending_items(
         let parsed_pushed = item.pushed_at.get(..10).unwrap_or("");
         let clean_desc: String = item.description.trim().chars().take(DESCRIPTION_CHARS).collect();
         let clean_desc = clean_desc.trim().to_string();
-        let key = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
-            .unwrap_or_else(|| item.full_name.clone());
-        let entry = cat.repos.entry(key).or_insert_with(|| {
+        let prior = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
+            .and_then(|key| cat.repos.remove(&key))
+            .filter(|entry| !matches!((entry.github_id, item.id), (Some(a), Some(b)) if a != b));
+        let entry = if let Some(mut entry) = prior {
+            update_trending_catalog_entry(&mut entry, item, clean_desc, parsed_created, parsed_pushed, label, &today_s);
+            entry
+        } else {
             new_trending_catalog_entry(item, &clean_desc, parsed_created, parsed_pushed, &label, &today_s)
-        });
-        update_trending_catalog_entry(entry, item, clean_desc, parsed_created, parsed_pushed, label, &today_s);
+        };
+        cat.repos.insert(entry.name.clone(), entry);
     }
     cat.updated = Some(today_s);
 }
@@ -2245,5 +2258,20 @@ mod tests {
         let created_sec = readme.split("## Created in the last 30 days").nth(1).unwrap().split("\n## ").next().unwrap();
         assert!(!created_sec.contains("Scrapling"), "2024 repo must not appear in Created in the last 30 days");
         assert!(!created_sec.contains("FlashStates"), "repo with unknown created_at must not appear in Created in the last 30 days");
+        let mut refresh = scraped[0].clone();
+        refresh.stargazers_count = 65_000;
+        refresh.full_name = "NewOwner/Scrapling".into();
+        merge_trending_items(&mut cat, std::slice::from_ref(&refresh), today);
+        let renamed = &cat.repos["NewOwner/Scrapling"];
+        assert_eq!((renamed.stars, renamed.stars_first_seen), (65_000, 70_000));
+        assert_eq!(renamed.created, "2024-10-13");
+        assert!(!cat.repos.contains_key("D4Vinci/Scrapling"));
+        refresh.id = Some(99);
+        refresh.stargazers_count = 10;
+        merge_trending_items(&mut cat, &[refresh], today);
+        let replacement = &cat.repos["NewOwner/Scrapling"];
+        assert_eq!(replacement.github_id, Some(99));
+        assert_eq!(replacement.stars_first_seen, 10);
+        assert!(replacement.created.is_empty());
     }
 }

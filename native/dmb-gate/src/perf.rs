@@ -201,43 +201,19 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
     out
 }
 
-fn is_js_pacing_or_local_await(trim: &str) -> bool {
-    const PACING_CALLS: &[&str] = &[
-        "sleep(", "wait(", "delay(", "tween(", "fill(", "nextFrame(", "setTimeout(",
-        "requestAnimationFrame(", "gate(", "cycle(", "bakeOne(", "captureScreenshot",
-        "ev(", "execFile", "spawn(", "runCmd(", "runTlc", "presets(", "await null",
-    ];
-    PACING_CALLS.iter().any(|p| trim.contains(p))
+fn has_serial_await(line: &str) -> bool {
+    static AWAIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^\w$.])await\s+").expect("valid await boundary")
+    });
+    static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:null\b|(?:[\w$]+\.)*(?:sleep|wait|delay|tween|nextFrame|setTimeout|requestAnimationFrame)\s*\()").expect("valid timer call")
+    });
+    line.contains("await") && AWAIT.find_iter(line).any(|m| !TIMER.is_match(&line[m.end()..]))
 }
 
-fn is_js_serial_pump_header(trim: &str, rest_lines: &[&str]) -> bool {
-    let low = trim.to_ascii_lowercase();
-    if low.starts_with("for (;;)")
-        || low.starts_with("for(;;)")
-        || low.starts_with("while (true)")
-        || low.starts_with("while(true)")
-        || low.contains("queue.length")
-    {
-        return true;
-    }
-    let mut depth = trim.matches('{').count() as i32 - trim.matches('}').count() as i32;
-    for l in rest_lines.iter().take(120) {
-        let t = l.trim();
-        let is_early_or_paced = t.contains("return ")
-            || t.contains("return;")
-            || t == "break;"
-            || t.ends_with(" break;")
-            || t.contains("sleep(")
-            || t.contains(".wait(");
-        if is_early_or_paced && !t.starts_with("//") {
-            return true;
-        }
-        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
-        if depth <= 0 {
-            break;
-        }
-    }
-    false
+fn is_js_pump_header(line: &str) -> bool {
+    let header = line.split_once('{').map_or(line, |(header, _)| header).trim_end();
+    matches!(header, "for (;;)" | "for(;;)" | "while (true)" | "while(true)")
 }
 
 fn is_js_db_call(trim: &str) -> bool {
@@ -247,12 +223,11 @@ fn is_js_db_call(trim: &str) -> bool {
 }
 
 fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
-    let lines: Vec<&str> = text.lines().collect();
     let mut brace_depth: i32 = 0;
     let mut loop_frames: Vec<(i32, bool)> = Vec::new();
     let mut async_fn_depths: Vec<i32> = Vec::new();
 
-    for (idx, &raw) in lines.iter().enumerate() {
+    for (idx, raw) in text.lines().enumerate() {
         let ln = idx + 1;
         let trim = raw.trim();
         if trim.is_empty() || trim.starts_with("//") || trim.starts_with('*') {
@@ -261,17 +236,23 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
         let is_pattern_def = trim.contains("re.compile(") || trim.contains("low.contains(");
         let opens = trim.matches('{').count() as i32;
         let closes = trim.matches('}').count() as i32;
-        if (trim.contains("async ") || trim.starts_with("async(")) && (trim.contains("=>") || trim.contains("function")) && opens > 0 {
-            async_fn_depths.push(brace_depth + 1);
-        }
+        let async_start = trim.find("async ").or_else(|| trim.find("async("));
+        let outer = match async_start {
+            Some(start) if trim[start..].contains("=>") || trim[start..].contains("function") => {
+                if opens > closes {
+                    async_fn_depths.push(brace_depth + 1);
+                }
+                &trim[..start]
+            }
+            _ => trim,
+        };
         let active_loop = loop_frames.last().copied();
-        let nested_async = active_loop
-            .zip(async_fn_depths.last().copied())
-            .is_some_and(|((ld, _), ad)| ad > ld);
+        let nested_async = active_loop.is_some_and(|(ld, _)| {
+            async_fn_depths.iter().rev().any(|&ad| ad <= brace_depth && ad > ld)
+        });
 
         if let Some((_, is_pump)) = active_loop.filter(|_| !nested_async && !is_pattern_def) {
-            let has_await = trim.starts_with("await ") || trim.contains(" await ") || trim.contains("(await ");
-            if is_js_db_call(trim) {
+            if is_js_db_call(outer) {
                 out.push(PerfFinding {
                     rule_id: "PERF-DB-001",
                     severity: "high",
@@ -279,7 +260,7 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
                     line: ln,
                     message: "Database/ORM query inside loop triggers N+1 round trips; batch queries.",
                 });
-            } else if !is_pump && has_await && !is_js_pacing_or_local_await(trim) {
+            } else if !is_pump && has_serial_await(outer) {
                 out.push(PerfFinding {
                     rule_id: "PERF-ASYNC-002",
                     severity: "high",
@@ -291,8 +272,7 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
         }
 
         if (trim.starts_with("for ") || trim.starts_with("for(") || trim.starts_with("while ") || trim.starts_with("while(")) && opens > 0 {
-            let pump = is_js_serial_pump_header(trim, &lines[idx + 1..]);
-            loop_frames.push((brace_depth + 1, pump));
+            loop_frames.push((brace_depth + 1, is_js_pump_header(trim)));
         }
         brace_depth += opens - closes;
         loop_frames.retain(|&(d, _)| d <= brace_depth);
@@ -414,13 +394,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn js_perf_catches_real_n_plus_one_while_ignoring_animation_pumps_and_nested_handlers() {
-        let waterfall = "async function loadAll(ids) {\n  const out = [];\n  for (const id of ids) {\n    const res = await fetch(`/api/${id}`);\n    out.push(res);\n  }\n}\n";
-        let hits = scan_text("src/api.ts", waterfall);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].rule_id, "PERF-ASYNC-002");
+    fn js_perf_catches_real_n_plus_one_while_ignoring_timers_and_nested_handlers() {
+        let waterfalls = "async function loadAll(ids, prisma, api) {\n  for (const id of ids) {\n    const res = await fetch(`/api/${id}`);\n    if (!res.ok) return null;\n    const names = [1].map(x => { return x; });\n    await prisma.order.aggregate({ where: { id } });\n    await runLifecycle(id);\n    await api.prev(id);\n    await backfill(id);\n  }\n}\n";
+        let hits = scan_text("src/api.ts", waterfalls);
+        let hit_lines: Vec<usize> = hits.iter().map(|h| h.line).collect();
+        assert_eq!(hit_lines, vec![3, 6, 7, 8, 9], "guarded fetch, aggregate, lifecycle, prev, and backfill must all fire PERF-ASYNC-002: {hits:?}");
 
-        let benign = "for (const el of items) {\n  const onEnter = async () => {\n    await fetch('/hover');\n  };\n  el.addEventListener('mouseenter', onEnter);\n}\nasync function anim(steps, api) {\n  for (const s of steps) {\n    await api.wait(s);\n  }\n  for (const url of urls) {\n    const r = await fetch(url);\n    if (r.ok) return r;\n  }\n}\n";
+        let benign = "for (const el of items) {\n  const onEnter = async () => {\n    await fetch('/hover');\n  };\n  el.addEventListener('mouseenter', onEnter);\n}\nasync function anim(steps, api) {\n  for (const s of steps) {\n    await api.wait(s);\n    await sleep(50);\n    await requestAnimationFrame(() => {});\n  }\n  for (;;) {\n    await nextItem();\n  }\n}\n";
         assert!(scan_text("docs/ui.js", benign).is_empty());
+        let mixed = "for (const item of queue.length ? queue : fallback) {\n await sleep(1); await fetch(item);\n await fetch(item, { signal: delay(1) });\n await process(item, async () => { await delay(2); });\n}";
+        let hits = scan_text("src/jobs.js", mixed);
+        assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [2, 3, 4]);
+        assert!(hits.iter().all(|hit| hit.rule_id == "PERF-ASYNC-002"));
     }
 }
