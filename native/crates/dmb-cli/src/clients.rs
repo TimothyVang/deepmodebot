@@ -60,7 +60,6 @@ pub fn install_omp_contain_extension(pkg_root: &Path, home: &Path) -> bool {
         return false;
     }
     let dst = ext_dir.join("omp-contain-link.ts");
-    // A user who renamed the hook to `.disabled` turned deepmodebot's omp hooks off; keep it off.
     if ext_dir.join("omp-contain-link.ts.disabled").exists() && !dst.exists() {
         return false;
     }

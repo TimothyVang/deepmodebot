@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "omp-disabled-hook",
+    "cause_key": "deepmodebot setup and hourly auto-update unconditionally reinstall omp-contain-link.ts even when a user disabled it as omp-contain-link.ts.disabled",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/clients.rs"
+    ],
+    "fixed": [
+      "disabled-omp-hook-stays-disabled"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "disabled-omp-hook-stays-disabled"
+    ],
+    "proposal_sha256": "2e6add0202458c774b33e52ea6e4ef6d710a3f97d769f1f20a09019d6fceec80",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Skip reinstalling omp-contain-link.ts when omp-contain-link.ts.disabled exists and omp-contain-link.ts is absent."
+  },
+  "name": "deepmodebot setup and hourly auto-update unconditionally reinstall omp-contain-link.ts even when a user disabled it as omp-contain-link.ts.disabled",
+  "opened_round": 1,
+  "problem_id": "P-af0c7448",
+  "proposal_id": "r1-s1-2e6add0202",
+  "schema_version": 1
+}
