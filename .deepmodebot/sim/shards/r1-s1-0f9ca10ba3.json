@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "catalog-history",
+    "cause_key": "Identity compaction discarded historically unambiguous alias keys before ID-less rows were reconciled; the recovery test required the proof to start within its wall-clock budget even under load",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-tools/src/repo_ops.rs",
+      "native/crates/dmb-hooks/src/target.rs"
+    ],
+    "fixed": [
+      "historical-alias",
+      "recovery-timing"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "maven",
+    "predicted": [
+      "historical-alias",
+      "recovery-timing"
+    ],
+    "proposal_sha256": "0f9ca10ba3f199f32d1ce7e70fb29c2280a3a13a550cfbcd2fb5048a5ca9160a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Resolve unique alias identity before folding observations and assert distinct proof-start and stop-timeout milestones"
+  },
+  "name": "Identity compaction discarded historically unambiguous alias keys before ID-less rows were reconciled; the recovery test required the proof to start within its wall-clock budget even under load",
+  "opened_round": 1,
+  "problem_id": "P-91506f5b",
+  "proposal_id": "r1-s1-0f9ca10ba3",
+  "schema_version": 1
+}

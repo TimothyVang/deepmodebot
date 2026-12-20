@@ -384,7 +384,29 @@ fn read_catalog_rows<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
     deserializer.deserialize_map(Rows)
 }
 
-fn reconcile_ids(rows: impl IntoIterator<Item = CatalogEntry>) -> Vec<(usize, CatalogEntry)> {
+fn unique_alias_ids(rows: &[CatalogEntry]) -> BTreeMap<String, Option<u64>> {
+    let mut aliases = BTreeMap::new();
+    for row in rows {
+        if let Some(id) = row.github_id {
+            aliases.entry(row.name.to_ascii_lowercase())
+                .and_modify(|known| {
+                    if *known != Some(id) {
+                        *known = None;
+                    }
+                })
+                .or_insert(Some(id));
+        }
+    }
+    aliases
+}
+
+fn reconcile_ids(mut rows: Vec<CatalogEntry>) -> Vec<(usize, CatalogEntry)> {
+    let aliases = unique_alias_ids(&rows);
+    for row in &mut rows {
+        if row.github_id.is_none() {
+            row.github_id = aliases.get(&row.name.to_ascii_lowercase()).copied().flatten();
+        }
+    }
     let mut by_id = BTreeMap::<u64, (usize, CatalogEntry)>::new();
     let mut pending = Vec::new();
     for (index, mut entry) in rows.into_iter().enumerate() {
@@ -408,15 +430,17 @@ fn reconcile_ids(rows: impl IntoIterator<Item = CatalogEntry>) -> Vec<(usize, Ca
 
 fn normalize_rows(rows: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<String, CatalogEntry> {
     let mut names = BTreeMap::<String, CatalogEntry>::new();
-    for (_, entry) in reconcile_ids(rows) {
+    for (_, entry) in reconcile_ids(rows.into_iter().collect()) {
         let key = entry.name.to_ascii_lowercase();
         let Some(mut prior) = names.remove(&key) else {
             names.insert(key, entry);
             continue;
         };
-        if !matches!((prior.github_id, entry.github_id), (Some(a), Some(b)) if a != b) {
+        if prior.github_id == entry.github_id {
             merge_duplicate_catalog_entry(&mut prior, entry);
-        } else if observation_rank(&entry) >= observation_rank(&prior) {
+        } else if (entry.github_id.is_some(), observation_rank(&entry))
+            >= (prior.github_id.is_some(), observation_rank(&prior))
+        {
             prior = entry;
         }
         names.insert(key, prior);
@@ -2264,6 +2288,32 @@ mod tests {
         merge_trending_items(&mut cat, &[item], today);
         let row = &cat.repos["EXAMPLE/PROBE"];
         assert_eq!((row.first_seen.as_str(), row.stars_first_seen), ("2026-12-20", 18));
+    }
+
+    #[test]
+    fn test_trending_links_idless_observations_to_unambiguous_historical_names() {
+        let older = r#""sable/new-probe":{"name":"sable/new-probe","url":"https://github.com/sable/new-probe","github_id":3801,"stars":15,"first_seen":"2026-11-03","stars_first_seen":9,"last_seen":"2026-12-01","created":"2021-09-02"}"#;
+        let newer = r#""sable/old-probe":{"name":"sable/old-probe","url":"https://github.com/sable/old-probe","github_id":3801,"stars":16,"first_seen":"2026-11-04","stars_first_seen":10,"last_seen":"2026-12-14"}"#;
+        let decline = r#""SABLE/NEW-PROBE":{"name":"SABLE/NEW-PROBE","url":"https://github.com/SABLE/NEW-PROBE","stars":0,"first_seen":"2026-12-15","last_seen":"2026-12-15"}"#;
+        let reuse = r#""SABLE/new-probe":{"name":"SABLE/new-probe","url":"https://github.com/SABLE/new-probe","github_id":3802,"stars":3,"last_seen":"2026-12-14","created":"2025-01-01"}"#;
+        let parse = |rows: &[&str]| -> Catalog {
+            serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap()
+        };
+        for rows in [[older, newer, decline], [decline, newer, older]] {
+            let cat = parse(&rows);
+            assert_eq!(cat.repos.len(), 1);
+            let row = &cat.repos["SABLE/NEW-PROBE"];
+            assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(3801), 0, 9));
+            assert_eq!(row.first_seen, "2026-11-03");
+            assert_eq!(row.created, "2021-09-02");
+        }
+        for rows in [[older, reuse, newer, decline], [decline, newer, reuse, older]] {
+            let cat = parse(&rows);
+            assert_eq!(cat.repos.len(), 2);
+            assert_eq!(cat.repos["sable/old-probe"].stars_first_seen, 9);
+            let replacement = &cat.repos["SABLE/new-probe"];
+            assert_eq!((replacement.github_id, replacement.stars, replacement.created.as_str()), (Some(3802), 3, "2025-01-01"));
+        }
     }
 
     #[test]

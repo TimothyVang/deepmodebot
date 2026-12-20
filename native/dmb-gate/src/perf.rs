@@ -387,21 +387,42 @@ fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     remaining.by_ref().take(max_args - 1).all(pure_timer_arguments) && remaining.next().is_none()
 }
 
+fn erased_timer_subtree(node: tree_sitter::Node<'_>) -> bool {
+    node.parent().is_some_and(|parent| match parent.kind() {
+        "as_expression" | "satisfies_expression" => node.is_named() && !node.is_extra()
+            && js_child(parent, false) != Some(node),
+        "type_assertion" => node.kind() == "type_arguments",
+        "arrow_function" | "function_expression" => matches!(node.kind(), "type_annotation" | "type_parameters"),
+        _ => false,
+    })
+}
+
 fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
     let mut cursor = args.walk();
     loop {
         let node = cursor.node();
-        if node.is_missing() || node.kind() == "delete" || (node.is_named() && !node.is_extra()
+        let skip_children = if node.kind() == "formal_parameters" {
+            let mut params = node.walk();
+            if !node.named_children(&mut params).filter(|n| !n.is_extra())
+                .all(|param| inert_timer_parameter(param).is_some()) {
+                return false;
+            }
+            true
+        } else {
+            erased_timer_subtree(node)
+        };
+        if node.is_missing() || node.is_error() || node.kind() == "delete" || (!skip_children && node.is_named() && !node.is_extra()
             && !matches!(node.kind(), "arguments" | "identifier" | "property_identifier"
                 | "number" | "string" | "string_fragment" | "escape_sequence" | "template_string"
                 | "template_substitution" | "true" | "false" | "null" | "undefined" | "this"
                 | "parenthesized_expression" | "unary_expression" | "binary_expression"
                 | "ternary_expression" | "member_expression" | "subscript_expression"
-                | "arrow_function" | "function_expression" | "formal_parameters" | "statement_block"
-                | "expression_statement" | "return_statement")) {
+                | "arrow_function" | "function_expression" | "statement_block"
+                | "expression_statement" | "return_statement" | "as_expression" | "satisfies_expression"
+                | "type_assertion" | "non_null_expression")) {
             return false;
         }
-        if cursor.goto_first_child() {
+        if !skip_children && cursor.goto_first_child() {
             continue;
         }
         while !cursor.goto_next_sibling() {
@@ -696,6 +717,30 @@ mod tests {
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 7], "{path}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn js_perf_ignores_inert_timer_formals_and_type_assertions() {
+        let source = r#"async function pace(rows) {
+  for (const row of rows) {
+    await requestAnimationFrame((...unused) => {});
+    await setTimeout((unused = fetch(row)) => {}, 5);
+  }
+}"#;
+        for path in ["timer.js", "timer.ts", "timer.tsx"] {
+            assert_eq!(scan_text(path, source).iter().map(|hit| hit.line).collect::<Vec<_>>(), [4]);
+        }
+        let typed = r#"async function pace(rows, delay: number) {
+  for (const row of rows) {
+    await setTimeout((...unused: string[]): void => {}, (delay as number) * 2);
+    await new Promise(ok => setTimeout(ok, delay satisfies number));
+    await setTimeout(() => {}, (fetch(row) as unknown as number) * 2);
+    await sleep((delay!) + 1);
+  }
+}"#;
+        for path in ["timer.ts", "timer.tsx"] {
+            assert_eq!(scan_text(path, typed).iter().map(|hit| hit.line).collect::<Vec<_>>(), [5]);
         }
     }
 

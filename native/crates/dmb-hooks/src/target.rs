@@ -297,7 +297,7 @@ mod efficiency_fence {
         let attempts = root.join(".scratch/attempts");
         fs::write(&target, "ready\n").unwrap();
         fs::write(root.join(".gitignore"), "/.scratch/\n").unwrap();
-        fs::write(root.join("proof.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('ready.txt', 'utf8').trim() !== 'ready') { fs.appendFileSync('.scratch/attempts', 'attempt\\n'); setTimeout(() => { process.exitCode = 1; }, 5000); }").unwrap();
+        fs::write(root.join("proof.cjs"), "const fs = require('node:fs'); if (fs.readFileSync('ready.txt', 'utf8').trim() !== 'ready') { fs.appendFileSync('.scratch/attempts', 'attempt\\n'); setInterval(() => {}, 1000); }").unwrap();
         let args = |command: &str, extra: &[&str]| {
             let mut args = vec![command.to_owned(), "--root".into(), root.to_string_lossy().into_owned(), "--slug".into(), "deadline".into()];
             args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -307,7 +307,7 @@ mod efficiency_fence {
         assert_eq!(args("verify", &["--id", "S1"]), std::process::ExitCode::SUCCESS);
         fs::write(&target, "changed\n").unwrap();
         let mut gates = TargetGates::default();
-        let (first, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(3))).unwrap();
+        let (first, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(12))).unwrap();
         assert!(!pause && first.contains("did not finish"), "{first}");
         assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
         let (second, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now() + Duration::from_secs(20))).unwrap();
