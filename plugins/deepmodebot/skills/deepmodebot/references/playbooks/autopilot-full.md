@@ -2,7 +2,7 @@
 
 **You own the verdicts, never the PRs. One owner carries each PR from build to merge, and nothing merges until an independent swarm, which never wrote the code, has proven the code that lands.**
 
-A verdict covers one patch and green CI covers one head. Step 4 runs a full swarm once, and again only for a major change. The patch-id rule in `references/playbooks/shipping.md` can carry a lane's result, and every new head needs its own green CI.
+A verdict covers one head and green CI covers one head. The patch-id rule in `references/playbooks/shipping.md` can carry an unchanged lane's result, while every candidate merge head still needs fresh review, panel votes, and green CI.
 
 1. **The operator's gates come first.** The grant covers only the queue's items, so items the operator names as theirs and PRs outside the queue stop at merge-ready. A request to state the plan is not a go.
 2. **Spawn one owner per PR, and keep its work where a replacement can find it.** Resolve the forge once (`gh` by default). Each owner runs in an isolated worktree, opens its PR per `references/playbooks/opening-a-pr.md`, proves the change on the real artifact, babysits to green per `references/playbooks/babysit.md`, and merges once steps 4 and 5 clear it. Where that playbook says to report a rebase, the owner rebases its own branch and publishes it with `git push --force-with-lease`.

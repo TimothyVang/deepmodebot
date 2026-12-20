@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "port-lauren-tan-workflows",
+    "cause_key": "P-068569db",
+    "domain": "harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/autopilot-full.md"
+    ],
+    "fixed": [
+      "synced-34-79-and-16kb-across-all-docs"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "synced-34-79-and-16kb-across-all-docs"
+    ],
+    "proposal_sha256": "64af5b0c1e8c53c1c3bf3bbd68ed9d1ba0a172b162e84e12d07c9b691c489588",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Align autopilot-full.md summary header with step 4 shipping.md head-verdict rule and sync remaining 34/79 and <16 KB doc counts."
+  },
+  "name": "deepmodebot lacked upstream workflow playbooks (autonomous-run, autopilot-full, autopilot-stack, multi-phase-plan), techniques (no-prose, typescript-best-practices), and 2026 inner-loop lessons",
+  "opened_round": 2,
+  "problem_id": "P-068569db",
+  "proposal_id": "r2-s1-64af5b0c1e",
+  "schema_version": 1
+}
