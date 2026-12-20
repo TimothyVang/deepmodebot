@@ -448,15 +448,26 @@ fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
     }
 }
 
+fn js_direct_timer(call: tree_sitter::Node<'_>, callee: tree_sitter::Node<'_>, source: &str) -> bool {
+    matches!(js_identifier(js_expression(callee), source).as_deref(),
+        Some("sleep" | "setTimeout" | "requestAnimationFrame"))
+        && ordinary_arguments(call).is_some_and(pure_timer_arguments)
+}
+
+fn extends_js_call(node: tree_sitter::Node<'_>) -> bool {
+    node.parent().is_some_and(|parent| match parent.kind() {
+        "call_expression" => parent.child_by_field_name("function") == Some(node),
+        "member_expression" | "subscript_expression" => parent.child_by_field_name("object") == Some(node),
+        _ => false,
+    })
+}
+
 fn js_timer(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let value = js_expression(value);
     match value.kind() {
         "null" => true,
-        "call_expression" => value.child_by_field_name("function").is_some_and(|name| {
-            matches!(js_identifier(js_expression(name), source).as_deref(),
-                Some("sleep" | "setTimeout" | "requestAnimationFrame"))
-                && ordinary_arguments(value).is_some_and(pure_timer_arguments)
-        }),
+        "call_expression" => value.child_by_field_name("function")
+            .is_some_and(|callee| js_direct_timer(value, callee, source)),
         "new_expression" => pure_timer_promise(value, source),
         _ => false,
     }
@@ -466,10 +477,13 @@ fn serial_js_await(node: tree_sitter::Node<'_>, source: &str) -> bool {
     match node.kind() {
         "await_expression" => js_child(node, false).is_some_and(|v| !js_timer(v, source)),
         "call_expression" if node.child_by_field_name("function").is_some_and(|n| &source[n.byte_range()] == "await") => {
-            let chained = node.parent().is_some_and(|p| matches!(p.kind(), "member_expression" | "call_expression"));
-            chained || !node.child_by_field_name("arguments")
-                .and_then(|args| js_child(args, true))
-                .is_some_and(|v| js_timer(v, source))
+            let Some(operand) = ordinary_arguments(node).and_then(|args| js_child(args, true)) else { return true };
+            if let Some(call) = node.parent().filter(|parent| parent.kind() == "call_expression"
+                && parent.child_by_field_name("function") == Some(node))
+            {
+                return extends_js_call(call) || !js_direct_timer(call, operand, source);
+            }
+            extends_js_call(node) || !js_timer(operand, source)
         }
         _ => false,
     }
@@ -733,6 +747,27 @@ mod tests {
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 7], "{path}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn js_perf_normalizes_grouped_callees_without_ignoring_chained_work() {
+        let source = r#"async function pace(rows) {
+  for (const row of rows) {
+    await /* pacing */ (s\u0065tTimeout)(() => {}, 1000 / 60);
+    await (setTimeout)(() => {}, 3);
+    await (sle\u0065p)(5);
+    await (requestAnimation\u0046rame)(() => {});
+    await (sleep)(fetch(row));
+    await (sleep)(5).then(() => fetch(row));
+    await (sleep(5)).then(() => fetch(row));
+    await (fetch)(row);
+    consume(await (sleep(5)));
+  }
+}"#;
+        for path in ["timer.js", "timer.ts", "timer.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [7, 8, 9, 10], "{path}: {hits:?}");
         }
     }
 
