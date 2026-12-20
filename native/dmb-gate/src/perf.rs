@@ -248,9 +248,21 @@ fn js_child(node: tree_sitter::Node<'_>, only: bool) -> Option<tree_sitter::Node
 }
 
 fn js_expression(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
-    while matches!(node.kind(), "parenthesized_expression" | "statement_block" | "expression_statement" | "return_statement") {
-        let Some(child) = js_child(node, true) else { break };
-        node = child;
+    while !node.has_error() {
+        let inner = match node.kind() {
+            "parenthesized_expression" | "statement_block" | "expression_statement"
+            | "return_statement" | "non_null_expression" => js_child(node, true),
+            "as_expression" | "satisfies_expression" => js_child(node, false),
+            "type_assertion" => {
+                let mut cursor = node.walk();
+                let mut runtime = node.named_children(&mut cursor)
+                    .filter(|child| !child.is_extra() && child.kind() != "type_arguments");
+                runtime.next().filter(|_| runtime.next().is_none())
+            }
+            _ => None,
+        };
+        let Some(inner) = inner else { break };
+        node = inner;
     }
     node
 }
@@ -742,6 +754,18 @@ mod tests {
         for path in ["timer.ts", "timer.tsx"] {
             assert_eq!(scan_text(path, typed).iter().map(|hit| hit.line).collect::<Vec<_>>(), [5]);
         }
+        let wrapped = r#"async function pace(rows) {
+  for (const row of rows) {
+    await new Promise<void>(ok => requestAnimationFrame(() => (ok() as void)));
+    await new Promise<void>(ok => requestAnimationFrame(() => (ok() satisfies void)));
+    await new Promise<void>(ok => requestAnimationFrame(() => (ok(fetch(row)) as void)));
+  }
+}"#;
+        for path in ["timer.ts", "timer.tsx"] {
+            assert_eq!(scan_text(path, wrapped).iter().map(|hit| hit.line).collect::<Vec<_>>(), [5]);
+        }
+        let angle = wrapped.replace("(ok() as void)", "<void>ok()").replace("(ok(fetch(row)) as void)", "<void>ok(fetch(row))");
+        assert_eq!(scan_text("timer.ts", &angle).iter().map(|hit| hit.line).collect::<Vec<_>>(), [5]);
     }
 
     #[test]

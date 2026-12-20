@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "timer-structure",
+    "cause_key": "Type erasure was applied in delay scanning but not the shared expression unwrapping used for resolver calls",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "resolver-type-erasure"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "resolver-type-erasure"
+    ],
+    "proposal_sha256": "263859824eb374f8d617dbb28123dcdec44db8339d4953c8a22684b1553858c1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Normalize runtime expression boundaries consistently in timer detection and preserve detection of type-asserted calls with effects"
+  },
+  "name": "Type erasure was applied in delay scanning but not the shared expression unwrapping used for resolver calls",
+  "opened_round": 1,
+  "problem_id": "P-6a1b64a8",
+  "proposal_id": "r1-s1-263859824e",
+  "schema_version": 1
+}
