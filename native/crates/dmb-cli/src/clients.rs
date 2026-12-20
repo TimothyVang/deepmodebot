@@ -234,7 +234,13 @@ pub fn installed_plugins<'a>(id: &'a str, inventory: &'a Value) -> Result<impl I
 pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
     let client = client_by_id(id)?;
     let inventory = run_json(run, client.bin, &["plugin", "list", "--json"])?;
-    let plugin = installed_plugins(id, &inventory).ok()?.next()?;
+    let plugin = if id == "omp" {
+        let group = inventory.get("marketplace")?.as_array()?.iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))?;
+        group.get("entries")?.as_array()?.first()?
+    } else {
+        installed_plugins(id, &inventory).ok()?.next()?
+    };
     plugin.get("version")?.as_str().map(str::to_string)
 }
 
@@ -503,6 +509,17 @@ pub fn uninstall_client<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) ->
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn doctor_checks_later_omp_groups_without_changing_installer_selection() {
+        let inventory = serde_json::json!({"marketplace": [
+            {"id": PLUGIN_ID, "entries": []},
+            {"id": PLUGIN_ID, "entries": [{"version": "0.11.9"}]},
+        ]});
+        let run = |_: &str, _: &[&str]| ok_res(inventory.to_string());
+        assert_eq!(installed_version("omp", &run), None);
+        assert_eq!(installed_plugins("omp", &inventory).unwrap().next().unwrap()["version"], "0.11.9");
+    }
 
     fn ok_res(out: impl Into<String>) -> CmdResult {
         let s = out.into();
