@@ -31,6 +31,10 @@ On disposable Git repos, verify `dmb prove` evaluates `0/100` open `cmd`/`test` 
 
 Set `delivery_repo`, `delivery_head`, `delivery_base`, and `delivery_workflow` on a goal with a passing local check. Run `dmb loop check <goal.md> --json` against the real forge before opening the PR, while it is open, and after the base workflow finishes. Only the exact local head merged to the named base with a successful push workflow at its merge SHA may pass. A fork, stale head, closed unmerged PR, or a pending or failed trunk run must not pass. Run `dmb loop run <goal.md> --dry-run` to inspect the next-step prompt without publishing anything.
 
+## Install identity and upgrade recovery
+
+Use a disposable home. Exercise the `autonomy_install` tests for same-version drift, competing upgrades, previous binary retention and recovery. Check `dmb doctor` reports executable and package hashes and rejects a stale PATH binary. `dmb update --dry-run --no-self-update` must not repair a pending journal; the next actual update must recover it first. Client marketplaces are external processes: verify each managed cache before treating a multi-client upgrade as complete.
+
 ## Three-reviewer panel cache
 
 - Every PR receives three independent verifier contexts at one head; all three votes must be valid and at least two must PASS.
