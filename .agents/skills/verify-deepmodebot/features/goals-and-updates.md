@@ -23,11 +23,17 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 ## Feedback before automation
 
-Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass. In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
+Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate feedback_`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass.
+In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing, and `guidance` (`state`, `next_action`, `resume_command`) plus `delivery` must reflect unstarted, SME-gated, sprint-deferred, checkpoint-paused, and PR delivery states.
+On disposable Git repos, verify `dmb prove` evaluates `0/100` open `cmd`/`test` specs on first run while skipping already-fresh specs, and `dmb start` without `--session` rebinds a completed sole session board while refusing to orphan an incomplete one. Use `evals/impact/run.py preflight` to check both original and reference controls without dispatching a model.
 
 ## PR delivery goals
 
 Set `delivery_repo`, `delivery_head`, `delivery_base`, and `delivery_workflow` on a goal with a passing local check. Run `dmb loop check <goal.md> --json` against the real forge before opening the PR, while it is open, and after the base workflow finishes. Only the exact local head merged to the named base with a successful push workflow at its merge SHA may pass. A fork, stale head, closed unmerged PR, or a pending or failed trunk run must not pass. Run `dmb loop run <goal.md> --dry-run` to inspect the next-step prompt without publishing anything.
+
+## Install identity and upgrade recovery
+
+Use a disposable home. Exercise the `autonomy_install` tests for same-version drift, competing upgrades, previous binary retention and recovery. Check `dmb doctor` reports executable and package hashes and rejects a stale PATH binary. `dmb update --dry-run --no-self-update` must not repair a pending journal; the next actual update must recover it first. Client marketplaces are external processes: verify each managed cache before treating a multi-client upgrade as complete.
 
 ## Three-reviewer panel cache
 

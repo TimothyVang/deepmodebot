@@ -273,12 +273,35 @@ fn report(results: &[clients::ClientResult], quiet: bool) -> bool {
     results.iter().all(|r| r.ok)
 }
 
-fn retain_previous_alias(dst: &Path, backup: &Path) -> Result<(), String> {
-    if let Err(e) = fs::remove_file(backup) {
-        if e.kind() != io::ErrorKind::NotFound {
-            return Err(format!("previous alias still in use {}: {e}", backup.display()));
+const RETIRED_PREFIX: &str = ".dmb-retired-";
+
+/// Frees `path` for reuse. Windows refuses to delete a file a running process executes but allows renaming it,
+/// so an in-use file moves aside under a retired name that `sweep_retired` deletes once the process exits.
+fn vacate(path: &Path) -> io::Result<()> {
+    let err = match fs::remove_file(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => e,
+    };
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(err) };
+    if !cfg!(windows) || err.kind() != io::ErrorKind::PermissionDenied {
+        return Err(err);
+    }
+    let retired = parent.join(format!("{RETIRED_PREFIX}{}-{}", dmb_core::crypto::random_hex(12), name.to_string_lossy()));
+    fs::rename(path, retired)
+}
+
+fn sweep_retired(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(RETIRED_PREFIX) {
+            let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+fn retain_previous_alias(dst: &Path, backup: &Path) -> Result<(), String> {
+    vacate(backup).map_err(|e| format!("previous alias still in use {}: {e}", backup.display()))?;
     fs::hard_link(dst, backup).or_else(|_| fs::copy(dst, backup).map(|_| ()))
         .map_err(|e| format!("failed retaining {}: {e}", dst.display()))
 }
@@ -309,7 +332,7 @@ fn copy_binary_file(src: &Path, dst: &Path) -> Result<(), String> {
             if !cfg!(windows) || err.kind() != io::ErrorKind::PermissionDenied || !backup.is_file() {
                 return Err(err);
             }
-            fs::remove_file(&backup)?;
+            vacate(&backup)?;
             fs::rename(dst, &backup)?;
             moved = true;
             fs::rename(&staged, dst)
@@ -325,6 +348,7 @@ fn copy_binary_file(src: &Path, dst: &Path) -> Result<(), String> {
         Ok(())
     })();
     let _ = fs::remove_file(staged);
+    sweep_retired(parent);
     result
 }
 
@@ -1637,6 +1661,38 @@ mod tests {
         assert_eq!(fs::read(&destination).unwrap(), b"next executable");
         assert_eq!(fs::read(&backups[0]).unwrap(), b"new executable");
         assert_eq!(fs::read_dir(&tmp).unwrap().count(), 3);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn autonomy_install_replaces_running_binary_whose_previous_alias_is_in_use() {
+        let tmp = std::env::temp_dir().join(format!("dmb-install-{}", dmb_core::crypto::random_hex(8)));
+        fs::create_dir_all(&tmp).unwrap();
+        let destination = tmp.join("dmb.exe");
+        let system_root = std::env::var_os("SystemRoot").unwrap();
+        fs::copy(Path::new(&system_root).join("System32").join("PING.EXE"), &destination).unwrap();
+        let mut running = std::process::Command::new(&destination)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        fs::rename(&destination, tmp.join(".dmb-previous-dmb.exe")).unwrap();
+        fs::write(&destination, b"current executable").unwrap();
+        let source = tmp.join("source");
+        fs::write(&source, b"new executable").unwrap();
+        let result = copy_binary_file(&source, &destination);
+        let _ = running.kill();
+        let _ = running.wait();
+        result.unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new executable");
+        fs::write(&source, b"next executable").unwrap();
+        copy_binary_file(&source, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"next executable");
+        let leftovers: Vec<_> = fs::read_dir(&tmp).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".dmb-retired-"))
+            .collect();
+        assert!(leftovers.is_empty(), "retired aliases not cleaned up once free: {leftovers:?}");
         fs::remove_dir_all(tmp).unwrap();
     }
 

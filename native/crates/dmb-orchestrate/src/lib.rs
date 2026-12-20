@@ -6,6 +6,7 @@ pub mod autoroute;
 pub mod cli;
 pub mod e2e;
 pub mod gen_ui;
+pub mod improve_ratchet;
 mod loop_delivery;
 pub mod loop_runner;
 pub mod prompt_tools;

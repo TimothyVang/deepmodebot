@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 pub const DEFAULT_TOP: usize = 10;
 pub const BRANCH_STEP: u128 = 3;
@@ -999,6 +1000,17 @@ pub struct HookCheckResult {
     pub reason: String,
     pub status: String,
     pub verdict: String,
+}
+
+impl From<GateVerdict> for HookCheckResult {
+    fn from(result: GateVerdict) -> Self {
+        Self {
+            block: result.block,
+            reason: result.reason,
+            status: result.status,
+            verdict: result.verdict,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5433,11 +5445,20 @@ pub fn record_receipt(
     if diff.files_compared.is_empty() || !is_git_repo(&resolved) {
         return Ok(None);
     }
+    let tree_sha = compute_code_tree_sha(&resolved, diff.base.as_deref(), &diff.files_compared, staged);
+    write_receipt(&resolved, diff, mode, staged, tree_sha).map(Some)
+}
+
+fn write_receipt(
+    root: &Path,
+    diff: &DiffReport,
+    mode: &str,
+    staged: bool,
+    tree_sha: String,
+) -> Result<Receipt, String> {
     let mut files = diff.files_compared.clone();
     files.sort();
     let base = diff.base.clone().unwrap_or_default();
-    let base_opt = (!base.is_empty()).then_some(base.as_str());
-    let tree_sha = compute_code_tree_sha(&resolved, base_opt, &files, staged);
     let digest = receipt_digest(&tree_sha, mode, staged, &base, &files);
     let receipt = Receipt {
         version: 1,
@@ -5453,7 +5474,7 @@ pub fn record_receipt(
         observed_utc: now_iso8601(),
         receipt_sha256: digest,
     };
-    let dir = state_dir(&resolved, true)?;
+    let dir = state_dir(root, true)?;
     let path = dir.join("receipt.json");
     if is_symlink(&path) {
         return Err(format!("refusing symlinked receipt: {}", path.display()));
@@ -5462,7 +5483,7 @@ pub fn record_receipt(
         serde_json::to_string_pretty(&receipt).map_err(|e| format!("serialize receipt: {e}"))?;
     atomic_write_text(&path, &format!("{serialized}\n"))
         .map_err(|e| format!("write receipt: {e}"))?;
-    Ok(Some(receipt))
+    Ok(receipt)
 }
 
 fn load_receipt(root: &Path) -> (Option<Receipt>, bool) {
@@ -6080,12 +6101,35 @@ pub fn hook_check(
         require_receipt,
         event == "pre-ship",
     );
-    HookCheckResult {
-        block: res.block,
-        reason: res.reason,
-        status: res.status,
-        verdict: res.verdict,
+    res.into()
+}
+
+pub fn check_omp_stop(root: &Path, deadline: Instant) -> HookCheckResult {
+    let check = || evaluate_gate(root, None, false, &[], true, false);
+    let verdict = check();
+    if refresh_stale_worktree_receipt(root, &verdict, deadline) {
+        return check().into();
     }
+    verdict.into()
+}
+
+fn refresh_stale_worktree_receipt(root: &Path, verdict: &GateVerdict, deadline: Instant) -> bool {
+    if verdict.verdict != "RECEIPT_REQUIRED" || verdict.acks_tampered {
+        return false;
+    }
+    let (Some(previous), false) = load_receipt(root) else {
+        return false;
+    };
+    let Some(diff) = &verdict.diff else {
+        return false;
+    };
+    if previous.staged
+        || previous.code_tree_sha == verdict.code_tree_sha
+        || Instant::now() >= deadline
+    {
+        return false;
+    }
+    write_receipt(root, diff, "diff", false, verdict.code_tree_sha.clone()).is_ok()
 }
 
 fn maybe_record_scan_receipt(root: &Path, report: &ScanReport, paths: &[String], no_receipt: bool) {

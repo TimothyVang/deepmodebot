@@ -23,7 +23,7 @@ Rules:
 - Measure it with `git diff --numstat <base>...<head>`. Sum both number columns over every row. Count the rows for files.
 - It must touch nothing about auth, permissions, secrets or credentials, input parsing at a trust boundary, database migrations, CI workflows, or agent config.
 - Anything else is M or L and takes the Steps below in full.
-- Select final verification by risk under pr-conversation step 6. A small diff never overrides stricter base-branch policy.
+- Every size S PR that merges still takes the 3-seat panel under pr-conversation step 6. A small diff never overrides stricter base-branch policy.
 
 Steps:
 
@@ -33,8 +33,8 @@ Steps:
 4. Review your own diff yourself against the **pr-review** checklist (`references/techniques/pr-review.md`), which is its four lenses and its smell baseline. Spawn no subagents and do not run PR-Agent. Done when every finding is fixed or dismissed with a reason and you have the pr-review line for the committed head.
 5. Open the PR as in Steps 6 to 11 below. Done when `gh pr view <n> --json isDraft,url` confirms the requested draft state and URL. Stop here for PR-only or hold requests.
 6. For an authorized merge, use **pr-conversation** (`references/techniques/pr-conversation.md`) for independent review and verification before landing. When the bot is already coordinating this PR, follow its result without starting another conversation.
-   Require the selected verification evidence at the exact head. Run **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
-   Done when the selected verification, required checks, applicable security audit and any base-branch check pass at that head.
+   Require a passing 3-seat panel at the exact head. Run **security-audit** (`references/techniques/security-audit.md`, blocking = P0) when opted in or touching auth, permissions, parsing, or secrets.
+   Done when the panel pass, required checks, applicable security audit and any base-branch check pass at that head.
 7. Follow the pinned merge procedure in pr-conversation step 7. Confirm `gh pr view <n> --json state` reports `MERGED`.
 8. Run the trunk check on the merge commit (pr-conversation step 8). Done when the repo check passes there, or a verifier passes it when no check is set, or a revert PR is open.
 
@@ -67,9 +67,9 @@ The S lane skips implementation-review subagents and PR-Agent. For PR-only reque
 
    Done when the body has `## Scope` and `## Verification`, its headings follow this order, and it is under 40 lines.
 9. Use `gh` for every PR operation (create, edit, view, watch, merge). Do not require Graphite. Done when every PR operation you ran was a `gh` command.
-10. Use one PR per independently reversible outcome. Batch related fixes before triggering another run. Split on separate risks, owners or release schedules. Stack = base-branch chain: root targets trunk; each child rebases onto its parent's exact tip and targets the parent (`gh pr create --base <parent-branch>`, retarget with `gh pr edit <pr> --base <parent-branch>`). When a parent merges, rebase its child onto trunk and retarget. Branch from trunk only for independent work; rebase on trunk before substantial stack work.
+10. Use one PR per independently reversible outcome. Batch related fixes before triggering another run. Split on separate risks, owners or release schedules. Open independent PRs in parallel, each from its own worktree, and push each when its proof passes. Never wait on another PR's checks, review or merge first. Stack = base-branch chain: root targets trunk; each child rebases onto its parent's exact tip and targets the parent (`gh pr create --base <parent-branch>`, retarget with `gh pr edit <pr> --base <parent-branch>`). When a parent merges, rebase its child onto trunk and retarget. Branch from trunk only for independent work; rebase on trunk before substantial stack work.
     Done when `gh pr view <n> --json baseRefName` shows trunk for the root and the parent's branch for each child.
-11. For authorized publication, push the feature branch once with `git push -u origin <branch>`. Reuse an existing PR for that head or run `gh pr create --base <base> --head <branch> --title "<title>" --body-file <file>`. Confirm the URL and head with `gh pr view <n> --json url,headRefOid,isDraft`. For a hold, human review or PR-only request, prevent automatic landing from the start. Use `--draft` when needed.
+11. For authorized publication, publish each ready head with `git push -u origin <branch>`. Push later verified changes on that branch as needed, batching related edits rather than pushing every edit. Reuse an existing PR for that head or run `gh pr create --base <base> --head <branch> --title "<title>" --body-file <file>`. Confirm the URL and head with `gh pr view <n> --json url,headRefOid,isDraft`. For a hold, human review or PR-only request, prevent automatic landing from the start. Use `--draft` when needed.
 12. Run the **pr-agent** technique (`references/techniques/pr-agent.md`) once per eligible head. Reuse the output in pr-conversation. On a machine without omp, report this and use pr-conversation review.
     The S lane skips this step.
     Done when describe, review, and improve ran on the current head and every finding has a triage outcome, or the report says why it was skipped.
@@ -82,7 +82,7 @@ The S lane skips implementation-review subagents and PR-Agent. For PR-only reque
 ## Gates
 
 - Continue authorized pushes and merges without another confirmation. Land an individual PR through pr-conversation and a stack through `references/playbooks/shipping.md`.
-- Apply the verification level in pr-conversation step 6, including the full panel when required.
+- Every PR merges on a 2-of-3 panel pass (pr-conversation step 6).
 - Do not babysit (watch checks, answer review) each PR of a stack. Finish the phase or stack first; then run a babysit pass (the single watcher in **babysit** step 4, `gh pr view --json reviews,comments`, and the **pr-review** technique steps 5-7 in PR mode on the current head) once the whole stack exists. Push back when feedback drifts from intent.
 - A subagent that opens a PR posts the URL and its review line and returns without babysitting or landing, unless its brief assigns that loop.
 - pr-review is evidence, not a gate: a clean review never waives the Verification section's real runs. Never report a review for a stale head SHA; a new push needs a new round.

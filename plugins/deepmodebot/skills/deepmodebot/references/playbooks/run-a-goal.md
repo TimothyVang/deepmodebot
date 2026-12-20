@@ -126,12 +126,11 @@ Both scales:
 - Stop only when the completion predicate is met (session scale step 1; at program scale, the goal's acceptance criteria), or on a genuine dead end (surface it rather than spin).
 - Never relax the predicate to declare victory.
 - Pace concurrency and token burn: set cost/iteration caps, pick tiers from benchmarks (`skill://agent-harnesses/references/delegation-efficiency.md`), switch to cheaper execution models at clean boundaries, pass paths instead of inline dumps, reuse warm workers, and on 429/quota limits back off or rotate model family rather than tight-looping retries.
-- Don't park reversible work for the human or use `ask`. Decide product and design calls yourself and log them (SKILL.md Autonomy). Surface only irreversible actions outside the grant, what only the user can supply, unverified complex-domain customer specs (**sme-review** + **questionnaire**), sprint feedback checkpoints, or a real dead end.
-- Push and open PRs as the work needs. Merges need a panel pass and go through `references/playbooks/shipping.md`.
+- Use the main skill's Route Step 0 at goal kickoff. During execution, decide and log reversible product and design calls yourself. Checkpoint slices that need user-only access or authorization and continue the others. Report unresolved blockers together.
+- Push and open independent PRs as each is ready. Review and CI on one branch must not hold up the others. Merges need a panel pass and go through `references/playbooks/shipping.md`.
 
 Program scale also:
 - Merging needs a **panel** pass (`references/techniques/panel.md`) at the current head plus a pr-review round on that head; landing goes through `references/playbooks/shipping.md`. A clean review never waives live proof, and a P2 doesn't block once it has a recorded dismissal.
-- Ask the user (`ask`) only for a hard stop or a dead end that survived a replan. Rebase mechanics, retries, CI flakes, review triage, product calls, merges, and "should I keep going" never reach the user.
 - Two failed retries on a unit → drop and replan, don't retry a third time.
 
 ## Evidence

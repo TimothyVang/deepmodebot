@@ -30,6 +30,12 @@ An enrichment transport outage stops further network enrichment within that refr
 These cases isolate input adapters and transport, not live API success.
 The running CLI above is the surface proof; record failed source/enrichment requests rather than claiming every candidate is current.
 
+## Frontend and motion checks
+
+Run `cargo test --manifest-path native/Cargo.toml -p dmb-tools --test tools_tests frontend_motion_100` for repository identities and rule links. Run `cargo test --manifest-path native/Cargo.toml -p dmb-gate --test frontend_motion_100_e2e` to check default CLI exits: violations of all 79 craft rules must fail without flags, and clean projects must pass. The fixtures verify detection, not rendered quality, WCAG conformance or licensing.
+
+Check mixed inputs, not just isolated examples. A guarded element or paused timeline must not excuse its neighbor. Extracting a still from a video is not an encode. Ignore commented commands and report missing package markers without claiming the underlying workflow is absent. Every corrected fixture must exit 0.
+
 ## Guidance probes
 
 Use a fresh, explicitly approved model-backed planning run with tools restricted to the current worktree and no implementation or external side effects.
