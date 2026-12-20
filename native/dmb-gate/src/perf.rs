@@ -350,10 +350,10 @@ fn timer_wrapper_bindings(callback: tree_sitter::Node<'_>, resolve: &str, source
     bindings.all(unshadowed)
 }
 
-fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
+fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str, forwards_value: bool) -> bool {
     let callback = js_expression(callback);
     if callback.kind() == "identifier" {
-        return js_identifier(callback, source).is_some_and(|name| name == resolve);
+        return !forwards_value && js_identifier(callback, source).is_some_and(|name| name == resolve);
     }
     if !matches!(callback.kind(), "arrow_function" | "function_expression") {
         return false;
@@ -371,15 +371,15 @@ fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -
 fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some((resolve, call)) = timer_executor(value, source) else { return false };
     let Some(timer) = call.child_by_field_name("function") else { return false };
-    let max_args = match &source[js_expression(timer).byte_range()] {
-        "setTimeout" => 2,
-        "requestAnimationFrame" => 1,
+    let (max_args, forwards_value) = match &source[js_expression(timer).byte_range()] {
+        "setTimeout" => (2, false),
+        "requestAnimationFrame" => (1, true),
         _ => return false,
     };
     let Some(args) = ordinary_arguments(call) else { return false };
     let Some(callback) = js_child(args, false) else { return false };
     let Some(resolve) = js_identifier(resolve, source) else { return false };
-    if !resolves_only(callback, &resolve, source) {
+    if !resolves_only(callback, &resolve, source, forwards_value) {
         return false;
     }
     let mut cursor = args.walk();
@@ -611,7 +611,7 @@ mod tests {
   for (const url of urls) {
     await /* pacing */ new Promise(resolve => setTimeout((resolve), 5));
     await (new Promise(/* executor */ function (resolve) { setTimeout(/* delay */ resolve, 1000 / 60); }));
-    await new Promise((/* param */ resolve) => { requestAnimationFrame(((resolve))); });
+    await new Promise((/* param */ resolve) => { requestAnimationFrame(() => ((resolve))()); });
     await sleep(fetch(url));
     await sleep(1, fetch(url));
     await setTimeout(() => fetch(url), 10);
@@ -696,6 +696,22 @@ mod tests {
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 7], "{path}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn js_perf_distinguishes_browser_frame_timestamp_from_empty_resolution() {
+        let source = r#"async function pace(rows) {
+  for (const row of rows) {
+    await new Promise(ok => requestAnimationFrame((/* callback */ ok)));
+    await new Promise(ok => requestAnimationFrame(timestamp => ok(timestamp)));
+    await new Promise(ok => requestAnimationFrame(() => ok()));
+    await new Promise(ok => setTimeout(ok, 5));
+  }
+}"#;
+        for path in ["timer.js", "timer.ts", "timer.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4], "{path}: {hits:?}");
         }
     }
 
