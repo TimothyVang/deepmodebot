@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>deepmodebot: the skill and plugin set for omp coding agents</title>
-<meta name="description" content="Open-source MIT plugin for omp (oh-my-pi): one /deep command routes work to 30 playbooks, blocks writes outside your repo, and lands pull requests only after a 3-verifier vote.">
+<meta name="description" content="Open-source MIT plugin for omp (oh-my-pi): one /deep command routes work to 34 playbooks, blocks writes outside your repo, and lands pull requests only after a 3-verifier vote.">
 <meta name="author" content="TimothyVang">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <link rel="canonical" href="https://timothyvang.github.io/deepmodebot/">
@@ -14,13 +14,13 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="deepmodebot">
 <meta property="og:title" content="deepmodebot: the skill and plugin set for omp coding agents">
-<meta property="og:description" content="One /deep command, 30 playbooks, a write guard for omp, and PR bots that merge only after three verifiers vote. MIT, on your own subscription.">
+<meta property="og:description" content="One /deep command, 34 playbooks, a write guard for omp, and PR bots that merge only after three verifiers vote. MIT, on your own subscription.">
 <meta property="og:url" content="https://timothyvang.github.io/deepmodebot/">
 <meta property="og:image" content="https://timothyvang.github.io/deepmodebot/share.jpg">
 <meta property="og:image:alt" content="deepmodebot running a task in omp: route, tests first, build, proof and a verifier panel.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="deepmodebot: the skill and plugin set for omp coding agents">
-<meta name="twitter:description" content="One /deep command, 30 playbooks, a write guard for omp, and PR bots gated by a 3-verifier vote. MIT.">
+<meta name="twitter:description" content="One /deep command, 34 playbooks, a write guard for omp, and PR bots gated by a 3-verifier vote. MIT.">
 <meta name="twitter:image" content="https://timothyvang.github.io/deepmodebot/share.jpg">
 <meta name="twitter:image:alt" content="deepmodebot running a task in omp: route, tests first, build, proof and a verifier panel.">
 <meta name="site-kind" content="software">
@@ -35,7 +35,7 @@
   "applicationSubCategory": "AI coding agent plugin",
   "operatingSystem": "Windows, macOS, Linux",
   "softwareVersion": "0.11.2",
-  "description": "Open-source MIT skill and plugin set for the omp (oh-my-pi) coding agent, also installable in Claude Code, Codex and Google Antigravity. One /deep command routes any task across 27 skills, 30 playbooks, 26 principles, 77 techniques, 9 commands, and 5 agents; hooks enforce repo containment; PR bots review, fix and merge your own pull requests only after three verifiers vote on the final head.",
+  "description": "Open-source MIT skill and plugin set for the omp (oh-my-pi) coding agent, also installable in Claude Code, Codex and Google Antigravity. One /deep command routes any task across 27 skills, 34 playbooks, 26 principles, 79 techniques, 9 commands, and 5 agents; hooks enforce repo containment; PR bots review, fix and merge your own pull requests only after three verifiers vote on the final head.",
   "url": "https://timothyvang.github.io/deepmodebot/",
   "downloadUrl": "https://github.com/TimothyVang/deepmodebot",
   "installUrl": "https://github.com/TimothyVang/deepmodebot#omp",
@@ -46,7 +46,7 @@
   "dateModified": "2026-11-22",
   "author": {"@type": "Person", "name": "TimothyVang", "url": "https://github.com/TimothyVang"},
   "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-  "featureList": ["/deep command that routes tasks to 30 playbooks", "Write guard hook for omp, which has no sandbox", "Delegation through omp task and scout subagents", "Skills addressed as skill:// paths", "PR review, fix and merge behind a 3-verifier panel", "Native plugin for omp, Claude Code, Codex and Google Antigravity"],
+  "featureList": ["/deep command that routes tasks to 34 playbooks", "Write guard hook for omp, which has no sandbox", "Delegation through omp task and scout subagents", "Skills addressed as skill:// paths", "PR review, fix and merge behind a 3-verifier panel", "Native plugin for omp, Claude Code, Codex and Google Antigravity"],
   "keywords": "omp, oh-my-pi, omp skills, omp plugin, coding agent skills, agent skills, AI code review, PR bots, verifier panel, Claude Code plugin, Codex plugin, Google Antigravity plugin, software factory"
 }
 </script>
@@ -168,7 +168,7 @@
       <div class="hero__text span-5">
         <p class="hero__kicker"><span class="dot" aria-hidden="true"></span>Version 0.11.2, MIT licensed</p>
         <h1 id="hero-h">The skill set for omp coding agents</h1>
-        <p class="hero__lead">One /deep command sends any task to one of 30 playbooks, proves the result on the running app, and lands a pull request only after three verifiers vote.</p>
+        <p class="hero__lead">One /deep command sends any task to one of 34 playbooks, proves the result on the running app, and lands a pull request only after three verifiers vote.</p>
         <div class="btn-row"><a class="btn btn--primary" href="#install">Get the omp plugin<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="https://github.com/TimothyVang/deepmodebot">See the source</a></div>
       </div>
       <div class="hero__media span-6 start-7" data-fx="painterly-landscape" data-fx-seed="11" role="img" aria-label="A deepmodebot run in omp: the task is routed to the feature playbook, tests are written first, the change is built and proved, and the verifier panel passes.">
@@ -224,12 +224,12 @@
               <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <span class="ui-win__crumb">deepmodebot <i>/</i> <b>Pull requests</b></span>
               <span class="ui-spacer"></span>
-              <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
+              <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
             </div>
             <div class="ui-win__body">
               <nav class="ui-win__side" aria-hidden="true">
-                <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 9h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9 4 3.5h8L13.5 9v3.5h-11z"/></svg>Open<em>2</em></span>
-                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg>Merged</span>
+                <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9 4 3.5h8L13.5 9v3.5h-11z"/></svg>Open<em>2</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg>Merged</span>
                 <span class="ui-win__label">Bots</span>
                 <span class="ui-win__nav"><span class="ui-win__hash">#</span>Reviewer</span>
                 <span class="ui-win__nav"><span class="ui-win__hash">#</span>Panel</span>
@@ -313,11 +313,11 @@
                   <div class="ui-checks__head"><div class="ui-title">Brief for task 2</div><span class="ui-spacer"></span><div class="ui-meta" data-checks-count>2 of 5</div></div>
                   <div class="ui-checks__bar"><i data-checks-bar style="--k:0.4"></i></div>
                   <ul class="ui-checks__list">
-                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Goal in one sentence</span></li>
-                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Absolute project root</span></li>
-                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Exact files it owns</span></li>
-                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">One acceptance check</span></li>
-                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Writes inside the root only</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Goal in one sentence</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Absolute project root</span></li>
+                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Exact files it owns</span></li>
+                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">One acceptance check</span></li>
+                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Writes inside the root only</span></li>
                   </ul>
                 </div>
               </div></div>
@@ -330,9 +330,9 @@
               <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max:400px;--ax:max(24px, 50% - 200px);--ay:calc(100% - 180px);--ay-sm:calc(100% - 180px)">
                 <div class="ui ui-notify" data-ui="notify">
                   <ul class="ui-notify__list" data-notify-list>
-                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8 11.8 4.2"/></svg></span><span class="ui-note__text"><span class="ui-note__title">omp-contain blocked edit<time>now</time></span><span class="ui-note__body">~/.ssh/config is outside the project</span></span></li>
-                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Allowed write<time>1m</time></span><span class="ui-note__body">.scratch/notes.md, inside the repo</span></span></li>
-                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Allowed write<time>3m</time></span><span class="ui-note__body">A folder you listed in .deepmodebot.json</span></span></li>
+                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8 11.8 4.2"/></svg></span><span class="ui-note__text"><span class="ui-note__title">omp-contain blocked edit<time>now</time></span><span class="ui-note__body">~/.ssh/config is outside the project</span></span></li>
+                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Allowed write<time>1m</time></span><span class="ui-note__body">.scratch/notes.md, inside the repo</span></span></li>
+                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Allowed write<time>3m</time></span><span class="ui-note__body">A folder you listed in .deepmodebot.json</span></span></li>
                   </ul>
                 </div>
               </div></div>
@@ -354,9 +354,9 @@
                 </div>
                 <div class="ui-search__group">References</div>
                 <ul class="ui-search__list" data-search-list>
-                  <li class="ui-search__row is-sel"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">playbooks/<b>feature</b>.md</span><span class="ui-search__m">30</span></li>
-                  <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">principles/<b>prove-it-works</b>.md</span><span class="ui-search__m">24</span></li>
-                  <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">techniques/<b>tdd</b>.md</span><span class="ui-search__m">52</span></li>
+                  <li class="ui-search__row is-sel"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">playbooks/<b>feature</b>.md</span><span class="ui-search__m">34</span></li>
+                  <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">principles/<b>prove-it-works</b>.md</span><span class="ui-search__m">26</span></li>
+                  <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t">techniques/<b>tdd</b>.md</span><span class="ui-search__m">79</span></li>
                 </ul>
                 <div class="ui-search__foot"><span>Loaded on demand</span><span>Not in context</span></div>
               </div>
