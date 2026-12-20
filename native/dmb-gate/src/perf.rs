@@ -213,8 +213,7 @@ fn invoked_in_place(mut expr: tree_sitter::Node<'_>, source: &str, db: bool) -> 
         return false;
     }
     parent.parent()
-        .and_then(|call| call.child_by_field_name("function"))
-        .and_then(|callee| callee.child_by_field_name("property"))
+        .and_then(js_call_property)
         .is_some_and(|method| matches!(&source[method.byte_range()],
             "forEach" | "map" | "flatMap" | "filter" | "reduce" | "reduceRight"
             | "some" | "every" | "find" | "findIndex" | "sort"))
@@ -489,10 +488,13 @@ fn serial_js_await(node: tree_sitter::Node<'_>, source: &str) -> bool {
     }
 }
 
+fn js_call_property(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    let callee = js_expression(node.child_by_field_name("function")?);
+    callee.child_by_field_name("property")
+}
+
 fn js_db_call(node: tree_sitter::Node<'_>, source: &str) -> bool {
-    node.child_by_field_name("function")
-        .and_then(|callee| callee.child_by_field_name("property"))
-        .is_some_and(|method| matches!(&source[method.byte_range()],
+    js_call_property(node).is_some_and(|method| matches!(&source[method.byte_range()],
             "query" | "execute" | "findUnique" | "findFirst" | "findMany" | "findOne"))
 }
 
@@ -867,13 +869,16 @@ mod tests {
     urls.forEach(/* per row */ (id => db.query(id)));
     urls.map(/* per row */ id => db.query(id));
     button.addEventListener("click", () => db.query(url));
+    (urls.forEach)(/* per row */ ((item) => db.query(item)));
+    (db.query)(url);
+    (button.addEventListener)("click", () => (db.query)(url));
   }
 }"#;
         for path in ["src/io.js", "src/io.ts", "src/io.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14, 15, 16]);
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14, 15, 16, 18, 19]);
             let queries: Vec<_> = hits.iter().filter(|f| f.rule_id == "PERF-DB-001").map(|f| f.line).collect();
-            assert_eq!(queries, [11, 12, 15, 16]);
+            assert_eq!(queries, [11, 12, 15, 16, 18, 19]);
         }
     }
 

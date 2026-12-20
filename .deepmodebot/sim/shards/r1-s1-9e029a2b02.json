@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "grouped-callee",
+    "cause_key": "Database and collection checks bypassed the expression normalizer when looking up member callees",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "grouped-database"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "grouped-database"
+    ],
+    "proposal_sha256": "9e029a2b021d08f93b8989344f0a7af076b463475d9a539feeaea5382b927906",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Resolve DB and collection member calls through the shared runtime-expression normalizer and exercise deferred handler controls"
+  },
+  "name": "Database and collection checks bypassed the expression normalizer when looking up member callees",
+  "opened_round": 1,
+  "problem_id": "P-b174070b",
+  "proposal_id": "r1-s1-9e029a2b02",
+  "schema_version": 1
+}
