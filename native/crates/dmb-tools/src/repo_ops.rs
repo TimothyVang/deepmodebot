@@ -300,10 +300,16 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
 }
 
 fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
-    if incoming.last_seen >= dst.last_seen {
+    let observed = |row: &CatalogEntry| {
+        row.stars != 0 || row.seen_in.iter().any(|source| source != "reference-library")
+    };
+    if (observed(&incoming), &incoming.last_seen, incoming.github_id.is_some())
+        >= (observed(dst), &dst.last_seen, dst.github_id.is_some())
+    {
         dst.name = incoming.name;
         dst.url = incoming.url;
         dst.stars = incoming.stars;
+        dst.last_seen = incoming.last_seen;
     }
     if dst.github_id.is_none() {
         dst.github_id = incoming.github_id;
@@ -328,9 +334,6 @@ fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry)
     dst.first_seen = pick_earlier_date(&dst.first_seen, &incoming.first_seen);
     if incoming.pushed > dst.pushed {
         dst.pushed = incoming.pushed;
-    }
-    if incoming.last_seen > dst.last_seen {
-        dst.last_seen = incoming.last_seen;
     }
     merge_unique_strings(&mut dst.topics, &incoming.topics);
     merge_unique_strings(&mut dst.seen_in, &incoming.seen_in);
@@ -2333,6 +2336,17 @@ mod tests {
             serde_json::to_string(&cat.repos["NewOwner/Scrapling"]).unwrap());
         let parsed: Catalog = serde_json::from_str(&historical).unwrap();
         assert_eq!(parsed.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut placeholder = earlier.clone();
+        placeholder.name = "newowner/scrapling".into();
+        placeholder.github_id = None;
+        placeholder.stars = 0;
+        placeholder.seen_in = vec!["reference-library".into()];
+        let observed = parsed.repos["NewOwner/Scrapling"].clone();
+        for order in [[observed.clone(), placeholder.clone()], [placeholder, observed]] {
+            let rows = normalize_rows(order);
+            assert_eq!(rows["NewOwner/Scrapling"].stars, 65_000);
+            assert_eq!(rows["NewOwner/Scrapling"].github_id, Some(77));
+        }
         let mut moved = refresh.clone();
         moved.full_name = "OtherOwner/Scrapling".into();
         refresh.id = Some(99);

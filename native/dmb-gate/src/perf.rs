@@ -201,7 +201,26 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
     out
 }
 
-fn inside_js_loop(mut node: tree_sitter::Node<'_>) -> bool {
+fn invoked_in_place(mut expr: tree_sitter::Node<'_>, source: &str, db: bool) -> bool {
+    while let Some(group) = expr.parent().filter(|p| p.kind() == "parenthesized_expression") {
+        expr = group;
+    }
+    let Some(parent) = expr.parent() else { return false };
+    if parent.child_by_field_name("function") == Some(expr) {
+        return true;
+    }
+    if !db || parent.kind() != "arguments" || parent.named_child(0) != Some(expr) {
+        return false;
+    }
+    parent.parent()
+        .and_then(|call| call.child_by_field_name("function"))
+        .and_then(|callee| callee.child_by_field_name("property"))
+        .is_some_and(|method| matches!(&source[method.byte_range()],
+            "forEach" | "map" | "flatMap" | "filter" | "reduce" | "reduceRight"
+            | "some" | "every" | "find" | "findIndex" | "sort"))
+}
+
+fn inside_js_loop(mut node: tree_sitter::Node<'_>, source: &str, db: bool) -> bool {
     while let Some(parent) = node.parent() {
         match parent.kind() {
             "for_statement" | "for_in_statement" | "while_statement" | "do_statement" => {
@@ -211,11 +230,7 @@ fn inside_js_loop(mut node: tree_sitter::Node<'_>) -> bool {
             }
             "arrow_function" | "function_expression" | "function_declaration"
             | "method_definition" | "generator_function" | "generator_function_declaration" => {
-                let mut expr = parent;
-                while let Some(group) = expr.parent().filter(|p| p.kind() == "parenthesized_expression") {
-                    expr = group;
-                }
-                if expr.parent().and_then(|p| p.child_by_field_name("function")) != Some(expr) {
+                if !invoked_in_place(parent, source, db) {
                     return false;
                 }
             }
@@ -235,7 +250,7 @@ fn js_timer(node: tree_sitter::Node<'_>, source: &str) -> bool {
         }),
         "new_expression" => {
             static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                regex::Regex::new(r"^new\s+Promise\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:setTimeout|requestAnimationFrame)\s*\(\s*([\w$]+)\s*(?:,\s*[\w$.]+\s*)?\)\s*\)$").expect("valid Promise timer")
+                regex::Regex::new(r"^new\s+Promise\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:\{\s*)?(?:setTimeout|requestAnimationFrame)\s*\(\s*([\w$]+)\s*(?:,\s*[\w$.]+\s*)?\)\s*(?:;?\s*\}\s*)?\)$").expect("valid Promise timer")
             });
             TIMER.captures(&source[value.byte_range()]).is_some_and(|c| c[1] == c[2])
         }
@@ -288,7 +303,7 @@ fn scan_js_perf(rel: &str, text: &str, ext: &str, out: &mut Vec<PerfFinding>) {
                 .is_some_and(|callee| &text[callee.byte_range()] == "await"),
             _ => false,
         };
-        if (db || serial) && inside_js_loop(node) {
+        if (db || serial) && inside_js_loop(node, text, db) {
             report_js_loop_hit(out, rel, node.start_position().row + 1, db);
         }
         if cursor.goto_first_child() {
@@ -428,12 +443,16 @@ mod tests {
     await new Promise(resolve => setTimeout(resolve, 5));
     await (async () => { await fetch(url); })();
     await db.query(url);
+    urls.forEach(id => db.query(id));
+    await new Promise(resolve => { setTimeout(resolve, 5); });
+    await new Promise(resolve => { fetch(url); setTimeout(resolve, 5); });
   }
 }"#;
         for path in ["src/io.js", "src/io.ts", "src/io.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11]);
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 4, 5, 10, 11, 12, 14]);
             assert_eq!(hits[4].rule_id, "PERF-DB-001");
+            assert_eq!(hits[5].rule_id, "PERF-DB-001");
         }
     }
 
