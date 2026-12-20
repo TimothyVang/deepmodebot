@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "The deadline runner rejected stderr noise and waited on streams in order, while invalid inventory paths silently fell back to an unrelated cache",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-cli/src/clients.rs",
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "diagnostic-drain",
+      "active-path"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "maven",
+    "predicted": [
+      "diagnostic-drain",
+      "active-path"
+    ],
+    "proposal_sha256": "236b31be6599abc5987ad7aedb7893ab8077c9ed79ff61ba1869ca237fdf2ea9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Drain verbose diagnostics without invalidating complete stdout and fail closed on malformed active Antigravity installation paths"
+  },
+  "name": "The deadline runner rejected stderr noise and waited on streams in order, while invalid inventory paths silently fell back to an unrelated cache",
+  "opened_round": 1,
+  "problem_id": "P-d25b7d5a",
+  "proposal_id": "r1-s1-236b31be65",
+  "schema_version": 1
+}

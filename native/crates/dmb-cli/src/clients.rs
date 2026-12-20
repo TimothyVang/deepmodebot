@@ -111,9 +111,10 @@ fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> R
 pub fn runtime_diffs(id: &str, pkg_root: &Path, version: &str, home: &Path, install_path: Option<&Path>) -> Vec<String> {
     let src = pkg_root.join("plugins").join(PLUGIN);
     if id == "agy" {
-        let dst = install_path.map(Path::to_path_buf)
-            .unwrap_or_else(|| home.join(".gemini/config/plugins").join(PLUGIN));
-        return tree_diffs(&src, &dst, 5).into_iter()
+        let Some(dst) = install_path.filter(|path| path.is_absolute()) else {
+            return vec!["Antigravity inventory did not provide an absolute plugin path".into()];
+        };
+        return tree_diffs(&src, dst, 5).into_iter()
             .map(|diff| format!("{}: {diff}", dst.display())).collect();
     }
     let mut diffs = Vec::new();

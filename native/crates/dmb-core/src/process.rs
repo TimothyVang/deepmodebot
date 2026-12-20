@@ -342,9 +342,10 @@ pub fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
     #[cfg(not(windows))]
     let mut child = cmd.spawn()?;
     let result = (|| {
-        let stdout = capture_pipe(child.stdout.take().expect("stdout is piped"))?;
-        let stderr = capture_pipe(child.stderr.take().expect("stderr is piped"))?;
-        wait_for_capture(&mut child, stdout, stderr, deadline)
+        let (send, receive) = mpsc::channel();
+        capture_pipe(child.stdout.take().expect("stdout is piped"), Stream::Stdout, send.clone())?;
+        capture_pipe(child.stderr.take().expect("stderr is piped"), Stream::Stderr, send)?;
+        wait_for_capture(&mut child, receive, deadline)
     })();
     if result.is_err() {
         #[cfg(windows)]
@@ -364,36 +365,57 @@ fn reap_killed(child: &mut Child) {
     }
 }
 
-fn capture_pipe(pipe: impl Read + Send + 'static) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
-    const LIMIT: u64 = 4 * 1024 * 1024;
-    let (send, receive) = mpsc::channel();
+#[derive(Clone, Copy)]
+enum Stream { Stdout, Stderr }
+
+type Capture = (Stream, io::Result<Vec<u8>>);
+
+fn capture_pipe(
+    mut pipe: impl Read + Send + 'static,
+    stream: Stream,
+    send: mpsc::Sender<Capture>,
+) -> io::Result<()> {
     std::thread::Builder::new().spawn(move || {
-        let mut data = Vec::new();
-        let result = pipe.take(LIMIT + 1).read_to_end(&mut data).and_then(|size| {
-            if size as u64 > LIMIT {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "command output exceeded 4 MiB"));
-            }
-            Ok(data)
-        });
-        let _ = send.send(result);
+        let _ = send.send((stream, read_probe_output(&mut pipe, stream)));
     })?;
-    Ok(receive)
+    Ok(())
+}
+
+fn read_probe_output(pipe: &mut impl Read, stream: Stream) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut data = Vec::new();
+    match stream {
+        Stream::Stdout => {
+            if pipe.take(LIMIT + 1).read_to_end(&mut data)? as u64 > LIMIT {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "command stdout exceeded 4 MiB"));
+            }
+        }
+        Stream::Stderr => {
+            pipe.take(64 * 1024).read_to_end(&mut data)?;
+            io::copy(pipe, &mut io::sink())?;
+        }
+    }
+    Ok(data)
 }
 
 fn wait_for_capture(
     child: &mut Child,
-    stdout: Receiver<io::Result<Vec<u8>>>,
-    stderr: Receiver<io::Result<Vec<u8>>>,
+    receive: Receiver<Capture>,
     deadline: Instant,
 ) -> io::Result<CmdResult> {
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let receive = |pipe: Receiver<io::Result<Vec<u8>>>| match pipe.recv_timeout(remaining()) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("command output unavailable")),
-    };
-    let stdout = receive(stdout)?;
-    let stderr = receive(stderr)?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for _ in 0..2 {
+        let (stream, data) = receive.recv_timeout(remaining()).map_err(|error| match error {
+            RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+            RecvTimeoutError::Disconnected => io::Error::other("command output unavailable"),
+        })?;
+        match stream {
+            Stream::Stdout => stdout = data?,
+            Stream::Stderr => stderr = data?,
+        }
+    }
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -440,6 +462,14 @@ mod tests {
     fn bounded_capture_preserves_nonzero_exit_and_separate_streams() {
         let result = run_cmd_with_timeout("node", &["-e", "process.stdout.write('out'); process.stderr.write('err'); process.exitCode = 124"], Duration::from_secs(10)).unwrap();
         assert_eq!((result.code, result.stdout.as_str(), result.stderr.as_str()), (124, "out", "err"));
+    }
+
+    #[test]
+    fn bounded_capture_rejects_incomplete_stdout_instead_of_parsing_a_prefix() {
+        let script = "process.stdout.write('x'.repeat(4*1024*1024+1)); setTimeout(() => {}, 20000)";
+        let error = run_cmd_with_timeout("node", &["-e", script], Duration::from_secs(10)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("stdout"));
     }
 
     #[test]
