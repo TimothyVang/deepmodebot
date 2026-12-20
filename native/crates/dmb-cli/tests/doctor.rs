@@ -1,0 +1,92 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use dmb_core::crypto::{random_hex, sha256_file, sha256_hex};
+use serde_json::json;
+
+struct DoctorFixture(PathBuf);
+
+impl Drop for DoctorFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_inventory(dir: &Path, client: &str, script: &str) {
+    fs::write(dir.join(format!("{client}.cjs")), script).unwrap();
+    if cfg!(windows) {
+        fs::write(dir.join(format!("{client}.cmd")), format!(
+            "@echo off\r\n\"%DOCTOR_TEST_NODE%\" \"%~dp0{client}.cjs\" %*\r\n"
+        )).unwrap();
+    } else {
+        let launcher = dir.join(client);
+        fs::write(&launcher, format!("#!/bin/sh\nexec \"$DOCTOR_TEST_NODE\" \"$DOCTOR_TEST_BIN/{client}.cjs\" \"$@\"\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
+    let fixture = DoctorFixture(std::env::temp_dir().join(format!("dmb-doctor-{}", random_hex(8))));
+    let work = &fixture.0;
+    let bin = work.join("bin");
+    let home = work.join("home");
+    let state = home.join(".deepmodebot");
+    let pkg = work.join("pkg");
+    let src = pkg.join("plugins/deepmodebot");
+    let agy = work.join("agy-install");
+    let codex = home.join(".codex/plugins/cache/deepmodebot/deepmodebot/1.2.3");
+    for path in [&bin, &state, &src, &agy, &codex] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let payload = b"expected plugin bytes";
+    for dir in [&src, &agy, &codex] {
+        fs::write(dir.join("payload.txt"), payload).unwrap();
+    }
+    fs::write(pkg.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
+    let dmb = Path::new(env!("CARGO_BIN_EXE_dmb"));
+    let runtime = serde_json::to_vec(&[("payload.txt", sha256_hex(payload))]).unwrap();
+    fs::write(state.join("state.json"), json!({
+        "clients": ["codex", "agy"], "pkgRoot": pkg, "version": "1.2.3",
+        "executableSha256": sha256_file(dmb).unwrap(), "runtimeSha256": sha256_hex(&runtime),
+    }).to_string()).unwrap();
+    let node = dmb_core::process::which("node").expect("Node.js is required for CLI process fixtures");
+    let path = std::env::join_paths([bin.as_path(), dmb.parent().unwrap()]).unwrap();
+    let run = || -> (Output, String) {
+        let output = Command::new(dmb).arg("doctor").current_dir(work)
+            .env("HOME", &home).env("USERPROFILE", &home).env("DEEPMODEBOT_HOME", &state)
+            .env("DOCTOR_TEST_NODE", &node).env("DOCTOR_TEST_BIN", &bin).env("PATH", &path)
+            .output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        (output, text)
+    };
+    let record = json!([{"name":"deepmodebot", "version":"1.2.3", "path":agy}]);
+    write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({record}));"));
+    write_inventory(&bin, "codex", "console.log(JSON.stringify({installed:[{pluginId:'deepmodebot@deepmodebot',version:'1.2.3'}]}));");
+    let (healthy, text) = run();
+    assert!(healthy.status.success(), "{text}");
+    assert!(text.contains("ok   Codex: 1.2.3") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
+
+    fs::write(agy.join("payload.txt"), b"wrong plugin bytes").unwrap();
+    let (mismatch, text) = run();
+    assert!(!mismatch.status.success() && text.contains("Google Antigravity runtime mismatch:"), "{text}");
+    fs::write(agy.join("payload.txt"), payload).unwrap();
+    write_inventory(&bin, "codex", "const cp=require('node:child_process'); cp.spawn(process.execPath, ['-e', \"require('node:fs').writeFileSync('probe-ready',String(process.pid)); setTimeout(() => {}, 30000)\"], {stdio:'inherit'});");
+    let started = std::time::Instant::now();
+    let (timeout, text) = run();
+    assert_eq!(timeout.status.code(), Some(1), "{text}");
+    assert!(text.contains("FAIL Codex: timed out after") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "doctor exceeded its deadline: {text}");
+    let pid = fs::read_to_string(work.join("probe-ready")).unwrap().parse::<u32>().unwrap();
+    #[cfg(windows)]
+    assert!(Command::new(node).args(["-e", "try {process.kill(Number(process.argv[1]),0);process.exitCode=1} catch(e) {if(e.code!=='ESRCH') process.exitCode=2}", &pid.to_string()])
+        .status().unwrap().success(), "timed-out probe descendant {pid} is still running");
+    #[cfg(not(windows))]
+    assert!(pid > 0, "expected a started probe descendant");
+}

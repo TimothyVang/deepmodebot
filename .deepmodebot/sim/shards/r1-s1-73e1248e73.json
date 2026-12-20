@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-timeout",
+    "cause_key": "Doctor invokes plugin inventory with no command deadline",
+    "domain": "harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "bounded-doctor"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "bounded-doctor"
+    ],
+    "proposal_sha256": "73e1248e73553c19195567288a3683d877186777626c7c4c74f649ef7d2e81c1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document bounded read-only doctor checks and report client stalls without skipping installed payload checks"
+  },
+  "name": "Doctor invokes plugin inventory with no command deadline",
+  "opened_round": 1,
+  "problem_id": "P-9c2a5688",
+  "proposal_id": "r1-s1-73e1248e73",
+  "schema_version": 1
+}

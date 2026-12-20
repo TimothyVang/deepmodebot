@@ -108,13 +108,10 @@ fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> R
     Ok(updated)
 }
 
-pub fn runtime_diffs<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, pkg_root: &Path, version: &str, home: &Path, run: &F) -> Vec<String> {
+pub fn runtime_diffs(id: &str, pkg_root: &Path, version: &str, home: &Path, install_path: Option<&Path>) -> Vec<String> {
     let src = pkg_root.join("plugins").join(PLUGIN);
     if id == "agy" {
-        let dst = run_json(run, "agy", &["plugin", "list", "--json"])
-            .and_then(|v| v.as_array()?.iter()
-                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
-                .and_then(|p| p.get("path").and_then(Value::as_str)).map(PathBuf::from))
+        let dst = install_path.map(Path::to_path_buf)
             .unwrap_or_else(|| home.join(".gemini/config/plugins").join(PLUGIN));
         return tree_diffs(&src, &dst, 5).into_iter()
             .map(|diff| format!("{}: {diff}", dst.display())).collect();
@@ -184,45 +181,30 @@ fn run_json<F: Fn(&str, &[&str]) -> CmdResult>(run: &F, bin: &str, args: &[&str]
     parse_json(&r.stdout)
 }
 
-pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
-    match id {
-        "claude" => {
-            let v = run_json(run, "claude", &["plugin", "list", "--json"])?;
-            v.as_array()?
-                .iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "omp" => {
-            let v = run_json(run, "omp", &["plugin", "list", "--json"])?;
-            v.get("marketplace")?
-                .as_array()?
-                .iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("entries")?.as_array()?.first())
-                .and_then(|e| e.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "codex" => {
-            let v = run_json(run, "codex", &["plugin", "list", "--json"])?;
-            v.get("installed")?
-                .as_array()?
-                .iter()
-                .find(|p| p.get("pluginId").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "agy" => {
-            let v = run_json(run, "agy", &["plugin", "list", "--json"])?;
-            v.as_array()?
-                .iter()
-                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
+pub fn installed_plugin<'a>(id: &str, inventory: &'a Value) -> Result<Option<&'a Value>, &'static str> {
+    let entries = match id {
+        "claude" | "agy" => inventory.as_array(),
+        "omp" => inventory.get("marketplace").and_then(Value::as_array),
+        "codex" => inventory.get("installed").and_then(Value::as_array),
         _ => None,
+    }.ok_or("unexpected plugin inventory format")?;
+    let (key, identity) = match id {
+        "agy" => ("name", PLUGIN),
+        "codex" => ("pluginId", PLUGIN_ID),
+        _ => ("id", PLUGIN_ID),
+    };
+    let found = entries.iter().find(|p| p.get(key).and_then(Value::as_str) == Some(identity));
+    match (id, found) {
+        ("omp", Some(plugin)) => plugin.get("entries").and_then(Value::as_array)
+            .ok_or("unexpected omp plugin entries format").map(|entries| entries.first()),
+        _ => Ok(found),
     }
+}
+
+pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
+    let client = client_by_id(id)?;
+    let inventory = run_json(run, client.bin, &["plugin", "list", "--json"])?;
+    installed_plugin(id, &inventory).ok().flatten()?.get("version")?.as_str().map(str::to_string)
 }
 
 fn marketplace_source<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<Value> {

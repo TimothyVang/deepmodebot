@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "The updater will not adopt a same-version repair, and client version pins must match the downloaded CLI",
+    "domain": "harness",
+    "files": [
+      ".agents/plugins/marketplace.json",
+      "plugins/deepmodebot/.antigravity-plugin/plugin.json"
+    ],
+    "fixed": [
+      "release-0119-parity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "release-0119-parity"
+    ],
+    "proposal_sha256": "b99dfa4c94efdb4d2976f52cbd6a8833aa994fd3977b2bd53165be707ba2f668",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Synchronize 0.11.9 registry, Rust and plugin release versions so the verified doctor ships to every managed client"
+  },
+  "name": "The updater will not adopt a same-version repair, and client version pins must match the downloaded CLI",
+  "opened_round": 1,
+  "problem_id": "P-ba271666",
+  "proposal_id": "r1-s1-b99dfa4c94",
+  "schema_version": 1
+}
