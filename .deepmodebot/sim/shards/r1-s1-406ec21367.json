@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "catalog-history",
+    "cause_key": "Reference-only rows were prevented from replacing the current observation but could set first_seen detached from its star baseline",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "historical-observation-pair"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "historical-observation-pair"
+    ],
+    "proposal_sha256": "406ec213679679d9ceaba418f2d0a862d982d801750cc65935be11440801cfb6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Select first observed date and its original star count together, without reference-only metadata influencing observed history"
+  },
+  "name": "Reference-only rows were prevented from replacing the current observation but could set first_seen detached from its star baseline",
+  "opened_round": 1,
+  "problem_id": "P-87d8bfa3",
+  "proposal_id": "r1-s1-406ec21367",
+  "schema_version": 1
+}

@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "wave2-ast-cache-perf-unflake-trending",
+    "cause_key": "analyze_root re-parsed all 346 files on every gate/prove run, efficiency_fence dropped flock without unlock(), perf.rs flagged UI animation/early-exit loops as N+1 waterfalls, and trending created duplicate entries and overwrote unknown created dates with today",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-hooks/src/target.rs",
+      "native/crates/dmb-net/src/trending.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "warm-ast-cache-speedup",
+      "zero-high-perf-findings",
+      "efficiency-fence-unflaked",
+      "trending-dedup-and-created-dates"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "warm-ast-cache-speedup",
+      "zero-high-perf-findings",
+      "efficiency-fence-unflaked",
+      "trending-dedup-and-created-dates"
+    ],
+    "proposal_sha256": "524b4b578bb12b4fa466575ee8f34c298ae583086c9b9f3baa578106734e2c65",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Add SHA-256 content-hashed AST cache in code_quality.rs, explicit flock unlock() in dmb-hooks efficiency_fence, nested-async/pump/pacing awareness in perf.rs (0 high findings), and case-insensitive catalog deduplication + real created_at preservation in dmb trending."
+  },
+  "name": "analyze_root re-parsed all 346 files on every gate/prove run, efficiency_fence dropped flock without unlock(), perf.rs flagged UI animation/early-exit loops as N+1 waterfalls, and trending created duplicate entries and overwrote unknown created dates with today",
+  "opened_round": 1,
+  "problem_id": "P-1ddeb2ec",
+  "proposal_id": "r1-s1-524b4b578b",
+  "schema_version": 1
+}

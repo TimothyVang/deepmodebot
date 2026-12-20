@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "catalog-history",
+    "cause_key": "Observation rank allowed a positive star count to override explicit reference-only provenance",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "provenance-authoritative"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "provenance-authoritative"
+    ],
+    "proposal_sha256": "8c0c021a809c01544736c4033eab473c9e7122d66d78199fec5b033175e5f47c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use provenance independently of stars and keep inferred legacy observations unlabeled when adding reference metadata"
+  },
+  "name": "Observation rank allowed a positive star count to override explicit reference-only provenance",
+  "opened_round": 1,
+  "problem_id": "P-57b12c76",
+  "proposal_id": "r1-s1-8c0c021a80",
+  "schema_version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "verifier-guidance",
+    "cause_key": "The two supported agent harnesses must use identical CLI verification instructions",
+    "domain": "harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/repositories.md",
+      ".omp/skills/verify-deepmodebot/features/repositories.md"
+    ],
+    "fixed": [
+      "mirrored-proof"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "mirrored-proof"
+    ],
+    "proposal_sha256": "d438b755e03b4bd4732a71d0cb06d4db8f6649ab84ec91b5e57c6e7340042132",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep offline alias and mixed JS timer verification instructions in both feature maps"
+  },
+  "name": "The two supported agent harnesses must use identical CLI verification instructions",
+  "opened_round": 1,
+  "problem_id": "P-501263ef",
+  "proposal_id": "r1-s1-d438b755e0",
+  "schema_version": 1
+}

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "recovery",
+    "cause_key": "Moving the actual timeout to a non-Git fixture left only expired-deadline and success coverage for the Git path",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-hooks/src/target.rs"
+    ],
+    "fixed": [
+      "git-inflight-timeout"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "git-inflight-timeout"
+    ],
+    "proposal_sha256": "1ea51ffc7f3333795259abb9b80a0819020210b52e2277ba43412f599287c435",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Exercise the actual Git-backed proof timeout, paused repeat and recovery in one fixture with explicit independent test deadlines"
+  },
+  "name": "Moving the actual timeout to a non-Git fixture left only expired-deadline and success coverage for the Git path",
+  "opened_round": 1,
+  "problem_id": "P-9724f6f9",
+  "proposal_id": "r1-s1-1ea51ffc7f",
+  "schema_version": 1
+}

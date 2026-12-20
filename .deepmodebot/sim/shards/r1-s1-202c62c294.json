@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "grouped-callee",
+    "cause_key": "Callback ancestry did not skip all of the runtime-transparent wrappers recognized by callee classification",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "callback-type-wrapper"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "callback-type-wrapper"
+    ],
+    "proposal_sha256": "202c62c294ea1cf349b6e645a2885d4bc1073dd5977603c259b65ca7527baa13",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use the same expression traversal in both directions for immediate and collection callback detection"
+  },
+  "name": "Callback ancestry did not skip all of the runtime-transparent wrappers recognized by callee classification",
+  "opened_round": 1,
+  "problem_id": "P-21041159",
+  "proposal_id": "r1-s1-202c62c294",
+  "schema_version": 1
+}

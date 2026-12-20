@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parser-structure",
+    "cause_key": "A list of effect node kinds missed compound assignment; for-of binding expressions execute every iteration; inert formal bindings were treated as resolver payloads",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "inert-delay",
+      "repeated-binding",
+      "formal-vs-actual"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "maven",
+    "predicted": [
+      "inert-delay",
+      "repeated-binding",
+      "formal-vs-actual"
+    ],
+    "proposal_sha256": "b542a85f64445b6ab05769d8a960cca3dbee80033dee9405a9b4d304d84c1059",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Check delay expressions against a positive list of inert syntax and separate invocation arity from safe formal bindings; include for-of left binding in repeated work"
+  },
+  "name": "A list of effect node kinds missed compound assignment; for-of binding expressions execute every iteration; inert formal bindings were treated as resolver payloads",
+  "opened_round": 1,
+  "problem_id": "P-49ea9f8c",
+  "proposal_id": "r1-s1-b542a85f64",
+  "schema_version": 1
+}

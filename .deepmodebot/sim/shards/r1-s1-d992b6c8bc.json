@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "wave2-final",
+    "cause_key": "Stat-only reuse after coarse writes, broad timer matches and max stars can obscure source or catalog updates",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "ast-freshness",
+      "async-precision",
+      "live-stars"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "maven",
+    "predicted": [
+      "ast-freshness",
+      "async-precision",
+      "live-stars"
+    ],
+    "proposal_sha256": "d992b6c8bc8528dedb9c140e6d5e9963a451e46d9d274b23470659efdb21506b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Check stored AST identity and distinguish awaited timers, nested callbacks and true serial I/O, retaining current stars"
+  },
+  "name": "Stat-only reuse after coarse writes, broad timer matches and max stars can obscure source or catalog updates",
+  "opened_round": 1,
+  "problem_id": "P-57b735c1",
+  "proposal_id": "r1-s1-d992b6c8bc",
+  "schema_version": 1
+}

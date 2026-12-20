@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "resolver-arity",
+    "cause_key": "Identifier spelling does not imply binding identity when JavaScript identifiers contain Unicode escapes",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs",
+      ".omp/skills/verify-deepmodebot/features/repositories.md"
+    ],
+    "fixed": [
+      "canonical-bindings"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "canonical-bindings"
+    ],
+    "proposal_sha256": "8dfe100b6756fb99ce49ecc88cc3d4617c108ab6a565e989ff25666fe34c36c0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Compare canonical identifier names before exempting timer wrappers and record the CLI verification cases in the feature map"
+  },
+  "name": "Identifier spelling does not imply binding identity when JavaScript identifiers contain Unicode escapes",
+  "opened_round": 1,
+  "problem_id": "P-7fb43385",
+  "proposal_id": "r1-s1-8dfe100b67",
+  "schema_version": 1
+}
