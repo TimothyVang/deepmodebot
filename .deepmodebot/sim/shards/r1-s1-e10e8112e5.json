@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "resolver-arity",
+    "cause_key": "Tree-sitter represents both tagged template and normal invocations as call_expression, and a spread timer argument has unknown arity",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs"
+    ],
+    "fixed": [
+      "actual-arity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "actual-arity"
+    ],
+    "proposal_sha256": "e10e8112e5da70af0befda82dff4748f4b91934f0a925e6ec4a7accda6b5c176",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Require syntactic argument lists and reject spread arguments when accepting pure timer callbacks and fixed timer arity"
+  },
+  "name": "Tree-sitter represents both tagged template and normal invocations as call_expression, and a spread timer argument has unknown arity",
+  "opened_round": 1,
+  "problem_id": "P-69625dbe",
+  "proposal_id": "r1-s1-e10e8112e5",
+  "schema_version": 1
+}
