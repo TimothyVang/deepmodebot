@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/loop_runner.rs"
+    ],
+    "fixed": [
+      "zero-compiler-warnings"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "zero-compiler-warnings"
+    ],
+    "proposal_sha256": "52645e67b52c37e15b9bed39ab3fa7e09661b64765aafd27da3fc29c30fd5115",
+    "round": 5,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Replace unused scan_added_lines import with scan_added_lines_with_source so -D warnings passes cleanly."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 5,
+  "problem_id": "P79",
+  "proposal_id": "r5-s1-52645e67b5",
+  "schema_version": 1
+}
