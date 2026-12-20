@@ -1329,30 +1329,35 @@ fn report_doctor_client(
     home: &Path,
 ) -> bool {
     let failure_tag = if managed { "FAIL" } else { "-   " };
-    let plugin = match &inventory {
-        Ok(Some(value)) => clients::installed_plugin(client.id, value),
+    let plugins = match &inventory {
+        Ok(Some(value)) => clients::installed_plugins(client.id, value),
         Ok(None) => Err("not on PATH"),
         Err(error) => Err(error.as_str()),
     };
-    let plugin = match plugin {
-        Ok(plugin) => plugin,
+    let mut plugins = match plugins {
+        Ok(plugins) => plugins,
         Err(error) => {
             println!("  {failure_tag} {}: {error}", client.label);
             return !managed;
         }
     };
-    let version = plugin.and_then(|value| value.get("version")).and_then(serde_json::Value::as_str);
-    let diffs = if managed { clients::runtime_diffs(client.id, root, expected, home, plugin) } else { Vec::new() };
-    let good = version == Some(expected) && diffs.is_empty();
-    for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", client.label); }
-    let tag = if good { "ok  " } else { failure_tag };
-    println!(
-        "  {tag} {}: {}{}",
-        client.label,
-        version.unwrap_or(if plugin.is_some() { "version unavailable" } else { "not installed" }),
-        if managed { "" } else { " (not managed by setup)" }
-    );
-    good || !managed
+    let Some(first) = plugins.next() else {
+        println!("  {failure_tag} {}: not installed", client.label);
+        return !managed;
+    };
+    let records = std::iter::once(first).chain(plugins);
+    let mut ok = true;
+    for plugin in records {
+        let version = plugin.get("version").and_then(serde_json::Value::as_str);
+        let diffs = if managed { clients::runtime_diffs(client.id, root, expected, home, Some(plugin)) } else { Vec::new() };
+        let good = version == Some(expected) && diffs.is_empty();
+        for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", client.label); }
+        let tag = if good { "ok  " } else { failure_tag };
+        println!("  {tag} {}: {}{}", client.label, version.unwrap_or("version unavailable"),
+            if managed { "" } else { " (not managed by setup)" });
+        ok &= good || !managed;
+    }
+    ok
 }
 
 fn doctor_clients(st: &state::InstallState, root: &Path, expected: &str) -> bool {
@@ -1664,11 +1669,11 @@ mod tests {
     #[test]
     fn doctor_distinguishes_missing_and_malformed_inventory() {
         use serde_json::json;
-        assert!(clients::installed_plugin("codex", &json!({"installed": []})).unwrap().is_none());
-        assert!(clients::installed_plugin("codex", &json!({})).is_err());
-        assert!(clients::installed_plugin("omp", &json!({"marketplace": [{"id": "deepmodebot@deepmodebot"}]})).is_err());
+        assert!(clients::installed_plugins("codex", &json!({"installed": []})).unwrap().next().is_none());
+        assert!(clients::installed_plugins("codex", &json!({})).is_err());
+        assert!(clients::installed_plugins("omp", &json!({"marketplace": [{"id": "deepmodebot@deepmodebot"}]})).is_err());
         let agy = json!([{"name":"deepmodebot", "version":"0.11.8", "path":"custom/plugins/deepmodebot"}]);
-        assert_eq!(clients::installed_plugin("agy", &agy).unwrap().unwrap()["path"], "custom/plugins/deepmodebot");
+        assert_eq!(clients::installed_plugins("agy", &agy).unwrap().next().unwrap()["path"], "custom/plugins/deepmodebot");
     }
 
     #[test]

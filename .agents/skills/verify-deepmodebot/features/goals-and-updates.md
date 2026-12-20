@@ -35,7 +35,7 @@ Set `delivery_repo`, `delivery_head`, `delivery_base`, and `delivery_workflow` o
 
 Use a disposable home. Exercise the `autonomy_install` tests for same-version drift, competing upgrades, previous binary retention and recovery. Check `dmb doctor` reports executable and package hashes and rejects a stale PATH binary. `dmb update --dry-run --no-self-update` must not repair a pending journal; the next actual update must recover it first. Client marketplaces are external processes: verify each managed cache before treating a multi-client upgrade as complete.
 
-For doctor timeout changes, run `dmb doctor` with prompt and deliberately stalled plugin inventory commands in an isolated home. It must report the stalled client by name, still check other clients, and return nonzero if the stalled client is managed. A successful check also requires matching runtime files, not just an inventory version. On Windows, exercise an npm `.cmd` launcher and a child that keeps its output pipe open.
+For doctor timeout changes, run `dmb doctor` with prompt and deliberately stalled plugin inventory commands in an isolated home. It must report the stalled client by name, still check other clients, and return nonzero if the stalled client is managed. A successful check also requires matching runtime files for every reported managed installation, regardless of inventory order. On Windows, exercise an npm `.cmd` launcher and a child that keeps its output pipe open.
 
 ## Three-reviewer panel cache
 

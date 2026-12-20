@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "Doctor inherited first-entry selection from the installer; a healthy entry masked other installed scopes",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/clients.rs",
+      "native/crates/dmb-cli/src/main.rs",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "inventory-all-scopes"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "inventory-all-scopes"
+    ],
+    "proposal_sha256": "85994dce1c30e710a3a6bfe94124319dfb4f42a42792cb8f7dab78ae1031927a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Verify all reported managed installations and preserve per-record version and payload evidence independent of inventory order"
+  },
+  "name": "Doctor inherited first-entry selection from the installer; a healthy entry masked other installed scopes",
+  "opened_round": 1,
+  "problem_id": "P-d2262c7d",
+  "proposal_id": "r1-s1-85994dce1c",
+  "schema_version": 1
+}

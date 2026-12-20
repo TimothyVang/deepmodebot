@@ -205,7 +205,7 @@ fn run_json<F: Fn(&str, &[&str]) -> CmdResult>(run: &F, bin: &str, args: &[&str]
     parse_json(&r.stdout)
 }
 
-pub fn installed_plugin<'a>(id: &str, inventory: &'a Value) -> Result<Option<&'a Value>, &'static str> {
+pub fn installed_plugins<'a>(id: &'a str, inventory: &'a Value) -> Result<impl Iterator<Item = &'a Value> + Clone, &'static str> {
     let entries = match id {
         "claude" | "agy" => inventory.as_array(),
         "omp" => inventory.get("marketplace").and_then(Value::as_array),
@@ -217,18 +217,25 @@ pub fn installed_plugin<'a>(id: &str, inventory: &'a Value) -> Result<Option<&'a
         "codex" => ("pluginId", PLUGIN_ID),
         _ => ("id", PLUGIN_ID),
     };
-    let found = entries.iter().find(|p| p.get(key).and_then(Value::as_str) == Some(identity));
-    match (id, found) {
-        ("omp", Some(plugin)) => plugin.get("entries").and_then(Value::as_array)
-            .ok_or("unexpected omp plugin entries format").map(|entries| entries.first()),
-        _ => Ok(found),
+    let found = entries.iter().filter(move |p| p.get(key).and_then(Value::as_str) == Some(identity));
+    let omp_entries = |plugin: &'a Value| plugin.get("entries").and_then(Value::as_array);
+    if id == "omp" && found.clone().any(|plugin| omp_entries(plugin).is_none()) {
+        return Err("unexpected omp plugin entries format");
     }
+    Ok(found.flat_map(move |plugin| {
+        if id == "omp" {
+            omp_entries(plugin).map(Vec::as_slice).unwrap_or_default()
+        } else {
+            std::slice::from_ref(plugin)
+        }
+    }))
 }
 
 pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
     let client = client_by_id(id)?;
     let inventory = run_json(run, client.bin, &["plugin", "list", "--json"])?;
-    installed_plugin(id, &inventory).ok().flatten()?.get("version")?.as_str().map(str::to_string)
+    let plugin = installed_plugins(id, &inventory).ok()?.next()?;
+    plugin.get("version")?.as_str().map(str::to_string)
 }
 
 fn marketplace_source<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<Value> {

@@ -99,6 +99,25 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
         fs::write(active.join("payload.txt"), payload).unwrap();
     }
     fs::remove_file(stale_alias).unwrap();
+    let good_claude = claude_record[0].clone();
+    let mut bad_claude = good_claude.clone();
+    bad_claude["installPath"] = json!(agy);
+    let good_omp = omp_record["marketplace"][0]["entries"][0].clone();
+    let mut bad_omp = good_omp.clone();
+    bad_omp["installPath"] = json!(agy);
+    for (claude_entries, omp_entries) in [
+        ([&good_claude, &bad_claude], [&good_omp, &bad_omp]),
+        ([&bad_claude, &good_claude], [&bad_omp, &good_omp]),
+    ] {
+        let mixed = json!({"marketplace":[{"id":"deepmodebot@deepmodebot", "entries":omp_entries}]});
+        write_inventory(&bin, "claude", &format!("console.log(JSON.stringify({}));", json!(claude_entries)));
+        write_inventory(&bin, "omp", &format!("console.log(JSON.stringify({mixed}));"));
+        let (multiple, text) = run();
+        assert_eq!(multiple.status.code(), Some(1), "{text}");
+        assert!(text.contains("Claude Code runtime mismatch:") && text.contains("omp runtime mismatch:"), "{text}");
+    }
+    write_inventory(&bin, "claude", &format!("console.log(JSON.stringify({claude_record}));"));
+    write_inventory(&bin, "omp", &format!("console.log(JSON.stringify({omp_record}));"));
     for invalid_path in [json!({"path": agy}), json!("relative/plugins/deepmodebot"), json!(null)] {
         let malformed = json!([{"name":"deepmodebot", "version":"1.2.3", "path":invalid_path}]);
         write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({malformed}));"));
