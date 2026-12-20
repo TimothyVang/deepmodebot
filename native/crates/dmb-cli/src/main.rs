@@ -1389,11 +1389,13 @@ fn cmd_doctor() -> ExitCode {
             .map(|u| format!(", last run {u}"))
             .unwrap_or_default()
     );
-    let executable = env::current_exe().map_err(|e| e.to_string())
-        .and_then(|p| executable_fingerprint(&p));
+    let running_path = env::current_exe();
+    let executable = running_path.as_ref().map_err(|e| e.to_string())
+        .and_then(|p| executable_fingerprint(p));
     let mut ok = true;
-    if let (Ok(hash), Some(path_bin)) = (&executable, which("dmb")) {
-        if executable_fingerprint(&path_bin).as_deref() != Ok(hash.as_str()) {
+    if let (Ok(path), Ok(hash), Some(path_bin)) = (&running_path, &executable, which("dmb")) {
+        let same_path = matches!((path.canonicalize(), path_bin.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        if !same_path && executable_fingerprint(&path_bin).as_deref() != Ok(hash.as_str()) {
             eprintln!("  FAIL dmb on PATH differs from running executable");
             ok = false;
         }

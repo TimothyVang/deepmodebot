@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "The end-to-end timeout regression included repeated debug executable digesting before the probe started; the same binary should not be hashed twice",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "no-duplicate-digest"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "no-duplicate-digest"
+    ],
+    "proposal_sha256": "ad74d0499a00fd4982f071e079cd81540e35560184e51d51a023a6382159f716",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Skip a duplicate digest when PATH resolves to the same executable, retaining stale-alias verification"
+  },
+  "name": "The end-to-end timeout regression included repeated debug executable digesting before the probe started; the same binary should not be hashed twice",
+  "opened_round": 1,
+  "problem_id": "P-eefb40c6",
+  "proposal_id": "r1-s1-ad74d0499a",
+  "schema_version": 1
+}

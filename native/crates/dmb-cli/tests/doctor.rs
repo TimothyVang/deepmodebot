@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
 
 use dmb_core::crypto::{random_hex, sha256_file, sha256_hex};
 use serde_json::json;
@@ -75,8 +76,12 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
     assert!(text.contains("ok   Codex: 1.2.3") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
 
     fs::write(agy.join("payload.txt"), b"wrong plugin bytes").unwrap();
+    let stale_alias = bin.join(if cfg!(windows) { "dmb.exe" } else { "dmb" });
+    fs::copy(&node, &stale_alias).unwrap();
     let (mismatch, text) = run();
     assert!(!mismatch.status.success() && text.contains("Google Antigravity runtime mismatch:"), "{text}");
+    assert!(text.contains("dmb on PATH differs from running executable"), "{text}");
+    fs::remove_file(stale_alias).unwrap();
     for invalid_path in [json!({"path": agy}), json!("relative/plugins/deepmodebot"), json!(null)] {
         let malformed = json!([{"name":"deepmodebot", "version":"1.2.3", "path":invalid_path}]);
         write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({malformed}));"));
@@ -87,12 +92,15 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
     fs::write(agy.join("payload.txt"), payload).unwrap();
     write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({record}));"));
     write_inventory(&bin, "codex", "const cp=require('node:child_process'); cp.spawn(process.execPath, ['-e', \"require('node:fs').writeFileSync('probe-ready',String(process.pid)); setTimeout(() => {}, 30000)\"], {stdio:'inherit'});");
-    let started = std::time::Instant::now();
     let (timeout, text) = run();
+    let completed = SystemTime::now();
     assert_eq!(timeout.status.code(), Some(1), "{text}");
-    assert!(text.contains("FAIL Codex: timed out after") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(20), "doctor exceeded its deadline: {text}");
-    let pid = fs::read_to_string(work.join("probe-ready")).unwrap().parse::<u32>().unwrap();
+    assert!(text.contains("FAIL Codex: timed out after 8s") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
+    let ready = work.join("probe-ready");
+    let ready_at = fs::metadata(&ready).unwrap().modified().unwrap();
+    let elapsed = completed.duration_since(ready_at).unwrap();
+    assert!(elapsed < Duration::from_secs(20), "doctor took {elapsed:?} after descendant readiness: {text}");
+    let pid = fs::read_to_string(ready).unwrap().parse::<u32>().unwrap();
     #[cfg(windows)]
     assert!(Command::new(node).args(["-e", "try {process.kill(Number(process.argv[1]),0);process.exitCode=1} catch(e) {if(e.code!=='ESRCH') process.exitCode=2}", &pid.to_string()])
         .status().unwrap().success(), "timed-out probe descendant {pid} is still running");
