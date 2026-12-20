@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-cli"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-core"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "chrono",
  "hex",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-gate"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-hooks"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-mcp"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "dmb-core",
  "serde",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-net"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "axum",
  "dmb-core",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-orchestrate"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-state"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-studio"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-tools"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "axum",
  "base64 0.22.1",
