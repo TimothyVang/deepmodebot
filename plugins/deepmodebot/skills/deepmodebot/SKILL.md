@@ -13,7 +13,7 @@ hooks:
 
 Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on disk elsewhere). CLI: native Rust `dmb` (`deepmodebot`).
 
-**Cross-harness:** Guards ship for `agy`, `claude`, `codex`, `omp` (`skill://agent-harnesses`). Map `omp` tools: `task` -> subagents/`acpx`, `todo` -> tasks, `ask` -> one question, `.omp/skills/` -> `.claude/skills/` or `.agents/skills/`. Limits: `dmb loop run` targets `claude|codex|agy` (never `omp`); `dmb pr-agent` uses `omp`; `security-audit` needs `claude` on POSIX.
+**Cross-harness:** Guards ship for `agy`, `claude`, `codex`, `omp` (`skill://agent-harnesses`). Map `omp` tools: `task` -> subagents/`acpx`, `todo` -> tasks, `ask` -> one question, `.omp/skills/` -> `.claude/skills/` or `.agents/skills/`. Limits: `dmb loop run|improve` targets `auto|claude|codex|agy|omp` (common provider API keys stripped); `dmb pr-agent` uses `omp`; `security-audit` needs `claude` on POSIX.
 
 ## Deepwork 5-verb loop (`references/techniques/deepwork.md`)
 

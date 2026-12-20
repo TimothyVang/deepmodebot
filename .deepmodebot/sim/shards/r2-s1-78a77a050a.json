@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "eslint-json-v9-trust-gate-toml-ruff-and-comment-suppressions"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "eslint-json-v9-trust-gate-toml-ruff-and-comment-suppressions"
+    ],
+    "proposal_sha256": "78a77a050a638176c1a79feaaaa5d7e38fa703850d6c0946d6e20106401a7e1c",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Switch ESLint to v9-compatible --format json, require trustRepoLinters before running node_modules/.bin or ESLint, parse pyproject.toml [tool.ruff] keys without comment/prefix false positives, scan suppressions in real comments/attributes, exempt attributes before #[cfg(test)], keep tsc diff-scoped, and fall back to PATH JS linters."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 2,
+  "problem_id": "P79",
+  "proposal_id": "r2-s1-78a77a050a",
+  "schema_version": 1
+}

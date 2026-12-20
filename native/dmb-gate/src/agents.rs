@@ -2,6 +2,7 @@ use crate::util::{json_escape, SKIP_DIRS};
 use dmb_core::paths::{atomic_write_text, home_dir, real_path};
 use regex::Regex;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,6 +33,67 @@ const FRONTEND_SKIP_DIRS: &[&str] = &[
 fn block_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<!-- deepmodebot:begin[^\r\n]*-->\r?\n.*?<!-- deepmodebot:end -->(?:\r?\n)?").expect("valid regex"))
+}
+
+fn update_fence_state(fence: &mut Option<char>, trimmed: &str) -> bool {
+    let marker = if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    };
+    match (*fence, marker) {
+        (None, Some(ch)) => {
+            *fence = Some(ch);
+            true
+        }
+        (Some(cur), Some(ch)) if cur == ch => {
+            *fence = None;
+            true
+        }
+        (Some(_), _) => true,
+        (None, None) => false,
+    }
+}
+
+fn scan_managed_spans(text: &str) -> Result<(Vec<(usize, usize)>, usize), String> {
+    let mut spans = Vec::new();
+    let mut nested = 0usize;
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut offset = 0usize;
+    let mut fence: Option<char> = None;
+    for seg in text.split_inclusive('\n') {
+        let trimmed = seg.trim_end_matches(['\r', '\n']).trim();
+        if depth == 0 && update_fence_state(&mut fence, trimmed) {
+            offset += seg.len();
+            continue;
+        }
+        let is_begin = trimmed.starts_with("<!-- deepmodebot:begin") && trimmed.ends_with("-->");
+        let is_end = trimmed == "<!-- deepmodebot:end -->";
+        if is_begin {
+            if depth == 0 {
+                start = offset;
+            } else {
+                nested += 1;
+            }
+            depth += 1;
+        } else if is_end {
+            if depth == 0 {
+                return Err("found a deepmodebot end marker without a matching begin marker; fix or remove it, then rerun".into());
+            }
+            depth -= 1;
+            if depth == 0 {
+                spans.push((start, offset + seg.len()));
+            }
+        }
+        offset += seg.len();
+    }
+    if depth > 0 {
+        return Err("found a deepmodebot begin marker without its end marker; fix or remove it, then rerun".into());
+    }
+    Ok((spans, nested))
 }
 
 fn import_re() -> &'static Regex {
@@ -377,24 +439,189 @@ fn omp_rules_block(report: &RepoAudit, root: &Path) -> String {
     wrap_block(&lines.join("\n"))
 }
 
-fn upsert(text: &str, block: &str) -> Result<String, String> {
-    if text.contains("<!-- deepmodebot:begin") && !block_re().is_match(text) {
-        return Err(
-            "found a deepmodebot begin marker without its end marker; fix or remove it, then rerun"
-                .to_string(),
-        );
+fn strip_managed_spans(text: &str) -> String {
+    let Ok((spans, _)) = scan_managed_spans(text) else {
+        return block_re().replace_all(text, "").into_owned();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (s, e) in spans {
+        out.push_str(&text[cursor..s]);
+        cursor = e;
     }
-    if let Some(m) = block_re().find(text) {
-        let mut out = String::with_capacity(text.len() + block.len());
-        out.push_str(&text[..m.start()]);
-        out.push_str(block);
-        out.push_str(&text[m.end()..]);
-        return Ok(out);
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn splice_spans(text: &str, spans: &[(usize, usize)], block: &str) -> String {
+    let mut out = String::with_capacity(text.len() + block.len());
+    let mut cursor = 0usize;
+    for (idx, &(s, e)) in spans.iter().enumerate() {
+        out.push_str(&text[cursor..s]);
+        if idx == 0 {
+            out.push_str(block);
+        }
+        cursor = e;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn upsert(text: &str, block: &str) -> Result<String, String> {
+    let (spans, _) = scan_managed_spans(text)?;
+    if !spans.is_empty() {
+        return Ok(splice_spans(text, &spans, block));
     }
     if text.trim().is_empty() {
         return Ok(block.to_string());
     }
     Ok(format!("{}\n\n{block}", text.trim_end_matches('\n')))
+}
+
+const VERIFY_SKILL_PREFIX: &str = "verify-";
+const CANONICAL_SKILLS: &str = ".omp/skills";
+const MIRROR_SKILLS: &str = ".agents/skills";
+
+fn skill_files(base: &Path) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let mut stack = vec![base.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let kind = entry.file_type().ok();
+            let path = entry.path();
+            if kind.is_some_and(|k| k.is_dir()) {
+                stack.push(path);
+            } else if kind.is_some_and(|k| k.is_file()) {
+                let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                found.insert(rel, path);
+            }
+        }
+    }
+    found
+}
+
+fn verify_skill_names_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink()))
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| n.starts_with(VERIFY_SKILL_PREFIX))
+        .collect()
+}
+
+
+fn mirror_drift(root: &Path, name: &str) -> Vec<String> {
+    let src = skill_files(&root.join(CANONICAL_SKILLS).join(name));
+    let dst = skill_files(&root.join(MIRROR_SKILLS).join(name));
+    let mut drift: Vec<String> = src
+        .iter()
+        .filter(|(rel, path)| dst.get(*rel).is_none_or(|other| fs::read(path).ok() != fs::read(other).ok()))
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    drift.extend(dst.keys().filter(|rel| !src.contains_key(*rel)).cloned());
+    drift.sort();
+    drift
+}
+
+fn mirror_issues(root: &Path) -> Vec<String> {
+    let mut canonical = verify_skill_names_in(&root.join(CANONICAL_SKILLS));
+    if canonical.is_empty() || !root.join(".agents").exists() {
+        return Vec::new();
+    }
+    canonical.sort();
+    let mut issues: Vec<String> = canonical
+        .iter()
+        .filter_map(|name| {
+            let drift = mirror_drift(root, name);
+            (!drift.is_empty()).then(|| {
+                let shown: Vec<&str> = drift.iter().take(5).map(String::as_str).collect();
+                format!(
+                    "{MIRROR_SKILLS}/{name} differs from {CANONICAL_SKILLS}/{name} ({} file(s): {})",
+                    drift.len(),
+                    shown.join(", ")
+                )
+            })
+        })
+        .collect();
+    for extra in verify_skill_names_in(&root.join(MIRROR_SKILLS)) {
+        if !canonical.contains(&extra) {
+            issues.push(format!(
+                "{MIRROR_SKILLS}/{extra} has no canonical counterpart under {CANONICAL_SKILLS}/{extra}"
+            ));
+        }
+    }
+    issues
+}
+
+fn apply_mirror(source: Option<&PathBuf>, target: &Path) -> Result<&'static str, String> {
+    let Some(from) = source else {
+        fs::remove_file(target).map_err(|e| e.to_string())?;
+        return Ok("removed");
+    };
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = fs::read(from).map_err(|e| e.to_string())?;
+    fs::write(target, bytes).map_err(|e| e.to_string())?;
+    Ok("written")
+}
+
+struct MirrorOp {
+    rel_label: String,
+    source: Option<PathBuf>,
+    target: PathBuf,
+}
+
+fn plan_skill_mirrors(root: &Path) -> Result<Vec<MirrorOp>, String> {
+    let mut canonical = verify_skill_names_in(&root.join(CANONICAL_SKILLS));
+    if canonical.is_empty() || !root.join(".agents").exists() {
+        return Ok(Vec::new());
+    }
+    canonical.sort();
+    let mut ops = Vec::new();
+    for name in canonical {
+        let drift = mirror_drift(root, &name);
+        if drift.is_empty() {
+            continue;
+        }
+        let src = skill_files(&root.join(CANONICAL_SKILLS).join(&name));
+        for rel in drift {
+            let rel_label = format!("{MIRROR_SKILLS}/{name}/{rel}");
+            let target = safe_target(root, &rel_label)?;
+            ops.push(MirrorOp {
+                rel_label,
+                source: src.get(&rel).cloned(),
+                target,
+            });
+        }
+    }
+    Ok(ops)
+}
+
+fn execute_skill_mirrors(ops: Vec<MirrorOp>, dry_run: bool) -> Result<Vec<Value>, String> {
+    let mut statuses = Vec::new();
+    for op in ops {
+        let status = if dry_run {
+            "would change"
+        } else {
+            apply_mirror(op.source.as_ref(), &op.target)?
+        };
+        statuses.push(json!({"file": op.rel_label, "status": status, "preview": ""}));
+    }
+    Ok(statuses)
+}
+
+fn marker_issue(name: &str, text: &str) -> Option<String> {
+    match scan_managed_spans(text) {
+        Ok((spans, nested)) if spans.len() > 1 || nested > 0 => Some(format!(
+            "{name} has duplicate or nested deepmodebot block markers ({} block(s), {nested} nested); run `dmb gate agents build`",
+            spans.len()
+        )),
+        Err(e) => Some(format!("{name}: {e}")),
+        _ => None,
+    }
 }
 
 fn safe_target(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -433,7 +660,7 @@ pub fn build(root: &Path, overwrite: bool, dry_run: bool) -> Result<Value, Strin
         let wanted = if overwrite {
             format!("{title}\n\n{block}")
         } else if name == "CLAUDE.md"
-            && import_re().is_match(&block_re().replace_all(&current, ""))
+            && import_re().is_match(&strip_managed_spans(&current))
         {
             current.clone()
         } else {
@@ -441,6 +668,7 @@ pub fn build(root: &Path, overwrite: bool, dry_run: bool) -> Result<Value, Strin
         };
         plan.push((name, path, current, wanted));
     }
+    let mirror_ops = plan_skill_mirrors(&resolved)?;
 
     let mut backup_rel: Option<String> = None;
     if !dry_run && overwrite && plan.iter().any(|(_, p, _, _)| p.exists()) {
@@ -471,6 +699,7 @@ pub fn build(root: &Path, overwrite: bool, dry_run: bool) -> Result<Value, Strin
         };
         statuses.push(json!({"file": name, "status": status, "preview": if dry_run { wanted.as_str() } else { "" }}));
     }
+    statuses.extend(execute_skill_mirrors(mirror_ops, dry_run)?);
     Ok(json!({
         "ok": true,
         "dry_run": dry_run,
@@ -495,6 +724,9 @@ pub fn run_user_cmd(write: bool, home_override: Option<&Path>) -> Result<Value, 
     } else if wanted == current {
         "up to date"
     } else {
+        if !current.is_empty() {
+            let _ = atomic_write_text(&path.with_extension("md.bak"), &current);
+        }
         atomic_write_text(&path, &wanted).map_err(|e| e.to_string())?;
         if current.is_empty() { "created" } else { "written" }
     };
@@ -520,6 +752,7 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
                 issues.push("AGENTS.md missing managed deepmodebot block markers".to_string());
             }
+            issues.extend(marker_issue("AGENTS.md", &txt));
         }
         Err(_) => issues.push("AGENTS.md is missing".to_string()),
     }
@@ -529,6 +762,7 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.lines().any(|l| l.trim() == "@AGENTS.md") {
                 issues.push("CLAUDE.md does not import @AGENTS.md".to_string());
             }
+            issues.extend(marker_issue("CLAUDE.md", &txt));
         }
         Err(_) => issues.push("CLAUDE.md is missing".to_string()),
     }
@@ -542,9 +776,11 @@ fn check(root: &Path) -> Vec<String> {
             if !txt.contains("<!-- deepmodebot:begin") || !txt.contains("<!-- deepmodebot:end -->") {
                 issues.push(".omp/RULES.md missing managed deepmodebot block markers".into());
             }
+            issues.extend(marker_issue(".omp/RULES.md", &txt));
         }
         Err(_) => issues.push(".omp/RULES.md is missing".into()),
     }
+    issues.extend(mirror_issues(root));
     issues
 }
 
@@ -731,6 +967,68 @@ mod tests {
         let res = build(&root.0, false, false).unwrap();
         assert_eq!(res["ok"], true);
         assert!(check(&root.0).is_empty());
+    }
+
+    #[test]
+    fn nested_duplicate_blocks_are_reported_and_healed() {
+        let root = crate::tests::TestRepo::new("agents-nested");
+        let nested = format!("{BEGIN}\n{BEGIN}\nold\n{END}\n{END}\n");
+        fs::write(root.0.join("CLAUDE.md"), &nested).unwrap();
+        fs::write(root.0.join("AGENTS.md"), wrap_block("body")).unwrap();
+        fs::create_dir(root.0.join(".omp")).unwrap();
+        fs::write(root.0.join(".omp/RULES.md"), wrap_block("rules")).unwrap();
+        let issues = check(&root.0);
+        assert!(issues.iter().any(|s| s.starts_with("CLAUDE.md has duplicate or nested")), "{issues:?}");
+        let healed = upsert(&nested, &wrap_block("@AGENTS.md")).unwrap();
+        assert_eq!(healed, wrap_block("@AGENTS.md"));
+
+        let between = format!("# Top\n{}\nPRECIOUS USER NOTES\n{}\n", wrap_block("old1").trim_end(), wrap_block("old2").trim_end());
+        let kept = upsert(&between, &wrap_block("fresh")).unwrap();
+        assert!(kept.contains("PRECIOUS USER NOTES"), "prose between blocks lost: {kept}");
+        let inline_prose = format!("{}Keep notes past `{END}` safely.\n", wrap_block("body"));
+        assert!(marker_issue("AGENTS.md", &inline_prose).is_none());
+        let kept_inline = upsert(&inline_prose, &wrap_block("next")).unwrap();
+        assert!(kept_inline.contains("Keep notes past"), "inline backtick marker lost: {kept_inline}");
+
+        build(&root.0, false, false).unwrap();
+        assert!(check(&root.0).is_empty(), "{:?}", check(&root.0));
+    }
+
+    #[test]
+    fn verify_skills_mirror_from_omp_to_agents() {
+        let root = crate::tests::TestRepo::new("agents-mirror");
+        let skill = |base: &str, name: &str, file: &str, body: &str| {
+            let path = root.0.join(base).join(name).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        skill(".omp/skills", "verify-demo", "SKILL.md", "canonical\n");
+        skill(".omp/skills", "verify-demo", "features/a.md", "a\n");
+        skill(".omp/skills", "verify-new", "SKILL.md", "new\n");
+        skill(".agents/skills", "verify-demo", "SKILL.md", "canonical\n");
+        skill(".agents/skills", "verify-demo", "features/a.md", "drifted\n");
+        skill(".agents/skills", "verify-demo", "stale.md", "extra\n");
+        skill(".agents/skills", "verify-ghost", "SKILL.md", "orphan\n");
+        build(&root.0, false, true).unwrap();
+        assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "drifted\n");
+        let issues = mirror_issues(&root.0);
+        assert!(issues.iter().any(|i| i.contains("verify-demo") && i.contains("features/a.md, stale.md")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.contains("verify-new")), "missing mirror dir not caught: {issues:?}");
+        assert!(issues.iter().any(|i| i.contains("verify-ghost")), "orphan mirror dir not caught: {issues:?}");
+        build(&root.0, false, false).unwrap();
+        assert!(!root.0.join(".agents/skills/verify-demo/stale.md").exists());
+        assert!(root.0.join(".agents/skills/verify-ghost/SKILL.md").is_file(), "user-authored standalone .agents verify skill must not be deleted by build");
+        fs::remove_dir_all(root.0.join(".agents/skills/verify-ghost")).unwrap();
+        assert!(mirror_issues(&root.0).is_empty());
+        assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-new/SKILL.md")).unwrap(), "new\n");
+        assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "a\n");
+
+        let standalone = crate::tests::TestRepo::new("agents-standalone");
+        fs::create_dir_all(standalone.0.join(".agents/skills/verify-mine")).unwrap();
+        fs::write(standalone.0.join(".agents/skills/verify-mine/SKILL.md"), "keep me\n").unwrap();
+        build(&standalone.0, false, false).unwrap();
+        assert_eq!(fs::read_to_string(standalone.0.join(".agents/skills/verify-mine/SKILL.md")).unwrap(), "keep me\n");
+        assert!(check(&standalone.0).is_empty());
     }
 
     #[test]
