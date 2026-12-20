@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "Flattening duplicate omp groups changed updater behavior when the first matching group had no entries",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/clients.rs"
+    ],
+    "fixed": [
+      "install-selection-parity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "install-selection-parity"
+    ],
+    "proposal_sha256": "09f6a2bf03d10372b156bee5c8d7b3b5f7d9a8fac14da721efe1ade7280e7ba7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Preserve the installer first-record selection while doctor inspects every matching inventory record"
+  },
+  "name": "Flattening duplicate omp groups changed updater behavior when the first matching group had no entries",
+  "opened_round": 1,
+  "problem_id": "P-03292017",
+  "proposal_id": "r1-s1-09f6a2bf03",
+  "schema_version": 1
+}

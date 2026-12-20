@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-timeout",
+    "cause_key": "An unbounded client inventory could block every later doctor check; a Windows launcher can spawn a descendant before post-spawn job assignment",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/clients.rs",
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-core/src/windows_job.rs"
+    ],
+    "fixed": [
+      "owned-probe-timeout"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "maven",
+    "predicted": [
+      "owned-probe-timeout"
+    ],
+    "proposal_sha256": "fad8685aabf291b891e2dd882630ab4c711377afff5da0f111c43d65bf93cd28",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Verify time-bounded plugin inventory and child-tree cleanup while preserving package and plugin integrity checks"
+  },
+  "name": "An unbounded client inventory could block every later doctor check; a Windows launcher can spawn a descendant before post-spawn job assignment",
+  "opened_round": 1,
+  "problem_id": "P-049e900e",
+  "proposal_id": "r1-s1-fad8685aab",
+  "schema_version": 1
+}

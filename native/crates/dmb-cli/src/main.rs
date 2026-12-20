@@ -7,14 +7,16 @@ mod state;
 mod tree;
 mod version;
 use dmb_core::paths::{deepmodebot_home, find_git_root, home_dir};
-use dmb_core::process::{run_cmd, which};
+use dmb_core::process::{run_cmd, run_cmd_with_timeout, which};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 const PKG: &str = "deepmodebot";
+const DOCTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn print_help() {
     println!(
@@ -143,6 +145,13 @@ fn resolve_verified_pkg_root_from(
 }
 
 fn resolve_verified_pkg_root(st: Option<&state::InstallState>) -> Result<PathBuf, String> {
+    resolve_verified_pkg_root_with(st, discover_global_npm_pkg_root)
+}
+
+fn resolve_verified_pkg_root_with(
+    st: Option<&state::InstallState>,
+    find_npm: impl FnOnce() -> Option<PathBuf>,
+) -> Result<PathBuf, String> {
     let state_root = st.and_then(|s| s.pkg_root.as_deref());
     let env_root = dmb_core::env::deepmode_repo_root();
     let exe = env::current_exe().ok();
@@ -150,7 +159,7 @@ fn resolve_verified_pkg_root(st: Option<&state::InstallState>) -> Result<PathBuf
     if let Ok(found) = resolve_verified_pkg_root_from(env_root.clone(), exe.clone(), state_root, cwd.clone(), None) {
         return Ok(found);
     }
-    resolve_verified_pkg_root_from(env_root, exe, state_root, cwd, discover_global_npm_pkg_root())
+    resolve_verified_pkg_root_from(env_root, exe, state_root, cwd, find_npm())
 }
 
 fn pkg_root() -> PathBuf {
@@ -930,7 +939,10 @@ fn cmd_build_native() -> ExitCode {
 }
 
 fn discover_global_npm_pkg_root() -> Option<PathBuf> {
-    let res = run_cmd("npm", &["root", "-g"]);
+    npm_pkg_root(run_cmd("npm", &["root", "-g"]))
+}
+
+fn npm_pkg_root(res: dmb_core::process::CmdResult) -> Option<PathBuf> {
     if res.code != 0 {
         return None;
     }
@@ -1278,9 +1290,93 @@ fn cmd_update(args: &[String]) -> ExitCode {
     }
 }
 
+fn doctor_command(program: &str, args: &[&str]) -> Result<dmb_core::process::CmdResult, String> {
+    run_cmd_with_timeout(program, args, DOCTOR_PROBE_TIMEOUT).map_err(|err| {
+        if err.kind() == io::ErrorKind::TimedOut {
+            format!("timed out after {}s", DOCTOR_PROBE_TIMEOUT.as_secs())
+        } else {
+            err.to_string()
+        }
+    })
+}
+
+fn doctor_inventory(client: clients::ClientMeta) -> Result<Option<serde_json::Value>, String> {
+    let Some(exe) = which(client.bin) else { return Ok(None) };
+    let result = doctor_command(&exe.to_string_lossy(), &["plugin", "list", "--json"])?;
+    if result.code != 0 {
+        return Err(format!("plugin list exited with code {}", result.code));
+    }
+    dmb_core::json::parse_value(&result.stdout).map(Some)
+        .ok_or_else(|| "invalid plugin inventory JSON".into())
+}
+
+fn doctor_npm_root() -> Option<PathBuf> {
+    match doctor_command("npm", &["root", "-g"]) {
+        Ok(result) => npm_pkg_root(result),
+        Err(error) => {
+            eprintln!("deepmodebot doctor: npm package lookup {error}");
+            None
+        }
+    }
+}
+
+fn report_doctor_client(
+    client: clients::ClientMeta,
+    managed: bool,
+    inventory: Result<Option<serde_json::Value>, String>,
+    root: &Path,
+    expected: &str,
+    home: &Path,
+) -> bool {
+    let failure_tag = if managed { "FAIL" } else { "-   " };
+    let plugins = match &inventory {
+        Ok(Some(value)) => clients::installed_plugins(client.id, value),
+        Ok(None) => Err("not on PATH"),
+        Err(error) => Err(error.as_str()),
+    };
+    let mut plugins = match plugins {
+        Ok(plugins) => plugins,
+        Err(error) => {
+            println!("  {failure_tag} {}: {error}", client.label);
+            return !managed;
+        }
+    };
+    let Some(first) = plugins.next() else {
+        println!("  {failure_tag} {}: not installed", client.label);
+        return !managed;
+    };
+    let records = std::iter::once(first).chain(plugins);
+    let mut ok = true;
+    for plugin in records {
+        let version = plugin.get("version").and_then(serde_json::Value::as_str);
+        let diffs = if managed { clients::runtime_diffs(client.id, root, expected, home, Some(plugin)) } else { Vec::new() };
+        let good = version == Some(expected) && diffs.is_empty();
+        for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", client.label); }
+        let tag = if good { "ok  " } else { failure_tag };
+        println!("  {tag} {}: {}{}", client.label, version.unwrap_or("version unavailable"),
+            if managed { "" } else { " (not managed by setup)" });
+        ok &= good || !managed;
+    }
+    ok
+}
+
+fn doctor_clients(st: &state::InstallState, root: &Path, expected: &str) -> bool {
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = clients::CLIENTS.iter().copied()
+            .map(|client| (client, scope.spawn(move || doctor_inventory(client)))).collect();
+        let home = home_dir();
+        let mut ok = true;
+        for (client, probe) in probes {
+            let managed = st.clients.iter().any(|id| id == client.id);
+            ok &= report_doctor_client(client, managed, probe.join().expect("doctor inventory worker"), root, expected, &home);
+        }
+        ok
+    })
+}
+
 fn cmd_doctor() -> ExitCode {
     let st = state::read_state();
-    let root = match resolve_verified_pkg_root(Some(&st)) {
+    let root = match resolve_verified_pkg_root_with(Some(&st), doctor_npm_root) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("deepmodebot doctor: {e}");
@@ -1297,11 +1393,13 @@ fn cmd_doctor() -> ExitCode {
             .map(|u| format!(", last run {u}"))
             .unwrap_or_default()
     );
-    let executable = env::current_exe().map_err(|e| e.to_string())
-        .and_then(|p| executable_fingerprint(&p));
+    let running_path = env::current_exe();
+    let executable = running_path.as_ref().map_err(|e| e.to_string())
+        .and_then(|p| executable_fingerprint(p));
     let mut ok = true;
-    if let (Ok(hash), Some(path_bin)) = (&executable, which("dmb")) {
-        if executable_fingerprint(&path_bin).as_deref() != Ok(hash.as_str()) {
+    if let (Ok(path), Ok(hash), Some(path_bin)) = (&running_path, &executable, which("dmb")) {
+        let same_path = matches!((path.canonicalize(), path_bin.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        if !same_path && executable_fingerprint(&path_bin).as_deref() != Ok(hash.as_str()) {
             eprintln!("  FAIL dmb on PATH differs from running executable");
             ok = false;
         }
@@ -1321,34 +1419,7 @@ fn cmd_doctor() -> ExitCode {
             Err(e) => { eprintln!("  FAIL {name} fingerprint: {e}"); ok = false; }
         }
     }
-    for c in clients::CLIENTS {
-        let managed = st.clients.iter().any(|x| x == c.id);
-        if which(c.bin).is_none() {
-            println!("  {} {}: not on PATH", if managed { "FAIL" } else { "-   " }, c.label);
-            if managed { ok = false; }
-            continue;
-        }
-        let v = clients::installed_version(c.id, &run_cmd);
-        let diffs = if managed { clients::runtime_diffs(c.id, &root, &ver, &home_dir(), &run_cmd) } else { Vec::new() };
-        let good = v.as_deref() == Some(ver.as_str()) && diffs.is_empty();
-        for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", c.label); }
-        if managed && !good {
-            ok = false;
-        }
-        let tag = if good {
-            "ok  "
-        } else if managed {
-            "FAIL"
-        } else {
-            "-   "
-        };
-        println!(
-            "  {tag} {}: {}{}",
-            c.label,
-            v.as_deref().unwrap_or("not installed"),
-            if managed { "" } else { " (not managed by setup)" }
-        );
-    }
+    ok &= doctor_clients(&st, &root, &ver);
     if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
@@ -1594,6 +1665,16 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_distinguishes_missing_and_malformed_inventory() {
+        use serde_json::json;
+        assert!(clients::installed_plugins("codex", &json!({"installed": []})).unwrap().next().is_none());
+        assert!(clients::installed_plugins("codex", &json!({})).is_err());
+        assert!(clients::installed_plugins("omp", &json!({"marketplace": [{"id": "deepmodebot@deepmodebot"}]})).is_err());
+        let agy = json!([{"name":"deepmodebot", "version":"0.11.8", "path":"custom/plugins/deepmodebot"}]);
+        assert_eq!(clients::installed_plugins("agy", &agy).unwrap().next().unwrap()["path"], "custom/plugins/deepmodebot");
+    }
 
     #[test]
     fn autonomy_install_rejects_unsafe_typos_and_mutating_help() {

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -226,15 +228,11 @@ pub fn run_cmd_in(program: &str, args: &[&str], cwd: &Path) -> CmdResult {
     run_cmd_full(program, args, Some(cwd), None, None)
 }
 
-pub fn run_cmd_full(
-    program: &str,
-    args: &[&str],
-    cwd: Option<&Path>,
-    env: Option<&BTreeMap<String, String>>,
-    stdin_bytes: Option<&[u8]>,
-) -> CmdResult {
+fn command_for(program: &str, args: &[&str], env: Option<&BTreeMap<String, String>>) -> io::Result<Command> {
+    #[cfg(not(windows))]
+    let _ = env;
     #[cfg(windows)]
-    let mut cmd = {
+    let cmd = {
         let resolved = which_in_env(program, env);
         let batch_target = resolved
             .as_deref()
@@ -248,10 +246,8 @@ pub fn run_cmd_full(
                 }
             });
         if let Some(script_path) = batch_target {
-            let cmd_line = match quote_win_cmd_cmdline(script_path, args) {
-                Ok(s) => s,
-                Err(e) => return CmdResult::err(e),
-            };
+            let cmd_line = quote_win_cmd_cmdline(script_path, args)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
             let comspec = comspec_for_env(env);
             let mut c = new_command(&comspec);
             c.args(["/d", "/s", "/c"]);
@@ -268,12 +264,25 @@ pub fn run_cmd_full(
         }
     };
     #[cfg(not(windows))]
-    let mut cmd = {
+    let cmd = {
         let mut c = new_command(program);
         c.args(args);
         c
     };
+    Ok(cmd)
+}
 
+pub fn run_cmd_full(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, String>>,
+    stdin_bytes: Option<&[u8]>,
+) -> CmdResult {
+    let mut cmd = match command_for(program, args, env) {
+        Ok(cmd) => cmd,
+        Err(error) => return CmdResult::err(error.to_string()),
+    };
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -305,25 +314,119 @@ pub fn run_cmd_full(
         let _ = handle.join();
     }
     match output_res {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
-            let out = if stderr.is_empty() {
-                stdout.clone()
-            } else if stdout.is_empty() {
-                stderr.clone()
-            } else {
-                format!("{stdout}{stderr}")
-            };
-            CmdResult {
-                code: o.status.code().unwrap_or(1),
-                stdout,
-                stderr,
-                out,
-            }
-        }
+        Ok(o) => captured_result(o.status.code().unwrap_or(1), o.stdout, o.stderr),
         Err(e) => CmdResult::err(e.to_string()),
     }
+}
+
+fn captured_result(code: i32, stdout: Vec<u8>, stderr: Vec<u8>) -> CmdResult {
+    let stdout = String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let stderr = String::from_utf8(stderr).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let out = format!("{stdout}{stderr}");
+    CmdResult { code, stdout, stderr, out }
+}
+
+pub fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdResult> {
+    let deadline = Instant::now() + timeout;
+    let mut cmd = command_for(program, args, None)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    let job = crate::windows_job::JobGuard::new_kill_on_close()?;
+    #[cfg(windows)]
+    let mut child = job.spawn_owned(&mut cmd)?;
+    #[cfg(not(windows))]
+    let mut child = cmd.spawn()?;
+    let result = (|| {
+        let (send, receive) = mpsc::channel();
+        capture_pipe(child.stdout.take().expect("stdout is piped"), Stream::Stdout, send.clone())?;
+        capture_pipe(child.stderr.take().expect("stderr is piped"), Stream::Stderr, send)?;
+        wait_for_capture(&mut child, receive, deadline)
+    })();
+    if result.is_err() {
+        #[cfg(windows)]
+        job.terminate(1);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        reap_killed(&mut child);
+    }
+    result
+}
+
+fn reap_killed(child: &mut Child) {
+    if child.kill().is_ok() {
+        let _ = child.wait();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stream { Stdout, Stderr }
+
+type Capture = (Stream, io::Result<Vec<u8>>);
+
+fn capture_pipe(
+    mut pipe: impl Read + Send + 'static,
+    stream: Stream,
+    send: mpsc::Sender<Capture>,
+) -> io::Result<()> {
+    std::thread::Builder::new().spawn(move || {
+        let _ = send.send((stream, read_probe_output(&mut pipe, stream)));
+    })?;
+    Ok(())
+}
+
+fn read_probe_output(pipe: &mut impl Read, stream: Stream) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut data = Vec::new();
+    match stream {
+        Stream::Stdout => {
+            if pipe.take(LIMIT + 1).read_to_end(&mut data)? as u64 > LIMIT {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "command stdout exceeded 4 MiB"));
+            }
+        }
+        Stream::Stderr => {
+            pipe.take(64 * 1024).read_to_end(&mut data)?;
+            io::copy(pipe, &mut io::sink())?;
+        }
+    }
+    Ok(data)
+}
+
+fn wait_for_capture(
+    child: &mut Child,
+    receive: Receiver<Capture>,
+    deadline: Instant,
+) -> io::Result<CmdResult> {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for _ in 0..2 {
+        let (stream, data) = receive.recv_timeout(remaining()).map_err(|error| match error {
+            RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+            RecvTimeoutError::Disconnected => io::Error::other("command output unavailable"),
+        })?;
+        match stream {
+            Stream::Stdout => stdout = data?,
+            Stream::Stderr => stderr = data?,
+        }
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let wait = remaining().min(Duration::from_millis(25));
+        if wait.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(wait);
+    };
+    Ok(captured_result(status.code().unwrap_or(1), stdout, stderr))
 }
 
 pub fn which(bin: &str) -> Option<PathBuf> {
@@ -354,6 +457,33 @@ pub fn kill_process_tree(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_capture_preserves_nonzero_exit_and_separate_streams() {
+        let result = run_cmd_with_timeout("node", &["-e", "process.stdout.write('out'); process.stderr.write('err'); process.exitCode = 124"], Duration::from_secs(10)).unwrap();
+        assert_eq!((result.code, result.stdout.as_str(), result.stderr.as_str()), (124, "out", "err"));
+    }
+
+    #[test]
+    fn bounded_capture_rejects_incomplete_stdout_instead_of_parsing_a_prefix() {
+        let script = "process.stdout.write('x'.repeat(4*1024*1024+1)); setTimeout(() => {}, 20000)";
+        let error = run_cmd_with_timeout("node", &["-e", script], Duration::from_secs(10)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("stdout"));
+    }
+
+    #[test]
+    fn bounded_capture_times_out_while_the_command_is_running() {
+        let result = run_cmd_with_timeout("node", &["-e", "setTimeout(() => {}, 15000)"], Duration::from_secs(2));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_capture_times_out_if_an_exited_launcher_leaves_a_pipe_open() {
+        let result = run_cmd_with_timeout("/bin/sh", &["-c", "sleep 15 &"], Duration::from_secs(2));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn win_cmd_quoting_rejects_control_chars() {

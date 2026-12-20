@@ -108,16 +108,37 @@ fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> R
     Ok(updated)
 }
 
-pub fn runtime_diffs<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, pkg_root: &Path, version: &str, home: &Path, run: &F) -> Vec<String> {
+fn inventory_runtime_paths<'a>(id: &str, plugin: Option<&'a Value>) -> Result<Vec<&'a Path>, &'static str> {
+    let field = match id {
+        "agy" => "path",
+        "claude" | "omp" => "installPath",
+        _ => return Ok(Vec::new()),
+    };
+    let absolute = |value: &'a Value| value.as_str().map(Path::new).filter(|path| path.is_absolute());
+    let plugin = plugin.ok_or("installed plugin not listed")?;
+    let path = plugin.get(field).and_then(absolute).ok_or("inventory did not provide an absolute plugin path")?;
+    let mut paths = vec![path];
+    if id == "claude" {
+        if let Some(folder) = plugin.get("readFromFolder") {
+            let folder = absolute(folder).ok_or("inventory did not provide an absolute readFromFolder path")?;
+            if path != folder {
+                paths.push(folder);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+pub fn runtime_diffs(id: &str, pkg_root: &Path, version: &str, home: &Path, plugin: Option<&Value>) -> Vec<String> {
     let src = pkg_root.join("plugins").join(PLUGIN);
-    if id == "agy" {
-        let dst = run_json(run, "agy", &["plugin", "list", "--json"])
-            .and_then(|v| v.as_array()?.iter()
-                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
-                .and_then(|p| p.get("path").and_then(Value::as_str)).map(PathBuf::from))
-            .unwrap_or_else(|| home.join(".gemini/config/plugins").join(PLUGIN));
-        return tree_diffs(&src, &dst, 5).into_iter()
-            .map(|diff| format!("{}: {diff}", dst.display())).collect();
+    let active = match inventory_runtime_paths(id, plugin) {
+        Ok(paths) => paths,
+        Err(error) => return vec![error.into()],
+    };
+    if !active.is_empty() {
+        return active.into_iter().flat_map(|dst| {
+            tree_diffs(&src, dst, 5).into_iter().map(move |diff| format!("{}: {diff}", dst.display()))
+        }).collect();
     }
     let mut diffs = Vec::new();
     let dirs = cache_dirs_for_client(id, version, home);
@@ -184,45 +205,43 @@ fn run_json<F: Fn(&str, &[&str]) -> CmdResult>(run: &F, bin: &str, args: &[&str]
     parse_json(&r.stdout)
 }
 
-pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
-    match id {
-        "claude" => {
-            let v = run_json(run, "claude", &["plugin", "list", "--json"])?;
-            v.as_array()?
-                .iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "omp" => {
-            let v = run_json(run, "omp", &["plugin", "list", "--json"])?;
-            v.get("marketplace")?
-                .as_array()?
-                .iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("entries")?.as_array()?.first())
-                .and_then(|e| e.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "codex" => {
-            let v = run_json(run, "codex", &["plugin", "list", "--json"])?;
-            v.get("installed")?
-                .as_array()?
-                .iter()
-                .find(|p| p.get("pluginId").and_then(Value::as_str) == Some(PLUGIN_ID))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
-        "agy" => {
-            let v = run_json(run, "agy", &["plugin", "list", "--json"])?;
-            v.as_array()?
-                .iter()
-                .find(|p| p.get("name").and_then(Value::as_str) == Some(PLUGIN))
-                .and_then(|p| p.get("version").and_then(Value::as_str))
-                .map(str::to_string)
-        }
+pub fn installed_plugins<'a>(id: &'a str, inventory: &'a Value) -> Result<impl Iterator<Item = &'a Value> + Clone, &'static str> {
+    let entries = match id {
+        "claude" | "agy" => inventory.as_array(),
+        "omp" => inventory.get("marketplace").and_then(Value::as_array),
+        "codex" => inventory.get("installed").and_then(Value::as_array),
         _ => None,
+    }.ok_or("unexpected plugin inventory format")?;
+    let (key, identity) = match id {
+        "agy" => ("name", PLUGIN),
+        "codex" => ("pluginId", PLUGIN_ID),
+        _ => ("id", PLUGIN_ID),
+    };
+    let found = entries.iter().filter(move |p| p.get(key).and_then(Value::as_str) == Some(identity));
+    let omp_entries = |plugin: &'a Value| plugin.get("entries").and_then(Value::as_array);
+    if id == "omp" && found.clone().any(|plugin| omp_entries(plugin).is_none()) {
+        return Err("unexpected omp plugin entries format");
     }
+    Ok(found.flat_map(move |plugin| {
+        if id == "omp" {
+            omp_entries(plugin).map(Vec::as_slice).unwrap_or_default()
+        } else {
+            std::slice::from_ref(plugin)
+        }
+    }))
+}
+
+pub fn installed_version<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<String> {
+    let client = client_by_id(id)?;
+    let inventory = run_json(run, client.bin, &["plugin", "list", "--json"])?;
+    let plugin = if id == "omp" {
+        let group = inventory.get("marketplace")?.as_array()?.iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(PLUGIN_ID))?;
+        group.get("entries")?.as_array()?.first()?
+    } else {
+        installed_plugins(id, &inventory).ok()?.next()?
+    };
+    plugin.get("version")?.as_str().map(str::to_string)
 }
 
 fn marketplace_source<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) -> Option<Value> {
@@ -490,6 +509,17 @@ pub fn uninstall_client<F: Fn(&str, &[&str]) -> CmdResult>(id: &str, run: &F) ->
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn doctor_checks_later_omp_groups_without_changing_installer_selection() {
+        let inventory = serde_json::json!({"marketplace": [
+            {"id": PLUGIN_ID, "entries": []},
+            {"id": PLUGIN_ID, "entries": [{"version": "0.11.9"}]},
+        ]});
+        let run = |_: &str, _: &[&str]| ok_res(inventory.to_string());
+        assert_eq!(installed_version("omp", &run), None);
+        assert_eq!(installed_plugins("omp", &inventory).unwrap().next().unwrap()["version"], "0.11.9");
+    }
 
     fn ok_res(out: impl Into<String>) -> CmdResult {
         let s = out.into();
