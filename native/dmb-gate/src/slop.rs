@@ -459,6 +459,57 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
     scan_added_lines_ctx(rel, lines, &[], out);
 }
 
+fn advance_string_quote(bytes: &[u8], i: usize, quote: &mut Option<u8>) -> usize {
+    if let Some(q) = *quote {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            return i + 2;
+        }
+        if bytes[i] == q {
+            *quote = None;
+        }
+        return i + 1;
+    }
+    *quote = Some(bytes[i]);
+    i + 1
+}
+
+fn comment_has_directive(line: &str, hash_comment: bool, needles: &[&str]) -> bool {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote.is_some() || matches!(b, b'"' | b'\'' | b'`') {
+            i = advance_string_quote(bytes, i, &mut quote);
+            continue;
+        }
+        if hash_comment && b == b'#' {
+            return needles.iter().any(|n| line[i..].contains(n));
+        }
+        if !hash_comment && bytes.get(i..i + 2) == Some(b"//") {
+            return needles.iter().any(|n| line[i..].contains(n));
+        }
+        if !hash_comment && bytes.get(i..i + 2) == Some(b"/*") {
+            let end = line[i + 2..].find("*/").map_or(line.len(), |p| i + 4 + p);
+            if needles.iter().any(|n| line[i..end].contains(n)) {
+                return true;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_rust_allow_attr(line: &str) -> bool {
+    let toks = source_tokens(line, "rs");
+    (0..toks.len()).any(|i| {
+        token_sequence(&toks, i, &["#", "[", "allow", "("])
+            || token_sequence(&toks, i, &["#", "!", "[", "allow", "("])
+    })
+}
+
 fn scan_suppression_comment(
     ext: &str,
     test_file: bool,
@@ -470,27 +521,24 @@ fn scan_suppression_comment(
 ) {
     let msg = match ext {
         "py" if !test_file
-            && (contains_unquoted(line, "# noqa")
-                || contains_unquoted(line, "# type: ignore")
-                || contains_unquoted(line, "# pyright: ignore")) =>
+            && comment_has_directive(line, true, &["# noqa", "# type: ignore", "# pyright: ignore"]) =>
         {
             Some("Inline Python lint/type suppression added.")
         }
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "css"
             if !test_file
-                && (contains_unquoted(line, "@ts-ignore")
-                    || contains_unquoted(line, "@ts-expect-error")
-                    || contains_unquoted(line, "eslint-disable")
-                    || contains_unquoted(line, "biome-ignore")) =>
+                && comment_has_directive(
+                    line,
+                    false,
+                    &["@ts-ignore", "@ts-expect-error", "eslint-disable", "biome-ignore"],
+                ) =>
         {
             Some("Inline JS/TS/CSS lint/type suppression added.")
         }
-        "rs" if !in_test_ctx && contains_unquoted(line, "#[allow(") => {
+        "rs" if !in_test_ctx && has_rust_allow_attr(line) => {
             Some("Inline Rust lint suppression (`#[allow(`) added in production code.")
         }
-        "go" if !test_file
-            && (contains_unquoted(line, "//nolint") || contains_unquoted(line, "// nolint")) =>
-        {
+        "go" if !test_file && comment_has_directive(line, false, &["//nolint", "// nolint", "/*nolint"]) => {
             Some("Inline Go lint suppression (`//nolint`) added.")
         }
         _ => None,
@@ -814,6 +862,17 @@ fn next_top_level(tokens: &[Token<'_>], mut at: usize, end: usize, stops: &[&str
     at.min(end)
 }
 
+fn rust_before_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
+    while at >= 2 && tokens[at - 1].value == "]" {
+        let Some(open) = tokens[at - 1].pair else { break };
+        if open == 0 || tokens[open - 1].value != "#" {
+            break;
+        }
+        at = open - 1;
+    }
+    at
+}
+
 fn rust_after_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
     while token_sequence(tokens, at, &["#", "["]) {
         let Some(end) = tokens[at + 1].pair else { break };
@@ -823,14 +882,15 @@ fn rust_after_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
 }
 
 fn rust_test_ranges<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (usize, usize)> + 'a {
-    tokens.iter().enumerate().filter_map(|(i, token)| {
-        if token.value != "#" || !token_sequence(tokens, i, &["#", "[", "cfg", "(", "test", ")", "]"]) {
+    tokens.iter().enumerate().filter_map(|(i, _token)| {
+        if tokens[i].value != "#" || !token_sequence(tokens, i, &["#", "[", "cfg", "(", "test", ")", "]"]) {
             return None;
         }
+        let first_attr = rust_before_attributes(tokens, i);
         let start = rust_after_attributes(tokens, i + 7);
         let end = next_top_level(tokens, start, tokens.len(), &["{", ";"]);
         let end = tokens.get(end)?.pair.unwrap_or(end);
-        Some((token.line, tokens[end].line))
+        Some((tokens[first_attr].line, tokens[end].line))
     })
 }
 
@@ -1495,7 +1555,7 @@ pub(crate) fn check_policy_xml_with_staged(
     }
 }
 
-fn tool_path(name: &str, directory: Option<&Path>) -> Option<PathBuf> {
+fn tool_path_in(name: &str, directory: Option<&Path>, search_path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     fn in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -1513,8 +1573,17 @@ fn tool_path(name: &str, directory: Option<&Path>) -> Option<PathBuf> {
         }
     }
     directory.and_then(|d| in_dir(d, name)).or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?).find_map(|d| in_dir(&d, name))
+        std::env::split_paths(search_path?).find_map(|d| in_dir(&d, name))
     })
+}
+
+fn repo_linters_trusted(root: &Path) -> bool {
+    std::env::var("DMB_TRUST_REPO_LINTERS").ok().as_deref() == Some("1")
+        || fs::read_to_string(root.join(".deepmodebot.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("trustRepoLinters")?.as_bool())
+            == Some(true)
 }
 
 fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), String> {
@@ -1571,17 +1640,125 @@ fn tsc_diagnostic(line: &str) -> Option<(&str, usize, &str)> {
     Some((file, row.parse().ok()?, message.split_once(": ")?.1))
 }
 
-fn unix_diagnostic(line: &str) -> Option<(&str, usize, &str)> {
-    let (rest, message) = line.split_once(": ")?;
-    let (prefix, _col) = rest.rsplit_once(':')?;
-    let (file, row_str) = prefix.rsplit_once(':')?;
-    let row: usize = row_str.trim().parse().ok()?;
-    (!file.is_empty() && !message.is_empty()).then_some((file, row, message))
+fn eslint_json_diagnostics(output: &str) -> Option<Vec<(String, usize, String)>> {
+    let start = output.find('[')?;
+    let end = output.rfind(']')?;
+    if end < start {
+        return None;
+    }
+    let items = serde_json::from_str::<serde_json::Value>(&output[start..=end]).ok()?;
+    let arr = items.as_array()?;
+    let mut out = Vec::new();
+    for entry in arr {
+        let obj = entry.as_object()?;
+        let file_path = obj.get("filePath")?.as_str()?;
+        let msgs = obj.get("messages")?.as_array()?;
+        for m in msgs {
+            let sev = m.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(2);
+            if sev == 0 {
+                continue;
+            }
+            let line = m.get("line").and_then(serde_json::Value::as_u64).unwrap_or(1).max(1) as usize;
+            let text = m.get("message").and_then(serde_json::Value::as_str).unwrap_or("ESLint error");
+            let msg = match m.get("ruleId").and_then(serde_json::Value::as_str) {
+                Some(rule) if !rule.is_empty() => format!("{text} [{rule}]"),
+                _ => text.to_string(),
+            };
+            out.push((file_path.to_string(), line, msg));
+        }
+    }
+    Some(out)
+}
+
+fn parse_toml_dotted_keys(raw: &str) -> Vec<String> {
+    let bytes = raw.as_bytes();
+    let mut keys = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+                cur.push(bytes[i + 1] as char);
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            } else {
+                cur.push(b as char);
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'.' => {
+                keys.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(b as char),
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        keys.push(cur.trim().to_string());
+    }
+    keys
+}
+
+fn strip_toml_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote.is_some() || matches!(b, b'"' | b'\'') {
+            i = advance_string_quote(bytes, i, &mut quote);
+            continue;
+        }
+        if b == b'#' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn pyproject_has_ruff_section(text: &str) -> bool {
+    let mut in_tool = false;
+    for raw_line in text.lines() {
+        let clean = strip_toml_line_comment(raw_line).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(rest) = clean.strip_prefix('[') {
+            let inner = rest.strip_prefix('[').and_then(|s| s.strip_suffix("]]")).or_else(|| rest.strip_suffix(']'));
+            if let Some(hdr) = inner {
+                let keys = parse_toml_dotted_keys(hdr);
+                if keys.first().map(String::as_str) == Some("tool") && keys.get(1).map(String::as_str) == Some("ruff") {
+                    return true;
+                }
+                in_tool = keys.as_slice() == ["tool"];
+            }
+            continue;
+        }
+        if let Some((lhs, _)) = clean.split_once('=') {
+            let keys = parse_toml_dotted_keys(lhs);
+            if (in_tool && keys.first().map(String::as_str) == Some("ruff"))
+                || (keys.first().map(String::as_str) == Some("tool") && keys.get(1).map(String::as_str) == Some("ruff"))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn has_ruff_repo_config(root: &Path) -> bool {
     ["ruff.toml", ".ruff.toml"].iter().any(|f| root.join(f).is_file())
-        || fs::read_to_string(root.join("pyproject.toml")).is_ok_and(|t| t.contains("[tool.ruff"))
+        || fs::read_to_string(root.join("pyproject.toml")).is_ok_and(|t| pyproject_has_ruff_section(&t))
 }
 
 fn has_eslint_repo_config(root: &Path) -> bool {
@@ -1611,8 +1788,22 @@ fn select_ext<'a>(files: &[&'a str], exts: &[&str]) -> Vec<&'a str> {
         .collect()
 }
 
+struct LinterEnv<'a> {
+    search_path: Option<&'a std::ffi::OsStr>,
+    local_node_bin: Option<PathBuf>,
+    trusted: bool,
+}
+
+impl<'a> LinterEnv<'a> {
+    fn resolve(&self, name: &str, use_node_bin: bool) -> Option<PathBuf> {
+        let dir = if use_node_bin { self.local_node_bin.as_deref() } else { None };
+        tool_path_in(name, dir, self.search_path)
+    }
+}
+
 fn collect_py_linters<'a>(
     root: &Path,
+    env: &LinterEnv<'_>,
     files: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
@@ -1621,7 +1812,7 @@ fn collect_py_linters<'a>(
     if py.is_empty() {
         return;
     }
-    if let Some(tool) = tool_path("ruff", None) {
+    if let Some(tool) = env.resolve("ruff", false) {
         let ruff_args: &'static [&'static str] = if has_ruff_repo_config(root) {
             &["check", "--no-cache", "--output-format", "concise", "--"]
         } else {
@@ -1636,7 +1827,7 @@ fn collect_py_linters<'a>(
         missing.push(("ruff", py[0], "Install `ruff` so Python diffs are linted."));
     }
     if root.join("pyrightconfig.json").is_file() {
-        if let Some(tool) = tool_path("pyright", None) {
+        if let Some(tool) = env.resolve("pyright", false) {
             linters.push(Linter { name: "pyright", rule: "pyright", files: py, tool, args: &[], with_files: true });
         } else {
             missing.push(("pyright", py[0], "Install `pyright` to enforce `pyrightconfig.json`."));
@@ -1646,41 +1837,63 @@ fn collect_py_linters<'a>(
 
 fn collect_js_style_linters<'a>(
     root: &Path,
-    node_bin: &Path,
+    env: &LinterEnv<'_>,
     js: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
 ) {
-    let configured: [(&'static str, &'static str, bool, &'static [&'static str], &'static str); 3] = [
-        ("oxlint", "oxlint", ["oxlint.json", ".oxlintrc.json"].iter().any(|f| root.join(f).is_file()), &["-D", "correctness", "-D", "suspicious", "--"], "Install `oxlint` for your oxlint config."),
-        ("biome", "biome", ["biome.json", "biome.jsonc"].iter().any(|f| root.join(f).is_file()), &["lint", "--"], "Install `@biomejs/biome` for `biome.json`."),
-        ("eslint", "eslint", has_eslint_repo_config(root), &["--no-warn-ignored", "--format", "unix", "--"], "Install `eslint` for your ESLint config."),
-    ];
-    let matched: Vec<_> = configured.into_iter().filter(|c| c.2).collect();
-    if !matched.is_empty() {
-        for (name, rule, _, args, fix) in matched {
-            if let Some(tool) = tool_path(name, Some(node_bin)) {
-                linters.push(Linter { name, rule, files: js.to_vec(), tool, args, with_files: true });
-            } else {
-                missing.push((name, js[0], fix));
-            }
+    let has_ox = ["oxlint.json", ".oxlintrc.json"].iter().any(|f| root.join(f).is_file());
+    let has_bi = ["biome.json", "biome.jsonc"].iter().any(|f| root.join(f).is_file());
+    let has_es = has_eslint_repo_config(root);
+    let mut launched_any = false;
+    if has_ox {
+        if let Some(tool) = env.resolve("oxlint", true) {
+            launched_any = true;
+            linters.push(Linter { name: "oxlint", rule: "oxlint", files: js.to_vec(), tool, args: &["-D", "correctness", "-D", "suspicious", "--"], with_files: true });
+        } else {
+            missing.push(("oxlint", js[0], "Install `oxlint` for your oxlint config."));
         }
+    }
+    if has_bi {
+        if let Some(tool) = env.resolve("biome", true) {
+            launched_any = true;
+            linters.push(Linter { name: "biome", rule: "biome", files: js.to_vec(), tool, args: &["lint", "--"], with_files: true });
+        } else {
+            missing.push(("biome", js[0], "Install `@biomejs/biome` for `biome.json`."));
+        }
+    }
+    if has_es {
+        if !env.trusted {
+            missing.push(("eslint", js[0], "Set `\"trustRepoLinters\": true` in `.deepmodebot.json` or `DMB_TRUST_REPO_LINTERS=1` to run ESLint or `node_modules/.bin`."));
+        } else if let Some(tool) = env.resolve("eslint", true) {
+            launched_any = true;
+            linters.push(Linter { name: "eslint", rule: "eslint", files: js.to_vec(), tool, args: &["--no-warn-ignored", "--format", "json", "--"], with_files: true });
+        } else {
+            missing.push(("eslint", js[0], "Install `eslint` for your ESLint config."));
+        }
+    }
+    if launched_any {
         return;
     }
-    if let Some((name, rule, args, tool)) = [
-        ("oxlint", "oxlint", &["-D", "correctness", "-D", "suspicious", "--"][..]),
-        ("eslint", "eslint", &["--no-warn-ignored", "--format", "unix", "--"][..]),
-        ("biome", "biome", &["lint", "--"][..]),
-    ].into_iter().find_map(|(n, r, a)| tool_path(n, Some(node_bin)).map(|t| (n, r, a, t))) {
+    let fallbacks: [(&'static str, &'static str, &'static [&'static str], bool); 3] = [
+        ("oxlint", "oxlint", &["-D", "correctness", "-D", "suspicious", "--"], true),
+        ("eslint", "eslint", &["--no-warn-ignored", "--format", "json", "--"], env.trusted),
+        ("biome", "biome", &["lint", "--"], true),
+    ];
+    if let Some((name, rule, args, tool)) = fallbacks
+        .into_iter()
+        .filter(|c| c.3)
+        .find_map(|(n, r, a, _)| env.resolve(n, true).map(|t| (n, r, a, t)))
+    {
         linters.push(Linter { name, rule, files: js.to_vec(), tool, args, with_files: true });
-    } else {
-        missing.push(("oxlint/eslint/biome", js[0], "Install `oxlint`, `eslint`, or `biome` so JS/TS diffs are linted."));
+    } else if !has_ox && !has_bi && !has_es {
+        missing.push(("oxlint/biome", js[0], "Install `oxlint` or `biome` so JS/TS diffs are linted."));
     }
 }
 
 fn collect_js_linters<'a>(
     root: &Path,
-    node_bin: &Path,
+    env: &LinterEnv<'_>,
     files: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
@@ -1691,7 +1904,7 @@ fn collect_js_linters<'a>(
     }
     let node_files = select_ext(files, &["js", "mjs", "cjs"]);
     if !node_files.is_empty() {
-        if let Some(tool) = tool_path("node", None) {
+        if let Some(tool) = env.resolve("node", false) {
             for file in node_files {
                 linters.push(Linter {
                     name: "node-check", rule: "node-syntax", files: vec![file], tool: tool.clone(), args: &["--check"], with_files: true,
@@ -1701,10 +1914,10 @@ fn collect_js_linters<'a>(
             missing.push(("node", node_files[0], "Install `node` for JS syntax checking."));
         }
     }
-    collect_js_style_linters(root, node_bin, &js, linters, missing);
+    collect_js_style_linters(root, env, &js, linters, missing);
     let ts = select_ext(files, &["ts", "tsx"]);
     if !ts.is_empty() && root.join("tsconfig.json").is_file() {
-        if let Some(tool) = tool_path("tsc", Some(node_bin)) {
+        if let Some(tool) = env.resolve("tsc", true) {
             linters.push(Linter {
                 name: "tsc", rule: "ts-typecheck", files: ts, tool, args: &["--noEmit", "--pretty", "false"], with_files: false,
             });
@@ -1712,6 +1925,43 @@ fn collect_js_linters<'a>(
             missing.push(("tsc", ts[0], "Install `typescript` (`tsc`) to enforce `tsconfig.json`."));
         }
     }
+}
+
+fn match_changed_file<'a>(root: &Path, candidates: &[&'a str], raw_file: &str) -> Option<&'a str> {
+    let norm = crate::util::normalize_rel(root, &root.join(raw_file));
+    candidates
+        .iter()
+        .copied()
+        .find(|c| *c == norm || (cfg!(windows) && c.eq_ignore_ascii_case(&norm)))
+}
+
+fn parse_structured_linter_output(
+    root: &Path,
+    linter: &Linter<'_>,
+    output: &str,
+    add: &mut dyn FnMut(&str, usize, &str),
+) -> bool {
+    if linter.name == "tsc" {
+        let mut parsed = false;
+        for (file, line, msg) in output.lines().filter_map(tsc_diagnostic) {
+            parsed = true;
+            if let Some(matched) = match_changed_file(root, &linter.files, file) {
+                add(matched, line, msg);
+            }
+        }
+        return parsed;
+    }
+    if linter.name == "eslint" {
+        if let Some(diags) = eslint_json_diagnostics(output) {
+            for (file, line, msg) in diags {
+                if let Some(matched) = match_changed_file(root, &linter.files, &file) {
+                    add(matched, line, &msg);
+                }
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn execute_linter_job(root: &Path, linter: &Linter<'_>) -> Vec<Finding> {
@@ -1732,24 +1982,7 @@ fn execute_linter_job(root: &Path, linter: &Linter<'_>) -> Vec<Finding> {
         message: message.to_owned(),
         fix: "Resolve the linter diagnostic.",
     });
-    let parser: Option<fn(&str) -> Option<(&str, usize, &str)>> = match linter.name {
-        "tsc" => Some(tsc_diagnostic),
-        "eslint" => Some(unix_diagnostic),
-        _ => None,
-    };
-    let mut saw_file = false;
-    if let Some(parse) = parser {
-        for (file, line, msg) in output.lines().filter_map(parse) {
-            let file = crate::util::normalize_rel(root, &root.join(file));
-            if let Some(file) = linter.files.iter().find(|c| **c == file
-                || cfg!(windows) && c.eq_ignore_ascii_case(&file))
-            {
-                saw_file = true;
-                add(file, line, msg);
-            }
-        }
-    }
-    if !saw_file {
+    if !parse_structured_linter_output(root, linter, &output, &mut add) {
         let start = output.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
         add(linter.files[0], 1, output[start..].trim());
     }
@@ -1757,17 +1990,32 @@ fn execute_linter_job(root: &Path, linter: &Linter<'_>) -> Vec<Finding> {
 }
 
 fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, Vec<Finding>) {
+    let path_os = std::env::var_os("PATH");
+    let trusted = repo_linters_trusted(root);
+    run_parallel_linters_with_env(root, changed, path_os.as_deref(), trusted)
+}
+
+fn run_parallel_linters_with_env(
+    root: &Path,
+    changed: &[String],
+    search_path: Option<&std::ffi::OsStr>,
+    trusted: bool,
+) -> (Vec<&'static str>, Vec<Finding>) {
     let mut linters = Vec::new();
     let mut missing: Vec<(&'static str, &str, &'static str)> = Vec::new();
     let files: Vec<&str> = changed.iter().map(String::as_str).filter(|file| {
         fs::symlink_metadata(root.join(file)).is_ok_and(|meta| meta.is_file())
     }).collect();
-    let node_bin = root.join("node_modules/.bin");
-    collect_py_linters(root, &files, &mut linters, &mut missing);
-    collect_js_linters(root, &node_bin, &files, &mut linters, &mut missing);
+    let env = LinterEnv {
+        search_path,
+        local_node_bin: trusted.then(|| root.join("node_modules/.bin")),
+        trusted,
+    };
+    collect_py_linters(root, &env, &files, &mut linters, &mut missing);
+    collect_js_linters(root, &env, &files, &mut linters, &mut missing);
     let go = select_ext(&files, &["go"]);
     if !go.is_empty() && root.join("go.mod").is_file() {
-        if let Some(tool) = tool_path("go", None) {
+        if let Some(tool) = env.resolve("go", false) {
             linters.push(Linter { name: "go-vet", rule: "go-vet", files: go, tool, args: &["vet", "./..."], with_files: false });
         } else {
             missing.push(("go", go[0], "Install `go` so `go vet` runs on Go diffs."));
@@ -1775,7 +2023,7 @@ fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, 
     }
     let sh = select_ext(&files, &["sh"]);
     if !sh.is_empty() {
-        if let Some(tool) = tool_path("shellcheck", None) {
+        if let Some(tool) = env.resolve("shellcheck", false) {
             linters.push(Linter { name: "shellcheck", rule: "shellcheck", files: sh, tool, args: &["-S", "error", "-f", "gcc", "--"], with_files: true });
         } else {
             missing.push(("shellcheck", sh[0], "Install `shellcheck` so shell scripts are linted."));
@@ -1795,7 +2043,7 @@ fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, 
             rule: "linter-unavailable",
             file: file.to_owned(),
             line: 1,
-            message: format!("Expected linter `{name}` not found in node_modules/.bin or PATH; skipped."),
+            message: format!("Linter `{name}` unavailable or untrusted; skipped."),
             fix,
         });
     }
@@ -2807,76 +3055,113 @@ pub fn prod_bad() -> i32 {
     }
 
     #[test]
-    fn suppression_bans_catch_biome_ignore_rust_allow_and_go_nolint() {
+    fn suppression_bans_catch_comments_and_attrs_without_string_or_pre_cfg_false_positives() {
         let mut ts_out = Vec::new();
         scan_added_lines(
-            "src/view.ts",
-            &[(2, "// biome-ignore lint/suspicious/noExplicitAny: skip".to_string())],
+            "src/view.css",
+            &[
+                (2, ".hint::after { content: \"about biome-ignore directives\"; }".to_string()),
+                (3, "/* comment */ .a { content: \"biome-ignore\"; }".to_string()),
+                (5, "/* biome-ignore lint/suspicious/noImportantStyles: skip */".to_string()),
+            ],
             &mut ts_out,
         );
-        assert!(ts_out.iter().any(|f| f.rule == "suppression-comment"), "{ts_out:?}");
+        let css_lines: Vec<usize> = ts_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(css_lines, vec![5], "CSS string literals must not false-positive: {ts_out:?}");
 
-        let rs_src = "#[allow(dead_code)]\npub fn unused() {}\n\n#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn helper() {}\n}\n";
+        let rs_src = "#[allow(dead_code)]\npub fn unused() {}\n\n#[allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn helper() {}\n}\n";
         let rs_ranges = rust_cfg_test_ranges(rs_src);
         let rs_lines: Vec<(usize, String)> = rs_src.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
         let mut rs_out = Vec::new();
         scan_added_lines_ctx("src/lib.rs", &rs_lines, &rs_ranges, &mut rs_out);
         let rs_hits: Vec<usize> = rs_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
-        assert_eq!(rs_hits, vec![1], "prod #[allow( must be flagged while #[cfg(test)] stays exempt: {rs_out:?}");
+        assert_eq!(rs_hits, vec![1], "prod #[allow( flagged while #[allow] above #[cfg(test)] stays exempt: {rs_out:?}");
 
         let mut go_out = Vec::new();
         scan_added_lines(
             "pkg/srv.go",
-            &[(4, "func f() {} //nolint:unused".to_string())],
+            &[
+                (2, "const doc = \"use //nolint sparingly\"".to_string()),
+                (4, "func f() {} //nolint:unused".to_string()),
+            ],
             &mut go_out,
         );
-        assert!(go_out.iter().any(|f| f.rule == "suppression-comment"), "{go_out:?}");
+        let go_hits: Vec<usize> = go_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(go_hits, vec![4], "{go_out:?}");
     }
 
-    #[test]
-    fn parallel_linters_resolve_local_node_bin_eslint_ruff_config_and_missing_warnings() {
-        let repo = crate::tests::TestRepo::new("slop-linters-local-bin-and-eslint");
-        let root = &repo.0;
-        let bin_dir = root.join("node_modules/.bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(root.join("eslint.config.mjs"), "export default [];\n").unwrap();
-        fs::write(root.join("app.ts"), "export const x = 1;\n").unwrap();
+    fn write_shim(dir: &Path, name: &str, stdout_line: &str, exit_code: i32) {
+        let out_file = dir.join(format!("{name}.stdout"));
+        fs::write(&out_file, format!("{stdout_line}\n")).unwrap();
         #[cfg(windows)]
         {
-            fs::write(
-                bin_dir.join("eslint.cmd"),
-                "@echo off\r\necho app.ts:1:14: Unexpected constant [Error/no-magic]\r\nexit /b 1\r\n",
-            ).unwrap();
+            let body = format!("@echo off\r\ntype \"{}\"\r\nexit /b {exit_code}\r\n", out_file.display());
+            fs::write(dir.join(format!("{name}.cmd")), body).unwrap();
         }
         #[cfg(not(windows))]
         {
             use std::os::unix::fs::PermissionsExt;
-            let p = bin_dir.join("eslint");
-            fs::write(&p, "#!/bin/sh\necho 'app.ts:1:14: Unexpected constant [Error/no-magic]'\nexit 1\n").unwrap();
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\ncat \"{}\"\nexit {exit_code}\n", out_file.display())).unwrap();
             let mut perms = fs::metadata(&p).unwrap().permissions();
             perms.set_mode(0o755);
             fs::set_permissions(&p, perms).unwrap();
         }
+    }
 
-        let (names, findings) = run_parallel_linters(root, &["app.ts".to_string()]);
-        assert_eq!(names, vec!["eslint"]);
+    #[test]
+    fn parallel_linters_enforce_trust_eslint_json_fallback_ruff_toml_and_tsc_scoping() {
+        let repo = crate::tests::TestRepo::new("slop-linters-json-trust-and-scoping");
+        let root = &repo.0;
+        let bin_dir = root.join("node_modules/.bin");
+        let sys_bin = root.join(".sys-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&sys_bin).unwrap();
+        fs::write(root.join("eslint.config.mjs"), "export default [];\n").unwrap();
+        fs::write(root.join("tsconfig.json"), "{}\n").unwrap();
+        fs::write(root.join("app.ts"), "\n".repeat(13) + "export const x = 1;\n").unwrap();
+        let abs_app = root.join("app.ts").to_string_lossy().replace('\\', "\\\\");
+        let eslint_json = format!(
+            "[{{\"filePath\":\"{abs_app}\",\"messages\":[{{\"ruleId\":\"no-magic\",\"severity\":2,\"message\":\"Unexpected constant: 1\",\"line\":14,\"column\":14}}]}}]"
+        );
+        write_shim(&bin_dir, "eslint", &eslint_json, 1);
+        write_shim(&sys_bin, "tsc", "unchanged.ts(9,3): error TS2322: Type mismatch.", 2);
+
+        let (untrusted_names, untrusted_findings) =
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(sys_bin.as_os_str()), false);
+        assert_eq!(untrusted_names, vec!["tsc"], "untrusted checkout must not execute node_modules/.bin/eslint");
         assert!(
-            findings.iter().any(|f| f.rule == "eslint" && f.file == "app.ts" && f.line == 1 && f.message.contains("Unexpected constant")),
-            "local node_modules/.bin eslint diagnostic must attach to app.ts:1: {findings:?}"
+            untrusted_findings.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("eslint")),
+            "{untrusted_findings:?}"
+        );
+        assert!(
+            !untrusted_findings.iter().any(|f| f.rule == "ts-typecheck"),
+            "tsc error in unchanged.ts must not blame app.ts: {untrusted_findings:?}"
         );
 
-        assert!(!has_ruff_repo_config(root));
-        fs::write(root.join("ruff.toml"), "select = [\"ALL\"]\n").unwrap();
-        assert!(has_ruff_repo_config(root));
+        let (trusted_names, trusted_findings) =
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(sys_bin.as_os_str()), true);
+        assert_eq!(trusted_names, vec!["eslint", "tsc"]);
+        assert!(
+            trusted_findings.iter().any(|f| f.rule == "eslint" && f.file == "app.ts" && f.line == 14 && f.message.contains("Unexpected constant: 1 [no-magic]")),
+            "trusted eslint JSON diagnostic must attach to app.ts:14: {trusted_findings:?}"
+        );
 
-        let repo2 = crate::tests::TestRepo::new("slop-missing-linter-p2");
+        fs::write(root.join("pyproject.toml"), "# [tool.ruff]\n[tool.ruffian]\nx = 1\n").unwrap();
+        assert!(!has_ruff_repo_config(root), "comments and [tool.ruffian] must not count as ruff config");
+        fs::write(root.join("pyproject.toml"), "[tool.\"ruff\".lint]\nselect = [\"ALL\"]\n").unwrap();
+        assert!(has_ruff_repo_config(root), "quoted [tool.\"ruff\".lint] must be detected");
+
+        let repo2 = crate::tests::TestRepo::new("slop-missing-biome-fallback-oxlint");
+        let sys_ox = repo2.0.join(".ox-bin");
+        fs::create_dir_all(&sys_ox).unwrap();
+        write_shim(&sys_ox, "oxlint", "view.ts:3:1: Suspicious eq", 1);
         fs::write(repo2.0.join("biome.json"), "{}\n").unwrap();
         fs::write(repo2.0.join("view.ts"), "export const v = 1;\n").unwrap();
-        let (names2, findings2) = run_parallel_linters(&repo2.0, &["view.ts".to_string()]);
-        assert!(names2.is_empty());
-        assert!(
-            findings2.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("biome")),
-            "missing configured biome must emit P2 linter-unavailable: {findings2:?}"
-        );
+        let (names2, findings2) =
+            run_parallel_linters_with_env(&repo2.0, &["view.ts".to_string()], Some(sys_ox.as_os_str()), false);
+        assert_eq!(names2, vec!["oxlint"], "missing biome must fall back to available oxlint on PATH");
+        assert!(findings2.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("biome")));
+        assert!(findings2.iter().any(|f| f.severity == "P1" && f.rule == "oxlint"));
     }
 }
