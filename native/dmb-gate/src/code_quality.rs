@@ -4663,57 +4663,162 @@ fn summarize_metrics(
     summary
 }
 
+const AST_CACHE_SCHEMA: &str = "deepmodebot.ast-cache.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedAstEntry {
+    #[serde(default)]
+    len: u64,
+    #[serde(default)]
+    mtime_ns: u128,
+    sha256: String,
+    is_test: bool,
+    sloc: usize,
+    summary: Option<FileSummary>,
+    functions: Option<Vec<FunctionMetrics>>,
+}
+
+fn stat_fingerprint_and_non_racy(fp: &Path) -> Option<(u64, u128, bool)> {
+    let meta = fs::metadata(fp).ok()?;
+    let modified = meta.modified().ok()?;
+    let mtime_ns = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let now_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let non_racy = mtime_ns > 0 && now_ns.saturating_sub(mtime_ns) > 2_000_000_000;
+    Some((meta.len(), mtime_ns, non_racy))
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AstCacheDisk {
+    schema: String,
+    entries: BTreeMap<String, CachedAstEntry>,
+}
+
+fn ast_cache_file(resolved_root: &Path, paths: &[String]) -> Option<PathBuf> {
+    if !paths.is_empty() || std::env::var("DMB_NO_AST_CACHE").ok().as_deref() == Some("1") {
+        return None;
+    }
+    let scratch = resolved_root.join(".scratch");
+    let meta = fs::symlink_metadata(&scratch).ok()?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return None;
+    }
+    Some(scratch.join("code-quality").join("ast-cache-v1.json"))
+}
+
+fn load_ast_cache(cache_path: Option<&Path>) -> BTreeMap<String, CachedAstEntry> {
+    let Some(p) = cache_path else {
+        return BTreeMap::new();
+    };
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<AstCacheDisk>(&s).ok())
+        .filter(|d| d.schema == AST_CACHE_SCHEMA)
+        .map(|d| d.entries)
+        .unwrap_or_default()
+}
+
+fn save_ast_cache(cache_path: &Path, entries: BTreeMap<String, CachedAstEntry>) {
+    let Some(parent) = cache_path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let disk = AstCacheDisk {
+        schema: AST_CACHE_SCHEMA.to_string(),
+        entries,
+    };
+    let Ok(payload) = serde_json::to_vec(&disk) else {
+        return;
+    };
+    let tmp = parent.join(format!("ast-cache-v1.json.tmp.{}", dmb_core::crypto::random_hex(6)));
+    if fs::write(&tmp, payload).is_ok() && fs::rename(&tmp, cache_path).is_err() {
+        let _ = fs::remove_file(cache_path);
+        let _ = fs::rename(&tmp, cache_path);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn build_file_summary(rel: String, is_test: bool, file_sloc: usize, fns: &[FunctionMetrics]) -> FileSummary {
+    FileSummary {
+        file: rel,
+        is_test,
+        lines: file_sloc,
+        functions: fns.len(),
+        cognitive_total: fns.iter().map(|f| f.cognitive).sum(),
+        cognitive_max: fns.iter().map(|f| f.cognitive).max().unwrap_or(0),
+        cyclomatic_total: fns.iter().map(|f| f.cyclomatic).sum(),
+        cyclomatic_max: fns.iter().map(|f| f.cyclomatic).max().unwrap_or(0),
+        nesting_max: fns.iter().map(|f| f.nesting).max().unwrap_or(0),
+        npath_max: fns.iter().map(|f| f.npath).max().unwrap_or(0),
+        exits_total: fns.iter().map(|f| f.exits).sum(),
+        trivial_wrappers: fns.iter().filter(|f| f.trivial_wrapper).count(),
+    }
+}
+
+fn analyze_one_source_file(
+    resolved: &Path,
+    fp: &Path,
+    include_tests: bool,
+    prior_cache: &BTreeMap<String, CachedAstEntry>,
+) -> Option<(String, CachedAstEntry, bool)> {
+    let rel = fp
+        .strip_prefix(resolved)
+        .unwrap_or(fp)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if is_skipped_artifact(&rel) {
+        return None;
+    }
+    let is_test = is_test_path(&rel);
+    let want_full = !is_test || include_tests;
+    let stat_info = stat_fingerprint_and_non_racy(fp);
+    if let (Some((f_len, f_mtime, true)), Some(hit)) = (stat_info, prior_cache.get(&rel)) {
+        if hit.len == f_len && hit.mtime_ns == f_mtime && hit.is_test == is_test && (!want_full || (hit.summary.is_some() && hit.functions.is_some())) {
+            return Some((rel, hit.clone(), false));
+        }
+    }
+    let text = read_capped_source_file(fp)?;
+    let (f_len, f_mtime, _) = stat_info.unwrap_or((text.len() as u64, 0, false));
+    let content_sha = sha256_hex(text.as_bytes());
+    if let Some(hit) = prior_cache.get(&rel) {
+        if hit.sha256 == content_sha && hit.is_test == is_test && (!want_full || (hit.summary.is_some() && hit.functions.is_some())) {
+            return Some((rel, hit.clone(), false));
+        }
+    }
+    let ext = file_ext_lower(&rel);
+    let raw_lines: Vec<&str> = text.lines().collect();
+    let file_sloc = count_code_lines(&raw_lines, 1, raw_lines.len(), &ext);
+    let (summary, functions) = if want_full {
+        let fns = analyze_source(&rel, &text);
+        let sum = build_file_summary(rel.clone(), is_test, file_sloc, &fns);
+        (Some(sum), Some(fns))
+    } else {
+        (None, None)
+    };
+    Some((
+        rel,
+        CachedAstEntry {
+            len: f_len,
+            mtime_ns: f_mtime,
+            sha256: content_sha,
+            is_test,
+            sloc: file_sloc,
+            summary,
+            functions,
+        },
+        true,
+    ))
+}
+
 pub fn analyze_root(root: &Path, paths: &[String], include_tests: bool) -> ScanReport {
     let resolved = real_path(root);
     let files = iter_source_files(&resolved, paths);
-
-    enum FileOutcome {
-        Skipped,
-        TestOnly { lines: usize },
-        Included {
-            summary: FileSummary,
-            functions: Vec<FunctionMetrics>,
-        },
-    }
+    let cache_path = ast_cache_file(&resolved, paths);
+    let prior_cache = load_ast_cache(cache_path.as_deref());
 
     let outcomes = parallel_map(&files, |fp| {
-        let rel = fp
-            .strip_prefix(&resolved)
-            .unwrap_or(fp)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let Some(text) = (!is_skipped_artifact(&rel))
-            .then(|| read_capped_source_file(fp))
-            .flatten()
-        else {
-            return FileOutcome::Skipped;
-        };
-        let ext = file_ext_lower(&rel);
-        let raw_lines: Vec<&str> = text.lines().collect();
-        let file_sloc = count_code_lines(&raw_lines, 1, raw_lines.len(), &ext);
-        let is_test = is_test_path(&rel);
-        if is_test && !include_tests {
-            return FileOutcome::TestOnly { lines: file_sloc };
-        }
-        let fns = analyze_source(&rel, &text);
-        let summary = FileSummary {
-            file: rel,
-            is_test,
-            lines: file_sloc,
-            functions: fns.len(),
-            cognitive_total: fns.iter().map(|f| f.cognitive).sum(),
-            cognitive_max: fns.iter().map(|f| f.cognitive).max().unwrap_or(0),
-            cyclomatic_total: fns.iter().map(|f| f.cyclomatic).sum(),
-            cyclomatic_max: fns.iter().map(|f| f.cyclomatic).max().unwrap_or(0),
-            nesting_max: fns.iter().map(|f| f.nesting).max().unwrap_or(0),
-            npath_max: fns.iter().map(|f| f.npath).max().unwrap_or(0),
-            exits_total: fns.iter().map(|f| f.exits).sum(),
-            trivial_wrappers: fns.iter().filter(|f| f.trivial_wrapper).count(),
-        };
-        FileOutcome::Included {
-            summary,
-            functions: fns,
-        }
+        analyze_one_source_file(&resolved, fp, include_tests, &prior_cache)
     });
 
     let mut prod_functions = Vec::new();
@@ -4722,20 +4827,27 @@ pub fn analyze_root(root: &Path, paths: &[String], include_tests: bool) -> ScanR
     let mut prod_lines = 0usize;
     let mut test_files = 0usize;
     let mut test_lines = 0usize;
+    let mut next_cache = BTreeMap::new();
+    let mut any_recomputed = false;
 
-    for outcome in outcomes {
-        match outcome {
-            FileOutcome::Skipped => {}
-            FileOutcome::TestOnly { lines } => {
-                test_files += 1;
-                test_lines += lines;
-            }
-            FileOutcome::Included { summary, functions } => {
-                prod_files += 1;
-                prod_lines += summary.lines;
-                file_summaries.push(summary);
-                prod_functions.extend(functions);
-            }
+    for item in outcomes.into_iter().flatten() {
+        let (rel, entry, recomputed) = item;
+        any_recomputed |= recomputed;
+        if entry.is_test && !include_tests {
+            test_files += 1;
+            test_lines += entry.sloc;
+        } else if let (Some(summary), Some(functions)) = (entry.summary.clone(), entry.functions.clone()) {
+            prod_files += 1;
+            prod_lines += summary.lines;
+            file_summaries.push(summary);
+            prod_functions.extend(functions);
+        }
+        next_cache.insert(rel, entry);
+    }
+
+    if let Some(ref cp) = cache_path {
+        if any_recomputed || next_cache.len() != prior_cache.len() {
+            save_ast_cache(cp, next_cache);
         }
     }
 
@@ -7515,5 +7627,33 @@ pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
             files.iter().any(|f| f == "café.rs"),
             "expected untracked non-ASCII file on commitless repo, got {files:?}"
         );
+    }
+
+    #[test]
+    fn ast_cache_preserves_clean_repos_and_invalidates_on_same_size_edits() {
+        let clean_repo = crate::tests::TestRepo::new("cq-ast-cache-clean");
+        fs::write(clean_repo.0.join("lib.rs"), "pub fn alpha(x: i32) -> i32 { if x > 0 { x } else { 0 } }\n").unwrap();
+        let r_clean = analyze_root(&clean_repo.0, &[], false);
+        assert!(!clean_repo.0.join(".scratch").exists(), "must not create .scratch on untouched directory");
+        assert_eq!(r_clean.overview.functions, 1);
+
+        fs::create_dir_all(clean_repo.0.join(".scratch")).unwrap();
+        let r1 = analyze_root(&clean_repo.0, &[], false);
+        let cache_file = clean_repo.0.join(".scratch/code-quality/ast-cache-v1.json");
+        assert!(cache_file.is_file(), "expected ast-cache-v1.json when .scratch exists");
+        let r2 = analyze_root(&clean_repo.0, &[], false);
+        assert_eq!(r1, r2, "cached ScanReport must match cold ScanReport identically");
+
+        fs::write(clean_repo.0.join("lib.rs"), "pub fn alpha(x: i32) -> i32 { x + 1                     }\n").unwrap();
+        let r3 = analyze_root(&clean_repo.0, &[], false);
+        assert!(r3.functions[0].cyclomatic < r1.functions[0].cyclomatic, "same-byte-length edit must invalidate sha256 cache");
+
+        fs::create_dir_all(clean_repo.0.join("tests")).unwrap();
+        fs::write(clean_repo.0.join("tests/t_test.rs"), "pub fn helper() -> i32 { 42 }\n").unwrap();
+        let r_no_t = analyze_root(&clean_repo.0, &[], false);
+        assert_eq!(r_no_t.overview.test_files, 1);
+        assert_eq!(r_no_t.overview.functions, 1);
+        let r_with_t = analyze_root(&clean_repo.0, &[], true);
+        assert_eq!(r_with_t.overview.functions, 2, "include_tests=true must upgrade test-only cached entry");
     }
 }

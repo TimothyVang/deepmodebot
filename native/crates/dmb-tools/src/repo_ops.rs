@@ -282,7 +282,92 @@ pub fn load_catalog(path: &Path) -> Catalog {
     cat
 }
 
+fn merge_unique_strings(dst: &mut Vec<String>, src: &[String]) {
+    for item in src {
+        if !item.is_empty() && !dst.iter().any(|existing| existing == item) {
+            dst.push(item.clone());
+        }
+    }
+}
+
+fn pick_earlier_date(a: &str, b: &str) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => a.to_string(),
+        (true, false) => b.to_string(),
+        (false, false) => a.min(b).to_string(),
+    }
+}
+
+fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
+    if incoming.stars > dst.stars || (dst.stars == 0 && incoming.reference.is_some()) {
+        dst.name = incoming.name;
+        dst.url = incoming.url;
+        dst.stars = incoming.stars;
+    }
+    if dst.github_id.is_none() {
+        dst.github_id = incoming.github_id;
+    }
+    if dst.description.is_empty() || incoming.description.trim().len() > dst.description.trim().len() {
+        dst.description = incoming.description.trim().to_string();
+    } else {
+        dst.description = dst.description.trim().to_string();
+    }
+    if dst.language.is_none() {
+        dst.language = incoming.language;
+    }
+    if dst.license.is_none() {
+        dst.license = incoming.license;
+    }
+    if incoming.first_seen < dst.first_seen && !incoming.first_seen.is_empty() && incoming.stars_first_seen > 0 {
+        dst.stars_first_seen = incoming.stars_first_seen;
+    } else if dst.stars_first_seen == 0 {
+        dst.stars_first_seen = incoming.stars_first_seen;
+    }
+    dst.created = pick_earlier_date(&dst.created, &incoming.created);
+    dst.first_seen = pick_earlier_date(&dst.first_seen, &incoming.first_seen);
+    if incoming.pushed > dst.pushed {
+        dst.pushed = incoming.pushed;
+    }
+    if incoming.last_seen > dst.last_seen {
+        dst.last_seen = incoming.last_seen;
+    }
+    merge_unique_strings(&mut dst.topics, &incoming.topics);
+    merge_unique_strings(&mut dst.seen_in, &incoming.seen_in);
+    if dst.reference.is_none() {
+        dst.reference = incoming.reference;
+    }
+}
+
+fn find_matching_catalog_key(
+    repos: &BTreeMap<String, CatalogEntry>,
+    name: &str,
+    github_id: Option<u64>,
+) -> Option<String> {
+    let low = name.to_ascii_lowercase();
+    repos
+        .iter()
+        .find(|(k, v)| k.to_ascii_lowercase() == low || (github_id.is_some() && v.github_id == github_id))
+        .map(|(k, _)| k.clone())
+}
+
+fn deduplicate_catalog_repos(repos: &mut BTreeMap<String, CatalogEntry>) {
+    let old_repos = std::mem::take(repos);
+    for (_, mut entry) in old_repos {
+        entry.description = entry.description.trim().to_string();
+        if let Some(existing_key) = find_matching_catalog_key(repos, &entry.name, entry.github_id) {
+            if let Some(mut merged) = repos.remove(&existing_key) {
+                merge_duplicate_catalog_entry(&mut merged, entry);
+                repos.insert(merged.name.clone(), merged);
+            }
+        } else {
+            repos.insert(entry.name.clone(), entry);
+        }
+    }
+}
+
 pub fn normalize_catalog(cat: &mut Catalog) {
+    deduplicate_catalog_repos(&mut cat.repos);
     let mut drop_rev = false;
     for entry in cat.repos.values_mut() {
         if let Some(ref ref_info) = entry.reference {
@@ -443,7 +528,7 @@ pub fn render_catalog_readme(cat: &Catalog, today: NaiveDate) -> String {
 
     let recent_created: Vec<String> = entries
         .iter()
-        .filter(|e| e.created.as_str() >= new_cutoff.as_str())
+        .filter(|e| !e.created.is_empty() && e.created.as_str() >= new_cutoff.as_str())
         .take(PER_SECTION * 2)
         .map(|e| format_catalog_line(e, Some(700)))
         .collect();
@@ -611,7 +696,8 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
                 caution,
             };
 
-            let entry = cat.repos.entry(name.clone()).or_insert_with(|| CatalogEntry {
+            let key = find_matching_catalog_key(&cat.repos, name, gid).unwrap_or_else(|| name.clone());
+            let entry = cat.repos.entry(key).or_insert_with(|| CatalogEntry {
                 name: name.clone(),
                 url: format!("https://github.com/{name}"),
                 github_id: gid,
@@ -644,6 +730,70 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
     Ok(count)
 }
 
+fn new_trending_catalog_entry(
+    item: &dmb_net::trending::RepoItem,
+    clean_desc: &str,
+    parsed_created: &str,
+    parsed_pushed: &str,
+    label: &str,
+    today_s: &str,
+) -> CatalogEntry {
+    CatalogEntry {
+        name: item.full_name.clone(),
+        url: if item.html_url.is_empty() {
+            format!("https://github.com/{}", item.full_name)
+        } else {
+            item.html_url.clone()
+        },
+        github_id: item.id,
+        description: clean_desc.to_string(),
+        language: (!item.language.is_empty()).then(|| item.language.clone()),
+        license: None,
+        topics: (!item.topic.is_empty()).then(|| vec![item.topic.clone()]).unwrap_or_default(),
+        stars: item.stargazers_count,
+        created: parsed_created.to_string(),
+        pushed: if parsed_pushed.is_empty() { today_s.to_string() } else { parsed_pushed.to_string() },
+        first_seen: today_s.to_string(),
+        stars_first_seen: item.stargazers_count,
+        last_seen: today_s.to_string(),
+        seen_in: vec![label.to_string()],
+        archived: false,
+        fork: false,
+        reference: None,
+    }
+}
+
+fn update_trending_catalog_entry(
+    entry: &mut CatalogEntry,
+    item: &dmb_net::trending::RepoItem,
+    clean_desc: String,
+    parsed_created: &str,
+    parsed_pushed: &str,
+    label: String,
+    today_s: &str,
+) {
+    if entry.github_id.is_none() {
+        entry.github_id = item.id;
+    }
+    if !parsed_created.is_empty() {
+        entry.created = pick_earlier_date(&entry.created, parsed_created);
+    }
+    if !parsed_pushed.is_empty() && parsed_pushed > entry.pushed.as_str() {
+        entry.pushed = parsed_pushed.to_string();
+    }
+    entry.stars = entry.stars.max(item.stargazers_count);
+    if !clean_desc.is_empty() {
+        entry.description = clean_desc;
+    }
+    if !item.language.is_empty() {
+        entry.language = Some(item.language.clone());
+    }
+    entry.last_seen = today_s.to_string();
+    if !entry.seen_in.iter().any(|s| s == &label) {
+        entry.seen_in.push(label);
+    }
+}
+
 pub fn merge_trending_items(
     cat: &mut Catalog,
     items: &[dmb_net::trending::RepoItem],
@@ -656,51 +806,16 @@ pub fn merge_trending_items(
         } else {
             format!("github-search:{}", item.topic)
         };
-        let entry = cat
-            .repos
-            .entry(item.full_name.clone())
-            .or_insert_with(|| CatalogEntry {
-                name: item.full_name.clone(),
-                url: if item.html_url.is_empty() {
-                    format!("https://github.com/{}", item.full_name)
-                } else {
-                    item.html_url.clone()
-                },
-                github_id: None,
-                description: item.description.chars().take(DESCRIPTION_CHARS).collect(),
-                language: if item.language.is_empty() {
-                    None
-                } else {
-                    Some(item.language.clone())
-                },
-                license: None,
-                topics: if item.topic.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![item.topic.clone()]
-                },
-                stars: item.stargazers_count,
-                created: today_s.clone(),
-                pushed: today_s.clone(),
-                first_seen: today_s.clone(),
-                stars_first_seen: item.stargazers_count,
-                last_seen: today_s.clone(),
-                seen_in: vec![label.clone()],
-                archived: false,
-                fork: false,
-                reference: None,
-            });
-        entry.stars = item.stargazers_count;
-        if !item.description.is_empty() {
-            entry.description = item.description.chars().take(DESCRIPTION_CHARS).collect();
-        }
-        if !item.language.is_empty() {
-            entry.language = Some(item.language.clone());
-        }
-        entry.last_seen = today_s.clone();
-        if !entry.seen_in.iter().any(|s| s == &label) {
-            entry.seen_in.push(label);
-        }
+        let parsed_created = item.created_at.get(..10).unwrap_or("");
+        let parsed_pushed = item.pushed_at.get(..10).unwrap_or("");
+        let clean_desc: String = item.description.trim().chars().take(DESCRIPTION_CHARS).collect();
+        let clean_desc = clean_desc.trim().to_string();
+        let key = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
+            .unwrap_or_else(|| item.full_name.clone());
+        let entry = cat.repos.entry(key).or_insert_with(|| {
+            new_trending_catalog_entry(item, &clean_desc, parsed_created, parsed_pushed, &label, &today_s)
+        });
+        update_trending_catalog_entry(entry, item, clean_desc, parsed_created, parsed_pushed, label, &today_s);
     }
     cat.updated = Some(today_s);
 }
@@ -1961,10 +2076,13 @@ mod tests {
             &mut cat,
             &[dmb_net::trending::RepoItem {
                 full_name: "acme/rust-agent".into(),
+                id: None,
                 stargazers_count: 1500,
                 language: "Rust".into(),
                 description: "Fast MCP server and coding agent harness".into(),
                 html_url: "https://github.com/acme/rust-agent".into(),
+                created_at: "2026-11-20T00:00:00Z".into(),
+                pushed_at: "2026-11-26T00:00:00Z".into(),
                 topic: "mcp".into(),
             }],
             today,
@@ -2041,5 +2159,91 @@ mod tests {
         assert!(md.contains("@alice"));
         assert!(md.contains("## In review"));
         assert!(md.contains("[#42](https://github.com/acme/demo/pull/42) by @carol"));
+    }
+
+    #[test]
+    fn test_trending_deduplicates_case_insensitively_and_preserves_created_dates() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let mut cat = Catalog::default();
+        cat.repos.insert(
+            "D4Vinci/Scrapling".into(),
+            CatalogEntry {
+                name: "D4Vinci/Scrapling".into(),
+                url: "https://github.com/D4Vinci/Scrapling".into(),
+                github_id: Some(77),
+                description: "Web scraping ".into(),
+                language: Some("Python".into()),
+                license: Some("BSD-3-Clause".into()),
+                topics: vec!["scraping".into()],
+                stars: 80_000,
+                created: "2024-10-13".into(),
+                pushed: "2026-11-26".into(),
+                first_seen: "2026-11-11".into(),
+                stars_first_seen: 70_000,
+                last_seen: "2026-11-26".into(),
+                seen_in: vec!["github-trending".into()],
+                archived: false,
+                fork: false,
+                reference: None,
+            },
+        );
+        cat.repos.insert(
+            "futuremls-lab/flashstates".into(),
+            CatalogEntry {
+                name: "futuremls-lab/flashstates".into(),
+                url: "https://github.com/futuremls-lab/flashstates".into(),
+                github_id: None,
+                description: String::new(),
+                language: None,
+                license: None,
+                topics: vec!["ml".into()],
+                stars: 0,
+                created: String::new(),
+                pushed: String::new(),
+                first_seen: "2026-12-19".into(),
+                stars_first_seen: 0,
+                last_seen: "2026-12-19".into(),
+                seen_in: vec!["reference-library".into()],
+                archived: false,
+                fork: false,
+                reference: None,
+            },
+        );
+        normalize_catalog(&mut cat);
+        let scraped = vec![
+            dmb_net::trending::RepoItem {
+                full_name: "d4vinci/scrapling".into(),
+                id: Some(77),
+                stargazers_count: 109_900,
+                language: "Python".into(),
+                description: "Web scraping framework  ".into(),
+                html_url: "https://github.com/D4Vinci/Scrapling".into(),
+                created_at: String::new(),
+                pushed_at: String::new(),
+                topic: "agents".into(),
+            },
+            dmb_net::trending::RepoItem {
+                full_name: "FutureMLS-Lab/FlashStates".into(),
+                id: Some(88),
+                stargazers_count: 325,
+                language: "Python".into(),
+                description: "FlashStates".into(),
+                html_url: "https://github.com/FutureMLS-Lab/FlashStates".into(),
+                created_at: String::new(),
+                pushed_at: String::new(),
+                topic: "deep-learning".into(),
+            },
+        ];
+        merge_trending_items(&mut cat, &scraped, today);
+        normalize_catalog(&mut cat);
+        assert_eq!(cat.repos.len(), 2, "case-insensitive duplicates must merge into single entries");
+        let scrap = cat.repos.get("D4Vinci/Scrapling").expect("preserved casing");
+        assert_eq!(scrap.created, "2024-10-13", "known historical creation date must not be overwritten with today");
+        assert_eq!(scrap.stars, 109_900);
+        assert!(!scrap.description.ends_with(' '));
+        let readme = render_catalog_readme(&cat, today);
+        let created_sec = readme.split("## Created in the last 30 days").nth(1).unwrap().split("\n## ").next().unwrap();
+        assert!(!created_sec.contains("Scrapling"), "2024 repo must not appear in Created in the last 30 days");
+        assert!(!created_sec.contains("FlashStates"), "repo with unknown created_at must not appear in Created in the last 30 days");
     }
 }

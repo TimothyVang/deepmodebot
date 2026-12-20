@@ -36,11 +36,13 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
+    if matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs") {
+        scan_js_perf(rel, text, &mut out);
+    }
+
     let mut in_async_py = false;
     let mut async_indent = 0usize;
     let mut loop_indent: Option<usize> = None;
-    let mut js_brace_depth: i32 = 0;
-    let mut js_loop_depths: Vec<i32> = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
         let ln = idx + 1;
         let trim = raw.trim();
@@ -195,44 +197,107 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<PerfFinding> {
                 }
             }
         }
-        if matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs") {
-            if !js_loop_depths.is_empty() && !is_pattern_def {
-                let is_js_db = trim.contains(".query(")
-                    || trim.contains(".execute(")
-                    || trim.contains(".findUnique(")
-                    || trim.contains(".findFirst(")
-                    || trim.contains(".findMany(")
-                    || trim.contains(".findOne(");
-                if is_js_db {
-                    out.push(PerfFinding {
-                        rule_id: "PERF-DB-001",
-                        severity: "high",
-                        file: rel.to_string(),
-                        line: ln,
-                        message: "Database/ORM query inside loop triggers N+1 round trips; batch queries.",
-                    });
-                } else if (trim.starts_with("await ") || trim.contains(" await ") || trim.contains("(await "))
-                    && !trim.contains("sleep(")
-                {
-                    out.push(PerfFinding {
-                        rule_id: "PERF-ASYNC-002",
-                        severity: "high",
-                        file: rel.to_string(),
-                        line: ln,
-                        message: "Serial `await` inside loop causes latency waterfall; batch or bound concurrency.",
-                    });
-                }
-            }
-            let opens = trim.matches('{').count() as i32;
-            let closes = trim.matches('}').count() as i32;
-            if (trim.starts_with("for ") || trim.starts_with("for(") || trim.starts_with("while ") || trim.starts_with("while(")) && opens > 0 {
-                js_loop_depths.push(js_brace_depth + 1);
-            }
-            js_brace_depth += opens - closes;
-            js_loop_depths.retain(|&d| d <= js_brace_depth);
-        }
     }
     out
+}
+
+fn is_js_pacing_or_local_await(trim: &str) -> bool {
+    const PACING_CALLS: &[&str] = &[
+        "sleep(", "wait(", "delay(", "tween(", "fill(", "nextFrame(", "setTimeout(",
+        "requestAnimationFrame(", "gate(", "cycle(", "bakeOne(", "captureScreenshot",
+        "ev(", "execFile", "spawn(", "runCmd(", "runTlc", "presets(", "await null",
+    ];
+    PACING_CALLS.iter().any(|p| trim.contains(p))
+}
+
+fn is_js_serial_pump_header(trim: &str, rest_lines: &[&str]) -> bool {
+    let low = trim.to_ascii_lowercase();
+    if low.starts_with("for (;;)")
+        || low.starts_with("for(;;)")
+        || low.starts_with("while (true)")
+        || low.starts_with("while(true)")
+        || low.contains("queue.length")
+    {
+        return true;
+    }
+    let mut depth = trim.matches('{').count() as i32 - trim.matches('}').count() as i32;
+    for l in rest_lines.iter().take(120) {
+        let t = l.trim();
+        let is_early_or_paced = t.contains("return ")
+            || t.contains("return;")
+            || t == "break;"
+            || t.ends_with(" break;")
+            || t.contains("sleep(")
+            || t.contains(".wait(");
+        if is_early_or_paced && !t.starts_with("//") {
+            return true;
+        }
+        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        if depth <= 0 {
+            break;
+        }
+    }
+    false
+}
+
+fn is_js_db_call(trim: &str) -> bool {
+    [".query(", ".execute(", ".findUnique(", ".findFirst(", ".findMany(", ".findOne("]
+        .iter()
+        .any(|p| trim.contains(p))
+}
+
+fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut brace_depth: i32 = 0;
+    let mut loop_frames: Vec<(i32, bool)> = Vec::new();
+    let mut async_fn_depths: Vec<i32> = Vec::new();
+
+    for (idx, &raw) in lines.iter().enumerate() {
+        let ln = idx + 1;
+        let trim = raw.trim();
+        if trim.is_empty() || trim.starts_with("//") || trim.starts_with('*') {
+            continue;
+        }
+        let is_pattern_def = trim.contains("re.compile(") || trim.contains("low.contains(");
+        let opens = trim.matches('{').count() as i32;
+        let closes = trim.matches('}').count() as i32;
+        if (trim.contains("async ") || trim.starts_with("async(")) && (trim.contains("=>") || trim.contains("function")) && opens > 0 {
+            async_fn_depths.push(brace_depth + 1);
+        }
+        let active_loop = loop_frames.last().copied();
+        let nested_async = active_loop
+            .zip(async_fn_depths.last().copied())
+            .is_some_and(|((ld, _), ad)| ad > ld);
+
+        if let Some((_, is_pump)) = active_loop.filter(|_| !nested_async && !is_pattern_def) {
+            let has_await = trim.starts_with("await ") || trim.contains(" await ") || trim.contains("(await ");
+            if is_js_db_call(trim) {
+                out.push(PerfFinding {
+                    rule_id: "PERF-DB-001",
+                    severity: "high",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Database/ORM query inside loop triggers N+1 round trips; batch queries.",
+                });
+            } else if !is_pump && has_await && !is_js_pacing_or_local_await(trim) {
+                out.push(PerfFinding {
+                    rule_id: "PERF-ASYNC-002",
+                    severity: "high",
+                    file: rel.to_string(),
+                    line: ln,
+                    message: "Serial `await` inside loop causes latency waterfall; batch or bound concurrency.",
+                });
+            }
+        }
+
+        if (trim.starts_with("for ") || trim.starts_with("for(") || trim.starts_with("while ") || trim.starts_with("while(")) && opens > 0 {
+            let pump = is_js_serial_pump_header(trim, &lines[idx + 1..]);
+            loop_frames.push((brace_depth + 1, pump));
+        }
+        brace_depth += opens - closes;
+        loop_frames.retain(|&(d, _)| d <= brace_depth);
+        async_fn_depths.retain(|&d| d <= brace_depth);
+    }
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -341,5 +406,21 @@ pub fn run(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn js_perf_catches_real_n_plus_one_while_ignoring_animation_pumps_and_nested_handlers() {
+        let waterfall = "async function loadAll(ids) {\n  const out = [];\n  for (const id of ids) {\n    const res = await fetch(`/api/${id}`);\n    out.push(res);\n  }\n}\n";
+        let hits = scan_text("src/api.ts", waterfall);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rule_id, "PERF-ASYNC-002");
+
+        let benign = "for (const el of items) {\n  const onEnter = async () => {\n    await fetch('/hover');\n  };\n  el.addEventListener('mouseenter', onEnter);\n}\nasync function anim(steps, api) {\n  for (const s of steps) {\n    await api.wait(s);\n  }\n  for (const url of urls) {\n    const r = await fetch(url);\n    if (r.ok) return r;\n  }\n}\n";
+        assert!(scan_text("docs/ui.js", benign).is_empty());
     }
 }

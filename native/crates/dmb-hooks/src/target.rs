@@ -380,6 +380,7 @@ mod efficiency_fence {
             };
             assert!(dmb_state::spec_rubric::hook_check(&request).block);
         }
+        let _ = lock.unlock();
         drop(lock);
         assert!(!dmb_state::spec_rubric::verification_in_progress(&root));
         assert!(verification_write_deny_reason(&target).is_none());
