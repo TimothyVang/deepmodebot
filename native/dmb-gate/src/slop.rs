@@ -459,39 +459,92 @@ pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Find
     scan_added_lines_ctx(rel, None, lines, &[], out);
 }
 
-fn rebuild_sparse_source(lines: &[(usize, String)]) -> String {
-    let max_ln = lines.iter().map(|(ln, _)| *ln).max().unwrap_or(0);
-    if max_ln == 0 {
-        return String::new();
-    }
-    let mut buf = vec![String::new(); max_ln];
-    for (ln, text) in lines {
-        if *ln >= 1 && *ln <= max_ln {
-            buf[*ln - 1].clone_from(text);
-        }
-    }
-    buf.join("\n")
+pub fn scan_added_lines_with_source(
+    rel: &str,
+    full_text: &str,
+    lines: &[(usize, String)],
+    out: &mut Vec<Finding>,
+) {
+    let rs_ranges = if extension(rel).eq_ignore_ascii_case("rs") {
+        rust_cfg_test_ranges(full_text)
+    } else {
+        Vec::new()
+    };
+    scan_added_lines_ctx(rel, Some(full_text), lines, &rs_ranges, out);
 }
 
-fn skip_quoted_span(bytes: &[u8], start: usize, raw_backtick: bool, line: &mut usize) -> usize {
+fn compact_sparse_source(lines: &[(usize, String)]) -> String {
+    let mut out = String::new();
+    for (idx, (_, s)) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(s);
+    }
+    out
+}
+
+fn skip_single_line_quote(bytes: &[u8], start: usize, line: &mut usize) -> usize {
     let q = bytes[start];
     let mut i = start + 1;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\n' {
-            *line += 1;
-        }
-        if b == b'\\' && !(raw_backtick && q == b'`') && i + 1 < bytes.len() {
+        if b == b'\\' && i + 1 < bytes.len() {
             if bytes[i + 1] == b'\n' {
                 *line += 1;
             }
             i += 2;
             continue;
         }
+        if b == b'\n' {
+            return i;
+        }
         i += 1;
         if b == q {
             break;
         }
+    }
+    i
+}
+
+fn skip_raw_backtick(bytes: &[u8], start: usize, line: &mut usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            *line += 1;
+        }
+        i += 1;
+        if bytes[i - 1] == b'`' {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_js_regex_literal(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            return i;
+        }
+        if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
+            i += 2;
+            continue;
+        }
+        if b == b'[' {
+            in_class = true;
+        } else if b == b']' {
+            in_class = false;
+        } else if b == b'/' && !in_class {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            return i;
+        }
+        i += 1;
     }
     i
 }
@@ -529,7 +582,7 @@ fn python_suppression_lines(text: &str) -> BTreeSet<usize> {
         } else if matches!(b, b'"' | b'\'') && bytes.get(i..i + 3) == Some(&[b, b, b]) {
             i = skip_triple_quoted_span(bytes, i, &mut line);
         } else if matches!(b, b'"' | b'\'') {
-            i = skip_quoted_span(bytes, i, false, &mut line);
+            i = skip_single_line_quote(bytes, i, &mut line);
         } else if b == b'#' {
             let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
             if needles.iter().any(|n| text[i..end].contains(n)) {
@@ -543,7 +596,49 @@ fn python_suppression_lines(text: &str) -> BTreeSet<usize> {
     hits
 }
 
-fn c_style_suppression_lines(text: &str, raw_backtick: bool, needles: &[&str]) -> BTreeSet<usize> {
+fn has_js_ts_directive(comment_body: &str) -> bool {
+    const DIRECTIVES: &[&str] = &["@ts-ignore", "@ts-expect-error", "eslint-disable", "biome-ignore"];
+    DIRECTIVES.iter().any(|dir| {
+        comment_body.match_indices(dir).any(|(idx, _)| {
+            comment_body[..idx]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        })
+    })
+}
+
+fn is_go_nolint_directive(comment_body: &str) -> bool {
+    let rest = comment_body
+        .strip_prefix("nolint")
+        .or_else(|| comment_body.strip_prefix(" nolint"));
+    rest.is_some_and(|r| r.is_empty() || r.starts_with(':') || r.starts_with(char::is_whitespace))
+}
+
+fn scan_block_comment(
+    text: &str,
+    start: usize,
+    line: &mut usize,
+    hits: &mut BTreeSet<usize>,
+    pred: fn(&str) -> bool,
+) -> usize {
+    let start_ln = *line;
+    let (body_end, next_i) = match text[start + 2..].find("*/") {
+        Some(p) => (start + 2 + p, start + 4 + p),
+        None => (text.len(), text.len()),
+    };
+    let body = &text[start + 2..body_end];
+    let newlines = text.as_bytes()[start..next_i].iter().filter(|&&c| c == b'\n').count();
+    if pred(body) {
+        for ln in start_ln..=start_ln + newlines {
+            hits.insert(ln);
+        }
+    }
+    *line += newlines;
+    next_i
+}
+
+fn css_suppression_lines(text: &str) -> BTreeSet<usize> {
     let bytes = text.as_bytes();
     let mut hits = BTreeSet::new();
     let mut line = 1usize;
@@ -553,28 +648,167 @@ fn c_style_suppression_lines(text: &str, raw_backtick: bool, needles: &[&str]) -
         if b == b'\n' {
             line += 1;
             i += 1;
-        } else if matches!(b, b'"' | b'\'' | b'`') {
-            i = skip_quoted_span(bytes, i, raw_backtick, &mut line);
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i = scan_block_comment(text, i, &mut line, &mut hits, has_js_ts_directive);
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
+fn go_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+        } else if b == b'`' {
+            i = skip_raw_backtick(bytes, i, &mut line);
         } else if bytes.get(i..i + 2) == Some(b"//") {
             let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
-            if needles.iter().any(|n| text[i..end].contains(n)) {
+            if is_go_nolint_directive(&text[i + 2..end]) {
                 hits.insert(line);
             }
             i = end;
         } else if bytes.get(i..i + 2) == Some(b"/*") {
-            let start_ln = line;
-            let end = text[i + 2..].find("*/").map_or(bytes.len(), |p| i + 4 + p);
-            let seg = &text[i..end];
-            let newlines = seg.as_bytes().iter().filter(|&&c| c == b'\n').count();
-            if needles.iter().any(|n| seg.contains(n)) {
-                for ln in start_ln..=start_ln + newlines {
-                    hits.insert(ln);
-                }
-            }
-            line += newlines;
-            i = end;
+            i = scan_block_comment(text, i, &mut line, &mut hits, is_go_nolint_directive);
         } else {
             i += 1;
+        }
+    }
+    hits
+}
+
+fn step_js_template(
+    bytes: &[u8],
+    i: usize,
+    line: &mut usize,
+    brace_depth: usize,
+    tpl_stack: &mut Vec<usize>,
+    in_tpl: &mut bool,
+    can_regex: &mut bool,
+) -> usize {
+    let b = bytes[i];
+    if b == b'\n' {
+        *line += 1;
+        return i + 1;
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        if bytes[i + 1] == b'\n' {
+            *line += 1;
+        }
+        return i + 2;
+    }
+    if bytes.get(i..i + 2) == Some(b"${") {
+        tpl_stack.push(brace_depth);
+        *in_tpl = false;
+        *can_regex = true;
+        return i + 2;
+    }
+    if b == b'`' {
+        *in_tpl = false;
+        *can_regex = false;
+    }
+    i + 1
+}
+
+fn is_js_regex_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "return" | "case" | "throw" | "typeof" | "void" | "delete"
+            | "in" | "of" | "instanceof" | "new" | "yield" | "await" | "else" | "do"
+    )
+}
+
+fn step_js_code_token(
+    text: &str,
+    i: usize,
+    brace_depth: &mut usize,
+    tpl_stack: &mut Vec<usize>,
+    in_tpl: &mut bool,
+    can_regex: &mut bool,
+) -> usize {
+    let bytes = text.as_bytes();
+    let b = bytes[i];
+    if b == b'{' {
+        *brace_depth += 1;
+        *can_regex = true;
+        return i + 1;
+    }
+    if b == b'}' {
+        if tpl_stack.last() == Some(brace_depth) {
+            tpl_stack.pop();
+            *in_tpl = true;
+        } else {
+            *brace_depth = brace_depth.saturating_sub(1);
+            *can_regex = false;
+        }
+        return i + 1;
+    }
+    if is_js_ident_byte(b) {
+        let mut end = i + 1;
+        while end < bytes.len() && is_js_ident_byte(bytes[end]) {
+            end += 1;
+        }
+        *can_regex = is_js_regex_keyword(&text[i..end]);
+        return end;
+    }
+    *can_regex = matches!(
+        b,
+        b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?'
+            | b';' | b'+' | b'-' | b'*' | b'/' | b'%' | b'~' | b'^' | b'<' | b'>'
+    );
+    i + text[i..].chars().next().map_or(1, char::len_utf8)
+}
+
+fn js_ts_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    let mut in_tpl = false;
+    let mut can_regex = true;
+    let mut brace_depth = 0usize;
+    let mut tpl_stack: Vec<usize> = Vec::new();
+    while i < bytes.len() {
+        if in_tpl {
+            i = step_js_template(bytes, i, &mut line, brace_depth, &mut tpl_stack, &mut in_tpl, &mut can_regex);
+            continue;
+        }
+        let b = bytes[i];
+        if matches!(b, b' ' | b'\t' | b'\r') {
+            i += 1;
+        } else if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
+            if has_js_ts_directive(&text[i + 2..end]) {
+                hits.insert(line);
+            }
+            i = end;
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i = scan_block_comment(text, i, &mut line, &mut hits, has_js_ts_directive);
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+            can_regex = false;
+        } else if b == b'`' {
+            in_tpl = true;
+            i += 1;
+        } else if b == b'/' && can_regex {
+            i = skip_js_regex_literal(bytes, i);
+            can_regex = false;
+        } else {
+            i = step_js_code_token(text, i, &mut brace_depth, &mut tpl_stack, &mut in_tpl, &mut can_regex);
         }
     }
     hits
@@ -625,15 +859,39 @@ fn full_source_suppression_lines(
     }
     match ext {
         "py" => python_suppression_lines(text),
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "css" => c_style_suppression_lines(
-            text,
-            false,
-            &["@ts-ignore", "@ts-expect-error", "eslint-disable", "biome-ignore"],
-        ),
-        "go" => c_style_suppression_lines(text, true, &["nolint"]),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => js_ts_suppression_lines(text),
+        "css" => css_suppression_lines(text),
+        "go" => go_suppression_lines(text),
         "rs" => rust_suppression_lines(text, rs_test_ranges),
         _ => BTreeSet::new(),
     }
+}
+
+fn compute_suppression_line_set(
+    ext: &str,
+    test_file: bool,
+    full_text: Option<&str>,
+    lines: &[(usize, String)],
+    rs_test_ranges: &[(usize, usize)],
+) -> BTreeSet<usize> {
+    if let Some(t) = full_text {
+        return full_source_suppression_lines(ext, test_file, rs_test_ranges, t);
+    }
+    let compact = compact_sparse_source(lines);
+    let compact_ranges: Vec<(usize, usize)> = if ext == "rs" && !rs_test_ranges.is_empty() {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, (orig, _))| rs_test_ranges.iter().any(|&(s, e)| *orig >= s && *orig <= e))
+            .map(|(idx, _)| (idx + 1, idx + 1))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    full_source_suppression_lines(ext, test_file, &compact_ranges, &compact)
+        .into_iter()
+        .filter_map(|compact_ln| lines.get(compact_ln.saturating_sub(1)).map(|(orig_ln, _)| *orig_ln))
+        .collect()
 }
 
 fn scan_added_lines_ctx(
@@ -650,15 +908,7 @@ fn scan_added_lines_ctx(
         .unwrap_or_default();
     let ext = ext_owned.as_str();
     let test_file = is_test_file(rel);
-    let owned_sparse;
-    let src = match full_text {
-        Some(t) => t,
-        None => {
-            owned_sparse = rebuild_sparse_source(lines);
-            &owned_sparse
-        }
-    };
-    let suppression_lines = full_source_suppression_lines(ext, test_file, rs_test_ranges, src);
+    let suppression_lines = compute_suppression_line_set(ext, test_file, full_text, lines, rs_test_ranges);
 
     for (ln, line) in lines {
         let in_test_ctx = test_file
@@ -1658,28 +1908,6 @@ pub(crate) fn check_policy_xml_with_staged(
     }
 }
 
-fn tool_path_in(name: &str, directory: Option<&Path>, search_path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    fn in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
-        #[cfg(windows)]
-        {
-            let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            extensions.split(';').filter(|ext| !ext.is_empty())
-                .map(|ext| dir.join(format!("{name}{ext}"))).find(|path| path.is_file())
-        }
-        #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.join(name);
-            fs::metadata(&path).ok()
-                .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-                .map(|_| path)
-        }
-    }
-    directory.and_then(|d| in_dir(d, name)).or_else(|| {
-        std::env::split_paths(search_path?).find_map(|d| in_dir(&d, name))
-    })
-}
-
 fn canonical_trust_key(p: &Path) -> String {
     let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let raw = resolved.to_string_lossy().replace('\\', "/");
@@ -1691,8 +1919,64 @@ fn canonical_trust_key(p: &Path) -> String {
     }
 }
 
+fn key_within_root(cand_key: &str, root_key: &str) -> bool {
+    cand_key == root_key
+        || cand_key
+            .strip_prefix(root_key)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn sanitize_external_path(
+    search_path: Option<&std::ffi::OsStr>,
+    root_key: &str,
+) -> Option<std::ffi::OsString> {
+    let sp = search_path?;
+    let kept: Vec<PathBuf> = std::env::split_paths(sp)
+        .filter(|dir| !dir.as_os_str().is_empty() && !key_within_root(&canonical_trust_key(dir), root_key))
+        .collect();
+    std::env::join_paths(kept).ok()
+}
+
+fn tool_path_in(
+    name: &str,
+    directory: Option<&Path>,
+    search_path: Option<&std::ffi::OsStr>,
+    forbid_root_key: Option<&str>,
+) -> Option<PathBuf> {
+    let allowed = |cand: &Path| {
+        forbid_root_key.map_or(true, |rk| !key_within_root(&canonical_trust_key(cand), rk))
+    };
+    let in_dir = |dir: &Path| -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            extensions
+                .split(';')
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| dir.join(format!("{name}{ext}")))
+                .find(|path| path.is_file() && allowed(path))
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            fs::metadata(&path)
+                .ok()
+                .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0 && allowed(&path))
+                .map(|_| path)
+        }
+    };
+    directory.and_then(in_dir).or_else(|| {
+        std::env::split_paths(search_path?).find_map(|d| in_dir(&d))
+    })
+}
+
 fn trusted_repos_file_allows(file: &Path, target_key: &str) -> bool {
-    let Ok(raw) = fs::read_to_string(file) else { return false };
+    let Ok(canon_file) = fs::canonicalize(file) else { return false };
+    if key_within_root(&canonical_trust_key(&canon_file), target_key) {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&canon_file) else { return false };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
     let list = val
         .as_array()
@@ -1712,6 +1996,9 @@ fn repo_linters_trusted_with_env(root: &Path, env_flag: Option<&str>, home: Opti
     }
     let Some(h) = home else { return false };
     let key = canonical_trust_key(root);
+    if key_within_root(&canonical_trust_key(h), &key) {
+        return false;
+    }
     trusted_repos_file_allows(&h.join(".deepmodebot/trusted-repos.json"), &key)
         || trusted_repos_file_allows(&h.join(".config/deepmodebot/trusted-repos.json"), &key)
 }
@@ -1861,22 +2148,28 @@ fn select_ext<'a>(files: &[&'a str], exts: &[&str]) -> Vec<&'a str> {
         .collect()
 }
 
-struct LinterEnv<'a> {
-    search_path: Option<&'a std::ffi::OsStr>,
+struct LinterEnv {
+    effective_path: Option<std::ffi::OsString>,
     local_node_bin: Option<PathBuf>,
+    forbid_root_key: Option<String>,
     trusted: bool,
 }
 
-impl<'a> LinterEnv<'a> {
+impl LinterEnv {
     fn resolve(&self, name: &str, use_node_bin: bool) -> Option<PathBuf> {
         let dir = if use_node_bin { self.local_node_bin.as_deref() } else { None };
-        tool_path_in(name, dir, self.search_path)
+        tool_path_in(
+            name,
+            dir,
+            self.effective_path.as_deref(),
+            self.forbid_root_key.as_deref(),
+        )
     }
 }
 
 fn collect_py_linters<'a>(
     root: &Path,
-    env: &LinterEnv<'_>,
+    env: &LinterEnv,
     files: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
@@ -1910,7 +2203,7 @@ fn collect_py_linters<'a>(
 
 fn collect_js_style_linters<'a>(
     root: &Path,
-    env: &LinterEnv<'_>,
+    env: &LinterEnv,
     js: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
@@ -1967,7 +2260,7 @@ fn collect_js_style_linters<'a>(
 
 fn collect_js_linters<'a>(
     root: &Path,
-    env: &LinterEnv<'_>,
+    env: &LinterEnv,
     files: &[&'a str],
     linters: &mut Vec<Linter<'a>>,
     missing: &mut Vec<(&'static str, &'a str, &'static str)>,
@@ -1996,7 +2289,7 @@ fn collect_js_linters<'a>(
             linters.push(Linter {
                 name: "tsc", rule: "ts-typecheck", files: ts, tool, args: &["--noEmit", "--pretty", "false"], with_files: false,
             });
-        } else if !env.trusted && tool_path_in("tsc", Some(&root.join("node_modules/.bin")), None).is_some() {
+        } else if !env.trusted && tool_path_in("tsc", Some(&root.join("node_modules/.bin")), None, None).is_some() {
             untrusted_blocking.push(Finding {
                 severity: "P1",
                 rule: "linter-untrusted",
@@ -2049,9 +2342,12 @@ fn parse_structured_linter_output(
     false
 }
 
-fn execute_linter_job(root: &Path, linter: &Linter<'_>) -> Vec<Finding> {
+fn execute_linter_job(root: &Path, linter: &Linter<'_>, child_path: Option<&std::ffi::OsStr>) -> Vec<Finding> {
     let mut command = Command::new(&linter.tool);
     command.current_dir(root).args(linter.args);
+    if let Some(clean_path) = child_path {
+        command.env("PATH", clean_path);
+    }
     if linter.with_files {
         command.args(linter.files.iter().map(|file| format!("./{file}")));
     }
@@ -2093,9 +2389,16 @@ fn run_parallel_linters_with_env(
     let files: Vec<&str> = changed.iter().map(String::as_str).filter(|file| {
         fs::symlink_metadata(root.join(file)).is_ok_and(|meta| meta.is_file())
     }).collect();
+    let root_key = canonical_trust_key(root);
+    let effective_path = if trusted {
+        search_path.map(std::ffi::OsStr::to_os_string)
+    } else {
+        sanitize_external_path(search_path, &root_key)
+    };
     let env = LinterEnv {
-        search_path,
+        effective_path,
         local_node_bin: trusted.then(|| root.join("node_modules/.bin")),
+        forbid_root_key: (!trusted).then_some(root_key),
         trusted,
     };
     collect_py_linters(root, &env, &files, &mut linters, &mut missing);
@@ -2122,8 +2425,9 @@ fn run_parallel_linters_with_env(
             names.push(linter.name);
         }
     }
+    let child_path_ref = (!trusted).then(|| env.effective_path.as_deref().unwrap_or_else(|| std::ffi::OsStr::new("")));
     all_findings.extend(
-        parallel_map(&linters, |linter| execute_linter_job(root, linter))
+        parallel_map(&linters, |linter| execute_linter_job(root, linter, child_path_ref))
             .into_iter()
             .flatten(),
     );
@@ -3152,18 +3456,20 @@ pub fn prod_bad() -> i32 {
             &[
                 (2, ".hint::after { content: \"about biome-ignore directives\"; }".to_string()),
                 (3, "/* comment */ .a { content: \"biome-ignore\"; }".to_string()),
+                (4, ".bg { background: url(http://example.com/biome-ignore); }".to_string()),
                 (5, "/* biome-ignore lint/suspicious/noImportantStyles: skip */".to_string()),
             ],
             &mut ts_out,
         );
         let css_lines: Vec<usize> = ts_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
-        assert_eq!(css_lines, vec![5], "CSS string literals must not false-positive: {ts_out:?}");
+        assert_eq!(css_lines, vec![5], "CSS strings and unquoted http:// URLs must not false-positive: {ts_out:?}");
 
-        let ml_ts = "/*\neslint-disable no-alert\n*/\nconst t = `\n// biome-ignore lint: in-template\n`;\n";
+        let ml_ts = "const p = /'/;\n// eslint-disable no-alert\n/*\neslint-disable no-console\n*/\nconst t1 = `${\n// biome-ignore lint: real-comment-in-expr\n1}`;\nconst t2 = `outer ${`inner\n// biome-ignore lint: nested-literal\n`}`;\n";
+        let ml_added: Vec<(usize, String)> = ml_ts.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
         let mut ml_out = Vec::new();
-        scan_added_lines_ctx("src/ml.ts", Some(ml_ts), &[(2, "eslint-disable no-alert".into()), (5, "// biome-ignore lint: in-template".into())], &[], &mut ml_out);
+        scan_added_lines_with_source("src/ml.ts", ml_ts, &ml_added, &mut ml_out);
         let ml_hits: Vec<usize> = ml_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
-        assert_eq!(ml_hits, vec![2], "multiline block comment caught while multiline template literal ignored: {ml_out:?}");
+        assert_eq!(ml_hits, vec![2, 3, 4, 5, 7], "JS regex, multiline comment, and nested/interpolated templates: {ml_out:?}");
 
         let ml_py = "value = \"\"\"\n# noqa\n\"\"\"\nx = 1  # noqa\n";
         let mut py_out = Vec::new();
@@ -3184,12 +3490,13 @@ pub fn prod_bad() -> i32 {
             "pkg/srv.go",
             &[
                 (2, "const doc = \"use //nolint sparingly\"".to_string()),
-                (4, "func f() {} //nolint:unused".to_string()),
+                (3, "// Avoid nolint comments in new handlers.".to_string()),
+                (1_000_000, "func f() {} //nolint:unused".to_string()),
             ],
             &mut go_out,
         );
         let go_hits: Vec<usize> = go_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
-        assert_eq!(go_hits, vec![4], "{go_out:?}");
+        assert_eq!(go_hits, vec![1_000_000], "Go prose mentioning nolint ignored while sparse high line works: {go_out:?}");
     }
 
     fn write_shim(dir: &Path, name: &str, stdout_line: &str, exit_code: i32) {
@@ -3224,9 +3531,10 @@ pub fn prod_bad() -> i32 {
     #[test]
     fn parallel_linters_enforce_trust_eslint_json_fallback_ruff_toml_and_tsc_scoping() {
         let repo = crate::tests::TestRepo::new("slop-linters-json-trust-and-scoping");
+        let ext_tools = crate::tests::TestRepo::new("slop-external-tools");
         let root = &repo.0;
         let bin_dir = root.join("node_modules/.bin");
-        let sys_bin = root.join(".sys-bin");
+        let sys_bin = ext_tools.0.join("sys-bin");
         fs::create_dir_all(&bin_dir).unwrap();
         fs::create_dir_all(&sys_bin).unwrap();
         fs::write(root.join("eslint.config.mjs"), "export default [];\n").unwrap();
@@ -3237,10 +3545,12 @@ pub fn prod_bad() -> i32 {
             "[{{\"filePath\":\"{abs_app}\",\"messages\":[{{\"ruleId\":\"no-magic\",\"severity\":2,\"message\":\"Unexpected constant: 1\",\"line\":14,\"column\":14}}]}}]"
         );
         write_shim(&bin_dir, "eslint", &eslint_json, 1);
+        write_shim(&bin_dir, "biome", "should-not-run-from-checkout-path", 1);
         write_shim(&sys_bin, "tsc", "unchanged.ts(9,3): error TS2322: Type mismatch.", 2);
+        let poisoned_path = std::env::join_paths([bin_dir.as_path(), sys_bin.as_path()]).unwrap();
 
         let (untrusted_names, untrusted_findings) =
-            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(sys_bin.as_os_str()), false);
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(poisoned_path.as_os_str()), false);
         assert_eq!(untrusted_names, vec!["tsc"], "untrusted checkout must not execute node_modules/.bin/eslint");
         assert!(
             untrusted_findings.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("eslint")),
@@ -3260,29 +3570,35 @@ pub fn prod_bad() -> i32 {
         );
 
         fs::write(root.join(".deepmodebot.json"), "{\"trustRepoLinters\": true}\n").unwrap();
-        let fake_home = root.join(".fake-home");
-        fs::create_dir_all(fake_home.join(".deepmodebot")).unwrap();
-        assert!(
-            !repo_linters_trusted_with_env(root, None, Some(&fake_home)),
-            "in-checkout .deepmodebot.json must NEVER self-authorize repo linters"
-        );
+        let in_checkout_home = root.join(".in-checkout-home");
+        fs::create_dir_all(in_checkout_home.join(".deepmodebot")).unwrap();
         fs::write(
-            fake_home.join(".deepmodebot/trusted-repos.json"),
+            in_checkout_home.join(".deepmodebot/trusted-repos.json"),
             serde_json::to_string(&vec![root.to_string_lossy().to_string()]).unwrap(),
         ).unwrap();
-        assert!(repo_linters_trusted_with_env(root, None, Some(&fake_home)));
-        assert!(!repo_linters_trusted_with_env(root, Some("0"), Some(&fake_home)));
+        assert!(
+            !repo_linters_trusted_with_env(root, None, Some(&in_checkout_home)),
+            "in-checkout HOME or trusted-repos.json must NEVER self-authorize"
+        );
+        let ext_home = ext_tools.0.join("ext-home");
+        fs::create_dir_all(ext_home.join(".deepmodebot")).unwrap();
+        assert!(!repo_linters_trusted_with_env(root, None, Some(&ext_home)));
+        fs::write(
+            ext_home.join(".deepmodebot/trusted-repos.json"),
+            serde_json::to_string(&vec![root.to_string_lossy().to_string()]).unwrap(),
+        ).unwrap();
+        assert!(repo_linters_trusted_with_env(root, None, Some(&ext_home)));
+        assert!(!repo_linters_trusted_with_env(root, Some("0"), Some(&ext_home)));
         assert!(repo_linters_trusted_with_env(root, Some("1"), None));
 
         write_shim(&bin_dir, "tsc", "app.ts(14,1): error TS1005: ';' expected.", 2);
-        let empty_bin = root.join(".empty-bin");
-        fs::create_dir_all(&empty_bin).unwrap();
+        let poisoned_only_local = std::env::join_paths([bin_dir.as_path()]).unwrap();
         let (no_global_tsc_names, no_global_tsc_findings) =
-            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(empty_bin.as_os_str()), false);
-        assert!(no_global_tsc_names.is_empty());
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(poisoned_only_local.as_os_str()), false);
+        assert!(no_global_tsc_names.is_empty(), "PATH containing node_modules/.bin must not launch local tsc/biome without trust");
         assert!(
             no_global_tsc_findings.iter().any(|f| f.severity == "P1" && f.rule == "linter-untrusted"),
-            "local-only untrusted tsc must emit blocking P1 linter-untrusted: {no_global_tsc_findings:?}"
+            "local-only untrusted tsc must emit blocking P1 linter-untrusted even when node_modules/.bin is on PATH: {no_global_tsc_findings:?}"
         );
 
         fs::write(root.join("pyproject.toml"), "# [tool.ruff]\ndescription = '''\n[tool.ruff]\n'''\n[tool.ruffian]\nx = 1\n").unwrap();
@@ -3291,7 +3607,7 @@ pub fn prod_bad() -> i32 {
         assert!(has_ruff_repo_config(root), "quoted [tool.\"ruff\".lint] must be detected");
 
         let repo2 = crate::tests::TestRepo::new("slop-missing-biome-fallback-oxlint");
-        let sys_ox = repo2.0.join(".ox-bin");
+        let sys_ox = ext_tools.0.join("ox-bin");
         fs::create_dir_all(&sys_ox).unwrap();
         write_shim(&sys_ox, "oxlint", "view.ts:3:1: Suspicious eq", 1);
         fs::write(repo2.0.join("biome.json"), "{}\n").unwrap();

@@ -2877,7 +2877,7 @@ fn scan_repo_slop_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, us
             .map(|(i, l)| (i + 1, l.to_string()))
             .collect();
         let mut findings = Vec::new();
-        scan_added_lines(&rel, &numbered, &mut findings);
+        dmb_gate::slop::scan_added_lines_with_source(&rel, &text, &numbered, &mut findings);
         for f in findings {
             out.push((f.file, f.line, f.rule.to_string(), f.message));
         }
@@ -2969,7 +2969,7 @@ fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, Str
             .map(|(i, l)| (i + 1, l.to_string()))
             .collect();
         let mut findings = Vec::new();
-        scan_added_lines(rel, &numbered, &mut findings);
+        dmb_gate::slop::scan_added_lines_with_source(rel, &blob_res.stdout, &numbered, &mut findings);
         for f in findings {
             *counts.entry((f.file, f.rule.to_string())).or_insert(0) += 1;
         }
