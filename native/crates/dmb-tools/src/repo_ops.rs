@@ -301,7 +301,7 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
 
 fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
     let observed = |row: &CatalogEntry| {
-        row.stars != 0 || row.seen_in.iter().any(|source| source != "reference-library")
+        row.stars != 0 || row.seen_in.is_empty() || row.seen_in.iter().any(|source| source != "reference-library")
     };
     if (observed(&incoming), &incoming.last_seen, incoming.github_id.is_some())
         >= (observed(dst), &dst.last_seen, dst.github_id.is_some())
@@ -2336,6 +2336,15 @@ mod tests {
             serde_json::to_string(&cat.repos["NewOwner/Scrapling"]).unwrap());
         let parsed: Catalog = serde_json::from_str(&historical).unwrap();
         assert_eq!(parsed.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut zero = earlier.clone();
+        zero.name = "aa/new".into();
+        zero.stars = 0;
+        zero.seen_in.clear();
+        let declined = normalize_rows([earlier.clone(), zero.clone()]);
+        assert_eq!(declined["aa/new"].stars, 0);
+        assert_eq!(declined["aa/new"].stars_first_seen, 70_000);
+        let reversed = normalize_rows([zero, earlier.clone()]);
+        assert_eq!(reversed["zz/old"].stars, 80_000);
         let mut placeholder = earlier.clone();
         placeholder.name = "newowner/scrapling".into();
         placeholder.github_id = None;

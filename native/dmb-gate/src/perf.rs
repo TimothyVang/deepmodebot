@@ -241,18 +241,87 @@ fn inside_js_loop(mut node: tree_sitter::Node<'_>, source: &str, db: bool) -> bo
     false
 }
 
-fn js_timer(node: tree_sitter::Node<'_>, source: &str) -> bool {
-    let Some(value) = node.named_child(0) else { return false };
+fn js_expression(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    while matches!(node.kind(), "parenthesized_expression" | "statement_block" | "expression_statement" | "return_statement") {
+        let mut cursor = node.walk();
+        let mut children = node.named_children(&mut cursor).filter(|n| n.kind() != "comment");
+        let Some(child) = children.next() else { break };
+        if children.next().is_some() {
+            break;
+        }
+        node = child;
+    }
+    node
+}
+
+fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tree_sitter::Node<'a>, tree_sitter::Node<'a>)> {
+    let constructor = value.child_by_field_name("constructor")?;
+    if &source[constructor.byte_range()] != "Promise" {
+        return None;
+    }
+    let args = value.child_by_field_name("arguments")?;
+    let executor = js_expression(args.named_child(0)?);
+    if args.named_child_count() != 1 || !matches!(executor.kind(), "arrow_function" | "function_expression") {
+        return None;
+    }
+    let param = executor.child_by_field_name("parameter")
+        .or_else(|| executor.child_by_field_name("parameters")?.named_child(0))?;
+    let resolve = param.child_by_field_name("pattern").unwrap_or(param);
+    Some((resolve, js_expression(executor.child_by_field_name("body")?)))
+}
+
+fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
+    let Some((resolve, call)) = timer_executor(value, source) else { return false };
+    let Some(timer) = call.child_by_field_name("function") else { return false };
+    if !matches!(&source[timer.byte_range()], "setTimeout" | "requestAnimationFrame") {
+        return false;
+    }
+    let Some(args) = call.child_by_field_name("arguments") else { return false };
+    let Some(callback) = args.named_child(0) else { return false };
+    if source[callback.byte_range()] != source[resolve.byte_range()] {
+        return false;
+    }
+    let mut cursor = args.walk();
+    let mut depth = 0;
+    loop {
+        if matches!(cursor.node().kind(), "call_expression" | "new_expression" | "await_expression"
+            | "assignment_expression" | "update_expression" | "tagged_template") {
+            return false;
+        }
+        if cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if depth == 0 || !cursor.goto_parent() {
+                return true;
+            }
+            depth -= 1;
+        }
+    }
+}
+
+fn js_timer(value: tree_sitter::Node<'_>, source: &str) -> bool {
+    let value = js_expression(value);
     match value.kind() {
         "null" => true,
         "call_expression" => value.child_by_field_name("function").is_some_and(|name| {
             matches!(&source[name.byte_range()], "sleep" | "setTimeout" | "requestAnimationFrame")
         }),
-        "new_expression" => {
-            static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                regex::Regex::new(r"^new\s+Promise\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:\{\s*)?(?:setTimeout|requestAnimationFrame)\s*\(\s*([\w$]+)\s*(?:,\s*[\w$.]+\s*)?\)\s*(?:;?\s*\}\s*)?\)$").expect("valid Promise timer")
-            });
-            TIMER.captures(&source[value.byte_range()]).is_some_and(|c| c[1] == c[2])
+        "new_expression" => pure_timer_promise(value, source),
+        _ => false,
+    }
+}
+
+fn serial_js_await(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    match node.kind() {
+        "await_expression" => node.named_child(0).is_some_and(|v| !js_timer(v, source)),
+        "call_expression" if node.child_by_field_name("function").is_some_and(|n| &source[n.byte_range()] == "await") => {
+            let chained = node.parent().is_some_and(|p| matches!(p.kind(), "member_expression" | "call_expression"));
+            chained || !node.child_by_field_name("arguments")
+                .filter(|args| args.named_child_count() == 1)
+                .and_then(|args| args.named_child(0))
+                .is_some_and(|v| js_timer(v, source))
         }
         _ => false,
     }
@@ -297,12 +366,7 @@ fn scan_js_perf(rel: &str, text: &str, ext: &str, out: &mut Vec<PerfFinding>) {
     loop {
         let node = cursor.node();
         let db = node.kind() == "call_expression" && js_db_call(node, text);
-        let serial = match node.kind() {
-            "await_expression" => !js_timer(node, text),
-            "call_expression" => node.child_by_field_name("function")
-                .is_some_and(|callee| &text[callee.byte_range()] == "await"),
-            _ => false,
-        };
+        let serial = serial_js_await(node, text);
         if (db || serial) && inside_js_loop(node, text, db) {
             report_js_loop_hit(out, rel, node.start_position().row + 1, db);
         }
@@ -429,6 +493,24 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_perf_recognizes_timer_executors_without_hiding_side_effects() {
+        let source = r#"async function run(urls) {
+  for (const url of urls) {
+    await new Promise(function (resolve) { setTimeout(resolve, 5); });
+    await new Promise(resolve => setTimeout(resolve, 1000 / 60));
+    await (new Promise(resolve => setTimeout(resolve, 5)));
+    await new Promise(resolve => setTimeout(resolve, fetch(url)));
+    await new Promise(resolve => { setTimeout(resolve, 5); fetch(url); });
+    await (new Promise(resolve => setTimeout(resolve, 5))).then(() => fetch(url));
+  }
+}"#;
+        for path in ["jobs.js", "jobs.ts", "jobs.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8], "{path}: {hits:?}");
+        }
+    }
 
     #[test]
     fn js_perf_respects_syntax_and_deferred_scopes() {
