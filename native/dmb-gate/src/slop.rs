@@ -762,6 +762,10 @@ fn step_js_code_token(
         *can_regex = is_js_regex_keyword(&text[i..end]);
         return end;
     }
+    if matches!(bytes.get(i..i + 2), Some(b"++" | b"--")) {
+        *can_regex = false;
+        return i + 2;
+    }
     *can_regex = matches!(
         b,
         b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?'
@@ -1926,15 +1930,36 @@ fn key_within_root(cand_key: &str, root_key: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+fn canonical_abs_path(p: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(p).ok()?;
+    #[cfg(windows)]
+    {
+        if let Some(s) = resolved.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            return Some(PathBuf::from(s));
+        }
+    }
+    Some(resolved)
+}
+
 fn sanitize_external_path(
     search_path: Option<&std::ffi::OsStr>,
     root_key: &str,
 ) -> Option<std::ffi::OsString> {
     let sp = search_path?;
     let kept: Vec<PathBuf> = std::env::split_paths(sp)
-        .filter(|dir| !dir.as_os_str().is_empty() && !key_within_root(&canonical_trust_key(dir), root_key))
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| canonical_abs_path(&dir))
+        .filter(|abs_dir| !key_within_root(&canonical_trust_key(abs_dir), root_key))
         .collect();
     std::env::join_paths(kept).ok()
+}
+
+fn validate_candidate_tool(cand: &Path, forbid_root_key: Option<&str>) -> Option<PathBuf> {
+    let Some(rk) = forbid_root_key else {
+        return canonical_abs_path(cand).or_else(|| Some(cand.to_path_buf()));
+    };
+    let canon = canonical_abs_path(cand)?;
+    (!key_within_root(&canonical_trust_key(&canon), rk)).then_some(canon)
 }
 
 fn tool_path_in(
@@ -1943,10 +1968,10 @@ fn tool_path_in(
     search_path: Option<&std::ffi::OsStr>,
     forbid_root_key: Option<&str>,
 ) -> Option<PathBuf> {
-    let allowed = |cand: &Path| {
-        forbid_root_key.map_or(true, |rk| !key_within_root(&canonical_trust_key(cand), rk))
-    };
     let in_dir = |dir: &Path| -> Option<PathBuf> {
+        if forbid_root_key.is_some() && !dir.is_absolute() {
+            return None;
+        }
         #[cfg(windows)]
         {
             let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
@@ -1954,7 +1979,8 @@ fn tool_path_in(
                 .split(';')
                 .filter(|ext| !ext.is_empty())
                 .map(|ext| dir.join(format!("{name}{ext}")))
-                .find(|path| path.is_file() && allowed(path))
+                .filter(|path| path.is_file())
+                .find_map(|path| validate_candidate_tool(&path, forbid_root_key))
         }
         #[cfg(not(windows))]
         {
@@ -1962,8 +1988,8 @@ fn tool_path_in(
             let path = dir.join(name);
             fs::metadata(&path)
                 .ok()
-                .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0 && allowed(&path))
-                .map(|_| path)
+                .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .and_then(|_| validate_candidate_tool(&path, forbid_root_key))
         }
     };
     directory.and_then(in_dir).or_else(|| {
@@ -3464,12 +3490,12 @@ pub fn prod_bad() -> i32 {
         let css_lines: Vec<usize> = ts_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
         assert_eq!(css_lines, vec![5], "CSS strings and unquoted http:// URLs must not false-positive: {ts_out:?}");
 
-        let ml_ts = "const p = /'/;\n// eslint-disable no-alert\n/*\neslint-disable no-console\n*/\nconst t1 = `${\n// biome-ignore lint: real-comment-in-expr\n1}`;\nconst t2 = `outer ${`inner\n// biome-ignore lint: nested-literal\n`}`;\n";
+        let ml_ts = "const p = /'/;\n// eslint-disable no-alert\n/*\neslint-disable no-console\n*/\nconst t1 = `${\n// biome-ignore lint: real-comment-in-expr\n1}`;\nconst t2 = `outer ${`inner\n// biome-ignore lint: nested-literal\n`}`;\nlet n = 1; const q = n++ / 2; // eslint-disable-line no-unused-vars\n";
         let ml_added: Vec<(usize, String)> = ml_ts.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
         let mut ml_out = Vec::new();
         scan_added_lines_with_source("src/ml.ts", ml_ts, &ml_added, &mut ml_out);
         let ml_hits: Vec<usize> = ml_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
-        assert_eq!(ml_hits, vec![2, 3, 4, 5, 7], "JS regex, multiline comment, and nested/interpolated templates: {ml_out:?}");
+        assert_eq!(ml_hits, vec![2, 3, 4, 5, 7, 12], "JS regex, postfix ++ division, multiline comment, and nested/interpolated templates: {ml_out:?}");
 
         let ml_py = "value = \"\"\"\n# noqa\n\"\"\"\nx = 1  # noqa\n";
         let mut py_out = Vec::new();
@@ -3517,7 +3543,7 @@ pub fn prod_bad() -> i32 {
             fs::write(
                 &p,
                 format!(
-                    "#!/bin/sh\necho '[DEP0040] Punycode warning [1, 2]' >&2\ncat \"{}\"\nexit {exit_code}\n",
+                    "#!/bin/sh\nprintf '%s\\n' '[DEP0040] Punycode warning [1, 2]' >&2\nwhile IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"{}\"\nexit {exit_code}\n",
                     out_file.display()
                 ),
             )
@@ -3547,7 +3573,12 @@ pub fn prod_bad() -> i32 {
         write_shim(&bin_dir, "eslint", &eslint_json, 1);
         write_shim(&bin_dir, "biome", "should-not-run-from-checkout-path", 1);
         write_shim(&sys_bin, "tsc", "unchanged.ts(9,3): error TS2322: Type mismatch.", 2);
-        let poisoned_path = std::env::join_paths([bin_dir.as_path(), sys_bin.as_path()]).unwrap();
+        let poisoned_path = std::env::join_paths([
+            Path::new("node_modules/.bin"),
+            bin_dir.as_path(),
+            sys_bin.as_path(),
+        ])
+        .unwrap();
 
         let (untrusted_names, untrusted_findings) =
             run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(poisoned_path.as_os_str()), false);
