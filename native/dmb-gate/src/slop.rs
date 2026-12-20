@@ -456,21 +456,463 @@ fn has_workers_ctx_destructure(js: &str) -> bool {
 }
 
 pub fn scan_added_lines(rel: &str, lines: &[(usize, String)], out: &mut Vec<Finding>) {
-    scan_added_lines_ctx(rel, lines, &[], out);
+    scan_added_lines_ctx(rel, None, lines, &[], out);
+}
+
+pub fn scan_added_lines_with_source(
+    rel: &str,
+    full_text: &str,
+    lines: &[(usize, String)],
+    out: &mut Vec<Finding>,
+) {
+    let rs_ranges = if extension(rel).eq_ignore_ascii_case("rs") {
+        rust_cfg_test_ranges(full_text)
+    } else {
+        Vec::new()
+    };
+    scan_added_lines_ctx(rel, Some(full_text), lines, &rs_ranges, out);
+}
+
+fn compact_sparse_source(lines: &[(usize, String)]) -> String {
+    let mut out = String::new();
+    for (idx, (_, s)) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(s);
+    }
+    out
+}
+
+fn skip_single_line_quote(bytes: &[u8], start: usize, line: &mut usize) -> usize {
+    let q = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\n' {
+                *line += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if b == b'\n' {
+            return i;
+        }
+        i += 1;
+        if b == q {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_raw_backtick(bytes: &[u8], start: usize, line: &mut usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            *line += 1;
+        }
+        i += 1;
+        if bytes[i - 1] == b'`' {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_js_regex_literal(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            return i;
+        }
+        if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
+            i += 2;
+            continue;
+        }
+        if b == b'[' {
+            in_class = true;
+        } else if b == b']' {
+            in_class = false;
+        } else if b == b'/' && !in_class {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_triple_quoted_span(bytes: &[u8], start: usize, line: &mut usize) -> usize {
+    let q = bytes[start];
+    let mut i = start + 3;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            *line += 1;
+        }
+        if bytes.get(i..i + 3) == Some(&[q, q, q]) {
+            return i + 3;
+        }
+        let escaped_nl = bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'\n');
+        if escaped_nl {
+            *line += 1;
+        }
+        i += if bytes[i] == b'\\' && i + 1 < bytes.len() { 2 } else { 1 };
+    }
+    i
+}
+
+fn python_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let needles = ["# noqa", "# type: ignore", "# pyright: ignore"];
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if matches!(b, b'"' | b'\'') && bytes.get(i..i + 3) == Some(&[b, b, b]) {
+            i = skip_triple_quoted_span(bytes, i, &mut line);
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+        } else if b == b'#' {
+            let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
+            if needles.iter().any(|n| text[i..end].contains(n)) {
+                hits.insert(line);
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
+fn has_js_ts_directive(comment_body: &str) -> bool {
+    const DIRECTIVES: &[&str] = &["@ts-ignore", "@ts-expect-error", "eslint-disable", "biome-ignore"];
+    DIRECTIVES.iter().any(|dir| {
+        comment_body.match_indices(dir).any(|(idx, _)| {
+            comment_body[..idx]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        })
+    })
+}
+
+fn is_go_nolint_directive(comment_body: &str) -> bool {
+    let rest = comment_body
+        .strip_prefix("nolint")
+        .or_else(|| comment_body.strip_prefix(" nolint"));
+    rest.is_some_and(|r| r.is_empty() || r.starts_with(':') || r.starts_with(char::is_whitespace))
+}
+
+fn scan_block_comment(
+    text: &str,
+    start: usize,
+    line: &mut usize,
+    hits: &mut BTreeSet<usize>,
+    pred: fn(&str) -> bool,
+) -> usize {
+    let start_ln = *line;
+    let (body_end, next_i) = match text[start + 2..].find("*/") {
+        Some(p) => (start + 2 + p, start + 4 + p),
+        None => (text.len(), text.len()),
+    };
+    let body = &text[start + 2..body_end];
+    let newlines = text.as_bytes()[start..next_i].iter().filter(|&&c| c == b'\n').count();
+    if pred(body) {
+        for ln in start_ln..=start_ln + newlines {
+            hits.insert(ln);
+        }
+    }
+    *line += newlines;
+    next_i
+}
+
+fn css_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i = scan_block_comment(text, i, &mut line, &mut hits, has_js_ts_directive);
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
+fn go_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+        } else if b == b'`' {
+            i = skip_raw_backtick(bytes, i, &mut line);
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
+            if is_go_nolint_directive(&text[i + 2..end]) {
+                hits.insert(line);
+            }
+            i = end;
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i = scan_block_comment(text, i, &mut line, &mut hits, is_go_nolint_directive);
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
+fn step_js_template(
+    bytes: &[u8],
+    i: usize,
+    line: &mut usize,
+    brace_depth: usize,
+    tpl_stack: &mut Vec<usize>,
+    in_tpl: &mut bool,
+    can_regex: &mut bool,
+) -> usize {
+    let b = bytes[i];
+    if b == b'\n' {
+        *line += 1;
+        return i + 1;
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        if bytes[i + 1] == b'\n' {
+            *line += 1;
+        }
+        return i + 2;
+    }
+    if bytes.get(i..i + 2) == Some(b"${") {
+        tpl_stack.push(brace_depth);
+        *in_tpl = false;
+        *can_regex = true;
+        return i + 2;
+    }
+    if b == b'`' {
+        *in_tpl = false;
+        *can_regex = false;
+    }
+    i + 1
+}
+
+fn is_js_regex_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "return" | "case" | "throw" | "typeof" | "void" | "delete"
+            | "in" | "of" | "instanceof" | "new" | "yield" | "await" | "else" | "do"
+    )
+}
+
+fn step_js_code_token(
+    text: &str,
+    i: usize,
+    brace_depth: &mut usize,
+    tpl_stack: &mut Vec<usize>,
+    in_tpl: &mut bool,
+    can_regex: &mut bool,
+) -> usize {
+    let bytes = text.as_bytes();
+    let b = bytes[i];
+    if b == b'{' {
+        *brace_depth += 1;
+        *can_regex = true;
+        return i + 1;
+    }
+    if b == b'}' {
+        if tpl_stack.last() == Some(brace_depth) {
+            tpl_stack.pop();
+            *in_tpl = true;
+        } else {
+            *brace_depth = brace_depth.saturating_sub(1);
+            *can_regex = false;
+        }
+        return i + 1;
+    }
+    if is_js_ident_byte(b) {
+        let mut end = i + 1;
+        while end < bytes.len() && is_js_ident_byte(bytes[end]) {
+            end += 1;
+        }
+        *can_regex = is_js_regex_keyword(&text[i..end]);
+        return end;
+    }
+    if matches!(bytes.get(i..i + 2), Some(b"++" | b"--")) {
+        *can_regex = false;
+        return i + 2;
+    }
+    *can_regex = matches!(
+        b,
+        b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?'
+            | b';' | b'+' | b'-' | b'*' | b'/' | b'%' | b'~' | b'^' | b'<' | b'>'
+    );
+    i + text[i..].chars().next().map_or(1, char::len_utf8)
+}
+
+fn js_ts_suppression_lines(text: &str) -> BTreeSet<usize> {
+    let bytes = text.as_bytes();
+    let mut hits = BTreeSet::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    let mut in_tpl = false;
+    let mut can_regex = true;
+    let mut brace_depth = 0usize;
+    let mut tpl_stack: Vec<usize> = Vec::new();
+    while i < bytes.len() {
+        if in_tpl {
+            i = step_js_template(bytes, i, &mut line, brace_depth, &mut tpl_stack, &mut in_tpl, &mut can_regex);
+            continue;
+        }
+        let b = bytes[i];
+        if matches!(b, b' ' | b'\t' | b'\r') {
+            i += 1;
+        } else if b == b'\n' {
+            line += 1;
+            i += 1;
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            let end = text[i..].find('\n').map_or(bytes.len(), |p| i + p);
+            if has_js_ts_directive(&text[i + 2..end]) {
+                hits.insert(line);
+            }
+            i = end;
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i = scan_block_comment(text, i, &mut line, &mut hits, has_js_ts_directive);
+        } else if matches!(b, b'"' | b'\'') {
+            i = skip_single_line_quote(bytes, i, &mut line);
+            can_regex = false;
+        } else if b == b'`' {
+            in_tpl = true;
+            i += 1;
+        } else if b == b'/' && can_regex {
+            i = skip_js_regex_literal(bytes, i);
+            can_regex = false;
+        } else {
+            i = step_js_code_token(text, i, &mut brace_depth, &mut tpl_stack, &mut in_tpl, &mut can_regex);
+        }
+    }
+    hits
+}
+
+fn rust_suppression_lines(text: &str, rs_test_ranges: &[(usize, usize)]) -> BTreeSet<usize> {
+    let toks = source_tokens(text, "rs");
+    let mut hits = BTreeSet::new();
+    for i in 0..toks.len() {
+        let bracket_idx = if token_sequence(&toks, i, &["#", "[", "allow", "("]) {
+            Some(i + 1)
+        } else if token_sequence(&toks, i, &["#", "!", "[", "allow", "("]) {
+            Some(i + 2)
+        } else {
+            None
+        };
+        let Some(bi) = bracket_idx else { continue };
+        let close = toks[bi].pair.unwrap_or(bi);
+        for ln in toks[i].line..=toks[close].line {
+            if !rs_test_ranges.iter().any(|&(s, e)| ln >= s && ln <= e) {
+                hits.insert(ln);
+            }
+        }
+    }
+    hits
+}
+
+fn suppression_message_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "py" => Some("Inline Python lint/type suppression added."),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "css" => {
+            Some("Inline JS/TS/CSS lint/type suppression added.")
+        }
+        "rs" => Some("Inline Rust lint suppression (`#[allow(`) added in production code."),
+        "go" => Some("Inline Go lint suppression (`//nolint`) added."),
+        _ => None,
+    }
+}
+
+fn full_source_suppression_lines(
+    ext: &str,
+    test_file: bool,
+    rs_test_ranges: &[(usize, usize)],
+    text: &str,
+) -> BTreeSet<usize> {
+    if test_file {
+        return BTreeSet::new();
+    }
+    match ext {
+        "py" => python_suppression_lines(text),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => js_ts_suppression_lines(text),
+        "css" => css_suppression_lines(text),
+        "go" => go_suppression_lines(text),
+        "rs" => rust_suppression_lines(text, rs_test_ranges),
+        _ => BTreeSet::new(),
+    }
+}
+
+fn compute_suppression_line_set(
+    ext: &str,
+    test_file: bool,
+    full_text: Option<&str>,
+    lines: &[(usize, String)],
+    rs_test_ranges: &[(usize, usize)],
+) -> BTreeSet<usize> {
+    if let Some(t) = full_text {
+        return full_source_suppression_lines(ext, test_file, rs_test_ranges, t);
+    }
+    let compact = compact_sparse_source(lines);
+    let compact_ranges: Vec<(usize, usize)> = if ext == "rs" && !rs_test_ranges.is_empty() {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, (orig, _))| rs_test_ranges.iter().any(|&(s, e)| *orig >= s && *orig <= e))
+            .map(|(idx, _)| (idx + 1, idx + 1))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    full_source_suppression_lines(ext, test_file, &compact_ranges, &compact)
+        .into_iter()
+        .filter_map(|compact_ln| lines.get(compact_ln.saturating_sub(1)).map(|(orig_ln, _)| *orig_ln))
+        .collect()
 }
 
 fn scan_added_lines_ctx(
     rel: &str,
+    full_text: Option<&str>,
     lines: &[(usize, String)],
     rs_test_ranges: &[(usize, usize)],
     out: &mut Vec<Finding>,
 ) {
-    let ext = Path::new(rel)
+    let ext_owned = Path::new(rel)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    let ext = ext_owned.as_str();
     let test_file = is_test_file(rel);
+    let suppression_lines = compute_suppression_line_set(ext, test_file, full_text, lines, rs_test_ranges);
 
     for (ln, line) in lines {
         let in_test_ctx = test_file
@@ -501,35 +943,19 @@ fn scan_added_lines_ctx(
                 fix: "Pin to full 40-char commit SHA with version comment.",
             });
         }
-        if !test_file && ext == "py"
-            && (contains_unquoted(line, "# noqa")
-                || contains_unquoted(line, "# type: ignore")
-                || contains_unquoted(line, "# pyright: ignore"))
-        {
-            out.push(Finding {
-                severity: "P1",
-                rule: "suppression-comment",
-                file: rel.to_string(),
-                line: *ln,
-                message: "Inline Python lint/type suppression added.".to_string(),
-                fix: "Fix root cause instead of suppressing.",
-            });
+        if !in_test_ctx && suppression_lines.contains(ln) {
+            if let Some(message) = suppression_message_for_ext(ext) {
+                out.push(Finding {
+                    severity: "P1",
+                    rule: "suppression-comment",
+                    file: rel.to_string(),
+                    line: *ln,
+                    message: message.to_string(),
+                    fix: "Fix root cause instead of suppressing.",
+                });
+            }
         }
-        if !test_file && matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs")
-            && (contains_unquoted(line, "@ts-ignore")
-                || contains_unquoted(line, "@ts-expect-error")
-                || contains_unquoted(line, "eslint-disable"))
-        {
-            out.push(Finding {
-                severity: "P1",
-                rule: "suppression-comment",
-                file: rel.to_string(),
-                line: *ln,
-                message: "Inline JS/TS lint/type suppression added.".to_string(),
-                fix: "Fix root cause instead of suppressing.",
-            });
-        }
-        if !in_test_ctx && matches!(ext.as_str(), "ts" | "tsx")
+        if !in_test_ctx && matches!(ext, "ts" | "tsx")
             && (contains_unquoted(line, " as any")
                 || contains_unquoted(line, " as unknown as "))
         {
@@ -572,7 +998,7 @@ fn scan_added_lines_ctx(
                 fix: "Keep secrets in server-only env vars behind a server route or Action.",
             });
         }
-        let js_code = if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "svelte" | "vue") {
+        let js_code = if !in_test_ctx && matches!(ext, "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "svelte" | "vue") {
             scrub_js_code_line(line)
         } else {
             String::new()
@@ -587,7 +1013,7 @@ fn scan_added_lines_ctx(
                 fix: "Proxy LLM SDK calls through a server route or Durable Object.",
             });
         }
-        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_legacy_implements_do(&js_code) {
+        if !in_test_ctx && matches!(ext, "js" | "mjs" | "ts" | "tsx") && has_legacy_implements_do(&js_code) {
             out.push(Finding {
                 severity: "P1",
                 rule: "workers-legacy-implements-do",
@@ -597,7 +1023,7 @@ fn scan_added_lines_ctx(
                 fix: "Import `DurableObject` from `cloudflare:workers` and use `extends DurableObject<Env>`.",
             });
         }
-        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "ts" | "tsx") && has_workers_ctx_destructure(&js_code) {
+        if !in_test_ctx && matches!(ext, "js" | "mjs" | "ts" | "tsx") && has_workers_ctx_destructure(&js_code) {
             out.push(Finding {
                 severity: "P1",
                 rule: "workers-ctx-destructure",
@@ -607,7 +1033,7 @@ fn scan_added_lines_ctx(
                 fix: "Call `ctx.waitUntil(...)` directly on `ctx`.",
             });
         }
-        if !in_test_ctx && matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
+        if !in_test_ctx && matches!(ext, "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
             && (contains_unquoted(line, ".innerHTML =")
                 || contains_unquoted(line, "dangerouslySetInnerHTML")
                 || contains_unquoted(line, "eval("))
@@ -793,6 +1219,17 @@ fn next_top_level(tokens: &[Token<'_>], mut at: usize, end: usize, stops: &[&str
     at.min(end)
 }
 
+fn rust_before_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
+    while at >= 2 && tokens[at - 1].value == "]" {
+        let Some(open) = tokens[at - 1].pair else { break };
+        if open == 0 || tokens[open - 1].value != "#" {
+            break;
+        }
+        at = open - 1;
+    }
+    at
+}
+
 fn rust_after_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
     while token_sequence(tokens, at, &["#", "["]) {
         let Some(end) = tokens[at + 1].pair else { break };
@@ -802,14 +1239,15 @@ fn rust_after_attributes(tokens: &[Token<'_>], mut at: usize) -> usize {
 }
 
 fn rust_test_ranges<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (usize, usize)> + 'a {
-    tokens.iter().enumerate().filter_map(|(i, token)| {
-        if token.value != "#" || !token_sequence(tokens, i, &["#", "[", "cfg", "(", "test", ")", "]"]) {
+    tokens.iter().enumerate().filter_map(|(i, _token)| {
+        if tokens[i].value != "#" || !token_sequence(tokens, i, &["#", "[", "cfg", "(", "test", ")", "]"]) {
             return None;
         }
+        let first_attr = rust_before_attributes(tokens, i);
         let start = rust_after_attributes(tokens, i + 7);
         let end = next_top_level(tokens, start, tokens.len(), &["{", ";"]);
         let end = tokens.get(end)?.pair.unwrap_or(end);
-        Some((token.line, tokens[end].line))
+        Some((tokens[first_attr].line, tokens[end].line))
     })
 }
 
@@ -1474,32 +1912,145 @@ pub(crate) fn check_policy_xml_with_staged(
     }
 }
 
-fn tool_path(name: &str, directory: Option<&Path>) -> Option<PathBuf> {
-    fn in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+fn canonical_trust_key(p: &Path) -> String {
+    let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let raw = resolved.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.strip_prefix("//?/").unwrap_or(&raw).trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn key_within_root(cand_key: &str, root_key: &str) -> bool {
+    cand_key == root_key
+        || cand_key
+            .strip_prefix(root_key)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn canonical_abs_path(p: &Path) -> Option<PathBuf> {
+    let resolved = dmb_core::paths::strip_win_namespace(&fs::canonicalize(p).ok()?);
+    resolved.is_absolute().then_some(resolved)
+}
+
+fn sanitize_external_path(
+    search_path: Option<&std::ffi::OsStr>,
+    root_key: &str,
+) -> Option<std::ffi::OsString> {
+    let sp = search_path?;
+    let kept: Vec<PathBuf> = std::env::split_paths(sp)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| canonical_abs_path(&dir))
+        .filter(|abs_dir| abs_dir.is_absolute() && !key_within_root(&canonical_trust_key(abs_dir), root_key))
+        .collect();
+    std::env::join_paths(kept).ok()
+}
+
+fn validate_invoked_tool(abs_dir: &Path, leaf: &str, forbid_root_key: Option<&str>) -> Option<PathBuf> {
+    let invoked = abs_dir.join(leaf);
+    if !invoked.is_absolute() {
+        return None;
+    }
+    let Some(rk) = forbid_root_key else {
+        return Some(invoked);
+    };
+    if key_within_root(&canonical_trust_key(abs_dir), rk) {
+        return None;
+    }
+    let canon_target = canonical_abs_path(&invoked)?;
+    (!key_within_root(&canonical_trust_key(&canon_target), rk)).then_some(invoked)
+}
+
+fn tool_path_in(
+    name: &str,
+    directory: Option<&Path>,
+    search_path: Option<&std::ffi::OsStr>,
+    forbid_root_key: Option<&str>,
+) -> Option<PathBuf> {
+    let in_dir = |dir: &Path| -> Option<PathBuf> {
+        if forbid_root_key.is_some() && !dir.is_absolute() {
+            return None;
+        }
+        let abs_dir = if forbid_root_key.is_some() {
+            canonical_abs_path(dir)?
+        } else {
+            canonical_abs_path(dir).unwrap_or_else(|| dir.to_path_buf())
+        };
         #[cfg(windows)]
         {
             let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            extensions.split(';').filter(|ext| !ext.is_empty())
-                .map(|ext| dir.join(format!("{name}{ext}"))).find(|path| path.is_file())
+            extensions
+                .split(';')
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!("{name}{ext}"))
+                .filter(|leaf| abs_dir.join(leaf).is_file())
+                .find_map(|leaf| validate_invoked_tool(&abs_dir, &leaf, forbid_root_key))
         }
         #[cfg(not(windows))]
         {
             use std::os::unix::fs::PermissionsExt;
-            let path = dir.join(name);
-            fs::metadata(&path).ok()
+            let path = abs_dir.join(name);
+            fs::metadata(&path)
+                .ok()
                 .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-                .map(|_| path)
+                .and_then(|_| validate_invoked_tool(&abs_dir, name, forbid_root_key))
         }
-    }
-    directory.and_then(|d| in_dir(d, name)).or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?).find_map(|d| in_dir(&d, name))
+    };
+    directory.and_then(in_dir).or_else(|| {
+        std::env::split_paths(search_path?).find_map(|d| in_dir(&d))
     })
 }
 
-fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), String> {
+fn trusted_repos_file_allows(file: &Path, target_key: &str) -> bool {
+    let Ok(canon_file) = fs::canonicalize(file) else { return false };
+    if key_within_root(&canonical_trust_key(&canon_file), target_key) {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&canon_file) else { return false };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+    let list = val
+        .as_array()
+        .or_else(|| val.get("trustedRepos").and_then(serde_json::Value::as_array));
+    let Some(entries) = list else { return false };
+    entries
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .any(|entry| canonical_trust_key(Path::new(entry)) == target_key)
+}
+
+fn repo_linters_trusted_with_env(root: &Path, env_flag: Option<&str>, home: Option<&Path>) -> bool {
+    match env_flag {
+        Some("1") => return true,
+        Some("0") => return false,
+        _ => {}
+    }
+    let Some(h) = home else { return false };
+    let key = canonical_trust_key(root);
+    if key_within_root(&canonical_trust_key(h), &key) {
+        return false;
+    }
+    trusted_repos_file_allows(&h.join(".deepmodebot/trusted-repos.json"), &key)
+        || trusted_repos_file_allows(&h.join(".config/deepmodebot/trusted-repos.json"), &key)
+}
+
+fn repo_linters_trusted(root: &Path) -> bool {
+    let env_flag = std::env::var("DMB_TRUST_REPO_LINTERS").ok();
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    repo_linters_trusted_with_env(root, env_flag.as_deref(), home.as_deref())
+}
+
+fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), (String, String)> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|err| err.to_string())?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| (String::new(), err.to_string()))?;
     fn drain(mut pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
@@ -1511,9 +2062,9 @@ fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), String> {
     }
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
-    let timed_out = || format!("timed out after {seconds}s");
+    let timed_out = || (String::new(), format!("timed out after {seconds}s"));
     let status = loop {
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+        if let Some(status) = child.try_wait().map_err(|err| (String::new(), err.to_string()))? {
             break status;
         }
         if Instant::now() >= deadline {
@@ -1528,9 +2079,12 @@ fn run_linter(mut cmd: Command, seconds: u64) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else if output.is_empty() && errors.is_empty() {
-        Err(status.to_string())
+        Err((String::new(), status.to_string()))
     } else {
-        Err(format!("{}\n{}", String::from_utf8_lossy(&output), String::from_utf8_lossy(&errors)))
+        Err((
+            String::from_utf8_lossy(&output).into_owned(),
+            String::from_utf8_lossy(&errors).into_owned(),
+        ))
     }
 }
 
@@ -1550,110 +2104,376 @@ fn tsc_diagnostic(line: &str) -> Option<(&str, usize, &str)> {
     Some((file, row.parse().ok()?, message.split_once(": ")?.1))
 }
 
+fn eslint_json_diagnostics(output: &str) -> Option<Vec<(String, usize, String)>> {
+    let start = output.find('[')?;
+    let end = output.rfind(']')?;
+    if end < start {
+        return None;
+    }
+    let items = serde_json::from_str::<serde_json::Value>(&output[start..=end]).ok()?;
+    let arr = items.as_array()?;
+    let mut out = Vec::new();
+    for entry in arr {
+        let obj = entry.as_object()?;
+        let file_path = obj.get("filePath")?.as_str()?;
+        let msgs = obj.get("messages")?.as_array()?;
+        for m in msgs {
+            let sev = m.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(2);
+            if sev == 0 {
+                continue;
+            }
+            let line = m.get("line").and_then(serde_json::Value::as_u64).unwrap_or(1).max(1) as usize;
+            let text = m.get("message").and_then(serde_json::Value::as_str).unwrap_or("ESLint error");
+            let msg = match m.get("ruleId").and_then(serde_json::Value::as_str) {
+                Some(rule) if !rule.is_empty() => format!("{text} [{rule}]"),
+                _ => text.to_string(),
+            };
+            out.push((file_path.to_string(), line, msg));
+        }
+    }
+    Some(out)
+}
+
+fn pyproject_has_ruff_section(text: &str) -> bool {
+    toml::from_str::<toml::Value>(text)
+        .ok()
+        .and_then(|v| v.get("tool")?.get("ruff").cloned())
+        .is_some()
+}
+
+fn has_ruff_repo_config(root: &Path) -> bool {
+    ["ruff.toml", ".ruff.toml"].iter().any(|f| root.join(f).is_file())
+        || fs::read_to_string(root.join("pyproject.toml")).is_ok_and(|t| pyproject_has_ruff_section(&t))
+}
+
+fn has_eslint_flat_config(root: &Path) -> bool {
+    [
+        "eslint.config.js",
+        "eslint.config.mjs",
+        "eslint.config.cjs",
+        "eslint.config.ts",
+        "eslint.config.mts",
+        "eslint.config.cts",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file())
+}
+
+fn has_legacy_eslintrc(root: &Path) -> bool {
+    [
+        ".eslintrc",
+        ".eslintrc.js",
+        ".eslintrc.cjs",
+        ".eslintrc.json",
+        ".eslintrc.yml",
+        ".eslintrc.yaml",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file())
+}
+
+fn select_ext<'a>(files: &[&'a str], exts: &[&str]) -> Vec<&'a str> {
+    files
+        .iter()
+        .copied()
+        .filter(|file| exts.iter().any(|ext| extension(file).eq_ignore_ascii_case(ext)))
+        .collect()
+}
+
+struct LinterEnv {
+    effective_path: Option<std::ffi::OsString>,
+    local_node_bin: Option<PathBuf>,
+    forbid_root_key: Option<String>,
+    trusted: bool,
+}
+
+impl LinterEnv {
+    fn resolve(&self, name: &str, use_node_bin: bool) -> Option<PathBuf> {
+        let dir = if use_node_bin { self.local_node_bin.as_deref() } else { None };
+        tool_path_in(
+            name,
+            dir,
+            self.effective_path.as_deref(),
+            self.forbid_root_key.as_deref(),
+        )
+    }
+}
+
+fn collect_py_linters<'a>(
+    root: &Path,
+    env: &LinterEnv,
+    files: &[&'a str],
+    linters: &mut Vec<Linter<'a>>,
+    missing: &mut Vec<(&'static str, &'a str, &'static str)>,
+) {
+    let py = select_ext(files, &["py"]);
+    if py.is_empty() {
+        return;
+    }
+    if let Some(tool) = env.resolve("ruff", false) {
+        let ruff_args: &'static [&'static str] = if has_ruff_repo_config(root) {
+            &["check", "--no-cache", "--output-format", "concise", "--"]
+        } else {
+            &[
+                "check", "--no-cache", "--select",
+                "E9,F63,F7,F82,F401,F811,F841,B006,B007,B012,B023,S102,S307",
+                "--output-format", "concise", "--",
+            ]
+        };
+        linters.push(Linter { name: "ruff", rule: "ruff", files: py.clone(), tool, args: ruff_args, with_files: true });
+    } else {
+        missing.push(("ruff", py[0], "Install `ruff` so Python diffs are linted."));
+    }
+    if root.join("pyrightconfig.json").is_file() {
+        if let Some(tool) = env.resolve("pyright", false) {
+            linters.push(Linter { name: "pyright", rule: "pyright", files: py, tool, args: &[], with_files: true });
+        } else {
+            missing.push(("pyright", py[0], "Install `pyright` to enforce `pyrightconfig.json`."));
+        }
+    }
+}
+
+fn collect_js_style_linters<'a>(
+    root: &Path,
+    env: &LinterEnv,
+    js: &[&'a str],
+    linters: &mut Vec<Linter<'a>>,
+    missing: &mut Vec<(&'static str, &'a str, &'static str)>,
+) {
+    let has_ox = ["oxlint.json", ".oxlintrc.json"].iter().any(|f| root.join(f).is_file());
+    let has_bi = ["biome.json", "biome.jsonc"].iter().any(|f| root.join(f).is_file());
+    let has_es = has_eslint_flat_config(root);
+    let has_legacy_es = !has_es && has_legacy_eslintrc(root);
+    let mut launched_any = false;
+    if has_ox {
+        if let Some(tool) = env.resolve("oxlint", true) {
+            launched_any = true;
+            linters.push(Linter { name: "oxlint", rule: "oxlint", files: js.to_vec(), tool, args: &["-D", "correctness", "-D", "suspicious", "--"], with_files: true });
+        } else {
+            missing.push(("oxlint", js[0], "Install `oxlint` for your oxlint config."));
+        }
+    }
+    if has_bi {
+        if let Some(tool) = env.resolve("biome", true) {
+            launched_any = true;
+            linters.push(Linter { name: "biome", rule: "biome", files: js.to_vec(), tool, args: &["lint", "--"], with_files: true });
+        } else {
+            missing.push(("biome", js[0], "Install `@biomejs/biome` for `biome.json`."));
+        }
+    }
+    if has_es {
+        if !env.trusted {
+            missing.push(("eslint", js[0], "Trust this repo in `~/.deepmodebot/trusted-repos.json` or set `DMB_TRUST_REPO_LINTERS=1` to run ESLint or `node_modules/.bin`."));
+        } else if let Some(tool) = env.resolve("eslint", true) {
+            launched_any = true;
+            linters.push(Linter { name: "eslint", rule: "eslint", files: js.to_vec(), tool, args: &["--no-warn-ignored", "--format", "json", "--"], with_files: true });
+        } else {
+            missing.push(("eslint", js[0], "Install `eslint` for your `eslint.config.*` flat config."));
+        }
+    } else if has_legacy_es {
+        missing.push(("eslint", js[0], "Legacy `.eslintrc*` is unsupported by ESLint v9+; migrate to `eslint.config.*` or install `oxlint`/`biome`."));
+    }
+    if launched_any {
+        return;
+    }
+    let fallbacks: [(&'static str, &'static str, &'static [&'static str]); 2] = [
+        ("oxlint", "oxlint", &["-D", "correctness", "-D", "suspicious", "--"]),
+        ("biome", "biome", &["lint", "--"]),
+    ];
+    if let Some((name, rule, args, tool)) = fallbacks
+        .into_iter()
+        .find_map(|(n, r, a)| env.resolve(n, true).map(|t| (n, r, a, t)))
+    {
+        linters.push(Linter { name, rule, files: js.to_vec(), tool, args, with_files: true });
+    } else if !has_ox && !has_bi && !has_es && !has_legacy_es {
+        missing.push(("oxlint/biome", js[0], "Install `oxlint` or `biome` so JS/TS diffs are linted."));
+    }
+}
+
+fn collect_js_linters<'a>(
+    root: &Path,
+    env: &LinterEnv,
+    files: &[&'a str],
+    linters: &mut Vec<Linter<'a>>,
+    missing: &mut Vec<(&'static str, &'a str, &'static str)>,
+    untrusted_blocking: &mut Vec<Finding>,
+) {
+    let js = select_ext(files, JS_EXTS);
+    if js.is_empty() {
+        return;
+    }
+    let node_files = select_ext(files, &["js", "mjs", "cjs"]);
+    if !node_files.is_empty() {
+        if let Some(tool) = env.resolve("node", false) {
+            for file in node_files {
+                linters.push(Linter {
+                    name: "node-check", rule: "node-syntax", files: vec![file], tool: tool.clone(), args: &["--check"], with_files: true,
+                });
+            }
+        } else {
+            missing.push(("node", node_files[0], "Install `node` for JS syntax checking."));
+        }
+    }
+    collect_js_style_linters(root, env, &js, linters, missing);
+    let ts = select_ext(files, &["ts", "tsx"]);
+    if !ts.is_empty() && root.join("tsconfig.json").is_file() {
+        if let Some(tool) = env.resolve("tsc", true) {
+            linters.push(Linter {
+                name: "tsc", rule: "ts-typecheck", files: ts, tool, args: &["--noEmit", "--pretty", "false"], with_files: false,
+            });
+        } else if !env.trusted && tool_path_in("tsc", Some(&root.join("node_modules/.bin")), None, None).is_some() {
+            untrusted_blocking.push(Finding {
+                severity: "P1",
+                rule: "linter-untrusted",
+                file: ts[0].to_owned(),
+                line: 1,
+                message: "Local `node_modules/.bin/tsc` requires operator trust (`~/.deepmodebot/trusted-repos.json` or `DMB_TRUST_REPO_LINTERS=1`) or global `tsc` on PATH.".to_owned(),
+                fix: "Install global `tsc` on PATH or add this repository root to `~/.deepmodebot/trusted-repos.json`.",
+            });
+        } else {
+            missing.push(("tsc", ts[0], "Install `typescript` (`tsc`) to enforce `tsconfig.json`."));
+        }
+    }
+}
+
+fn match_changed_file<'a>(root: &Path, candidates: &[&'a str], raw_file: &str) -> Option<&'a str> {
+    let norm = crate::util::normalize_rel(root, &root.join(raw_file));
+    candidates
+        .iter()
+        .copied()
+        .find(|c| *c == norm || (cfg!(windows) && c.eq_ignore_ascii_case(&norm)))
+}
+
+fn parse_structured_linter_output(
+    root: &Path,
+    linter: &Linter<'_>,
+    stdout: &str,
+    combined: &str,
+    add: &mut dyn FnMut(&str, usize, &str),
+) -> bool {
+    if linter.name == "tsc" {
+        let mut parsed = false;
+        for (file, line, msg) in combined.lines().filter_map(tsc_diagnostic) {
+            parsed = true;
+            if let Some(matched) = match_changed_file(root, &linter.files, file) {
+                add(matched, line, msg);
+            }
+        }
+        return parsed;
+    }
+    if linter.name == "eslint" {
+        if let Some(diags) = eslint_json_diagnostics(stdout) {
+            for (file, line, msg) in diags {
+                if let Some(matched) = match_changed_file(root, &linter.files, &file) {
+                    add(matched, line, &msg);
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn execute_linter_job(root: &Path, linter: &Linter<'_>, child_path: Option<&std::ffi::OsStr>) -> Vec<Finding> {
+    let mut command = Command::new(&linter.tool);
+    command.current_dir(root).args(linter.args);
+    if let Some(clean_path) = child_path {
+        command.env("PATH", clean_path);
+    }
+    if linter.with_files {
+        command.args(linter.files.iter().map(|file| format!("./{file}")));
+    }
+    let mut findings = Vec::new();
+    let Err((stdout, stderr)) = run_linter(command, if linter.name == "node-check" { 15 } else { 30 }) else {
+        return findings;
+    };
+    let combined = format!("{stdout}\n{stderr}");
+    let mut add = |file: &str, line, message: &str| findings.push(Finding {
+        severity: if linter.name == "node-check" { "P0" } else { "P1" },
+        rule: linter.rule,
+        file: file.to_owned(),
+        line,
+        message: message.to_owned(),
+        fix: "Resolve the linter diagnostic.",
+    });
+    if !parse_structured_linter_output(root, linter, &stdout, &combined, &mut add) {
+        let start = combined.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
+        add(linter.files[0], 1, combined[start..].trim());
+    }
+    findings
+}
+
 fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, Vec<Finding>) {
+    let path_os = std::env::var_os("PATH");
+    let trusted = repo_linters_trusted(root);
+    run_parallel_linters_with_env(root, changed, path_os.as_deref(), trusted)
+}
+
+fn run_parallel_linters_with_env(
+    root: &Path,
+    changed: &[String],
+    search_path: Option<&std::ffi::OsStr>,
+    trusted: bool,
+) -> (Vec<&'static str>, Vec<Finding>) {
     let mut linters = Vec::new();
+    let mut missing: Vec<(&'static str, &str, &'static str)> = Vec::new();
+    let mut all_findings: Vec<Finding> = Vec::new();
     let files: Vec<&str> = changed.iter().map(String::as_str).filter(|file| {
         fs::symlink_metadata(root.join(file)).is_ok_and(|meta| meta.is_file())
     }).collect();
-    let select = |exts: &[&str]| files.iter().copied().filter(|file| {
-        exts.iter().any(|ext| extension(file).eq_ignore_ascii_case(ext))
-    }).collect::<Vec<_>>();
-    let mut add = |name, rule, files, tool, args: &'static [&'static str], with_files| {
-        linters.push(Linter { name, rule, files, tool, args, with_files });
+    let root_key = canonical_trust_key(root);
+    let effective_path = if trusted {
+        search_path.map(std::ffi::OsStr::to_os_string)
+    } else {
+        sanitize_external_path(search_path, &root_key)
     };
-    let py = select(&["py"]);
-    if !py.is_empty() {
-        if let Some(tool) = tool_path("ruff", None) {
-            add("ruff", "ruff", py.clone(), tool, &[
-                "check", "--no-cache", "--select", "E9,F63,F7,F82,F401,F811,F841,B006,B007,B012,B023,S102,S307",
-                "--output-format", "concise", "--",
-            ][..], true);
-        }
-        if root.join("pyrightconfig.json").is_file() {
-            if let Some(tool) = tool_path("pyright", None) {
-                add("pyright", "pyright", py, tool, &[], true);
-            }
-        }
-    }
-    let js = select(JS_EXTS);
-    if !js.is_empty() {
-        let node_files = select(&["js", "mjs", "cjs"]);
-        if !node_files.is_empty() {
-            if let Some(tool) = tool_path("node", None) {
-                for file in node_files {
-                    add("node-check", "node-syntax", vec![file], tool.clone(), &["--check"], true);
-                }
-            }
-        }
-        if let Some(tool) = tool_path("oxlint", None) {
-            add("oxlint", "oxlint", js, tool, &["-D", "correctness", "-D", "suspicious", "--"], true);
-        } else if ["biome.json", "biome.jsonc"].iter().any(|file| root.join(file).is_file()) {
-            if let Some(tool) = tool_path("biome", None) {
-                add("biome", "biome", js, tool, &["lint", "--"], true);
-            }
-        }
-        let ts = select(&["ts", "tsx"]);
-        if !ts.is_empty() && root.join("tsconfig.json").is_file() {
-            if let Some(tool) = tool_path("tsc", Some(&root.join("node_modules/.bin"))) {
-                add("tsc", "ts-typecheck", ts, tool, &["--noEmit", "--pretty", "false"], false);
-            }
-        }
-    }
-    let go = select(&["go"]);
+    let env = LinterEnv {
+        effective_path,
+        local_node_bin: trusted.then(|| root.join("node_modules/.bin")),
+        forbid_root_key: (!trusted).then_some(root_key),
+        trusted,
+    };
+    collect_py_linters(root, &env, &files, &mut linters, &mut missing);
+    collect_js_linters(root, &env, &files, &mut linters, &mut missing, &mut all_findings);
+    let go = select_ext(&files, &["go"]);
     if !go.is_empty() && root.join("go.mod").is_file() {
-        if let Some(tool) = tool_path("go", None) {
-            add("go-vet", "go-vet", go, tool, &["vet", "./..."], false);
+        if let Some(tool) = env.resolve("go", false) {
+            linters.push(Linter { name: "go-vet", rule: "go-vet", files: go, tool, args: &["vet", "./..."], with_files: false });
+        } else {
+            missing.push(("go", go[0], "Install `go` so `go vet` runs on Go diffs."));
         }
     }
-    let sh = select(&["sh"]);
+    let sh = select_ext(&files, &["sh"]);
     if !sh.is_empty() {
-        if let Some(tool) = tool_path("shellcheck", None) {
-            add("shellcheck", "shellcheck", sh, tool, &["-S", "error", "-f", "gcc", "--"], true);
+        if let Some(tool) = env.resolve("shellcheck", false) {
+            linters.push(Linter { name: "shellcheck", rule: "shellcheck", files: sh, tool, args: &["-S", "error", "-f", "gcc", "--"], with_files: true });
+        } else {
+            missing.push(("shellcheck", sh[0], "Install `shellcheck` so shell scripts are linted."));
         }
     }
-
     let mut names = Vec::new();
     for linter in &linters {
         if !names.contains(&linter.name) {
             names.push(linter.name);
         }
     }
-    let results = parallel_map(&linters, |linter| {
-        let mut command = Command::new(&linter.tool);
-        command.current_dir(root).args(linter.args);
-        if linter.with_files {
-            command.args(linter.files.iter().map(|file| format!("./{file}")));
-        }
-        let mut findings = Vec::new();
-        if let Err(output) = run_linter(command, if linter.name == "node-check" { 15 } else { 30 }) {
-            let mut add = |file: &str, line, message: &str| findings.push(Finding {
-                severity: if linter.name == "node-check" { "P0" } else { "P1" },
-                rule: linter.rule,
-                file: file.to_owned(),
-                line,
-                message: message.to_owned(),
-                fix: "Resolve the linter diagnostic.",
-            });
-            let mut saw_file = false;
-            if linter.name == "tsc" {
-                for (file, line, msg) in output.lines().filter_map(tsc_diagnostic) {
-                    saw_file = true;
-                    let file = crate::util::normalize_rel(root, &root.join(file));
-                    if let Some(file) = linter.files.iter().find(|candidate| **candidate == file
-                        || cfg!(windows) && candidate.eq_ignore_ascii_case(&file))
-                    {
-                        add(file, line, msg);
-                    }
-                }
-            }
-            if !saw_file {
-                let start = output.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
-                add(linter.files[0], 1, output[start..].trim());
-            }
-        }
-        findings
-    });
-    (names, results.into_iter().flatten().collect())
+    let child_path_ref = (!trusted).then(|| env.effective_path.as_deref().unwrap_or_else(|| std::ffi::OsStr::new("")));
+    all_findings.extend(
+        parallel_map(&linters, |linter| execute_linter_job(root, linter, child_path_ref))
+            .into_iter()
+            .flatten(),
+    );
+    for (name, file, fix) in missing {
+        all_findings.push(Finding {
+            severity: "P2",
+            rule: "linter-unavailable",
+            file: file.to_owned(),
+            line: 1,
+            message: format!("Linter `{name}` unavailable or untrusted; skipped."),
+            fix,
+        });
+    }
+    (names, all_findings)
 }
 
 fn read_source(path: &Path, max_bytes: u64) -> Option<String> {
@@ -1959,7 +2779,7 @@ pub fn run(args: &[String]) -> ExitCode {
         } else {
             Vec::new()
         };
-        scan_added_lines_ctx(rel, &added, &rs_test_ranges, &mut local);
+        scan_added_lines_ctx(rel, Some(&text), &added, &rs_test_ranges, &mut local);
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
         let (_, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, baseline);
@@ -2526,7 +3346,7 @@ pub fn prod_bad() -> i32 {
             .map(|(i, l)| (i + 1, l.to_string()))
             .collect();
         let mut slop_findings = Vec::new();
-        scan_added_lines_ctx("src/lib.rs", &added, &ranges, &mut slop_findings);
+        scan_added_lines_ctx("src/lib.rs", None, &added, &ranges, &mut slop_findings);
         assert!(
             slop_findings
                 .iter()
@@ -2658,5 +3478,199 @@ pub fn prod_bad() -> i32 {
                 .any(|f| f.rule == "arch-boundary" && f.file == "ui/helper.py" && f.message.contains("core/db")),
             "Python comma/semicolon import must trigger arch-boundary: {findings:?}"
         );
+    }
+
+    #[test]
+    fn suppression_bans_catch_comments_and_attrs_without_string_or_pre_cfg_false_positives() {
+        let mut ts_out = Vec::new();
+        scan_added_lines(
+            "src/view.css",
+            &[
+                (2, ".hint::after { content: \"about biome-ignore directives\"; }".to_string()),
+                (3, "/* comment */ .a { content: \"biome-ignore\"; }".to_string()),
+                (4, ".bg { background: url(http://example.com/biome-ignore); }".to_string()),
+                (5, "/* biome-ignore lint/suspicious/noImportantStyles: skip */".to_string()),
+            ],
+            &mut ts_out,
+        );
+        let css_lines: Vec<usize> = ts_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(css_lines, vec![5], "CSS strings and unquoted http:// URLs must not false-positive: {ts_out:?}");
+
+        let ml_ts = "const p = /'/;\n// eslint-disable no-alert\n/*\neslint-disable no-console\n*/\nconst t1 = `${\n// biome-ignore lint: real-comment-in-expr\n1}`;\nconst t2 = `outer ${`inner\n// biome-ignore lint: nested-literal\n`}`;\nlet n = 1; const q = n++ / 2; // eslint-disable-line no-unused-vars\n";
+        let ml_added: Vec<(usize, String)> = ml_ts.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
+        let mut ml_out = Vec::new();
+        scan_added_lines_with_source("src/ml.ts", ml_ts, &ml_added, &mut ml_out);
+        let ml_hits: Vec<usize> = ml_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(ml_hits, vec![2, 3, 4, 5, 7, 12], "JS regex, postfix ++ division, multiline comment, and nested/interpolated templates: {ml_out:?}");
+
+        let ml_py = "value = \"\"\"\n# noqa\n\"\"\"\nx = 1  # noqa\n";
+        let mut py_out = Vec::new();
+        scan_added_lines_ctx("src/ml.py", Some(ml_py), &[(2, "# noqa".into()), (4, "x = 1  # noqa".into())], &[], &mut py_out);
+        let py_hits: Vec<usize> = py_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(py_hits, vec![4], "multiline python string must not false-positive: {py_out:?}");
+
+        let rs_src = "#[\nallow(dead_code)\n]\npub fn unused() {}\n\n#[allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn helper() {}\n}\n";
+        let rs_ranges = rust_cfg_test_ranges(rs_src);
+        let rs_lines: Vec<(usize, String)> = rs_src.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
+        let mut rs_out = Vec::new();
+        scan_added_lines_ctx("src/lib.rs", Some(rs_src), &rs_lines, &rs_ranges, &mut rs_out);
+        let rs_hits: Vec<usize> = rs_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(rs_hits, vec![1, 2, 3], "multiline prod #[allow] flagged while #[allow] above #[cfg(test)] stays exempt: {rs_out:?}");
+
+        let mut go_out = Vec::new();
+        scan_added_lines(
+            "pkg/srv.go",
+            &[
+                (2, "const doc = \"use //nolint sparingly\"".to_string()),
+                (3, "// Avoid nolint comments in new handlers.".to_string()),
+                (1_000_000, "func f() {} //nolint:unused".to_string()),
+            ],
+            &mut go_out,
+        );
+        let go_hits: Vec<usize> = go_out.iter().filter(|f| f.rule == "suppression-comment").map(|f| f.line).collect();
+        assert_eq!(go_hits, vec![1_000_000], "Go prose mentioning nolint ignored while sparse high line works: {go_out:?}");
+    }
+
+    fn write_shim(dir: &Path, name: &str, stdout_line: &str, exit_code: i32) {
+        let out_file = dir.join(format!("{name}.stdout"));
+        fs::write(&out_file, format!("{stdout_line}\n")).unwrap();
+        #[cfg(windows)]
+        {
+            let body = format!(
+                "@echo off\r\necho [DEP0040] Punycode warning [1, 2] 1>&2\r\ntype \"{}\"\r\nexit /b {exit_code}\r\n",
+                out_file.display()
+            );
+            fs::write(dir.join(format!("{name}.cmd")), body).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            fs::write(
+                &p,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' '[DEP0040] Punycode warning [1, 2]' >&2\nwhile IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"{}\"\nexit {exit_code}\n",
+                    out_file.display()
+                ),
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+        }
+    }
+
+    #[test]
+    fn parallel_linters_enforce_trust_eslint_json_fallback_ruff_toml_and_tsc_scoping() {
+        let repo = crate::tests::TestRepo::new("slop-linters-json-trust-and-scoping");
+        let ext_tools = crate::tests::TestRepo::new("slop-external-tools");
+        let root = &repo.0;
+        let bin_dir = root.join("node_modules/.bin");
+        let sys_bin = ext_tools.0.join("sys-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&sys_bin).unwrap();
+        fs::write(root.join("eslint.config.mjs"), "export default [];\n").unwrap();
+        fs::write(root.join("tsconfig.json"), "{}\n").unwrap();
+        fs::write(root.join("app.ts"), "\n".repeat(13) + "export const x = 1;\n").unwrap();
+        let abs_app = root.join("app.ts").to_string_lossy().replace('\\', "\\\\");
+        let eslint_json = format!(
+            "[{{\"filePath\":\"{abs_app}\",\"messages\":[{{\"ruleId\":\"no-magic\",\"severity\":2,\"message\":\"Unexpected constant: 1\",\"line\":14,\"column\":14}}]}}]"
+        );
+        write_shim(&bin_dir, "eslint", &eslint_json, 1);
+        write_shim(&bin_dir, "biome", "should-not-run-from-checkout-path", 1);
+        write_shim(&sys_bin, "tsc", "unchanged.ts(9,3): error TS2322: Type mismatch.", 2);
+        let poisoned_path = std::env::join_paths([
+            Path::new("node_modules/.bin"),
+            bin_dir.as_path(),
+            sys_bin.as_path(),
+        ])
+        .unwrap();
+
+        let (untrusted_names, untrusted_findings) =
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(poisoned_path.as_os_str()), false);
+        assert_eq!(untrusted_names, vec!["tsc"], "untrusted checkout must not execute node_modules/.bin/eslint");
+        assert!(
+            untrusted_findings.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("eslint")),
+            "{untrusted_findings:?}"
+        );
+        assert!(
+            !untrusted_findings.iter().any(|f| f.rule == "ts-typecheck"),
+            "tsc error in unchanged.ts must not blame app.ts: {untrusted_findings:?}"
+        );
+
+        let (trusted_names, trusted_findings) =
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(sys_bin.as_os_str()), true);
+        assert_eq!(trusted_names, vec!["eslint", "tsc"]);
+        assert!(
+            trusted_findings.iter().any(|f| f.rule == "eslint" && f.file == "app.ts" && f.line == 14 && f.message.contains("Unexpected constant: 1 [no-magic]")),
+            "trusted eslint JSON diagnostic must attach to app.ts:14: {trusted_findings:?}"
+        );
+
+        fs::write(root.join(".deepmodebot.json"), "{\"trustRepoLinters\": true}\n").unwrap();
+        let in_checkout_home = root.join(".in-checkout-home");
+        fs::create_dir_all(in_checkout_home.join(".deepmodebot")).unwrap();
+        fs::write(
+            in_checkout_home.join(".deepmodebot/trusted-repos.json"),
+            serde_json::to_string(&vec![root.to_string_lossy().to_string()]).unwrap(),
+        ).unwrap();
+        assert!(
+            !repo_linters_trusted_with_env(root, None, Some(&in_checkout_home)),
+            "in-checkout HOME or trusted-repos.json must NEVER self-authorize"
+        );
+        let ext_home = ext_tools.0.join("ext-home");
+        fs::create_dir_all(ext_home.join(".deepmodebot")).unwrap();
+        assert!(!repo_linters_trusted_with_env(root, None, Some(&ext_home)));
+        fs::write(
+            ext_home.join(".deepmodebot/trusted-repos.json"),
+            serde_json::to_string(&vec![root.to_string_lossy().to_string()]).unwrap(),
+        ).unwrap();
+        assert!(repo_linters_trusted_with_env(root, None, Some(&ext_home)));
+        assert!(!repo_linters_trusted_with_env(root, Some("0"), Some(&ext_home)));
+        assert!(repo_linters_trusted_with_env(root, Some("1"), None));
+        #[cfg(windows)]
+        assert!(dmb_core::paths::strip_win_namespace(Path::new(r"\\?\UNC\srv\share\bin")).is_absolute());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let mux = sys_bin.join("mise-mux");
+            fs::write(&mux, "#!/bin/sh\ncase \"$0\" in *oxlint) exit 0;; *) exit 9;; esac\n").unwrap();
+            let mut perms = fs::metadata(&mux).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&mux, perms).unwrap();
+            let alias = sys_bin.join("oxlint");
+            let _ = fs::remove_file(&alias);
+            symlink(&mux, &alias).unwrap();
+            let resolved_alias = tool_path_in("oxlint", None, Some(sys_bin.as_os_str()), Some(&canonical_trust_key(root))).unwrap();
+            assert_eq!(resolved_alias.file_name().and_then(|s| s.to_str()), Some("oxlint"));
+            fs::remove_file(&alias).unwrap();
+            fs::remove_file(&mux).unwrap();
+        }
+
+        write_shim(&bin_dir, "tsc", "app.ts(14,1): error TS1005: ';' expected.", 2);
+        let poisoned_only_local = std::env::join_paths([bin_dir.as_path()]).unwrap();
+        let (no_global_tsc_names, no_global_tsc_findings) =
+            run_parallel_linters_with_env(root, &["app.ts".to_string()], Some(poisoned_only_local.as_os_str()), false);
+        assert!(no_global_tsc_names.is_empty(), "PATH containing node_modules/.bin must not launch local tsc/biome without trust");
+        assert!(
+            no_global_tsc_findings.iter().any(|f| f.severity == "P1" && f.rule == "linter-untrusted"),
+            "local-only untrusted tsc must emit blocking P1 linter-untrusted even when node_modules/.bin is on PATH: {no_global_tsc_findings:?}"
+        );
+
+        fs::write(root.join("pyproject.toml"), "# [tool.ruff]\ndescription = '''\n[tool.ruff]\n'''\n[tool.ruffian]\nx = 1\n").unwrap();
+        assert!(!has_ruff_repo_config(root), "comments, multiline strings, and [tool.ruffian] must not count as ruff config");
+        fs::write(root.join("pyproject.toml"), "[tool.\"ruff\".lint]\nselect = [\"ALL\"]\n").unwrap();
+        assert!(has_ruff_repo_config(root), "quoted [tool.\"ruff\".lint] must be detected");
+
+        let repo2 = crate::tests::TestRepo::new("slop-missing-biome-fallback-oxlint");
+        let sys_ox = ext_tools.0.join("ox-bin");
+        fs::create_dir_all(&sys_ox).unwrap();
+        write_shim(&sys_ox, "oxlint", "view.ts:3:1: Suspicious eq", 1);
+        fs::write(repo2.0.join("biome.json"), "{}\n").unwrap();
+        fs::write(repo2.0.join("view.ts"), "export const v = 1;\n").unwrap();
+        let (names2, findings2) =
+            run_parallel_linters_with_env(&repo2.0, &["view.ts".to_string()], Some(sys_ox.as_os_str()), false);
+        assert_eq!(names2, vec!["oxlint"], "missing biome must fall back to available oxlint on PATH");
+        assert!(findings2.iter().any(|f| f.severity == "P2" && f.rule == "linter-unavailable" && f.message.contains("biome")));
+        assert!(findings2.iter().any(|f| f.severity == "P1" && f.rule == "oxlint"));
     }
 }

@@ -23,7 +23,7 @@ use dmb_gate::gap::scan_repo_gaps;
 use dmb_gate::guardrails::{compile_guardrail_prompt, scan_guardrails};
 use dmb_gate::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
 use dmb_gate::sim;
-use dmb_gate::slop::scan_added_lines;
+use dmb_gate::slop::scan_added_lines_with_source;
 use dmb_state::spec_rubric;
 use dmb_state::workspace_map;
 use regex::Regex;
@@ -2877,7 +2877,7 @@ fn scan_repo_slop_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, us
             .map(|(i, l)| (i + 1, l.to_string()))
             .collect();
         let mut findings = Vec::new();
-        scan_added_lines(&rel, &numbered, &mut findings);
+        scan_added_lines_with_source(&rel, &text, &numbered, &mut findings);
         for f in findings {
             out.push((f.file, f.line, f.rule.to_string(), f.message));
         }
@@ -2969,7 +2969,7 @@ fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, Str
             .map(|(i, l)| (i + 1, l.to_string()))
             .collect();
         let mut findings = Vec::new();
-        scan_added_lines(rel, &numbered, &mut findings);
+        scan_added_lines_with_source(rel, &blob_res.stdout, &numbered, &mut findings);
         for f in findings {
             *counts.entry((f.file, f.rule.to_string())).or_insert(0) += 1;
         }

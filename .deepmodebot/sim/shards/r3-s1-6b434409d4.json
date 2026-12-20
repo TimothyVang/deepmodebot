@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/Cargo.toml",
+      "native/Cargo.lock",
+      "native/dmb-gate/Cargo.toml",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "external-operator-trust-full-source-multiline-suppressions-and-real-toml"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "external-operator-trust-full-source-multiline-suppressions-and-real-toml"
+    ],
+    "proposal_sha256": "6b434409d423781f4f4a8dcc8ae2e75f5e0c940fa999eb5f96bc09906d8fe120",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Move repo linter trust outside checkout (~/.deepmodebot/trusted-repos.json or DMB_TRUST_REPO_LINTERS=1), emit blocking P1 linter-untrusted on untrusted local tsc, scan full source for multiline comment/attribute suppressions, restrict ESLint to flat config and stdout-only JSON parsing, and parse pyproject.toml with the toml crate."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 3,
+  "problem_id": "P79",
+  "proposal_id": "r3-s1-6b434409d4",
+  "schema_version": 1
+}

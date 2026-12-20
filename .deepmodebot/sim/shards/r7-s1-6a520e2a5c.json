@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "unc-abs-path-and-argv0-shim-preservation"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "unc-abs-path-and-argv0-shim-preservation"
+    ],
+    "proposal_sha256": "6a520e2a5c2f5efa2dc917522bd3d956bcd7e695f65bba2d19700d46cda0d462",
+    "round": 7,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Preserve Windows UNC absolute paths via strip_win_namespace and keep symlinked leaf tool names (argv[0] shims like mise) while validating canonical directory and target containment."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 7,
+  "problem_id": "P79",
+  "proposal_id": "r7-s1-6a520e2a5c",
+  "schema_version": 1
+}
