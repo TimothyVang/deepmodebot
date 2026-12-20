@@ -522,22 +522,30 @@ pub fn category_of(entry: &CatalogEntry) -> &'static str {
     OTHER_CATEGORY
 }
 
+fn catalog_observation_labels(entry: &CatalogEntry) -> (String, String) {
+    let mut stars = format!("★{}", short_count(entry.stars));
+    if !observation_rank(entry).0 {
+        return (stars, "reference only".into());
+    }
+    let gained = entry.stars.saturating_sub(entry.stars_first_seen);
+    if gained > 0 {
+        use std::fmt::Write as _;
+        let _ = write!(stars, " (+{} since seen)", short_count(gained));
+    }
+    (stars, format!("first seen {}", entry.first_seen))
+}
+
 pub fn format_catalog_line(entry: &CatalogEntry, wrap_bytes: Option<usize>) -> String {
-    let gained = entry.stars - entry.stars_first_seen;
-    let star_str = if gained > 0 {
-        format!("★{} (+{} since seen)", short_count(entry.stars), short_count(gained))
-    } else {
-        format!("★{}", short_count(entry.stars))
-    };
+    let (stars, activity) = catalog_observation_labels(entry);
     let mut parts = vec![
         format!("[{}]({})", entry.name, entry.url),
-        star_str,
+        stars,
         entry.language.clone().unwrap_or_else(|| "?".into()),
         entry
             .license
             .clone()
             .unwrap_or_else(|| "license not detected".into()),
-        format!("first seen {}", entry.first_seen),
+        activity,
     ];
     if !entry.description.is_empty() {
         parts.push(entry.description.clone());
@@ -631,7 +639,8 @@ pub fn render_catalog_readme(cat: &Catalog, today: NaiveDate) -> String {
     sections.push((OTHER_CATEGORY, Vec::new()));
 
     for e in &entries {
-        if e.last_seen.as_str() >= recent.as_str() {
+        let (observed, last_seen) = observation_rank(e);
+        if observed && last_seen >= recent.as_str() {
             let cat_name = category_of(e);
             if let Some((_, list)) = sections.iter_mut().find(|(t, _)| *t == cat_name) {
                 list.push(e);
@@ -2263,6 +2272,25 @@ mod tests {
         assert!(md.contains("@alice"));
         assert!(md.contains("## In review"));
         assert!(md.contains("[#42](https://github.com/acme/demo/pull/42) by @carol"));
+    }
+
+    #[test]
+    fn test_trending_separates_reference_metadata_from_recent_observations() {
+        let cat: Catalog = serde_json::from_str(r#"{"repos":{
+            "acme/reference-probe":{"name":"acme/reference-probe","url":"https://github.com/acme/reference-probe","stars":99,"stars_first_seen":10,"first_seen":"2026-12-03","last_seen":"2026-12-18","created":"2026-12-03","seen_in":["reference-library"]},
+            "acme/observed-probe":{"name":"acme/observed-probe","url":"https://github.com/acme/observed-probe","stars":14,"stars_first_seen":5,"first_seen":"2026-12-03","last_seen":"2026-12-18","seen_in":["reference-library","github-search"]}
+        }}"#).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let md = render_catalog_readme(&cat, today);
+        let (created, observed) = md.split_once("\n## Created in the last 30 days\n").unwrap().1.split_once("\n## ").unwrap();
+        assert!(created.contains("acme/reference-probe"));
+        assert!(created.contains("reference only"));
+        assert!(!created.contains("since seen"));
+        assert!(!observed.contains("acme/reference-probe"));
+        assert!(observed.contains("acme/observed-probe"));
+        assert!(observed.contains("+9 since seen"));
+        let matches = search_catalog(&cat, &["reference-probe".into()], 5);
+        assert_eq!(matches[0].name, "acme/reference-probe");
     }
 
     #[test]

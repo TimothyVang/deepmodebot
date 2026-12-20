@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "catalog-history",
+    "cause_key": "Offline lookup alone does not expose incorrect freshness claims in the rendered catalog",
+    "domain": "harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/repositories.md",
+      ".omp/skills/verify-deepmodebot/features/repositories.md"
+    ],
+    "fixed": [
+      "freshness-guidance"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "freshness-guidance"
+    ],
+    "proposal_sha256": "e1384cd18e17202bfc60ed656ab8ead3b71eaac99524f4926b2248c2867bffde",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Verify recent observation headings and gains after an offline refresh"
+  },
+  "name": "Offline lookup alone does not expose incorrect freshness claims in the rendered catalog",
+  "opened_round": 1,
+  "problem_id": "P-0f50ab05",
+  "proposal_id": "r1-s1-e1384cd18e",
+  "schema_version": 1
+}

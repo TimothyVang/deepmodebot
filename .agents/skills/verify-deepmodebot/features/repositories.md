@@ -31,6 +31,7 @@ These cases isolate input adapters and transport, not live API success.
 The running CLI above is the surface proof; record failed source/enrichment requests rather than claiming every candidate is current.
 
 For an offline catalog identity change, run `dmb trending find probe --out <fixture> --no-refresh --json` on dated alias rows in both orders. A later zero-star alias with no ID must keep the known repository ID, creation date, and original star baseline. Adding a reference-only duplicate anywhere must not change the winning observation.
+After `dmb trending update --out <fixture> --offline`, verify the README excludes reference-only records from recent observations and does not show their star gain. They must remain searchable.
 
 ## Performance gate
 
