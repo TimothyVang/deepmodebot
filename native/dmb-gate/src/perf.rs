@@ -293,7 +293,9 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
         }
         resolve
     };
-    Some((resolve, js_expression(executor.child_by_field_name("body")?)))
+    let call = js_expression(executor.child_by_field_name("body")?);
+    let callee = js_identifier(js_expression(call.child_by_field_name("function")?), source)?;
+    timer_wrapper_bindings(executor, &callee, source).then_some((resolve, call))
 }
 
 fn js_identifier<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
@@ -729,6 +731,24 @@ mod tests {
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 7], "{path}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn js_perf_rejects_executor_local_scheduler_names() {
+        let source = r#"async function pace(rows) {
+  for (const row of rows) {
+    await new Promise(setTimeout => setTimeout(setTimeout, 5));
+    await new Promise(requestAnimationFrame => requestAnimationFrame(() => requestAnimationFrame()));
+    await new Promise((ok, set\u0054imeout) => setTimeout(ok, 5));
+    await new Promise(function requestAnimationFrame(ok) { requestAnimationFrame(() => ok()); });
+    await new Promise(ok => setTimeout(ok, 5));
+    await new Promise(ok => requestAnimationFrame(() => ok()));
+  }
+}"#;
+        for path in ["timer.js", "timer.ts", "timer.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 5, 6], "{path}: {hits:?}");
         }
     }
 
