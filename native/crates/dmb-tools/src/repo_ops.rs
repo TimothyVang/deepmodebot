@@ -303,9 +303,7 @@ fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry)
     let observed = |row: &CatalogEntry| {
         row.stars != 0 || row.seen_in.is_empty() || row.seen_in.iter().any(|source| source != "reference-library")
     };
-    if (observed(&incoming), &incoming.last_seen, incoming.github_id.is_some())
-        >= (observed(dst), &dst.last_seen, dst.github_id.is_some())
-    {
+    if (observed(&incoming), &incoming.last_seen) >= (observed(dst), &dst.last_seen) {
         dst.name = incoming.name;
         dst.url = incoming.url;
         dst.stars = incoming.stars;
@@ -2227,6 +2225,23 @@ mod tests {
         assert!(md.contains("@alice"));
         assert!(md.contains("## In review"));
         assert!(md.contains("[#42](https://github.com/acme/demo/pull/42) by @carol"));
+    }
+
+    #[test]
+    fn test_trending_alias_identity_does_not_override_observation_order() {
+        let old = r#""Acme/Probe":{"name":"Acme/Probe","url":"https://github.com/Acme/Probe","github_id":77,"stars":31,"stars_first_seen":12,"first_seen":"2026-11-01","created":"2024-01-01","last_seen":"2026-12-19"}"#;
+        let latest = r#""acme/probe":{"name":"acme/probe","url":"https://github.com/acme/probe","stars":0,"last_seen":"2026-12-19"}"#;
+        for (first, second, key, stars) in [
+            (old, latest, "acme/probe", 0),
+            (latest, old, "Acme/Probe", 31),
+        ] {
+            let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{first},{second}}}}}"#)).unwrap();
+            assert_eq!(cat.repos.len(), 1);
+            let row = &cat.repos[key];
+            assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(77), stars, 12));
+            assert_eq!(row.first_seen, "2026-11-01");
+            assert_eq!(row.created, "2024-01-01");
+        }
     }
 
     #[test]

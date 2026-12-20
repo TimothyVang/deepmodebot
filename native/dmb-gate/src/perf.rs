@@ -223,11 +223,9 @@ fn invoked_in_place(mut expr: tree_sitter::Node<'_>, source: &str, db: bool) -> 
 fn inside_js_loop(mut node: tree_sitter::Node<'_>, source: &str, db: bool) -> bool {
     while let Some(parent) = node.parent() {
         match parent.kind() {
-            "for_statement" | "for_in_statement" | "while_statement" | "do_statement" => {
-                if parent.child_by_field_name("body") == Some(node) {
-                    return true;
-                }
-            }
+            "while_statement" | "do_statement" => return true,
+            "for_statement" if parent.child_by_field_name("initializer") != Some(node) => return true,
+            "for_in_statement" if parent.child_by_field_name("body") == Some(node) => return true,
             "arrow_function" | "function_expression" | "function_declaration"
             | "method_definition" | "generator_function" | "generator_function_declaration" => {
                 if !invoked_in_place(parent, source, db) {
@@ -241,14 +239,16 @@ fn inside_js_loop(mut node: tree_sitter::Node<'_>, source: &str, db: bool) -> bo
     false
 }
 
+fn js_child(node: tree_sitter::Node<'_>, only: bool) -> Option<tree_sitter::Node<'_>> {
+    let mut cursor = node.walk();
+    let mut children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let first = children.next()?;
+    (!only || children.next().is_none()).then_some(first)
+}
+
 fn js_expression(mut node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
     while matches!(node.kind(), "parenthesized_expression" | "statement_block" | "expression_statement" | "return_statement") {
-        let mut cursor = node.walk();
-        let mut children = node.named_children(&mut cursor).filter(|n| n.kind() != "comment");
-        let Some(child) = children.next() else { break };
-        if children.next().is_some() {
-            break;
-        }
+        let Some(child) = js_child(node, true) else { break };
         node = child;
     }
     node
@@ -260,12 +260,12 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
         return None;
     }
     let args = value.child_by_field_name("arguments")?;
-    let executor = js_expression(args.named_child(0)?);
-    if args.named_child_count() != 1 || !matches!(executor.kind(), "arrow_function" | "function_expression") {
+    let executor = js_expression(js_child(args, true)?);
+    if !matches!(executor.kind(), "arrow_function" | "function_expression") {
         return None;
     }
     let param = executor.child_by_field_name("parameter")
-        .or_else(|| executor.child_by_field_name("parameters")?.named_child(0))?;
+        .or_else(|| js_child(executor.child_by_field_name("parameters")?, false))?;
     let resolve = param.child_by_field_name("pattern").unwrap_or(param);
     Some((resolve, js_expression(executor.child_by_field_name("body")?)))
 }
@@ -273,30 +273,29 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
 fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some((resolve, call)) = timer_executor(value, source) else { return false };
     let Some(timer) = call.child_by_field_name("function") else { return false };
-    if !matches!(&source[timer.byte_range()], "setTimeout" | "requestAnimationFrame") {
+    if !matches!(&source[js_expression(timer).byte_range()], "setTimeout" | "requestAnimationFrame") {
         return false;
     }
     let Some(args) = call.child_by_field_name("arguments") else { return false };
-    let Some(callback) = args.named_child(0) else { return false };
-    if source[callback.byte_range()] != source[resolve.byte_range()] {
-        return false;
-    }
+    let Some(callback) = js_child(args, false) else { return false };
+    source[js_expression(callback).byte_range()] == source[resolve.byte_range()]
+        && pure_timer_arguments(args)
+}
+
+fn pure_timer_arguments(args: tree_sitter::Node<'_>) -> bool {
     let mut cursor = args.walk();
-    let mut depth = 0;
     loop {
         if matches!(cursor.node().kind(), "call_expression" | "new_expression" | "await_expression"
             | "assignment_expression" | "update_expression" | "tagged_template") {
             return false;
         }
         if cursor.goto_first_child() {
-            depth += 1;
             continue;
         }
         while !cursor.goto_next_sibling() {
-            if depth == 0 || !cursor.goto_parent() {
+            if !cursor.goto_parent() {
                 return true;
             }
-            depth -= 1;
         }
     }
 }
@@ -306,7 +305,8 @@ fn js_timer(value: tree_sitter::Node<'_>, source: &str) -> bool {
     match value.kind() {
         "null" => true,
         "call_expression" => value.child_by_field_name("function").is_some_and(|name| {
-            matches!(&source[name.byte_range()], "sleep" | "setTimeout" | "requestAnimationFrame")
+            matches!(&source[js_expression(name).byte_range()], "sleep" | "setTimeout" | "requestAnimationFrame")
+                && value.child_by_field_name("arguments").is_some_and(pure_timer_arguments)
         }),
         "new_expression" => pure_timer_promise(value, source),
         _ => false,
@@ -315,12 +315,11 @@ fn js_timer(value: tree_sitter::Node<'_>, source: &str) -> bool {
 
 fn serial_js_await(node: tree_sitter::Node<'_>, source: &str) -> bool {
     match node.kind() {
-        "await_expression" => node.named_child(0).is_some_and(|v| !js_timer(v, source)),
+        "await_expression" => js_child(node, false).is_some_and(|v| !js_timer(v, source)),
         "call_expression" if node.child_by_field_name("function").is_some_and(|n| &source[n.byte_range()] == "await") => {
             let chained = node.parent().is_some_and(|p| matches!(p.kind(), "member_expression" | "call_expression"));
             chained || !node.child_by_field_name("arguments")
-                .filter(|args| args.named_child_count() == 1)
-                .and_then(|args| args.named_child(0))
+                .and_then(|args| js_child(args, true))
                 .is_some_and(|v| js_timer(v, source))
         }
         _ => false,
@@ -493,6 +492,30 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_perf_ignores_trivia_but_checks_arguments_and_repeated_conditions() {
+        let source = r#"async function run(urls) {
+  for (const url of urls) {
+    await /* pacing */ new Promise(resolve => setTimeout((resolve), 5));
+    await (new Promise(/* executor */ function (resolve) { setTimeout(/* delay */ resolve, 1000 / 60); }));
+    await new Promise((/* param */ resolve) => { requestAnimationFrame(((resolve))); });
+    await sleep(fetch(url));
+    await sleep(1, fetch(url));
+    await setTimeout(() => fetch(url), 10);
+    await new Promise(resolve => setTimeout((resolve), fetch(url)));
+  }
+  while (await fetch('/next')) {}
+  do {} while (await fetch('/more'));
+  for (let n = await fetch('/once'); await fetch('/test'); n++) {}
+  for (const id of await fetch('/once')) {}
+  for (let n = await fetch('/init'); n < 3; n++) {}
+}"#;
+        for path in ["jobs.js", "jobs.ts", "jobs.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|f| f.line).collect::<Vec<_>>(), [6, 7, 8, 9, 11, 12, 13], "{path}: {hits:?}");
+        }
+    }
 
     #[test]
     fn js_perf_recognizes_timer_executors_without_hiding_side_effects() {

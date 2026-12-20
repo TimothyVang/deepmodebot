@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "renewal205",
+    "cause_key": "Optional IDs outrank real same-day observations, AST comment nodes and grouping obscure timer resolvers, effectful timer arguments and repeated loop conditions escape inspection",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/perf.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs"
+    ],
+    "fixed": [
+      "optional-id",
+      "timer-syntax",
+      "repeated-io"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "maven",
+    "predicted": [
+      "optional-id",
+      "timer-syntax",
+      "repeated-io"
+    ],
+    "proposal_sha256": "330e6df4acc0946365a573aab37c671a65125d3c17d9be5e312c86550e92f18c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Select stars by observation recency independently of identity and traverse executable syntax for timer parameters, side effects and repeated conditions"
+  },
+  "name": "Optional IDs outrank real same-day observations, AST comment nodes and grouping obscure timer resolvers, effectful timer arguments and repeated loop conditions escape inspection",
+  "opened_round": 1,
+  "problem_id": "P-14bde8c9",
+  "proposal_id": "r1-s1-330e6df4ac",
+  "schema_version": 1
+}
