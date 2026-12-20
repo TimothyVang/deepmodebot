@@ -273,7 +273,7 @@ fn ordinary_arguments(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'
 
 fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tree_sitter::Node<'a>, tree_sitter::Node<'a>)> {
     let constructor = value.child_by_field_name("constructor")?;
-    if &source[constructor.byte_range()] != "Promise" {
+    if js_identifier(js_expression(constructor), source).as_deref() != Some("Promise") {
         return None;
     }
     let executor = js_expression(js_child(ordinary_arguments(value)?, true)?);
@@ -385,9 +385,10 @@ fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str, f
 fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some((resolve, call)) = timer_executor(value, source) else { return false };
     let Some(timer) = call.child_by_field_name("function") else { return false };
-    let (max_args, forwards_value) = match &source[js_expression(timer).byte_range()] {
-        "setTimeout" => (2, false),
-        "requestAnimationFrame" => (1, true),
+    let timer_name = js_identifier(js_expression(timer), source);
+    let (max_args, forwards_value) = match timer_name.as_deref() {
+        Some("setTimeout") => (2, false),
+        Some("requestAnimationFrame") => (1, true),
         _ => return false,
     };
     let Some(args) = ordinary_arguments(call) else { return false };
@@ -452,7 +453,8 @@ fn js_timer(value: tree_sitter::Node<'_>, source: &str) -> bool {
     match value.kind() {
         "null" => true,
         "call_expression" => value.child_by_field_name("function").is_some_and(|name| {
-            matches!(&source[js_expression(name).byte_range()], "sleep" | "setTimeout" | "requestAnimationFrame")
+            matches!(js_identifier(js_expression(name), source).as_deref(),
+                Some("sleep" | "setTimeout" | "requestAnimationFrame"))
                 && ordinary_arguments(value).is_some_and(pure_timer_arguments)
         }),
         "new_expression" => pure_timer_promise(value, source),
@@ -744,11 +746,18 @@ mod tests {
     await new Promise(function requestAnimationFrame(ok) { requestAnimationFrame(() => ok()); });
     await new Promise(ok => setTimeout(ok, 5));
     await new Promise(ok => requestAnimationFrame(() => ok()));
+    await new Promise(ok => set\u0054imeout(ok, 5));
+    await new Promise(ok => requestAnimation\u0046rame(() => ok()));
+    await new Pro\u006dise(ok => setTimeout(ok, 5));
+    await set\u0054imeout(() => {}, 5);
+    await sle\u0065p(5);
+    await new Promise(setTimeout => set\u0054imeout(setTimeout, 5));
+    await new Promise(ok => requestAnimation\u0046rame(ok));
   }
 }"#;
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
-            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 5, 6], "{path}: {hits:?}");
+            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 5, 6, 14, 15], "{path}: {hits:?}");
         }
     }
 

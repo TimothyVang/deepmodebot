@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "recovery",
+    "cause_key": "Git-backed successful recovery assertions shared the production stop deadline under multiple concurrent checkout tests",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-hooks/src/target.rs"
+    ],
+    "fixed": [
+      "reliable-git-recovery"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "reliable-git-recovery"
+    ],
+    "proposal_sha256": "0dd77e4b8a914caa52622a666f6f7c4829206dcacd40566cf117a9e790f54476",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep the real timed-out proof and repeat-stop assertions; verify successful Git-backed recovery with a test-owned setup budget independent of the production stop limit"
+  },
+  "name": "Git-backed successful recovery assertions shared the production stop deadline under multiple concurrent checkout tests",
+  "opened_round": 1,
+  "problem_id": "P-543f5f5b",
+  "proposal_id": "r1-s1-0dd77e4b8a",
+  "schema_version": 1
+}

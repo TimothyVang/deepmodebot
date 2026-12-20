@@ -321,8 +321,10 @@ mod efficiency_fence {
         let (expired, pause) = gates.stop_with_deadline(&root, sid, true, true, true, Some(Instant::now())).unwrap();
         assert!(!pause && expired.contains("STALE"), "{expired}");
         assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
-        assert_eq!(gates.stop_recovering(&root, sid, true, true, true), None);
+        let recovery_deadline = Instant::now() + Duration::from_secs(90);
+        assert_eq!(gates.stop_with_deadline(&root, sid, true, true, true, Some(recovery_deadline)), None);
         assert_eq!(gates.stop(&root, sid, true, true, true), None);
+        assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
         fs::remove_dir_all(root).unwrap();
     }
 
