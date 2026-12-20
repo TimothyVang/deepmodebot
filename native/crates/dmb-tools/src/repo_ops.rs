@@ -300,7 +300,7 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
 }
 
 fn observation_rank(row: &CatalogEntry) -> (bool, &str) {
-    let reference_only = row.stars == 0 && !row.seen_in.is_empty()
+    let reference_only = !row.seen_in.is_empty()
         && row.seen_in.iter().all(|source| source == "reference-library");
     (!reference_only, &row.last_seen)
 }
@@ -781,7 +781,7 @@ pub fn merge_reference_library(cat: &mut Catalog, today: NaiveDate) -> Result<us
             if entry.github_id.is_none() || entry.github_id == gid {
                 entry.github_id = gid;
                 entry.reference = Some(ref_info);
-                if !entry.seen_in.iter().any(|s| s == "reference-library") {
+                if !entry.seen_in.is_empty() && !entry.seen_in.iter().any(|s| s == "reference-library") {
                     entry.seen_in.push("reference-library".to_string());
                 }
             }
@@ -2247,13 +2247,15 @@ mod tests {
         let b = r#""EXAMPLE/Probe":{"name":"EXAMPLE/Probe","url":"https://github.com/EXAMPLE/Probe","github_id":991,"stars":29,"stars_first_seen":11,"first_seen":"2026-12-05","last_seen":"2026-12-19"}"#;
         let zero = r#""example/probe":{"name":"example/probe","url":"https://github.com/example/probe","stars":0,"last_seen":"2026-12-19"}"#;
         let reference = r#""EXAMPLE/PROBE":{"name":"EXAMPLE/PROBE","url":"https://github.com/EXAMPLE/PROBE","github_id":991,"stars":0,"stars_first_seen":1,"first_seen":"2026-12-01","last_seen":"2026-12-19","seen_in":["reference-library"]}"#;
-        for (b, expected) in [(b.to_string(), 11), (b.replace("\"stars_first_seen\":11", "\"stars_first_seen\":0"), 0)] {
-            for rows in [[reference, a, &b, zero], [a, reference, &b, zero], [a, &b, zero, reference], [a, &b, reference, zero], [&b, reference, a, zero]] {
-                let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
-                assert_eq!(cat.repos.len(), 1);
-                let row = &cat.repos["example/probe"];
-                assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(991), 0, expected));
-                assert_eq!(row.first_seen, "2026-12-05");
+        for r in [reference.to_string(), reference.replace("\"stars\":0", "\"stars\":99").replace("2026-12-19", "2026-12-20")] {
+            for (b, expected) in [(b.to_string(), 11), (b.replace("\"stars_first_seen\":11", "\"stars_first_seen\":0"), 0)] {
+                for rows in [[&r, a, &b, zero], [a, &r, &b, zero], [a, &b, zero, &r], [a, &b, &r, zero], [&b, &r, a, zero]] {
+                    let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
+                    assert_eq!(cat.repos.len(), 1);
+                    let row = &cat.repos["example/probe"];
+                    assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(991), 0, expected));
+                    assert_eq!(row.first_seen, "2026-12-05");
+                }
             }
         }
         let mut cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{reference}}}}}"#)).unwrap();
