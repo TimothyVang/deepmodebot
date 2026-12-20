@@ -300,7 +300,9 @@ fn pick_earlier_date(a: &str, b: &str) -> String {
 }
 
 fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) {
-    if incoming.stars > dst.stars || (dst.stars == 0 && incoming.reference.is_some()) {
+    if incoming.last_seen > dst.last_seen
+        || (incoming.last_seen == dst.last_seen && incoming.stars > dst.stars)
+    {
         dst.name = incoming.name;
         dst.url = incoming.url;
         dst.stars = incoming.stars;
@@ -809,6 +811,11 @@ pub fn merge_trending_items(
     today: NaiveDate,
 ) {
     let today_s = today.format("%Y-%m-%d").to_string();
+    let incoming: HashSet<_> = items.iter().filter_map(|item| item.id).collect();
+    let mut history: BTreeMap<_, _> = cat.repos
+        .extract_if(.., |_, entry| entry.github_id.is_some_and(|id| incoming.contains(&id)))
+        .filter_map(|(_, entry)| entry.github_id.map(|id| (id, entry)))
+        .collect();
     for item in items {
         let label = if item.topic.is_empty() {
             "github-search".to_string()
@@ -819,9 +826,10 @@ pub fn merge_trending_items(
         let parsed_pushed = item.pushed_at.get(..10).unwrap_or("");
         let clean_desc: String = item.description.trim().chars().take(DESCRIPTION_CHARS).collect();
         let clean_desc = clean_desc.trim().to_string();
-        let prior = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
+        let named = find_matching_catalog_key(&cat.repos, &item.full_name, item.id)
             .and_then(|key| cat.repos.remove(&key))
             .filter(|entry| !matches!((entry.github_id, item.id), (Some(a), Some(b)) if a != b));
+        let prior = item.id.and_then(|id| history.remove(&id)).or(named);
         let entry = if let Some(mut entry) = prior {
             update_trending_catalog_entry(&mut entry, item, clean_desc, parsed_created, parsed_pushed, label, &today_s);
             entry
@@ -2266,9 +2274,24 @@ mod tests {
         assert_eq!((renamed.stars, renamed.stars_first_seen), (65_000, 70_000));
         assert_eq!(renamed.created, "2024-10-13");
         assert!(!cat.repos.contains_key("D4Vinci/Scrapling"));
+        let mut alias = renamed.clone();
+        alias.name = "OldOwner/Scrapling".into();
+        alias.last_seen = "2026-12-18".into();
+        alias.stars = 80_000;
+        cat.repos.insert(alias.name.clone(), alias);
+        normalize_catalog(&mut cat);
+        assert_eq!(cat.repos["NewOwner/Scrapling"].stars, 65_000);
+        let mut moved = refresh.clone();
+        moved.full_name = "OtherOwner/Scrapling".into();
         refresh.id = Some(99);
         refresh.stargazers_count = 10;
-        merge_trending_items(&mut cat, &[refresh], today);
+        let mut reverse = cat.clone();
+        merge_trending_items(&mut cat, &[moved.clone(), refresh.clone()], today);
+        merge_trending_items(&mut reverse, &[refresh, moved], today);
+        assert_eq!(cat.repos, reverse.repos);
+        let moved = &cat.repos["OtherOwner/Scrapling"];
+        assert_eq!(moved.stars_first_seen, 70_000);
+        assert_eq!(moved.created, "2024-10-13");
         let replacement = &cat.repos["NewOwner/Scrapling"];
         assert_eq!(replacement.github_id, Some(99));
         assert_eq!(replacement.stars_first_seen, 10);

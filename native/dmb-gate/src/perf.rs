@@ -206,14 +206,9 @@ fn has_serial_await(line: &str) -> bool {
         regex::Regex::new(r"(?:^|[^\w$.])await\s+").expect("valid await boundary")
     });
     static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^(?:null\b|(?:[\w$]+\.)*(?:sleep|wait|delay|tween|nextFrame|setTimeout|requestAnimationFrame)\s*\()").expect("valid timer call")
+        regex::Regex::new(r"^(?:null\b|(?:sleep|setTimeout|requestAnimationFrame)\s*\()").expect("valid timer call")
     });
     line.contains("await") && AWAIT.find_iter(line).any(|m| !TIMER.is_match(&line[m.end()..]))
-}
-
-fn is_js_pump_header(line: &str) -> bool {
-    let header = line.split_once('{').map_or(line, |(header, _)| header).trim_end();
-    matches!(header, "for (;;)" | "for(;;)" | "while (true)" | "while(true)")
 }
 
 fn is_js_db_call(trim: &str) -> bool {
@@ -224,7 +219,7 @@ fn is_js_db_call(trim: &str) -> bool {
 
 fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
     let mut brace_depth: i32 = 0;
-    let mut loop_frames: Vec<(i32, bool)> = Vec::new();
+    let mut loop_frames: Vec<i32> = Vec::new();
     let mut async_fn_depths: Vec<i32> = Vec::new();
 
     for (idx, raw) in text.lines().enumerate() {
@@ -247,11 +242,11 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
             _ => trim,
         };
         let active_loop = loop_frames.last().copied();
-        let nested_async = active_loop.is_some_and(|(ld, _)| {
+        let nested_async = active_loop.is_some_and(|ld| {
             async_fn_depths.iter().rev().any(|&ad| ad <= brace_depth && ad > ld)
         });
 
-        if let Some((_, is_pump)) = active_loop.filter(|_| !nested_async && !is_pattern_def) {
+        if active_loop.is_some() && !nested_async && !is_pattern_def {
             if is_js_db_call(outer) {
                 out.push(PerfFinding {
                     rule_id: "PERF-DB-001",
@@ -260,7 +255,7 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
                     line: ln,
                     message: "Database/ORM query inside loop triggers N+1 round trips; batch queries.",
                 });
-            } else if !is_pump && has_serial_await(outer) {
+            } else if has_serial_await(outer) {
                 out.push(PerfFinding {
                     rule_id: "PERF-ASYNC-002",
                     severity: "high",
@@ -272,10 +267,10 @@ fn scan_js_perf(rel: &str, text: &str, out: &mut Vec<PerfFinding>) {
         }
 
         if (trim.starts_with("for ") || trim.starts_with("for(") || trim.starts_with("while ") || trim.starts_with("while(")) && opens > 0 {
-            loop_frames.push((brace_depth + 1, is_js_pump_header(trim)));
+            loop_frames.push(brace_depth + 1);
         }
         brace_depth += opens - closes;
-        loop_frames.retain(|&(d, _)| d <= brace_depth);
+        loop_frames.retain(|&d| d <= brace_depth);
         async_fn_depths.retain(|&d| d <= brace_depth);
     }
 }
@@ -400,8 +395,11 @@ mod tests {
         let hit_lines: Vec<usize> = hits.iter().map(|h| h.line).collect();
         assert_eq!(hit_lines, vec![3, 6, 7, 8, 9], "guarded fetch, aggregate, lifecycle, prev, and backfill must all fire PERF-ASYNC-002: {hits:?}");
 
-        let benign = "for (const el of items) {\n  const onEnter = async () => {\n    await fetch('/hover');\n  };\n  el.addEventListener('mouseenter', onEnter);\n}\nasync function anim(steps, api) {\n  for (const s of steps) {\n    await api.wait(s);\n    await sleep(50);\n    await requestAnimationFrame(() => {});\n  }\n  for (;;) {\n    await nextItem();\n  }\n}\n";
+        let benign = "for (const el of items) {\n  const onEnter = async () => {\n    await fetch('/hover');\n  };\n  el.addEventListener('mouseenter', onEnter);\n}\nasync function anim(steps) {\n  for (const s of steps) {\n    await sleep(50);\n    await requestAnimationFrame(() => {});\n  }\n}\n";
         assert!(scan_text("docs/ui.js", benign).is_empty());
+        let queue = "const io = {wait: url => fetch(url)};\nfor (;;) {\n const url = urls.shift();\n if (!url) break;\n await fetch(url);\n await io.wait(url);\n}";
+        let queue_hits = scan_text("src/queue.js", queue);
+        assert_eq!(queue_hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [5, 6]);
         let mixed = "for (const item of queue.length ? queue : fallback) {\n await sleep(1); await fetch(item);\n await fetch(item, { signal: delay(1) });\n await process(item, async () => { await delay(2); });\n}";
         let hits = scan_text("src/jobs.js", mixed);
         assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [2, 3, 4]);
