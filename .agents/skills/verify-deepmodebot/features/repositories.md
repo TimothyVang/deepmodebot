@@ -30,6 +30,12 @@ An enrichment transport outage stops further network enrichment within that refr
 These cases isolate input adapters and transport, not live API success.
 The running CLI above is the surface proof; record failed source/enrichment requests rather than claiming every candidate is current.
 
+For an offline catalog identity change, run `dmb trending find probe --out <fixture> --no-refresh --json` on dated alias rows in both orders. A later zero-star alias with no ID must keep the known repository ID, creation date, and original star baseline. Adding a reference-only duplicate anywhere must not change the winning observation.
+
+## Performance gate
+
+Run `cargo test --locked --manifest-path native/Cargo.toml -p dmb-gate --lib js_perf`. For live checks, pass equivalent JS, TS, and TSX fixtures to `dmb gate perf --root <fixture> --files quiet.js quiet.ts quiet.tsx --fail-on-high --json`. Use fixtures under `.scratch/`. Pure timer controls must exit 0. Then scan a separate mixed fixture and require exit 1 with the expected `PERF-ASYNC-002` or `PERF-DB-001` lines. Include repeated loop conditions and bindings, one-time initializers, commented callbacks, deferred handlers, and numeric delays. Compare zero-argument resolvers with shadowed, tagged, or spread calls and delays containing work. Do not use a Rust-only file scan as evidence of JavaScript behavior.
+
 ## Frontend and motion checks
 
 Run `cargo test --manifest-path native/Cargo.toml -p dmb-tools --test tools_tests frontend_motion_100` for repository identities and rule links. Run `cargo test --manifest-path native/Cargo.toml -p dmb-gate --test frontend_motion_100_e2e` to check default CLI exits: violations of all 79 craft rules must fail without flags, and clean projects must pass. The fixtures verify detection, not rendered quality, WCAG conformance or licensing.

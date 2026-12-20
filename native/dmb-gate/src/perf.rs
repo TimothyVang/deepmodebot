@@ -275,12 +275,38 @@ fn timer_executor<'a>(value: tree_sitter::Node<'a>, source: &str) -> Option<(tre
         let mut cursor = params.walk();
         let mut bindings = params.named_children(&mut cursor).filter(|n| !n.is_extra());
         let resolve = plain_timer_parameter(bindings.next()?)?;
-        if !bindings.all(|binding| inert_timer_parameter(binding).is_some()) {
+        let name = js_identifier(resolve, source)?;
+        if !bindings.all(|param| distinct_timer_parameter(param, &name, source)) {
             return None;
         }
         resolve
     };
     Some((resolve, js_expression(executor.child_by_field_name("body")?)))
+}
+
+fn js_identifier<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    if node.kind() != "identifier" {
+        return None;
+    }
+    let text = &source[node.byte_range()];
+    if !text.contains('\\') {
+        return Some(std::borrow::Cow::Borrowed(text));
+    }
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((prefix, escape)) = rest.split_once('\\') {
+        decoded.push_str(prefix);
+        let unicode = escape.strip_prefix('u')?;
+        let (hex, tail) = if let Some(braced) = unicode.strip_prefix('{') {
+            braced.split_once('}')?
+        } else {
+            unicode.split_at_checked(4)?
+        };
+        decoded.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+        rest = tail;
+    }
+    decoded.push_str(rest);
+    Some(std::borrow::Cow::Owned(decoded))
 }
 
 fn plain_timer_parameter(param: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
@@ -304,12 +330,17 @@ fn inert_timer_parameter(mut param: tree_sitter::Node<'_>) -> Option<tree_sitter
     (param.kind() == "identifier").then_some(param)
 }
 
+fn distinct_timer_parameter(param: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
+    inert_timer_parameter(param).and_then(|binding| js_identifier(binding, source))
+        .is_some_and(|name| name != resolve)
+}
+
 fn timer_wrapper_bindings(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
-    let distinct = |node: tree_sitter::Node<'_>| &source[node.byte_range()] != resolve;
+    let distinct = |node: tree_sitter::Node<'_>| js_identifier(node, source).is_some_and(|name| name != resolve);
     if callback.child_by_field_name("name").is_some_and(|name| !distinct(name)) {
         return false;
     }
-    let unshadowed = |node| inert_timer_parameter(node).is_some_and(distinct);
+    let unshadowed = |node| distinct_timer_parameter(node, resolve, source);
     if let Some(param) = callback.child_by_field_name("parameter") {
         return unshadowed(param);
     }
@@ -322,7 +353,7 @@ fn timer_wrapper_bindings(callback: tree_sitter::Node<'_>, resolve: &str, source
 fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -> bool {
     let callback = js_expression(callback);
     if callback.kind() == "identifier" {
-        return &source[callback.byte_range()] == resolve;
+        return js_identifier(callback, source).is_some_and(|name| name == resolve);
     }
     if !matches!(callback.kind(), "arrow_function" | "function_expression") {
         return false;
@@ -332,7 +363,8 @@ fn resolves_only(callback: tree_sitter::Node<'_>, resolve: &str, source: &str) -
     }
     let Some(call) = callback.child_by_field_name("body").map(js_expression) else { return false };
     call.kind() == "call_expression"
-        && call.child_by_field_name("function").is_some_and(|f| &source[js_expression(f).byte_range()] == resolve)
+        && call.child_by_field_name("function").and_then(|f| js_identifier(js_expression(f), source))
+            .is_some_and(|name| name == resolve)
         && ordinary_arguments(call).is_some_and(|args| js_child(args, false).is_none())
 }
 
@@ -346,7 +378,8 @@ fn pure_timer_promise(value: tree_sitter::Node<'_>, source: &str) -> bool {
     };
     let Some(args) = ordinary_arguments(call) else { return false };
     let Some(callback) = js_child(args, false) else { return false };
-    if !resolves_only(callback, &source[resolve.byte_range()], source) {
+    let Some(resolve) = js_identifier(resolve, source) else { return false };
+    if !resolves_only(callback, &resolve, source) {
         return false;
     }
     let mut cursor = args.walk();
@@ -646,6 +679,23 @@ mod tests {
         for path in ["timer.js", "timer.ts", "timer.tsx"] {
             let hits = scan_text(path, source);
             assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 5, 6], "{path}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn js_perf_distinguishes_escaped_bindings_from_raw_spelling() {
+        let source = r#"async function pace(rows) {
+  for (const row of rows) {
+    await new Promise(ok => setTimeout(function (o\u006b) { return ok(); }, 5));
+    await new Promise(ok => setTimeout(function o\u{6b}() { return ok(); }, 5));
+    await new Promise(o\u006b => setTimeout(() => ok(), 5));
+    await new Promise(ok => setTimeout(o\u{6b}, 5));
+    await new Promise(function (ok, o\u006b) { setTimeout(() => ok(), 5); });
+  }
+}"#;
+        for path in ["timer.js", "timer.ts", "timer.tsx"] {
+            let hits = scan_text(path, source);
+            assert_eq!(hits.iter().map(|hit| hit.line).collect::<Vec<_>>(), [3, 4, 7], "{path}: {hits:?}");
         }
     }
 
