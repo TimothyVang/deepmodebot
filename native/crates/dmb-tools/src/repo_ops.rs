@@ -305,8 +305,16 @@ fn observation_rank(row: &CatalogEntry) -> (bool, &str) {
     (!reference_only, &row.last_seen)
 }
 
-fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry) -> bool {
-    let replace = observation_rank(&incoming) >= observation_rank(dst);
+fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, mut incoming: CatalogEntry) -> bool {
+    let (observed, current_date) = observation_rank(dst);
+    let (incoming_observed, incoming_date) = observation_rank(&incoming);
+    let replace = (incoming_observed, incoming_date) >= (observed, current_date);
+    let earlier_history = !incoming.first_seen.is_empty()
+        && (dst.first_seen.is_empty() || incoming.first_seen < dst.first_seen);
+    if (incoming_observed && !observed) || (incoming_observed == observed && earlier_history) {
+        dst.first_seen = std::mem::take(&mut incoming.first_seen);
+        dst.stars_first_seen = incoming.stars_first_seen;
+    }
     let unlabelled = if replace { incoming.seen_in.is_empty() } else { dst.seen_in.is_empty() };
     if replace {
         dst.name = incoming.name;
@@ -328,13 +336,7 @@ fn merge_duplicate_catalog_entry(dst: &mut CatalogEntry, incoming: CatalogEntry)
     if dst.license.is_none() {
         dst.license = incoming.license;
     }
-    if incoming.first_seen < dst.first_seen && !incoming.first_seen.is_empty() && incoming.stars_first_seen > 0 {
-        dst.stars_first_seen = incoming.stars_first_seen;
-    } else if dst.stars_first_seen == 0 {
-        dst.stars_first_seen = incoming.stars_first_seen;
-    }
     dst.created = pick_earlier_date(&dst.created, &incoming.created);
-    dst.first_seen = pick_earlier_date(&dst.first_seen, &incoming.first_seen);
     if incoming.pushed > dst.pushed {
         dst.pushed = incoming.pushed;
     }
@@ -844,6 +846,10 @@ fn update_trending_catalog_entry(
     }
     if !parsed_pushed.is_empty() && parsed_pushed > entry.pushed.as_str() {
         entry.pushed = parsed_pushed.to_string();
+    }
+    if !observation_rank(entry).0 {
+        entry.first_seen = today_s.to_string();
+        entry.stars_first_seen = item.stargazers_count;
     }
     entry.stars = item.stargazers_count;
     if !clean_desc.is_empty() {
@@ -2233,6 +2239,29 @@ mod tests {
         assert!(md.contains("@alice"));
         assert!(md.contains("## In review"));
         assert!(md.contains("[#42](https://github.com/acme/demo/pull/42) by @carol"));
+    }
+
+    #[test]
+    fn test_trending_reference_dates_do_not_contaminate_observation_baselines() {
+        let a = r#""Example/Probe":{"name":"Example/Probe","url":"https://github.com/Example/Probe","github_id":991,"stars":31,"stars_first_seen":26,"first_seen":"2026-12-10","last_seen":"2026-12-19"}"#;
+        let b = r#""EXAMPLE/Probe":{"name":"EXAMPLE/Probe","url":"https://github.com/EXAMPLE/Probe","github_id":991,"stars":29,"stars_first_seen":11,"first_seen":"2026-12-05","last_seen":"2026-12-19"}"#;
+        let zero = r#""example/probe":{"name":"example/probe","url":"https://github.com/example/probe","stars":0,"last_seen":"2026-12-19"}"#;
+        let reference = r#""EXAMPLE/PROBE":{"name":"EXAMPLE/PROBE","url":"https://github.com/EXAMPLE/PROBE","github_id":991,"stars":0,"stars_first_seen":1,"first_seen":"2026-12-01","last_seen":"2026-12-19","seen_in":["reference-library"]}"#;
+        for (b, expected) in [(b.to_string(), 11), (b.replace("\"stars_first_seen\":11", "\"stars_first_seen\":0"), 0)] {
+            for rows in [[reference, a, &b, zero], [a, reference, &b, zero], [a, &b, zero, reference], [a, &b, reference, zero], [&b, reference, a, zero]] {
+                let cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{}}}}}"#, rows.join(","))).unwrap();
+                assert_eq!(cat.repos.len(), 1);
+                let row = &cat.repos["example/probe"];
+                assert_eq!((row.github_id, row.stars, row.stars_first_seen), (Some(991), 0, expected));
+                assert_eq!(row.first_seen, "2026-12-05");
+            }
+        }
+        let mut cat: Catalog = serde_json::from_str(&format!(r#"{{"repos":{{{reference}}}}}"#)).unwrap();
+        let item: dmb_net::trending::RepoItem = serde_json::from_str(r#"{"full_name":"example/probe","id":991,"stargazers_count":18}"#).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        merge_trending_items(&mut cat, &[item], today);
+        let row = &cat.repos["EXAMPLE/PROBE"];
+        assert_eq!((row.first_seen.as_str(), row.stars_first_seen), ("2026-12-20", 18));
     }
 
     #[test]
