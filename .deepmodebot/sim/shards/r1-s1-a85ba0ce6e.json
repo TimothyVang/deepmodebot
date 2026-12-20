@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "doctor-release-0119",
+    "cause_key": "A matching conventional cache can mask stale bytes at a different installed path listed by Claude Code or omp",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-cli/src/clients.rs"
+    ],
+    "fixed": [
+      "active-install-inventory"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "maven",
+    "predicted": [
+      "active-install-inventory"
+    ],
+    "proposal_sha256": "a85ba0ce6ef953aa90ed518d5e6177b86877c64cfeaab65a78f7a57476b15a19",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Check Claude Code and omp payloads at the active inventory paths rather than at an assumed cache"
+  },
+  "name": "A matching conventional cache can mask stale bytes at a different installed path listed by Claude Code or omp",
+  "opened_round": 1,
+  "problem_id": "P-0a3a5f09",
+  "proposal_id": "r1-s1-a85ba0ce6e",
+  "schema_version": 1
+}

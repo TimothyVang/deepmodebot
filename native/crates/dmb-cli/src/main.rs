@@ -1342,8 +1342,7 @@ fn report_doctor_client(
         }
     };
     let version = plugin.and_then(|value| value.get("version")).and_then(serde_json::Value::as_str);
-    let install_path = plugin.and_then(|value| value.get("path")).and_then(serde_json::Value::as_str).map(Path::new);
-    let diffs = if managed { clients::runtime_diffs(client.id, root, expected, home, install_path) } else { Vec::new() };
+    let diffs = if managed { clients::runtime_diffs(client.id, root, expected, home, plugin) } else { Vec::new() };
     let good = version == Some(expected) && diffs.is_empty();
     for diff in diffs { eprintln!("  FAIL {} runtime mismatch: {diff}", client.label); }
     let tag = if good { "ok  " } else { failure_tag };

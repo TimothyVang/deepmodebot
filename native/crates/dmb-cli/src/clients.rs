@@ -108,14 +108,37 @@ fn sync_client_cache(id: &str, pkg_root: &Path, version: &str, home: &Path) -> R
     Ok(updated)
 }
 
-pub fn runtime_diffs(id: &str, pkg_root: &Path, version: &str, home: &Path, install_path: Option<&Path>) -> Vec<String> {
+fn inventory_runtime_paths<'a>(id: &str, plugin: Option<&'a Value>) -> Result<Vec<&'a Path>, &'static str> {
+    let field = match id {
+        "agy" => "path",
+        "claude" | "omp" => "installPath",
+        _ => return Ok(Vec::new()),
+    };
+    let absolute = |value: &'a Value| value.as_str().map(Path::new).filter(|path| path.is_absolute());
+    let plugin = plugin.ok_or("installed plugin not listed")?;
+    let path = plugin.get(field).and_then(absolute).ok_or("inventory did not provide an absolute plugin path")?;
+    let mut paths = vec![path];
+    if id == "claude" {
+        if let Some(folder) = plugin.get("readFromFolder") {
+            let folder = absolute(folder).ok_or("inventory did not provide an absolute readFromFolder path")?;
+            if path != folder {
+                paths.push(folder);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+pub fn runtime_diffs(id: &str, pkg_root: &Path, version: &str, home: &Path, plugin: Option<&Value>) -> Vec<String> {
     let src = pkg_root.join("plugins").join(PLUGIN);
-    if id == "agy" {
-        let Some(dst) = install_path.filter(|path| path.is_absolute()) else {
-            return vec!["Antigravity inventory did not provide an absolute plugin path".into()];
-        };
-        return tree_diffs(&src, dst, 5).into_iter()
-            .map(|diff| format!("{}: {diff}", dst.display())).collect();
+    let active = match inventory_runtime_paths(id, plugin) {
+        Ok(paths) => paths,
+        Err(error) => return vec![error.into()],
+    };
+    if !active.is_empty() {
+        return active.into_iter().flat_map(|dst| {
+            tree_diffs(&src, dst, 5).into_iter().map(move |diff| format!("{}: {diff}", dst.display()))
+        }).collect();
     }
     let mut diffs = Vec::new();
     let dirs = cache_dirs_for_client(id, version, home);

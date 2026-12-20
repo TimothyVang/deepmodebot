@@ -42,19 +42,25 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
     let src = pkg.join("plugins/deepmodebot");
     let agy = work.join("agy-install");
     let default_agy = home.join(".gemini/config/plugins/deepmodebot");
+    let claude = work.join("claude-install");
+    let claude_folder = work.join("claude-loaded-folder");
+    let omp = work.join("omp-install");
+    let default_claude = home.join(".claude/plugins/cache/deepmodebot/deepmodebot/1.2.3");
+    let default_omp = home.join(".omp/plugins/cache/plugins/deepmodebot___deepmodebot___1.2.3");
     let codex = home.join(".codex/plugins/cache/deepmodebot/deepmodebot/1.2.3");
-    for path in [&bin, &state, &src, &agy, &default_agy, &codex] {
+    let payload_dirs = [&src, &agy, &default_agy, &codex, &claude, &claude_folder, &omp, &default_claude, &default_omp];
+    for path in [&bin, &state].into_iter().chain(payload_dirs) {
         fs::create_dir_all(path).unwrap();
     }
     let payload = b"expected plugin bytes";
-    for dir in [&src, &agy, &default_agy, &codex] {
+    for dir in payload_dirs {
         fs::write(dir.join("payload.txt"), payload).unwrap();
     }
     fs::write(pkg.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
     let dmb = Path::new(env!("CARGO_BIN_EXE_dmb"));
     let runtime = serde_json::to_vec(&[("payload.txt", sha256_hex(payload))]).unwrap();
     fs::write(state.join("state.json"), json!({
-        "clients": ["codex", "agy"], "pkgRoot": pkg, "version": "1.2.3",
+        "clients": ["claude", "omp", "codex", "agy"], "pkgRoot": pkg, "version": "1.2.3",
         "executableSha256": sha256_file(dmb).unwrap(), "runtimeSha256": sha256_hex(&runtime),
     }).to_string()).unwrap();
     let node = dmb_core::process::which("node").expect("Node.js is required for CLI process fixtures");
@@ -68,6 +74,10 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
             + &String::from_utf8_lossy(&output.stderr);
         (output, text)
     };
+    let claude_record = json!([{"id":"deepmodebot@deepmodebot", "version":"1.2.3", "installPath":claude, "readFromFolder":claude_folder}]);
+    write_inventory(&bin, "claude", &format!("console.log(JSON.stringify({claude_record}));"));
+    let omp_record = json!({"marketplace":[{"id":"deepmodebot@deepmodebot", "entries":[{"version":"1.2.3", "installPath":omp}]}]});
+    write_inventory(&bin, "omp", &format!("console.log(JSON.stringify({omp_record}));"));
     let record = json!([{"name":"deepmodebot", "version":"1.2.3", "path":agy}]);
     write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({record}));"));
     write_inventory(&bin, "codex", "process.stderr.write('x'.repeat(5*1024*1024)); console.log(JSON.stringify({installed:[{pluginId:'deepmodebot@deepmodebot',version:'1.2.3'}]}));");
@@ -75,19 +85,26 @@ fn doctor_reports_timeout_without_skipping_other_clients_or_payload_checks() {
     assert!(healthy.status.success(), "{text}");
     assert!(text.contains("ok   Codex: 1.2.3") && text.contains("ok   Google Antigravity: 1.2.3"), "{text}");
 
-    fs::write(agy.join("payload.txt"), b"wrong plugin bytes").unwrap();
+    for active in [&agy, &claude, &claude_folder, &omp] {
+        fs::write(active.join("payload.txt"), b"wrong plugin bytes").unwrap();
+    }
     let stale_alias = bin.join(if cfg!(windows) { "dmb.exe" } else { "dmb" });
     fs::copy(&node, &stale_alias).unwrap();
     let (mismatch, text) = run();
     assert!(!mismatch.status.success() && text.contains("Google Antigravity runtime mismatch:"), "{text}");
     assert!(text.contains("dmb on PATH differs from running executable"), "{text}");
+    assert_eq!(text.matches("Claude Code runtime mismatch:").count(), 2, "{text}");
+    assert!(text.contains("omp runtime mismatch:"), "{text}");
+    for active in [&claude, &claude_folder, &omp] {
+        fs::write(active.join("payload.txt"), payload).unwrap();
+    }
     fs::remove_file(stale_alias).unwrap();
     for invalid_path in [json!({"path": agy}), json!("relative/plugins/deepmodebot"), json!(null)] {
         let malformed = json!([{"name":"deepmodebot", "version":"1.2.3", "path":invalid_path}]);
         write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({malformed}));"));
         let (invalid, text) = run();
         assert_eq!(invalid.status.code(), Some(1), "{text}");
-        assert!(text.contains("Antigravity inventory did not provide an absolute plugin path"), "{text}");
+        assert!(text.contains("Google Antigravity runtime mismatch: inventory did not provide an absolute plugin path"), "{text}");
     }
     fs::write(agy.join("payload.txt"), payload).unwrap();
     write_inventory(&bin, "agy", &format!("console.log(JSON.stringify({record}));"));
