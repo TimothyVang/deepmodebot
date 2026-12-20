@@ -247,6 +247,8 @@ cp plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain-link.ts ~/.
 
 With a manual install, copy `omp-contain.ts` itself to the same folder instead.
 
+`deepmodebot setup` and the hourly update also install the guard as `~/.omp/agent/extensions/omp-contain-link.ts`. To keep updates from reinstalling that managed extension copy, rename it to `omp-contain-link.ts.disabled`; updates then leave it off until you rename it back (any separate hook you manually copied into `~/.omp/agent/hooks/pre/` stays active until removed or renamed separately). New omp sessions pick up the change.
+
 For one run only, pass `--hook <path to omp-contain.ts>` instead. To let the agent write to a folder outside the project you named, list it in the project's `.deepmodebot.json` as `{"extraWriteRoots": ["~/some/folder"]}`. The containment guards don't parse shell commands, so the skill's rule still binds `bash`. The same hook also enforces [rule approval](#approve-the-rules-agents-write), which does check shell writes to rule files.
 
 ## Use it
