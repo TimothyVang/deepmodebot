@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "canonical-abs-external-path-posix-builtin-shim-and-postfix-inc-dec"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "canonical-abs-external-path-posix-builtin-shim-and-postfix-inc-dec"
+    ],
+    "proposal_sha256": "cb862a0511add34c2503e7639fc095506f518d06a9b4c6221f11561063ef89df",
+    "round": 6,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Reject relative PATH entries and launch only canonicalized absolute external executables in untrusted mode, use POSIX shell builtins in write_shim, and recognize JS postfix ++/-- before division."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 6,
+  "problem_id": "P79",
+  "proposal_id": "r6-s1-cb862a0511",
+  "schema_version": 1
+}

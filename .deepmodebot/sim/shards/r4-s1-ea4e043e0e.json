@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-linter-enforcement-2026-12",
+    "cause_key": "P79",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/slop.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner.rs"
+    ],
+    "fixed": [
+      "path-sanitization-home-containment-js-regex-template-lexer-and-sparse-o-n"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "claude-opus-5-5",
+    "predicted": [
+      "path-sanitization-home-containment-js-regex-template-lexer-and-sparse-o-n"
+    ],
+    "proposal_sha256": "ea4e043e0e53abdc867ac059a6af8dfab894de0a2eba2e9887edeee43d751eb7",
+    "round": 4,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Strip checkout-contained PATH entries and child PATH in untrusted mode, reject in-checkout home/trusted-repos.json paths, add JS regex/template stack lexer and CSS/Go directive grammars, and pass full source from loop_runner with O(lines.len()) sparse fallback."
+  },
+  "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+  "opened_round": 4,
+  "problem_id": "P79",
+  "proposal_id": "r4-s1-ea4e043e0e",
+  "schema_version": 1
+}

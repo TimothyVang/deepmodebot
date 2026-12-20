@@ -1,7 +1,7 @@
 {
   "aliases": {},
   "carried_from": null,
-  "next_id": 79,
+  "next_id": 80,
   "paper": "https://arxiv.org/abs/2611.18856",
   "problems": [
     {
@@ -5191,6 +5191,44 @@
       ],
       "id": "P78",
       "name": "dmb loop improve lacks a numeric anti-bloat ratchet, goes blind when static lints hit zero, drops SIM problems via store_status, and lacks --harness omp",
+      "opened_round": 1
+    },
+    {
+      "attempts": [
+        {
+          "accepted": true,
+          "backfilled": false,
+          "benchmark": "slop-linter-enforcement-2026-12",
+          "cause_key": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
+          "domain": "harness",
+          "files": [
+            "native/dmb-gate/src/slop.rs"
+          ],
+          "fixed": [
+            "eslint-and-local-bin-run",
+            "repo-ruff-config-honored",
+            "suppression-bans-enforced",
+            "missing-linter-reported"
+          ],
+          "missed": [],
+          "passed": 1,
+          "policy": "claude-opus-5-5",
+          "predicted": [
+            "eslint-and-local-bin-run",
+            "repo-ruff-config-honored",
+            "suppression-bans-enforced",
+            "missing-linter-reported"
+          ],
+          "proposal_sha256": "1acb4520d4b840d87ab525360d9065a5e023eaf00d360dedb0cde42666e06eaf",
+          "round": 1,
+          "sample": "s1",
+          "split": "evolve",
+          "total": 1,
+          "what": "Add ESLint + unix diagnostic parsing, resolve node_modules/.bin for oxlint/biome/eslint, honor ruff.toml/pyproject.toml, enforce biome-ignore/allow/nolint suppressions, and emit P2 linter-unavailable warnings."
+        }
+      ],
+      "id": "P79",
+      "name": "dmb-gate slop skipped ESLint, ignored node_modules/.bin for oxlint/biome, overrode repo ruff.toml rules, missed biome-ignore/allow/nolint suppressions, and failed open silently when linters were absent",
       "opened_round": 1
     }
   ],
