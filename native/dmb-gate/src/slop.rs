@@ -1931,14 +1931,8 @@ fn key_within_root(cand_key: &str, root_key: &str) -> bool {
 }
 
 fn canonical_abs_path(p: &Path) -> Option<PathBuf> {
-    let resolved = fs::canonicalize(p).ok()?;
-    #[cfg(windows)]
-    {
-        if let Some(s) = resolved.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-            return Some(PathBuf::from(s));
-        }
-    }
-    Some(resolved)
+    let resolved = dmb_core::paths::strip_win_namespace(&fs::canonicalize(p).ok()?);
+    resolved.is_absolute().then_some(resolved)
 }
 
 fn sanitize_external_path(
@@ -1949,17 +1943,24 @@ fn sanitize_external_path(
     let kept: Vec<PathBuf> = std::env::split_paths(sp)
         .filter(|dir| dir.is_absolute())
         .filter_map(|dir| canonical_abs_path(&dir))
-        .filter(|abs_dir| !key_within_root(&canonical_trust_key(abs_dir), root_key))
+        .filter(|abs_dir| abs_dir.is_absolute() && !key_within_root(&canonical_trust_key(abs_dir), root_key))
         .collect();
     std::env::join_paths(kept).ok()
 }
 
-fn validate_candidate_tool(cand: &Path, forbid_root_key: Option<&str>) -> Option<PathBuf> {
+fn validate_invoked_tool(abs_dir: &Path, leaf: &str, forbid_root_key: Option<&str>) -> Option<PathBuf> {
+    let invoked = abs_dir.join(leaf);
+    if !invoked.is_absolute() {
+        return None;
+    }
     let Some(rk) = forbid_root_key else {
-        return canonical_abs_path(cand).or_else(|| Some(cand.to_path_buf()));
+        return Some(invoked);
     };
-    let canon = canonical_abs_path(cand)?;
-    (!key_within_root(&canonical_trust_key(&canon), rk)).then_some(canon)
+    if key_within_root(&canonical_trust_key(abs_dir), rk) {
+        return None;
+    }
+    let canon_target = canonical_abs_path(&invoked)?;
+    (!key_within_root(&canonical_trust_key(&canon_target), rk)).then_some(invoked)
 }
 
 fn tool_path_in(
@@ -1972,24 +1973,29 @@ fn tool_path_in(
         if forbid_root_key.is_some() && !dir.is_absolute() {
             return None;
         }
+        let abs_dir = if forbid_root_key.is_some() {
+            canonical_abs_path(dir)?
+        } else {
+            canonical_abs_path(dir).unwrap_or_else(|| dir.to_path_buf())
+        };
         #[cfg(windows)]
         {
             let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
             extensions
                 .split(';')
                 .filter(|ext| !ext.is_empty())
-                .map(|ext| dir.join(format!("{name}{ext}")))
-                .filter(|path| path.is_file())
-                .find_map(|path| validate_candidate_tool(&path, forbid_root_key))
+                .map(|ext| format!("{name}{ext}"))
+                .filter(|leaf| abs_dir.join(leaf).is_file())
+                .find_map(|leaf| validate_invoked_tool(&abs_dir, &leaf, forbid_root_key))
         }
         #[cfg(not(windows))]
         {
             use std::os::unix::fs::PermissionsExt;
-            let path = dir.join(name);
+            let path = abs_dir.join(name);
             fs::metadata(&path)
                 .ok()
                 .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-                .and_then(|_| validate_candidate_tool(&path, forbid_root_key))
+                .and_then(|_| validate_invoked_tool(&abs_dir, name, forbid_root_key))
         }
     };
     directory.and_then(in_dir).or_else(|| {
@@ -3621,6 +3627,24 @@ pub fn prod_bad() -> i32 {
         assert!(repo_linters_trusted_with_env(root, None, Some(&ext_home)));
         assert!(!repo_linters_trusted_with_env(root, Some("0"), Some(&ext_home)));
         assert!(repo_linters_trusted_with_env(root, Some("1"), None));
+        #[cfg(windows)]
+        assert!(dmb_core::paths::strip_win_namespace(Path::new(r"\\?\UNC\srv\share\bin")).is_absolute());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let mux = sys_bin.join("mise-mux");
+            fs::write(&mux, "#!/bin/sh\ncase \"$0\" in *oxlint) exit 0;; *) exit 9;; esac\n").unwrap();
+            let mut perms = fs::metadata(&mux).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&mux, perms).unwrap();
+            let alias = sys_bin.join("oxlint");
+            let _ = fs::remove_file(&alias);
+            symlink(&mux, &alias).unwrap();
+            let resolved_alias = tool_path_in("oxlint", None, Some(sys_bin.as_os_str()), Some(&canonical_trust_key(root))).unwrap();
+            assert_eq!(resolved_alias.file_name().and_then(|s| s.to_str()), Some("oxlint"));
+            fs::remove_file(&alias).unwrap();
+            fs::remove_file(&mux).unwrap();
+        }
 
         write_shim(&bin_dir, "tsc", "app.ts(14,1): error TS1005: ';' expected.", 2);
         let poisoned_only_local = std::env::join_paths([bin_dir.as_path()]).unwrap();
