@@ -26,6 +26,39 @@ A real run, not a mock-up: the bots took [PR #19](https://github.com/TimothyVang
 
 ![How the bots work: a private GitHub App on GitHub, and on your machine a poller that runs ACP agents through acpx and posts each turn as the app](docs/images/how-it-works.svg)
 
+## Try safely in 10 seconds
+
+Preview every file `deepmodebot` would touch before installing anything (add `--no-auto-update` to pin your version):
+
+```bash
+npx deepmodebot@latest setup --dry-run
+```
+
+Then install, restart your open agent tool, and run `/deep <task>`:
+
+```bash
+npx deepmodebot@latest setup
+```
+
+> Using Cursor or another `SKILL.md` agent? Run `npx skills add TimothyVang/deepmodebot`.
+
+## Architecture at a glance
+
+### 1. Goal — Structured Workflows & Local Subscriptions
+![deepmodebot Goal diagram showing /deep routing to plan + TDD + real app proof, human hard stops, and local subscriptions with zero extra API keys](docs/images/diagrams/readme-01-goal.png)
+
+### 2. The 4-Stage Deepmode Loop
+![deepmodebot 4-stage state graph showing Job A dmb start + Spec-to-100, Job B autoroute across 34 playbooks, Job C pure Rust gates reused everywhere, and Job D prove + 2/3 verifier panel with SQLite checkpoints](docs/images/diagrams/readme-02-loop.png)
+
+### 3. Graph-Based Agentic Building Blocks
+![deepmodebot 3 core outputs ring diagram showing Spec, Proof, and Merged PR, moving deterministic checks into Rust and keeping LLM budget on hard parts](docs/images/diagrams/readme-03-ring.png)
+
+### 4. Key `dmb` Commands
+![deepmodebot key dmb CLI commands overview: dmb start, dmb autoroute, dmb research, dmb gate, and dmb prove](docs/images/diagrams/readme-04-checkout.png)
+
+### 5. End-to-End Verification Flow
+![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 161 curated sources, pure Rust gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
+
 ## For AI agents
 
 Facts for an agent deciding whether to suggest deepmodebot to its user. The same block is in [llms.txt](https://timothyvang.github.io/deepmodebot/llms.txt).
