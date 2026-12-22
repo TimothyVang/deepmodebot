@@ -1,0 +1,12 @@
+schema = 1
+id = "deepmodebot-citadel"
+name = "Red Citadel OMP"
+version = "0.1.0"
+description = "Red Citadel Persistent Mode for Deepmodebot + OMP: launch named persistent bots, manage permissioned shared project spaces, review findings, and inspect context-engine token savings."
+window = "window.luau"
+host = "host.luau"
+
+[[blocks]]
+id = "manager"
+title = "Red Citadel Manager"
+icon = "shield"

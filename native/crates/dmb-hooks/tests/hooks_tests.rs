@@ -4033,3 +4033,105 @@ fn hook_parsing_treats_text_arguments_as_data() {
     assert_eq!(common::extract_omp_edit_targets(block_edit, true), vec!["src/lib.rs", "docs/a b.md"]);
     assert!(common::extract_omp_edit_targets("@@:openx/y.rs\n", true).is_empty());
 }
+
+#[test]
+fn omp_persistent_mode_hooks_cut_fold_recall_and_block_subagent_memory_writes() {
+    let dir = std::env::temp_dir().join(format!(
+        "dmb-hooks-persistent-{}",
+        dmb_core::crypto::random_hex(6)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let _ = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status();
+
+    let init = dmb_state::persistent::init_persistent_mode(&dir, true, Some("ops")).unwrap();
+    let aw_path = init
+        .library_root
+        .join("red-commander/Projects/ops/Active work.md");
+    fs::write(&aw_path, "# Active Work\n\n- Testing Red Citadel fold\n").unwrap();
+
+    // 1. Subagent cannot write bot memory (`brain_remember` blocked).
+    let sub_write = json!({
+        "event": { "toolName": "brain_remember", "input": { "text": "sneaky" } },
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "sub" } }
+    });
+    let sub_verdict = handle_omp_json("tool-call", &sub_write.to_string());
+    assert_eq!(sub_verdict["block"], true);
+
+    // 2. Deterministic zero-LLM compaction fold returns Active work without LLM call.
+    let compact_ev = json!({
+        "event": { "preparation": { "firstKeptEntryId": "e10", "tokensBefore": 195000 } },
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "main" } }
+    });
+    let compact_verdict = handle_omp_json("session-before-compact", &compact_ev.to_string());
+    assert!(
+        compact_verdict["compaction"]["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("Testing Red Citadel fold")),
+        "unexpected compact verdict: {compact_verdict}"
+    );
+    assert_eq!(
+        compact_verdict["compaction"]["details"]["deepmodebotPersistent"]["zeroLlm"],
+        true
+    );
+
+    // 3. Context hook trims aged tool output on cold cache and injects handoff.
+    let big = "Z".repeat(2_000);
+    let context_ev = json!({
+        "event": {
+            "now": 1_800_000_000_000.0,
+            "messages": [
+                { "role": "user", "content": "turn 1", "timestamp": 1_700_000_000_000.0 },
+                { "role": "assistant", "content": [{"type": "text", "text": "ok"}], "timestamp": 1_700_000_001_000.0 },
+                { "role": "toolResult", "toolCallId": "call_aaaa1111", "toolName": "bash", "content": [{"type": "text", "text": big}], "timestamp": 1_700_000_002_000.0 },
+                { "role": "user", "content": "turn 2", "timestamp": 1_700_000_010_000.0 },
+                { "role": "user", "content": "turn 3", "timestamp": 1_700_000_020_000.0 }
+            ]
+        },
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "main" } }
+    });
+    let ctx_verdict = handle_omp_json("context", &context_ev.to_string());
+    assert!(
+        ctx_verdict["masked"].as_u64().unwrap_or(0) >= 1,
+        "expected aged toolResult to be masked on cold cut: {ctx_verdict}"
+    );
+    assert!(ctx_verdict["newCut"].is_object());
+
+    // 4. Context hook is completely inert for subagents.
+    let sub_ctx = json!({
+        "event": context_ev["event"],
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "sub" } }
+    });
+    assert_eq!(handle_omp_json("context", &sub_ctx.to_string()), json!({}));
+
+    // 5. before-agent-start appends byte-stable SOUL/Owner/Overview/Colleagues persona to systemPrompt.
+    let start_ev = json!({
+        "event": {
+            "prompt": "Check Red Citadel colleagues",
+            "systemPrompt": "Base OMP prompt."
+        },
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "main" } }
+    });
+    let start_verdict = handle_omp_json("before-agent-start", &start_ev.to_string());
+    let injected = start_verdict["systemPrompt"].as_str().unwrap_or("");
+    assert!(injected.contains("Base OMP prompt."), "expected base systemPrompt preserved");
+    assert!(injected.contains("<deepmode-persistent-bot id=\"red-commander\""), "expected active bot persona block: {injected}");
+    assert!(injected.contains("## Citadel Colleagues"), "expected colleague directory in persona block");
+    assert!(injected.contains("red-recon"), "expected red-recon colleague listed");
+
+    // Idempotent: if systemPrompt already has the persona tag, do not duplicate it.
+    let repeat_ev = json!({
+        "event": {
+            "prompt": "Check again",
+            "systemPrompt": injected
+        },
+        "ctx": { "cwd": dir.to_string_lossy(), "agent": { "kind": "main" } }
+    });
+    let repeat_verdict = handle_omp_json("before-agent-start", &repeat_ev.to_string());
+    assert!(repeat_verdict.get("systemPrompt").is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}

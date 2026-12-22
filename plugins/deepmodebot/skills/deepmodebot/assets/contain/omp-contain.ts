@@ -130,9 +130,198 @@ export function stopDecision(result: Record<string, unknown> | undefined, notice
 	return { continue: false };
 }
 
-export default function (api: {
+type OmpExtensionApi = {
 	on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void;
-}): void {
+	appendEntry?(customType: string, data: unknown): void;
+	registerTool?(def: {
+		name: string;
+		label: string;
+		description: string;
+		parameters: unknown;
+		execute(
+			toolCallId: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: Record<string, unknown>,
+		): Promise<{ content: { type: "text"; text: string }[] }>;
+	}): void;
+	zod?: {
+		object(shape: Record<string, unknown>): unknown;
+		string(): { optional(): unknown; describe?(s: string): unknown };
+		number(): { optional(): unknown; describe?(s: string): unknown };
+		boolean(): { optional(): unknown; describe?(s: string): unknown };
+		array(item: unknown): { optional(): unknown; describe?(s: string): unknown };
+	};
+};
+
+function persistentEnabledFor(cwd: string): boolean {
+	try {
+		const p = path.join(cwd, ".deepmodebot", "persistent.json");
+		if (!fs.existsSync(p)) return false;
+		const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as { enabled?: unknown };
+		return parsed?.enabled === true;
+	} catch {
+		return false;
+	}
+}
+
+async function runDmbPersistent(args: string[], timeoutMs = HOOK_TIMEOUT_MS): Promise<string> {
+	return runHookProcess(resolveDmbBin(), ["persistent", ...args], "", timeoutMs);
+}
+
+function appendOpt(args: string[], flag: string, value: unknown): void {
+	if (typeof value === "string" && value) args.push(flag, value);
+}
+
+function appendFlag(args: string[], flag: string, value: unknown): void {
+	if (value === true) args.push(flag);
+}
+
+function triggerBackgroundObserver(cwd: string, ctx: Record<string, unknown>, trigger: string): void {
+	if (!persistentEnabledFor(cwd)) return;
+	const { sessionFile } = resolveSessionId(ctx);
+	if (!sessionFile) return;
+	const bin = resolveDmbBinary();
+	if (!bin) return;
+	try {
+		const child = spawn(
+			bin,
+			["persistent", "observe", "--root", cwd, "--session", sessionFile, "--if-due", "--trigger", trigger],
+			{ cwd, stdio: "ignore", detached: true, windowsHide: true },
+		);
+		child.unref();
+	} catch {
+		// Observer is best-effort and must never interrupt the active OMP turn.
+	}
+}
+
+function buildBrainSearchTool(z: NonNullable<OmpExtensionApi["zod"]>) {
+	return {
+		name: "brain_search",
+		label: "Brain search",
+		description:
+			"Hybrid persistent memory search (FTS5 + trigram + local embeddings + [[wikilink]] graph + temporal + optional reranker) and shared project space lookup.",
+		parameters: z.object({
+			query: z.string(),
+			limit: z.number().optional(),
+			bot: z.string().optional(),
+			project: z.string().optional(),
+			history: z.boolean().optional(),
+			embed: z.boolean().optional(),
+			sources: z.array(z.string()).optional(),
+			space: z.string().optional(),
+			peersOnly: z.boolean().optional(),
+		}),
+		async execute(_id: string, params: Record<string, unknown>, _s: AbortSignal | undefined, _u: unknown, ctx: Record<string, unknown>) {
+			const cwd = String(ctx?.cwd ?? process.cwd());
+			const sources = Array.isArray(params.sources) ? (params.sources as string[]) : [];
+			if (sources.length === 1 && sources[0] === "shared") {
+				const args = ["space", "visible", "--root", cwd, "--json"];
+				appendOpt(args, "--space", params.space);
+				appendOpt(args, "--bot", params.bot);
+				appendFlag(args, "--peers-only", params.peersOnly);
+				const out = await runDmbPersistent(args);
+				return { content: [{ type: "text" as const, text: out.trim() || "[]" }] };
+			}
+			const args = ["search", "--root", cwd, "--query", String(params.query ?? ""), "--json"];
+			if (typeof params.limit === "number") args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
+			appendOpt(args, "--bot", params.bot);
+			appendOpt(args, "--project", params.project);
+			appendFlag(args, "--history", params.history);
+			appendFlag(args, "--embed", params.embed);
+			const out = await runDmbPersistent(args, 20_000);
+			return { content: [{ type: "text" as const, text: out.trim() || "{}" }] };
+		},
+	};
+}
+
+function buildBrainRecallTool(z: NonNullable<OmpExtensionApi["zod"]>) {
+	return {
+		name: "brain_recall",
+		label: "Brain recall",
+		description:
+			"Resolve a trimmed context pointer (t:<id>, a:<id>, w:<ts36>) word for word from the session journal, a shared space finding (share:<id>), or a persistent Markdown note path.",
+		parameters: z.object({
+			ref: z.string(),
+			space: z.string().optional(),
+			bot: z.string().optional(),
+		}),
+		async execute(_id: string, params: Record<string, unknown>, _s: AbortSignal | undefined, _u: unknown, ctx: Record<string, unknown>) {
+			const cwd = String(ctx?.cwd ?? process.cwd());
+			const { sessionFile } = resolveSessionId(ctx);
+			const args = ["recall", "--root", cwd, "--ref", String(params.ref ?? "")];
+			appendOpt(args, "--session", sessionFile);
+			appendOpt(args, "--space", params.space);
+			appendOpt(args, "--bot", params.bot);
+			const out = await runDmbPersistent(args);
+			return { content: [{ type: "text" as const, text: out.trim() }] };
+		},
+	};
+}
+
+function buildBrainRememberTool(z: NonNullable<OmpExtensionApi["zod"]>) {
+	return {
+		name: "brain_remember",
+		label: "Brain remember",
+		description:
+			"Record an active owner-explicit persistent memory note (decision, finding, ioc, ttp, lesson, preference) with optional rationale and supersedes reference.",
+		parameters: z.object({
+			text: z.string(),
+			kind: z.string().optional(),
+			why: z.string().optional(),
+			scope: z.string().optional(),
+			supersedes: z.string().optional(),
+			bot: z.string().optional(),
+		}),
+		async execute(_id: string, params: Record<string, unknown>, _s: AbortSignal | undefined, _u: unknown, ctx: Record<string, unknown>) {
+			const cwd = String(ctx?.cwd ?? process.cwd());
+			const args = ["remember", "--root", cwd, "--text", String(params.text ?? ""), "--json"];
+			appendOpt(args, "--kind", params.kind);
+			appendOpt(args, "--why", params.why);
+			appendOpt(args, "--scope", params.scope);
+			appendOpt(args, "--supersedes", params.supersedes);
+			appendOpt(args, "--bot", params.bot);
+			const out = await runDmbPersistent(args);
+			return { content: [{ type: "text" as const, text: out.trim() }] };
+		},
+	};
+}
+
+function buildBrainUpdateTool(z: NonNullable<OmpExtensionApi["zod"]>) {
+	return {
+		name: "brain_update",
+		label: "Brain update",
+		description:
+			"Transition a persistent memory note lifecycle state (candidate|active|conflicted|superseded|withdrawn|unsupported).",
+		parameters: z.object({
+			id: z.string(),
+			state: z.string(),
+			confirm: z.boolean().optional(),
+			bot: z.string().optional(),
+		}),
+		async execute(_id: string, params: Record<string, unknown>, _s: AbortSignal | undefined, _u: unknown, ctx: Record<string, unknown>) {
+			const cwd = String(ctx?.cwd ?? process.cwd());
+			const args = ["update", "--root", cwd, "--id", String(params.id ?? ""), "--state", String(params.state ?? ""), "--json"];
+			appendFlag(args, "--confirm", params.confirm);
+			appendOpt(args, "--bot", params.bot);
+			const out = await runDmbPersistent(args);
+			return { content: [{ type: "text" as const, text: out.trim() }] };
+		},
+	};
+}
+
+function registerPersistentBrainTools(api: OmpExtensionApi): void {
+	if (typeof api.registerTool !== "function" || !api.zod) return;
+	const z = api.zod;
+	api.registerTool(buildBrainSearchTool(z));
+	api.registerTool(buildBrainRecallTool(z));
+	api.registerTool(buildBrainRememberTool(z));
+	api.registerTool(buildBrainUpdateTool(z));
+}
+
+export default function (api: OmpExtensionApi): void {
+	registerPersistentBrainTools(api);
 	api.on("session_start", async (ev, ctx) => {
 		const res = await callRustHook("session-start", ev, ctx);
 		if (!res) return;
@@ -169,6 +358,33 @@ export default function (api: {
 	});
 	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
 	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
+	api.on("context", async (ev, ctx) => {
+		const cwd = String(ctx?.cwd ?? process.cwd());
+		if (!persistentEnabledFor(cwd)) return undefined;
+		const sessionMgr = ctx?.sessionManager as { getBranch?(): unknown[]; getEntries?(): unknown[] } | undefined;
+		const entries = sessionMgr?.getBranch?.() ?? sessionMgr?.getEntries?.() ?? [];
+		const base = ev && typeof ev === "object" ? (ev as Record<string, unknown>) : {};
+		const res = await callRustHook("context", { ...base, entries, now: Date.now() }, ctx, false);
+		if (!res || !Array.isArray(res.messages)) return undefined;
+		if (res.newCut && typeof res.cutEntryType === "string" && typeof api.appendEntry === "function") {
+			api.appendEntry(res.cutEntryType, res.newCut);
+			triggerBackgroundObserver(cwd, ctx, "pre-cut");
+		}
+		return { messages: res.messages };
+	});
+	api.on("session_before_compact", async (ev, ctx) => {
+		const cwd = String(ctx?.cwd ?? process.cwd());
+		if (!persistentEnabledFor(cwd)) return undefined;
+		const res = await callRustHook("session-before-compact", ev, ctx, false);
+		if (!res || !res.compaction || typeof res.compaction !== "object") return undefined;
+		return { compaction: res.compaction };
+	});
+	api.on("agent_end", async (_ev, ctx) => {
+		triggerBackgroundObserver(String(ctx?.cwd ?? process.cwd()), ctx, "turn");
+	});
+	api.on("session_shutdown", async (_ev, ctx) => {
+		triggerBackgroundObserver(String(ctx?.cwd ?? process.cwd()), ctx, "shutdown");
+	});
 	api.on("session_stop", async (ev, ctx) => {
 		const ui = ctx?.ui as
 			| { notify?(message: string, type: string): void; setStatus?(key: string, value?: string): void }

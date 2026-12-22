@@ -400,12 +400,10 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
             "display": false
         }});
     }
-    if !state.spec_turn_armed || state.inspection_turn {
+    let base = if !state.spec_turn_armed || state.inspection_turn {
         write_session_state(&sid, &state);
-        return json!({});
-    }
-
-    if has_session_board(root, &sid) {
+        json!({})
+    } else if has_session_board(root, &sid) {
         let st = spec_hook_check(root, "stop", &sid, "", state.has_edited_repo, false, true);
         write_session_state(&sid, &state);
         if st.block {
@@ -421,14 +419,59 @@ fn handle_before_agent_start(ev: &Value, ctx: &Value, payload: &Value) -> Value 
             if !st.status.is_empty() {
                 out.insert("specStatus".to_string(), json!(st.status));
             }
-            return Value::Object(out);
+            Value::Object(out)
+        } else if !st.status.is_empty() {
+            json!({ "specStatus": st.status })
+        } else {
+            json!({})
         }
-        if !st.status.is_empty() {
-            return json!({ "specStatus": st.status });
+    } else {
+        build_omp_start_messages(root, &sid, &mut state)
+    };
+    attach_persistent_recall(root, ev, base)
+}
+
+fn attach_persistent_recall(root: &Path, ev: &Value, mut response: Value) -> Value {
+    let Some(obj) = response.as_object_mut() else {
+        return response;
+    };
+    if let Some(base_sp) = ev.get("systemPrompt").and_then(Value::as_str) {
+        if !base_sp.contains("<deepmode-persistent-bot ") {
+            if let Some(persona) = dmb_state::persistent::bot_system_prompt_block(root, None) {
+                obj.insert(
+                    "systemPrompt".to_string(),
+                    json!(format!("{base_sp}\n\n{persona}")),
+                );
+            }
         }
     }
-
-    build_omp_start_messages(root, &sid, &mut state)
+    let prompt_text = ev
+        .get("prompt")
+        .or_else(|| ev.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(recall) = dmb_state::persistent::auto_recall_for_turn(root, prompt_text, None, None)
+    {
+        if let Some(msg) = obj.get_mut("message").and_then(Value::as_object_mut) {
+            let existing = msg.get("content").and_then(Value::as_str).unwrap_or("");
+            let merged = if existing.is_empty() {
+                recall
+            } else {
+                format!("{existing}\n\n{recall}")
+            };
+            msg.insert("content".to_string(), json!(merged));
+        } else {
+            obj.insert(
+                "message".to_string(),
+                json!({
+                    "customType": "deepmodebot-persistent-recall",
+                    "content": recall,
+                    "display": false,
+                }),
+            );
+        }
+    }
+    response
 }
 
 fn saved_board_message(root: &Path, sid: &str) -> Option<String> {
@@ -617,6 +660,13 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
     state.observe_tool(tool_name, input, &sid);
+
+    let persistent_roots = resolve_project_roots(&cwd);
+    if let Some(reason) =
+        dmb_state::persistent::bot_tool_deny_reason(&persistent_roots[0], tool_name, is_subagent(ctx))
+    {
+        return json!({ "block": true, "reason": reason });
+    }
 
     if tool_name == "task" {
         let context = input
@@ -826,6 +876,24 @@ fn handle_session_stop(ev: &Value, ctx: &Value, payload: &Value) -> Value {
     }
 }
 
+fn handle_context(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    if is_subagent(ctx) {
+        return json!({});
+    }
+    let cwd = resolve_cwd(ctx, payload);
+    let roots = resolve_project_roots(&cwd);
+    dmb_state::persistent::handle_omp_context_hook(&roots[0], ev, ctx)
+}
+
+fn handle_session_before_compact(ev: &Value, ctx: &Value, payload: &Value) -> Value {
+    if is_subagent(ctx) {
+        return json!({});
+    }
+    let cwd = resolve_cwd(ctx, payload);
+    let roots = resolve_project_roots(&cwd);
+    dmb_state::persistent::handle_omp_compact_hook(&roots[0], ev, ctx)
+}
+
 pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
     if !payload.is_object() {
         return json!({});
@@ -836,6 +904,8 @@ pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
         "before-agent-start" | "before_agent_start" => handle_before_agent_start(ev, ctx, payload),
         "before-subagent-spawn" | "before_subagent_spawn" => handle_before_subagent_spawn(ev, ctx, payload),
         "tool-call" | "tool_call" => handle_tool_call(ev, ctx, payload),
+        "context" => handle_context(ev, ctx, payload),
+        "session-before-compact" | "session_before_compact" => handle_session_before_compact(ev, ctx, payload),
         "session-stop" | "session_stop" => handle_session_stop(ev, ctx, payload),
         _ => json!({}),
     }
@@ -853,7 +923,7 @@ pub fn handle_omp_json(event_kind: &str, raw_json: &str) -> Value {
 pub fn run_cli(args: &[String]) -> ExitCode {
     let Some(kind) = args.first().map(String::as_str) else {
         eprintln!(
-            "usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|session-stop>"
+            "usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|context|session-before-compact|session-stop>"
         );
         return ExitCode::from(1);
     };
