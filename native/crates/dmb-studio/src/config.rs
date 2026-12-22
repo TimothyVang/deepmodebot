@@ -1,3 +1,4 @@
+use dmb_core::paths::deepmodebot_home;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -192,7 +193,7 @@ struct RepoConfigFile {
 impl RuntimeConfig {
     pub fn default_for(repo_root: &str) -> Self {
         let home = home_dir();
-        let mut base = home.join(".deepmodebot");
+        let mut base = deepmodebot_home();
         if !repo_root.is_empty() {
             let git_path = Path::new(repo_root).join(".git");
             if let Ok(meta) = std::fs::metadata(&git_path) {
@@ -231,8 +232,7 @@ impl RuntimeConfig {
 
     pub fn load(repo_root: &str) -> Self {
         let mut cfg = Self::default_for(repo_root);
-        let home = home_dir();
-        merge_json_file(&home.join(".deepmodebot").join("runtime.json"), &mut cfg);
+        merge_json_file(&deepmodebot_home().join("runtime.json"), &mut cfg);
         if !repo_root.is_empty() {
             merge_repo_config(&Path::new(repo_root).join(".deepmodebot.json"), &mut cfg);
         }
@@ -467,7 +467,7 @@ pub fn save_config_to_dir(dir: &Path, cfg: &RuntimeConfig) -> Result<(), String>
 }
 
 pub fn save_user_config(cfg: &RuntimeConfig) -> Result<(), String> {
-    save_config_to_dir(&home_dir().join(".deepmodebot"), cfg)
+    save_config_to_dir(&deepmodebot_home(), cfg)
 }
 
 pub fn split_host_port(hostport: &str) -> (String, Option<u16>) {

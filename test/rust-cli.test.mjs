@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -325,7 +325,10 @@ test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo
   const deepmodeBin = join(repoRoot, "bin", "deepmode.mjs");
   const isoHome = join(tmp, "deepmode-cli-home");
   mkdirSync(isoHome, { recursive: true });
-  const isoEnv = { ...testEnv(), DEEPMODEBOT_HOME: isoHome };
+  const isoDb = join(isoHome, "threads.db");
+  writeFileSync(join(isoHome, "runtime.json"), JSON.stringify({ db_path: isoDb }));
+  const { DMB_STUDIO_DB: _ambientDb, ...ambientEnv } = testEnv();
+  const isoEnv = { ...ambientEnv, DEEPMODEBOT_HOME: isoHome };
 
   const help = spawnSync(process.execPath, [deepmodeBin, "--help"], {
     encoding: "utf8",
@@ -389,6 +392,7 @@ test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo
   });
   assert.equal(threadsRes.status, 0, threadsRes.stdout + threadsRes.stderr);
   assert.deepEqual(JSON.parse(threadsRes.stdout), []);
+  assert.equal(existsSync(isoDb), true, "studio must read runtime.json from DEEPMODEBOT_HOME");
 
   const badFlag = spawnSync(process.execPath, [deepmodeBin, "run", "--bogus", "hi"], {
     encoding: "utf8",

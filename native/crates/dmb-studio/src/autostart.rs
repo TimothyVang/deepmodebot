@@ -13,10 +13,7 @@ pub fn stable_binary_path() -> PathBuf {
     } else {
         "dmb-studio"
     };
-    dmb_core::paths::home_dir()
-        .join(".deepmodebot")
-        .join("bin")
-        .join(name)
+    dmb_core::paths::deepmodebot_home().join("bin").join(name)
 }
 
 pub fn install_binary() -> Result<PathBuf, String> {
@@ -192,7 +189,7 @@ pub fn enable(addr: &str) -> Result<String, String> {
     validate_bind_addr(addr)?;
     let bin = install_binary().map_err(|e| format!("install binary: {e}"))?;
     let bin_str = bin.to_string_lossy().to_string();
-    let state_dir = dmb_core::paths::home_dir().join(".deepmodebot");
+    let state_dir = dmb_core::paths::deepmodebot_home();
     let _ = std::fs::create_dir_all(&state_dir);
 
     if cfg!(windows) {
@@ -305,7 +302,7 @@ fn start_detached_windows(bin: &str, addr: &str) -> Result<(), String> {
 }
 
 pub fn disable() -> String {
-    let state_dir = dmb_core::paths::home_dir().join(".deepmodebot");
+    let state_dir = dmb_core::paths::deepmodebot_home();
     if cfg!(windows) {
         let _ = Command::new("schtasks")
             .args(["/Delete", "/F", "/TN", WINDOWS_TASK_NAME])
