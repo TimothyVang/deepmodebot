@@ -1719,9 +1719,13 @@ pub fn score_claim_support(claim: &str, source_text: &str) -> ClaimSupport {
         recall_ratio(&claim_phrases, &phrase_set(&s.seq))
     };
     let numeric_score = (!c.numbers.is_empty()).then(|| recall_ratio(&c.numbers, &s.numbers));
-    let score = round4(match numeric_score {
-        Some(ns) => 0.40 * phrase_score + 0.35 * term_score + 0.25 * ns,
-        None => 0.50 * phrase_score + 0.50 * term_score,
+    let score = round4(if matched_terms == 0 {
+        0.0
+    } else {
+        match numeric_score {
+            Some(ns) => 0.40 * phrase_score + 0.35 * term_score + 0.25 * ns,
+            None => 0.50 * phrase_score + 0.50 * term_score,
+        }
     });
     let band = if score >= HIGH_SUPPORT_FLOOR {
         "high"
@@ -2188,16 +2192,11 @@ pub fn record_research_claim_annotated(
     }
     let receipt_kind = verify_local_or_external_receipt(input.primary_receipt, &safe_root)
         .map_err(|e| format!("invalid primary receipt for {cid}: {e}"))?;
-    if receipt_kind == "local-file" {
-        if let Some(ledger_dir) = ledger_path.parent() {
-            let (path_part, _, _) = split_receipt_path_and_span(input.primary_receipt.trim());
-            let cand = real_path(&safe_root.join(path_part));
-            if inside(&cand, &real_path(ledger_dir)) {
-                return Err(format!(
-                    "claim {cid}: receipt cannot point inside the ledger's own directory ({path_part})"
-                ));
-            }
-        }
+    if is_research_ledger_receipt(input.primary_receipt, receipt_kind, &safe_root) {
+        let (path_part, _, _) = split_receipt_path_and_span(input.primary_receipt.trim());
+        return Err(format!(
+            "claim {cid}: receipt cannot point inside .scratch/research ({path_part})"
+        ));
     }
     let previous = ledger.claims.iter().find(|c| c.id == cid).cloned();
     let mut entry = ResearchClaim {
@@ -2860,13 +2859,21 @@ fn check_active_claim_support(
     safe_root: &Path,
     checks: &mut ClaimChecks<'_>,
 ) -> Option<ClaimSupport> {
+    let kind = receipt_kind?;
+    if is_research_ledger_receipt(&c.primary_receipt, kind, safe_root) {
+        let (path_part, _, _) = split_receipt_path_and_span(c.primary_receipt.trim());
+        checks.violations.push(format!(
+            "claim {}: receipt cannot self-cite inside .scratch/research ({path_part})",
+            c.id
+        ));
+    }
     let survived = c.disconfirmation_result == "survived";
-    let (support, window_chars) = receipt_kind.and_then(|k| local_claim_support(c, k, safe_root))?;
+    let (support, window_chars) = local_claim_support(c, kind, safe_root)?;
     let detail = format!(
         "{:.4} (matched {}/{} terms) against `{}`",
         support.score, support.matched_terms, support.total_terms, c.primary_receipt
     );
-    let gateable = window_chars >= SUPPORT_MIN_WINDOW_CHARS;
+    let gateable = window_chars >= SUPPORT_MIN_WINDOW_CHARS || support.matched_terms == 0;
     if checks.strict && survived && gateable && support.score < SURVIVED_SUPPORT_FLOOR {
         checks.violations.push(format!(
             "claim {}: survived local claim has lexical support {detail} below the {SURVIVED_SUPPORT_FLOOR} floor; cite the exact span or qualify the claim",
@@ -2948,17 +2955,13 @@ fn validate_single_claim(
     (adversarial, non_docs, support)
 }
 
-fn check_not_self_citing(c: &ResearchClaim, safe_root: &Path, ledger_dir: &Path, violations: &mut Vec<String>) {
-    if c.receipt_kind != "local-file" {
-        return;
+fn is_research_ledger_receipt(receipt: &str, receipt_kind: &str, safe_root: &Path) -> bool {
+    if receipt_kind != "local-file" {
+        return false;
     }
-    let (path_part, _, _) = split_receipt_path_and_span(c.primary_receipt.trim());
-    if inside(&real_path(&safe_root.join(path_part)), ledger_dir) {
-        violations.push(format!(
-            "claim {}: receipt cannot self-cite inside ledger directory ({path_part})",
-            c.id
-        ));
-    }
+    let (path_part, _, _) = split_receipt_path_and_span(receipt.trim());
+    let research_dir = real_path(&safe_root.join(".scratch").join("research"));
+    inside(&real_path(&safe_root.join(path_part)), &research_dir)
 }
 
 fn validate_research_claims(
@@ -2974,11 +2977,9 @@ fn validate_research_claims(
     let mut has_active_claim = false;
     let mut has_adversarial_probe = false;
     let mut has_non_docs_claim = false;
-    let ledger_dir = real_path(&safe_root.join(".scratch").join("research").join(&ledger.slug));
     for c in &ledger.claims {
         if c.is_active() {
             has_active_claim = true;
-            check_not_self_citing(c, safe_root, &ledger_dir, checks.violations);
         }
         let (adv, non_docs, sup) = validate_single_claim(c, &ledger.questions, safe_root, &mut checks);
         has_adversarial_probe |= adv;
@@ -3219,6 +3220,23 @@ fn heading_level(line: &str) -> Option<usize> {
     ((1..=6).contains(&n) && t[n..].chars().next().is_none_or(char::is_whitespace)).then_some(n)
 }
 
+fn find_code_span_end(chars: &[char], start: usize) -> (usize, Option<usize>) {
+    let run = chars[start..].iter().take_while(|&&c| c == '`').count();
+    let mut j = start + run;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let r = chars[j..].iter().take_while(|&&c| c == '`').count();
+            if r == run {
+                return (run, Some(j + r));
+            }
+            j += r;
+        } else {
+            j += 1;
+        }
+    }
+    (run, None)
+}
+
 fn strip_inline_code(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
@@ -3229,21 +3247,7 @@ fn strip_inline_code(line: &str) -> String {
             i += 1;
             continue;
         }
-        let run = chars[i..].iter().take_while(|&&c| c == '`').count();
-        let mut j = i + run;
-        let mut close = None;
-        while j < chars.len() {
-            if chars[j] == '`' {
-                let r = chars[j..].iter().take_while(|&&c| c == '`').count();
-                if r == run {
-                    close = Some(j + r);
-                    break;
-                }
-                j += r;
-            } else {
-                j += 1;
-            }
-        }
+        let (run, close) = find_code_span_end(&chars, i);
         match close {
             Some(end) => {
                 out.push(' ');
@@ -3389,21 +3393,30 @@ fn remap_line_outside_inline_code(line: &str, remap: &BTreeMap<usize, usize>) ->
     if remap.is_empty() || !line.contains('[') {
         return line.to_string();
     }
+    let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut seg = String::new();
-    let mut in_tick = false;
-    for ch in line.chars() {
-        if ch == '`' {
-            if !in_tick {
-                out.push_str(&remap_inline_citations_in_segment(&seg, remap));
-                seg.clear();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '`' {
+            seg.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let (run, close) = find_code_span_end(&chars, i);
+        match close {
+            Some(end) => {
+                if !seg.is_empty() {
+                    out.push_str(&remap_inline_citations_in_segment(&seg, remap));
+                    seg.clear();
+                }
+                out.extend(&chars[i..end]);
+                i = end;
             }
-            out.push('`');
-            in_tick = !in_tick;
-        } else if in_tick {
-            out.push(ch);
-        } else {
-            seg.push(ch);
+            None => {
+                seg.extend(&chars[i..i + run]);
+                i += run;
+            }
         }
     }
     if !seg.is_empty() {
@@ -3504,6 +3517,13 @@ pub fn check_research_citations(
     let refs = canonical_references(&ledger);
     let scan = scan_report(&text);
     let mut audit = citation_audit(&scan, &refs);
+    let canonical_set: BTreeSet<String> = refs.iter().map(|r| normalize_reference(r)).collect();
+    let hallucinated: Vec<Value> = scan
+        .entries
+        .iter()
+        .filter(|(_, target)| !canonical_set.contains(&normalize_reference(target)))
+        .map(|(n, target)| json!({"n": n, "target": target}))
+        .collect();
     let mut changed = false;
     if repair {
         let fixed = repaired_report(&text, &scan, &refs);
@@ -3514,9 +3534,16 @@ pub fn check_research_citations(
         let pre = json!({
             "invalid_inline": audit["invalid_inline"].clone(),
             "unmatched_refs": audit["unmatched_refs"].clone(),
+            "hallucinated_refs": hallucinated.len(),
         });
         audit = citation_audit(&scan_report(&fixed), &refs);
         audit["pre_repair"] = pre;
+        if !hallucinated.is_empty() {
+            audit["ok"] = json!(false);
+            audit["hallucinated_refs"] = json!(hallucinated);
+        }
+    } else if !hallucinated.is_empty() {
+        audit["hallucinated_refs"] = json!(hallucinated);
     }
     audit["file"] = json!(file.to_string_lossy());
     audit["canonical"] = json!(refs);
@@ -4275,6 +4302,23 @@ fn run_scan(args: &[String]) -> ExitCode {
 }
 
 fn dispatch_research_subcmd(name: &str, rest: &[String]) -> Option<ExitCode> {
+    let is_known = matches!(
+        name,
+        "init-research"
+            | "record-claim"
+            | "record-gap"
+            | "verify-research"
+            | "add-question"
+            | "update-question"
+            | "curate-claim"
+            | "record-contradiction"
+            | "check-citations"
+            | "status"
+    );
+    if is_known && rest.iter().any(|a| a == "--help" || a == "-h") {
+        println!("Usage: dmb research {name} [options]\n\n{GAP_USAGE}");
+        return Some(ExitCode::SUCCESS);
+    }
     match name {
         "init-research" => Some(run_init_research(rest)),
         "record-claim" => Some(run_record_claim(rest)),
@@ -4990,9 +5034,24 @@ pub fn reject_small_order(point: &[u8; 32]) -> bool {\n\
         )
         .unwrap();
         let tiny = strict_verify(&dir);
-        assert_eq!(tiny["ok"], true, "receipt windows under 150 chars only warn: {tiny}");
-        assert!(tiny["warnings"].to_string().contains("claim C4: weak lexical support 0.0000 (matched 0/6 terms)"));
-        assert!(tiny["warnings"].to_string().contains("too short to gate"));
+        assert_eq!(tiny["ok"], false, "zero-term tiny receipt must fail strict: {tiny}");
+        assert!(tiny["violations"].to_string().contains("claim C4: survived local claim has lexical support 0.0000"));
+        record_research_claim(
+            Some(&dir),
+            None,
+            None,
+            "C4",
+            "Demo header anchors alpha beta gamma delta epsilon zeta eta theta",
+            "code-verified",
+            "src/tiny.md:1",
+            "Checked source code for terse demo heading wording",
+            "survived",
+            "",
+        )
+        .unwrap();
+        let terse = strict_verify(&dir);
+        assert_eq!(terse["ok"], true, "terse partial-overlap tiny receipt only warns: {terse}");
+        assert!(terse["warnings"].to_string().contains("too short to gate"));
 
         let gated = verify_research_ledger_with_support(Some(&dir), None, None, false, false, None, Some(0.99)).unwrap();
         assert!(gated["violations"].to_string().contains("below --min-support 0.99"), "{gated}");
@@ -5350,19 +5409,34 @@ Inline code `v[42]` is ignored.\n\n~~~\n[77]\n~~~\n\nBogus citation [99].\n\n## 
         );
         assert!(self_cite.is_err(), "self-citing ledger dir must be rejected");
 
+        let num_only = score_claim_support("Zebra quantum flurbo frobnicates 2", "fn main() { let x = 2; }");
+        assert_eq!(num_only.matched_terms, 0);
+        assert_eq!(num_only.score, 0.0);
+
         let swapped_path = dir.parent().unwrap().parent().unwrap().join("swapped.md");
         fs::write(
             &swapped_path,
-            "# Swapped\n\nFact from RFC [1] and fact from torsion [2].\n\n## References\n\n[1] `rfc:8032`\n[2] `src/torsion.rs:1-5`\n",
+            "# Swapped\n\nDouble ``q ` w`` span then RFC [1] and torsion [2].\n\n## References\n\n[1] `rfc:8032`\n[2] `src/torsion.rs:1-5`\n",
         )
         .unwrap();
         let rep = check_research_citations(Some(&dir), None, None, &swapped_path, true).unwrap();
         assert_eq!(rep["ok"], true);
         let fixed_body = fs::read_to_string(&swapped_path).unwrap();
         assert!(
-            fixed_body.contains("Fact from RFC [2] and fact from torsion [1]."),
-            "expected remapped inline refs, got:\n{fixed_body}"
+            fixed_body.contains("Double ``q ` w`` span then RFC [2] and torsion [1]."),
+            "expected multi-backtick remapped inline refs, got:\n{fixed_body}"
         );
+
+        let hallucinated_path = dir.parent().unwrap().parent().unwrap().join("hallucinated.md");
+        fs::write(
+            &hallucinated_path,
+            "# Hallucinated\n\nClaim [1] and phantom [2].\n\n## References\n\n[1] `src/torsion.rs:1-5`\n[2] https://example.com/hallucinated\n",
+        )
+        .unwrap();
+        let hall = check_research_citations(Some(&dir), None, None, &hallucinated_path, true).unwrap();
+        assert_eq!(hall["ok"], false, "hallucinated reference must not silently pass repair: {hall}");
+        assert_eq!(hall["hallucinated_refs"].as_array().unwrap().len(), 1);
+        assert_eq!(run(&["init-research".into(), "--help".into()]), ExitCode::SUCCESS);
 
         curate_research_claim(Some(&dir), None, None, "C1", "discarded", None).unwrap();
         let no_active = strict_verify(&dir);

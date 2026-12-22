@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "3-seat blind panel and GitHub CI surfaced concrete Unicode tag smuggling, missing flag-value check, subcommand --help error, number-only/tiny support bypasses, stored receipt_kind trust, multi-backtick citation remap drift, and missing DMB_ALLOW_LOCAL_API_BASE in research_tests.rs",
+    "domain": "research",
+    "files": [
+      "native/crates/dmb-net/src/flags.rs",
+      "native/crates/dmb-net/src/research_guard.rs",
+      "native/dmb-gate/src/gap.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 51,
+    "policy": "hardcore-deep-research",
+    "predicted": [],
+    "proposal_sha256": "688c4f6c92d6b25e02d02128c388915e68fcc4498d4bd97ba27198d8c7357ea6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 51,
+    "what": "Harden research guard UTS-51 flag tags and invisible chars, reject flag-as-value in flags.rs, add ledger subcommand --help, close numeric-only/tiny-file/tampered-self-cite/hallucinated-ref loopholes in gap.rs"
+  },
+  "name": "3-seat blind panel and GitHub CI surfaced concrete Unicode tag smuggling, missing flag-value check, subcommand --help error, number-only/tiny support bypasses, stored receipt_kind trust, multi-backtick citation remap drift, and missing DMB_ALLOW_LOCAL_API_BASE in research_tests.rs",
+  "opened_round": 1,
+  "problem_id": "P-39e36174",
+  "proposal_id": "r1-s1-688c4f6c92",
+  "schema_version": 1
+}

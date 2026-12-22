@@ -82,20 +82,7 @@ pub fn parse_flags(
         }
 
         if value_flags.contains(&name) {
-            let val = match inline_val {
-                Some(v) => {
-                    i += 1;
-                    v.to_string()
-                }
-                None => {
-                    if i + 1 >= args.len() {
-                        return Err(format!("flag needs an argument: --{name}"));
-                    }
-                    let v = args[i + 1].clone();
-                    i += 2;
-                    v
-                }
-            };
+            let val = take_flag_value(args, &mut i, name, inline_val, value_flags, bool_flags)?;
             values.insert(name.to_string(), val);
             explicit.insert(name.to_string());
             continue;
@@ -110,6 +97,33 @@ pub fn parse_flags(
         explicit,
         help_requested,
     })
+}
+
+fn take_flag_value(
+    args: &[String],
+    i: &mut usize,
+    name: &str,
+    inline_val: Option<&str>,
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> Result<String, String> {
+    if let Some(v) = inline_val {
+        *i += 1;
+        return Ok(v.to_string());
+    }
+    let next = args
+        .get(*i + 1)
+        .ok_or_else(|| format!("flag needs an argument: --{name}"))?;
+    let is_flag = next == "-h"
+        || next.strip_prefix("--").is_some_and(|rest| {
+            let fname = rest.split('=').next().unwrap_or(rest);
+            fname == "help" || bool_flags.contains(&fname) || value_flags.contains(&fname)
+        });
+    if is_flag {
+        return Err(format!("flag needs an argument: --{name}"));
+    }
+    *i += 2;
+    Ok(next.clone())
 }
 
 fn parse_bool(raw: &str, name: &str) -> Result<bool, String> {

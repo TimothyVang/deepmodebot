@@ -13,32 +13,55 @@ pub struct QuarantinedHit {
 }
 
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+    matches!(
+        c,
+        '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn is_flag_tag_payload(c: char) -> bool {
+    matches!(c, '\u{E0030}'..='\u{E0039}' | '\u{E0061}'..='\u{E007A}')
+}
+
+fn step_flag_tag(c: char, flag_tags: &mut Option<usize>, found: &mut Vec<&'static str>) -> bool {
+    let Some(count) = *flag_tags else {
+        return false;
+    };
+    if is_flag_tag_payload(c) && count < 6 {
+        *flag_tags = Some(count + 1);
+        return true;
+    }
+    if c == '\u{E007F}' && (2..=6).contains(&count) {
+        *flag_tags = None;
+        return true;
+    }
+    let is_tag = ('\u{E0000}'..='\u{E007F}').contains(&c);
+    if count > 0 || is_tag {
+        found.push("invisible-unicode-tags");
+    }
+    *flag_tags = None;
+    is_tag
 }
 
 fn scan_unicode_controls(text: &str, found: &mut Vec<&'static str>) {
     let mut zeros = 0usize;
-    let mut in_flag_seq = false;
+    let mut flag_tags: Option<usize> = None;
     for c in text.chars() {
+        if step_flag_tag(c, &mut flag_tags, found) {
+            continue;
+        }
         if c == '\u{1F3F4}' {
-            in_flag_seq = true;
-            continue;
-        }
-        if ('\u{E0000}'..='\u{E007F}').contains(&c) {
-            if !in_flag_seq {
-                found.push("invisible-unicode-tags");
-            } else if c == '\u{E007F}' {
-                in_flag_seq = false;
-            }
-            continue;
-        }
-        in_flag_seq = false;
-        if ('\u{202A}'..='\u{202E}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c) {
+            flag_tags = Some(0);
+        } else if ('\u{E0000}'..='\u{E007F}').contains(&c) {
+            found.push("invisible-unicode-tags");
+        } else if ('\u{202A}'..='\u{202E}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c) {
             found.push("bidi-override");
-        }
-        if matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}') {
+        } else if matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}') {
             zeros += 1;
         }
+    }
+    if flag_tags.is_some_and(|count| count > 0) {
+        found.push("invisible-unicode-tags");
     }
     if zeros >= 3 {
         found.push("zero-width-obfuscation");
