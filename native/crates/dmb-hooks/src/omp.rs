@@ -707,6 +707,11 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved, target) {
             return json!({ "block": true, "reason": py_reason });
         }
+        if let Some(violation) =
+            dmb_state::scope_contract::check_write_against_repo_scope(root, &resolved, lines)
+        {
+            return json!({ "block": true, "reason": violation.reason });
+        }
     }
 
     let non_url_files: Vec<String> = files
@@ -862,4 +867,97 @@ pub fn run_cli(args: &[String]) -> ExitCode {
     let out = handle_omp_json(kind, &raw);
     println!("{out}");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod scope_contract_tests {
+    use super::*;
+    use dmb_state::scope_contract::{save_scope_contract, AnchorPin, ScopeContract};
+
+    #[test]
+    fn scope_contract_blocks_anchor_and_allows_bounded_delta_in_omp_hook() {
+        let uniq = format!(
+            "{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        );
+        let dir = std::env::temp_dir().join(format!("dmb-omp-scope-hook-{uniq}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        assert!(std::process::Command::new("git")
+            .arg("init")
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success()));
+        let sid = format!("scope-test-{uniq}");
+        fs::write(dir.join("src/anchor.rs"), "pub fn locked() {}\n").unwrap();
+        fs::write(dir.join("src/delta.rs"), "pub fn ok() {}\n").unwrap();
+
+        let contract = ScopeContract {
+            active: true,
+            name: "hook-test".into(),
+            delta_objective: "Only edit src/delta.rs".into(),
+            anchors: vec![AnchorPin {
+                path: "src/anchor.rs".into(),
+                kind: "code".into(),
+                reason: "Immutable anchor".into(),
+                read_only: true,
+            }],
+            allow_paths: vec!["src/delta.rs".into()],
+            forbid_paths: vec!["src/forbidden.rs".into()],
+            max_files: 1,
+            max_changed_lines: 50,
+            locked_invariants: vec![],
+            updated_at: "2026-12-21T00:00:00Z".into(),
+        };
+        save_scope_contract(&dir, &contract).unwrap();
+
+        let blocked = handle_omp_event(
+            "tool-call",
+            &json!({
+                "event": {
+                    "toolName": "write",
+                    "input": { "path": "src/anchor.rs", "content": "pub fn broken() {}\n" }
+                },
+                "ctx": { "cwd": dir.to_string_lossy(), "sessionId": sid }
+            }),
+        );
+        assert_eq!(blocked["block"], json!(true));
+        assert!(
+            blocked["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("read-only anchor"),
+            "unexpected reason: {blocked}"
+        );
+
+        let blocked_outside = handle_omp_event(
+            "tool-call",
+            &json!({
+                "event": {
+                    "toolName": "write",
+                    "input": { "path": "src/other.rs", "content": "pub fn x() {}\n" }
+                },
+                "ctx": { "cwd": dir.to_string_lossy(), "sessionId": sid }
+            }),
+        );
+        assert_eq!(blocked_outside["block"], json!(true));
+        assert!(blocked_outside["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("allow_paths"));
+
+        let allowed = handle_omp_event(
+            "tool-call",
+            &json!({
+                "event": {
+                    "toolName": "write",
+                    "input": { "path": "src/delta.rs", "content": "pub fn ok2() {}\n" }
+                },
+                "ctx": { "cwd": dir.to_string_lossy(), "sessionId": sid }
+            }),
+        );
+        assert_ne!(allowed["block"], json!(true), "delta write should be allowed: {allowed}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
