@@ -44,6 +44,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const REQUIRED_GOAL_FIELDS: &[&str] = &["goal", "check", "protect", "max_iterations"];
 pub const INVENTORY_STATUSES: &[&str] = &["included", "duplicate", "non_target", "blocked", "pending"];
+pub const SEED_STATUSES: &[&str] = &["adopted", "superseded", "reference_only"];
 pub const SME_GATE_VALUES: &[&str] = &["none", "required", "cleared"];
 pub const SME_GATE_MESSAGE: &str =
     "SME gate required before advancing; run sme-review / questionnaire and mark sme_gate: cleared";
@@ -650,6 +651,72 @@ pub fn load_manifest(
     Ok((rel, data))
 }
 
+fn validate_seed_ledger(
+    ledger: &Value,
+    slice_ids: &HashSet<String>,
+    source_label: &str,
+) -> Result<(), String> {
+    let text = |v: &Value, key: &str| {
+        v.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
+    };
+    if text(ledger, "underlying_job").is_empty() {
+        return Err(format!(
+            "{source_label}: manifest 'seed_ledger' requires a non-empty 'underlying_job' string"
+        ));
+    }
+    let Some(candidates) = ledger.get("candidates").and_then(Value::as_array) else {
+        return Err(format!(
+            "{source_label}: seed_ledger requires a 'candidates' array"
+        ));
+    };
+    let mut targets = slice_ids.clone();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        let n = idx + 1;
+        let id = text(cand, "id");
+        if id.is_empty() || text(cand, "ref").is_empty() {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} requires non-empty 'id' and 'ref' strings"
+            ));
+        }
+        if !SEED_STATUSES.contains(&text(cand, "status").as_str()) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} ({id}) 'status' must be one of {}",
+                SEED_STATUSES.join(", ")
+            ));
+        }
+        if cand.get("pinned").is_some_and(|p| !p.is_boolean()) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} ({id}) 'pinned' must be a boolean"
+            ));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("{source_label}: duplicate seed_ledger candidate id {id:?}"));
+        }
+        targets.insert(id);
+    }
+    for cand in candidates.iter().filter(|c| text(c, "status") == "superseded") {
+        let id = text(cand, "id");
+        if cand.get("pinned").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate {id:?} is pinned by the user and cannot be 'superseded'"
+            ));
+        }
+        let replaced_by = text(cand, "replaced_by");
+        if replaced_by == id || !targets.contains(&replaced_by) {
+            return Err(format!(
+                "{source_label}: superseded seed_ledger candidate {id:?} requires 'replaced_by' naming another candidate or slice id"
+            ));
+        }
+        if text(cand, "evidence").is_empty() {
+            return Err(format!(
+                "{source_label}: superseded seed_ledger candidate {id:?} requires non-empty 'evidence'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), String> {
     let Some(obj) = data.as_object() else {
         return Err(format!("{source_label}: manifest must be a JSON object"));
@@ -720,6 +787,10 @@ pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), S
                 ));
             }
         }
+    }
+
+    if let Some(ledger) = obj.get("seed_ledger") {
+        validate_seed_ledger(ledger, &seen_ids, source_label)?;
     }
 
     if let Some(inv_val) = obj.get("inventory") {

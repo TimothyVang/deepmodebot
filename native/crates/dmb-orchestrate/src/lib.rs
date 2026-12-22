@@ -11,6 +11,7 @@ mod loop_delivery;
 pub mod loop_runner;
 pub mod prompt_tools;
 pub mod quota;
+pub mod seeds;
 pub mod self_grill;
 pub mod tournament;
 pub mod verify_proof;

@@ -4,6 +4,7 @@ pub mod pr_agent;
 pub mod pr_thread;
 pub mod repo_ops;
 pub mod scrape;
+pub mod seed_expand;
 pub mod skill_utils;
 
 use std::process::ExitCode;
@@ -24,7 +25,7 @@ Subcommands:\n\
   scrape          YouTube scraper dispatcher (`meta` / `enrich`)\n\
   yt-meta         Anonymous YouTube watch-page metadata scraper (fail-fast exit 3 on block)\n\
   yt-enrich       Media-free YouTube enrichment, link mining, channel tabs & markdown renderer\n\
-  trending        Trending & reference repo catalog (list, search/find, update via dmb-net, org)\n\
+  trending        Trending & reference repo catalog (list, search/find, expand, update via dmb-net, org)\n\
   pr-overlap      PR & active issue claim overlap analyzer (check, claims, comment, pairwise)\n\
   sync-roadmap    Generate deterministic ROADMAP.md from GitHub `help wanted` issues\n\
   check           Repo-wide consistency, manifest, skill, link, and claims checker\n\

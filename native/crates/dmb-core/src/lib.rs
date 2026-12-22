@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod db;
 pub mod env;
 pub mod git;
+pub mod github;
 pub mod json;
 pub mod paths;
 pub mod process;

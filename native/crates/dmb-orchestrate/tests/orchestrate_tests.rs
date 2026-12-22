@@ -318,6 +318,7 @@ fn test_self_grill_full_lifecycle_and_blind_leak_scanner() {
         None,
         true,
         false,
+        "",
     )
     .expect("init_session");
     let gdir = tmp.path().join(".scratch/self-grill/auth-hardening");
@@ -375,6 +376,7 @@ fn test_self_grill_full_lifecycle_and_blind_leak_scanner() {
         None,
         false,
         true,
+        "",
     )
     .expect("refresh");
     let preserved_count = refreshed["questions"]
@@ -2300,6 +2302,7 @@ fn test_self_grill_non_waivable_critical_na_and_base_option_injection() {
         None,
         true,
         false,
+        "",
     )
     .expect("init_session");
     let questions = init["questions"].as_array().unwrap();
@@ -2357,6 +2360,7 @@ fn test_self_grill_non_waivable_critical_na_and_base_option_injection() {
             None,
             true,
             false,
+            "",
         )
         .is_err()
     );
@@ -2589,6 +2593,7 @@ fn test_self_grill_rust_lifetimes_non_git_stale_tree_and_spec_rubric_bundle() {
         None,
         false,
         true,
+        "",
     )
     .expect("non-git init_session");
     let gdir = non_git.path().join(".scratch/self-grill/nongit-check");
@@ -3420,4 +3425,225 @@ fn compounding_improve_ratchet_backlog_memory_compact_sim_and_omp_harness() {
         std::process::ExitCode::SUCCESS
     );
     assert_eq!(resolve_loop_harness(" OMP ", true).unwrap(), "omp");
+}
+
+fn seed_decision(primary: &str, route_file: &str, size: &str, self_grill: &str) -> Value {
+    json!({
+        "decoded_intent": "Ship a personal agent desktop app",
+        "deliverables": ["1. Desktop app"],
+        "primary_mode": primary,
+        "route_file": route_file,
+        "secondary_techniques": ["self-grill", "no-comments"],
+        "reference_skills": [],
+        "size": size,
+        "self_grill": self_grill,
+        "confidence": 0.93,
+        "runner_up": "architect",
+        "why_not_runner_up": "The user asked for a working build.",
+    })
+}
+
+#[test]
+fn unpinned_seed_adds_comparison_to_the_locked_plan() {
+    let tmp = TempDir::new("seed-route");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Demo\n")]);
+    let verify = |decision: &Value, prompt: &str| {
+        autoroute::verify_decision(decision, prompt, Some(tmp.path()), 1, false).unwrap()
+    };
+    let feature = |size, grill| seed_decision("feature", "references/playbooks/feature.md", size, grill);
+    let linked = "build a desktop app like https://github.com/acme/os1-her with offline sync";
+
+    let ok = verify(&feature("M", "checks"), linked);
+    assert_eq!(ok["status"], "APPROVED", "{ok}");
+    let plan = &ok["locked_plan"];
+    assert_eq!(plan["self_grill"], "both");
+    let techniques = plan["secondary_techniques"].as_array().unwrap();
+    assert!(techniques.contains(&json!("prior-art")) && techniques.contains(&json!("architect")));
+    assert_eq!(plan["deliverables"], json!(["1. Desktop app"]));
+    assert_eq!(plan["seed_ledger"]["min_alternatives"], 2);
+    assert_eq!(plan["seed_ledger"]["seed_blind_prompt"], "build a desktop app with offline sync");
+
+    let small = verify(&feature("S", "none"), linked);
+    assert_eq!(small["status"], "REJECTED");
+    assert!(small["violations"].to_string().contains("unpinned outside repo"));
+
+    let tournament = verify(
+        &seed_decision("tournament", "references/techniques/tournament.md", "none", "none"),
+        linked,
+    );
+    assert_eq!(tournament["locked_plan"]["self_grill"], "plan", "{tournament}");
+
+    let pinned = verify(&feature("M", "checks"), "must use https://github.com/acme/sdk and build the desktop app");
+    assert_eq!(pinned["locked_plan"]["self_grill"], "checks", "{pinned}");
+    assert_eq!(pinned["locked_plan"]["seed_ledger"]["min_alternatives"], 0);
+    assert!(pinned["locked_plan"]["seed_ledger"]["seed_blind_prompt"].as_str().unwrap().contains("acme/sdk"));
+}
+
+#[test]
+fn router_reported_seeds_must_quote_the_prompt() {
+    let tmp = TempDir::new("seed-quotes");
+    git_init_with_commit(tmp.path(), &[("README.md", "# Demo\n")]);
+    let prompt = "Use a two-stage planner in our agent runner to score candidate actions";
+    let verify = |seeds: Value, primary: &str, size: &str, prompt: &str| {
+        let mut decision =
+            seed_decision(primary, &format!("references/playbooks/{primary}.md"), size, "checks");
+        decision["candidate_seeds"] = seeds;
+        autoroute::verify_decision(&decision, prompt, Some(tmp.path()), 1, false).unwrap()
+    };
+    let seed = |quote: &str, kind: &str, pinned: bool| {
+        json!([{"seed": "two-stage planner", "quote": quote, "kind": kind, "pinned": pinned}])
+    };
+
+    let ok = verify(seed("Two-stage  planner", "mechanism", false), "feature", "M", prompt);
+    assert_eq!(ok["locked_plan"]["self_grill"], "both", "{ok}");
+    assert_eq!(
+        ok["locked_plan"]["seed_ledger"]["seed_blind_prompt"],
+        "Use a [SEED-MASKED] in our agent runner to score candidate actions"
+    );
+    let pinned = verify(seed("two-stage planner", "mechanism", true), "feature", "M", prompt);
+    assert_eq!(pinned["locked_plan"]["self_grill"], "checks");
+
+    for bad in [
+        seed("monte-carlo tree search", "mechanism", false),
+        seed("", "mechanism", false),
+        seed("two-stage planner", "vibe", false),
+        json!("two-stage planner"),
+    ] {
+        assert_eq!(verify(bad.clone(), "feature", "M", prompt)["status"], "REJECTED", "{bad}");
+    }
+
+    let bug = verify(
+        json!([{"seed": "Decimal", "quote": "rounding with Decimal", "kind": "mechanism"}]),
+        "bug-fix",
+        "S",
+        "the totals page shows a wrong total, fix it by rounding with Decimal",
+    );
+    assert_eq!(bug["status"], "APPROVED", "{bug}");
+    assert_eq!(bug["locked_plan"]["seed_ledger"]["min_alternatives"], 0);
+}
+
+#[test]
+fn seeded_prompts_route_to_comparison_and_bugs_stay_bugs() {
+    let mode = |prompt: &str| {
+        tournament::classify_prompt(prompt, false, false)["mode"].as_str().unwrap().to_string()
+    };
+    for (prompt, expected) in [
+        ("build me a desktop app like https://github.com/acme/os1-her", "prior-art"),
+        ("https://github.com/acme/os1-her", "research"),
+        ("how would we build an agentic threat hunter like claude or gemini", "tournament"),
+        ("https://myapp.com/checkout crashes on submit, fix it", "bug-fix"),
+        ("The page at https://myapp.example.com/login is blank after deploy; please fix", "bug-fix"),
+        ("fix the failing test in https://github.com/me/repo/blob/main/tests/test_x.py", "bug-fix"),
+    ] {
+        assert_eq!(mode(prompt), expected, "{prompt}");
+    }
+    assert_ne!(mode("Build a landing page with a pricing table and proper error handling"), "bug-fix");
+}
+
+#[test]
+fn prompt_upgrade_separates_references_from_requirements() {
+    let upgrade = |prompt: &str| prompt_tools::upgrade_prompt(prompt, None).unwrap();
+    let flagged = |v: &Value| v["weaknesses"].as_array().unwrap().contains(&json!("seed_or_example_tunnel_risk"));
+
+    let seeded = upgrade("build me an agent app like https://github.com/acme/os1-her for desktop and iphone");
+    assert!(flagged(&seeded));
+    let text = seeded["upgraded_prompt"].as_str().unwrap();
+    assert!(text.contains("Reference check (acme/os1-her)"), "{text}");
+    assert!(text.contains("dmb trending expand"));
+
+    let pinned = upgrade("must use https://github.com/acme/sdk and build out the billing sync service");
+    assert!(!flagged(&pinned));
+    let text = pinned["upgraded_prompt"].as_str().unwrap();
+    assert!(text.contains("Pinned by the user (acme/sdk)") && !text.contains("Reference check"), "{text}");
+
+    for plain in [
+        "fix the off-by-one in src/app.py:1, like github.com/acme/demo",
+        "quick throwaway prototype like https://github.com/acme/demo",
+        "Allocate each tenant a token bucket and refill it from measured throughput",
+    ] {
+        let up = upgrade(plain);
+        assert!(!flagged(&up), "{plain}");
+        assert!(!up["upgraded_prompt"].as_str().unwrap().contains("Reference check"), "{plain}");
+    }
+}
+
+#[test]
+fn seed_comparison_question_survives_refresh_until_the_seed_changes() {
+    let tmp = TempDir::new("seed-grill");
+    git_init_with_commit(tmp.path(), &[("src/app.py", "x = 1\n")]);
+    let init = |slug: &str, phase: &str, refresh: bool, prompt: &str| {
+        self_grill::init_session(tmp.path(), slug, phase, None, false, None, false, refresh, prompt).unwrap()
+    };
+    let question = |session: &Value| {
+        session["questions"].as_array().unwrap().iter().find(|q| q["id"] == "seed-comparison").cloned()
+    };
+
+    let first = init("seeded", "plan", false, "build an app like https://github.com/acme/os1-her");
+    let asked = question(&first).expect("seed question");
+    assert_eq!(asked["severity"], "critical");
+    assert!(asked["prompt"].as_str().unwrap().contains("acme/os1-her"));
+    self_grill::answer_question(
+        Path::new(first["dir"].as_str().unwrap()),
+        "seed-comparison",
+        "proven",
+        "Compared two other desktop agents on offline sync; acme/other keeps a local queue.",
+        "src/app.py:1",
+    )
+    .unwrap();
+
+    assert_eq!(question(&init("seeded", "both", true, "")).unwrap()["status"], "proven");
+    let changed = init("seeded", "both", true, "build an app like https://github.com/acme/second");
+    assert_eq!(question(&changed).unwrap()["status"], "open");
+    assert!(question(&init("plain", "plan", false, "fix rounding bug in src/app.py")).is_none());
+}
+
+#[test]
+fn tournament_state_keeps_a_seed_blind_prompt() {
+    let tmp = TempDir::new("seed-bracket");
+    let init = tournament::init_tournament(
+        tmp.path(),
+        "agent-app",
+        "Design a notes app like Obsidian with offline sync",
+        8,
+        false,
+    )
+    .unwrap();
+    assert_eq!(init["seed_blind_prompt"], "Design a notes app with offline sync");
+    let state_path = tmp.path().join(".scratch/tournaments/agent-app/bracket.json");
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("seed_blind_prompt");
+    fs::write(&state_path, state.to_string()).unwrap();
+    tournament::load_state(state_path.parent().unwrap()).expect("brackets from older versions load");
+}
+
+#[test]
+fn seed_ledger_protects_pins_and_requires_evidence() {
+    let manifest = |candidate: Value| {
+        json!({
+            "product": "Threat hunter",
+            "slices": [{"id": "s1", "title": "Event stream", "check": "git status --short"}],
+            "seed_ledger": {"underlying_job": "Hunt threats with replayable evidence", "candidates": [candidate]},
+        })
+    };
+    let check = |candidate: Value| loop_runner::validate_manifest_value(&manifest(candidate), "test");
+    let superseded = json!({
+        "id": "c0", "ref": "sqlite polling", "status": "superseded",
+        "replaced_by": "s1", "evidence": "WAL stream removes idle lock contention",
+    });
+    check(superseded.clone()).unwrap();
+    check(json!({"id": "c0", "ref": "acme/sdk", "status": "adopted", "pinned": true})).unwrap();
+
+    for (field, value, message) in [
+        ("pinned", json!(true), "pinned by the user"),
+        ("pinned", json!("true"), "boolean"),
+        ("evidence", json!(" "), "evidence"),
+        ("replaced_by", json!("s99"), "replaced_by"),
+        ("replaced_by", json!("c0"), "replaced_by"),
+        ("status", json!("dropped"), "status"),
+    ] {
+        let mut bad = superseded.clone();
+        bad[field] = value;
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(message), "{field}: {err}");
+    }
 }
