@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio joined the user home directory by hand, so DEEPMODEBOT_HOME did not isolate its config or thread database",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-studio/src/config.rs",
+      "native/crates/dmb-studio/src/autostart.rs"
+    ],
+    "fixed": [
+      "studio-ignores-deepmodebot-home"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "studio-ignores-deepmodebot-home"
+    ],
+    "proposal_sha256": "39200d4d33a6f862837a7be32f9990e26f08712cdbd04d54f54112692686cda7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Resolve studio config, state and autostart paths through deepmodebot_home"
+  },
+  "name": "Studio joined the user home directory by hand, so DEEPMODEBOT_HOME did not isolate its config or thread database",
+  "opened_round": 1,
+  "problem_id": "P-79adc2e7",
+  "proposal_id": "r1-s1-39200d4d33",
+  "schema_version": 1
+}
