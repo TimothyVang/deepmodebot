@@ -1,7 +1,10 @@
 pub mod fetch_papers;
 pub mod flags;
 pub mod pr_overlap;
+pub mod research_cache;
 pub mod research_engine;
+pub mod research_guard;
+pub mod research_router;
 pub mod research_parsers;
 pub mod research_sources;
 pub mod trending;
@@ -56,6 +59,9 @@ pub fn print_help() {
 Usage:\n\
   dmb-net research --query \"terms\" [--preset academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic] [--sources s1,s2] [--university \"MIT,Stanford\"] [--peer-reviewed] [--since 2024] [--limit 5] [--json]\n\
   dmb-net sources [--domain DOMAIN] [--query \"terms\"] [--university-only] [--live-only] [--peer-reviewed-only] [--json]\n\
+  dmb-net route --query \"terms\" [--json]\n\
+  dmb-net guard [--path PATH | --text TEXT] [--strict] [--json]\n\
+  dmb-net cache-stats [--cache-dir PATH] [--prune] [--clear] [--json]\n\
   dmb-net trending [--topics rust,go,deep-learning] [--orgs cloudflare,vercel] [--limit 10] [--json] [--api-base URL]\n\
   dmb-net pr-overlap [--repo owner/name] [--json] [--api-base URL]\n\
   dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--sources ...] [--university ...] [--peer-reviewed] [--since 2024] [--limit 10] [--json] [--api-base URL]\n\
@@ -94,6 +100,9 @@ pub async fn run_cli_async(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         "research" => research_engine::run_research(rest).await,
+        "route" => research_router::run_route(rest),
+        "guard" => research_guard::run_guard(rest),
+        "cache-stats" => research_cache::run_cache_stats(rest),
         "sources" => research_sources::run_sources(rest).await,
         "trending" => trending::run_trending(rest).await,
         "pr-overlap" => pr_overlap::run_pr_overlap(rest).await,

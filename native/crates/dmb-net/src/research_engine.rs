@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,6 +21,7 @@ use crate::research_parsers::{
     ResearchHit,
 };
 use crate::research_sources::{all_adapter_names, preset_adapters};
+use crate::{research_cache, research_guard, research_router};
 use crate::{github_token_for_url, read_bounded_body, split_csv, validate_egress_url, VERSION};
 
 const MAX_CONCURRENT_SOURCES: usize = 6;
@@ -60,9 +61,36 @@ pub struct ResearchOutput {
     pub peer_reviewed_hits: usize,
     pub retracted_hits: usize,
     pub hits: Vec<ResearchHit>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub route_reason: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_hits: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_misses: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cached_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cache_path: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub guard_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub guard_scanned: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub guard_quarantined: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined_hits: Vec<research_guard::QuarantinedHit>,
+    #[serde(default, skip_serializing_if = "is_zero_u128")]
+    pub elapsed_ms: u128,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
+fn is_false(value: &bool) -> bool { !*value }
+fn is_zero(value: &usize) -> bool { *value == 0 }
+fn is_zero_u128(value: &u128) -> bool { *value == 0 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResearchRequest {
     pub query: String,
     pub preset: String,
@@ -72,9 +100,20 @@ pub struct ResearchRequest {
     pub since: Option<u32>,
     pub limit: usize,
     pub api_base: Option<String>,
+    #[serde(default)]
+    pub auto_route: bool,
+    #[serde(default)]
+    pub no_cache: bool,
+    #[serde(default = "default_cache_ttl")]
+    pub cache_ttl_secs: u64,
+    #[serde(default)]
+    pub cache_dir: Option<String>,
+    #[serde(default)]
+    pub no_guard: bool,
 }
+fn default_cache_ttl() -> u64 { 86_400 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct FetchCtx {
     client: reqwest::Client,
     query: String,
@@ -85,6 +124,15 @@ struct FetchCtx {
     university_query: String,
     api_base: Option<String>,
     gh_token: Option<String>,
+}
+
+impl std::fmt::Debug for FetchCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchCtx").field("query", &self.query).field("limit", &self.limit)
+            .field("peer_reviewed", &self.peer_reviewed).field("since", &self.since)
+            .field("institution_ids", &self.institution_ids).field("university_query", &self.university_query)
+            .field("api_base", &self.api_base).field("gh_token", &self.gh_token.as_ref().map(|_| "<redacted>")).finish()
+    }
 }
 
 fn user_agent() -> String {
@@ -126,48 +174,37 @@ fn endpoint(ctx: &FetchCtx, default_base: &str, path_and_query: &str) -> String 
     format!("{base}{path_and_query}")
 }
 
-async fn get_json(ctx: &FetchCtx, url: &str) -> Result<Value, String> {
+async fn request_json(ctx: &FetchCtx, url: &str, payload: Option<&Value>) -> Result<Value, String> {
     let parsed = validate_egress_url(url)?;
-    let mut req = ctx
-        .client
-        .get(parsed.as_str())
-        .header("User-Agent", user_agent())
-        .header("Accept", "application/json");
-    if let Some(tok) = github_token_for_url(&parsed, ctx.gh_token.as_deref()) {
-        req = req.header("Authorization", format!("Bearer {tok}"));
+    for attempt in 0..=2 {
+        let mut req = if let Some(value) = payload { ctx.client.post(parsed.as_str()).json(value) } else { ctx.client.get(parsed.as_str()) };
+        req = req.header("User-Agent", user_agent()).header("Accept", "application/json");
+        if payload.is_none() {
+            if let Some(tok) = github_token_for_url(&parsed, ctx.gh_token.as_deref()) {
+                req = req.header("Authorization", format!("Bearer {tok}"));
+            }
+        }
+        let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+        let status = resp.status();
+        if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+            let delay = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok()).map(|s| Duration::from_secs(s.min(3)))
+                .unwrap_or_else(|| Duration::from_millis(if attempt == 0 { 300 } else { 900 }));
+            drop(resp);
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        let body = read_bounded_body(resp, MAX_BODY_BYTES).await?;
+        if !status.is_success() {
+            let preview = crate::truncate_chars(&String::from_utf8_lossy(&body), 180);
+            return Err(format!("HTTP {status}: {}", preview.trim()));
+        }
+        return serde_json::from_slice(&body).map_err(|e| format!("invalid JSON: {e}"));
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
-    let status = resp.status();
-    let body = read_bounded_body(resp, MAX_BODY_BYTES).await?;
-    if !status.is_success() {
-        let preview = String::from_utf8_lossy(&body[..body.len().min(180)]);
-        return Err(format!("HTTP {status}: {}", preview.trim()));
-    }
-    serde_json::from_slice(&body).map_err(|e| format!("invalid JSON: {e}"))
+    unreachable!()
 }
-
-async fn post_json(ctx: &FetchCtx, url: &str, payload: &Value) -> Result<Value, String> {
-    let parsed = validate_egress_url(url)?;
-    let resp = ctx
-        .client
-        .post(parsed.as_str())
-        .header("User-Agent", user_agent())
-        .header("Accept", "application/json")
-        .json(payload)
-        .send()
-        .await
-        .map_err(|e| format!("POST failed: {e}"))?;
-    let status = resp.status();
-    let body = read_bounded_body(resp, MAX_BODY_BYTES).await?;
-    if !status.is_success() {
-        let preview = String::from_utf8_lossy(&body[..body.len().min(180)]);
-        return Err(format!("HTTP {status}: {}", preview.trim()));
-    }
-    serde_json::from_slice(&body).map_err(|e| format!("invalid JSON: {e}"))
-}
+async fn get_json(ctx: &FetchCtx, url: &str) -> Result<Value, String> { request_json(ctx, url, None).await }
+async fn post_json(ctx: &FetchCtx, url: &str, payload: &Value) -> Result<Value, String> { request_json(ctx, url, Some(payload)).await }
 
 fn utc_date_offset(days_back: i64) -> String {
     let secs = SystemTime::now()
@@ -677,6 +714,39 @@ fn hit_richness(hit: &ResearchHit) -> usize {
     score + hit.authors.len().min(3)
 }
 
+fn hit_dedup_key(hit: &ResearchHit) -> String {
+    if !hit.doi.is_empty() {
+        return format!("doi:{}", hit.doi.to_ascii_lowercase());
+    }
+    let norm: String = hit
+        .title
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    format!("title:{norm}")
+}
+
+fn merge_duplicate_hit(existing: &mut ResearchHit, incoming: ResearchHit) {
+    let (mut preferred, other) = if hit_richness(&incoming) > hit_richness(existing) {
+        (incoming, std::mem::take(existing))
+    } else {
+        (std::mem::take(existing), incoming)
+    };
+    preferred.retracted |= other.retracted;
+    for url in other.code_urls {
+        if !preferred.code_urls.contains(&url) {
+            preferred.code_urls.push(url);
+        }
+    }
+    for institution in other.institutions {
+        if !preferred.institutions.contains(&institution) {
+            preferred.institutions.push(institution);
+        }
+    }
+    *existing = preferred;
+}
+
 fn dedup_and_filter(
     hits: Vec<ResearchHit>,
     peer_reviewed_only: bool,
@@ -689,28 +759,13 @@ fn dedup_and_filter(
             continue;
         }
         if let Some(min_year) = since {
-            if let Some(y) = hit.year {
-                if y < min_year {
-                    continue;
-                }
+            if hit.year.is_some_and(|y| y < min_year) {
+                continue;
             }
         }
-        let key = if !hit.doi.is_empty() {
-            format!("doi:{}", hit.doi.to_ascii_lowercase())
-        } else {
-            format!(
-                "title:{}",
-                hit.title
-                    .chars()
-                    .filter(|c| c.is_alphanumeric())
-                    .collect::<String>()
-                    .to_ascii_lowercase()
-            )
-        };
-        if let Some(existing) = by_key.get(&key) {
-            if hit_richness(&hit) > hit_richness(existing) {
-                by_key.insert(key, hit);
-            }
+        let key = hit_dedup_key(&hit);
+        if let Some(existing) = by_key.get_mut(&key) {
+            merge_duplicate_hit(existing, hit);
         } else {
             order.push(key.clone());
             by_key.insert(key, hit);
@@ -748,10 +803,153 @@ pub fn resolve_source_list(preset: &str, sources_csv: &str, has_university: bool
         .ok_or_else(|| format!("unknown preset `{effective}` (run `dmb net sources --json` to list presets)"))
 }
 
+fn source_cache_key(ctx: &FetchCtx, src: &str) -> String {
+    let key_source = format!(
+        "{}:{}:{}",
+        ctx.api_base.as_deref().unwrap_or(""),
+        ctx.university_query.trim().to_ascii_lowercase(),
+        src
+    );
+    research_cache::build_cache_key(
+        &key_source,
+        &ctx.query,
+        ctx.limit,
+        ctx.peer_reviewed,
+        ctx.since,
+        &ctx.institution_ids,
+    )
+}
+
+async fn resolve_universities_cached(
+    ctx: &FetchCtx,
+    university: &str,
+    cache_path: Option<&std::path::Path>,
+    warnings: &mut Vec<String>,
+) -> Vec<ResolvedUniversity> {
+    let mut resolved = Vec::new();
+    for name in split_csv(university).into_iter().take(5) {
+        let cache_name = format!("{}:{}", ctx.api_base.as_deref().unwrap_or(""), name);
+        let cached = cache_path.and_then(|path| match research_cache::get_institution(path, &cache_name) {
+            Ok(v) => v,
+            Err(e) => {
+                warnings.push(format!("institution cache read: {e}"));
+                None
+            }
+        });
+        if let Some(value) = cached {
+            resolved.push(value);
+            continue;
+        }
+        for value in resolve_universities(ctx, std::slice::from_ref(&name)).await {
+            if let Some(path) = cache_path {
+                if let Err(e) = research_cache::put_institution(path, &cache_name, &value) {
+                    warnings.push(format!("institution cache write: {e}"));
+                }
+            }
+            resolved.push(value);
+        }
+    }
+    resolved
+}
+
+fn partition_cached_sources(
+    sources: &[String],
+    ctx: &FetchCtx,
+    cache_path: Option<&std::path::Path>,
+    warnings: &mut Vec<String>,
+) -> (Vec<(usize, String, Vec<ResearchHit>)>, Vec<(usize, String)>, Vec<String>, usize) {
+    let mut cached_batches = Vec::new();
+    let mut live_sources = Vec::new();
+    let mut cached_names = Vec::new();
+    let mut misses = 0;
+    for (idx, src) in sources.iter().enumerate() {
+        let Some(path) = cache_path else {
+            live_sources.push((idx, src.clone()));
+            continue;
+        };
+        let key = source_cache_key(ctx, src);
+        match research_cache::get::<Vec<ResearchHit>>(path, &key) {
+            Ok(Some(hits)) => {
+                cached_names.push(src.clone());
+                cached_batches.push((idx, src.clone(), hits));
+            }
+            Ok(None) => {
+                misses += 1;
+                live_sources.push((idx, src.clone()));
+            }
+            Err(e) => {
+                warnings.push(format!("cache read [{src}]: {e}"));
+                misses += 1;
+                live_sources.push((idx, src.clone()));
+            }
+        }
+    }
+    (cached_batches, live_sources, cached_names, misses)
+}
+
+async fn fetch_live_sources(
+    live_sources: Vec<(usize, String)>,
+    ctx: &FetchCtx,
+) -> (Vec<(usize, String, Vec<ResearchHit>)>, Vec<SourceError>) {
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_SOURCES));
+    let mut tasks: JoinSet<(usize, String, Result<Vec<ResearchHit>, String>)> = JoinSet::new();
+    for (idx, src_name) in live_sources {
+        let task_ctx = ctx.clone();
+        let sem = Arc::clone(&sem);
+        tasks.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let res = tokio::time::timeout(
+                Duration::from_secs(SOURCE_TIMEOUT_SECS),
+                fetch_single_source(&src_name, &task_ctx),
+            )
+            .await
+            .unwrap_or_else(|_| Err(format!("timed out after {SOURCE_TIMEOUT_SECS}s")));
+            (idx, src_name, res)
+        });
+    }
+    let mut fresh = Vec::new();
+    let mut errors = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((idx, src, Ok(hits))) => fresh.push((idx, src, hits)),
+            Ok((_, src, Err(error))) => errors.push(SourceError { source: src, error }),
+            Err(e) => errors.push(SourceError { source: "runtime".into(), error: e.to_string() }),
+        }
+    }
+    (fresh, errors)
+}
+
+fn persist_fresh_batches(
+    fresh: Vec<(usize, String, Vec<ResearchHit>)>,
+    ctx: &FetchCtx,
+    cache_path: Option<&std::path::Path>,
+    ttl_secs: u64,
+    warnings: &mut Vec<String>,
+    batches: &mut Vec<(usize, String, Vec<ResearchHit>)>,
+) {
+    for (idx, src, hits) in fresh {
+        if let Some(path) = cache_path {
+            let key = source_cache_key(ctx, &src);
+            if let Err(e) = research_cache::put(path, &key, &src, &ctx.query, &hits, ttl_secs) {
+                warnings.push(format!("cache write [{src}]: {e}"));
+            }
+        }
+        batches.push((idx, src, hits));
+    }
+}
+
 pub async fn run_multi_source_research(req: &ResearchRequest) -> Result<ResearchOutput, String> {
-    if let Some(ref base) = req.api_base {
+    let started = Instant::now();
+    if !req.no_cache && req.cache_ttl_secs == 0 {
+        return Err("--cache-ttl must be greater than zero".into());
+    }
+    if let Some(base) = &req.api_base {
         validate_egress_url(base)?;
     }
+    let cache_path = (!req.no_cache).then(|| research_cache::default_cache_path(req.cache_dir.as_deref()));
+    let mut warnings = Vec::new();
+    let route = req.auto_route.then(|| research_router::route_query(&req.query));
+    let sources = route.as_ref().map(|r| &r.sources).unwrap_or(&req.sources);
     let client = crate::build_http_client(Duration::from_secs(SOURCE_TIMEOUT_SECS))?;
     let gh_token = std::env::var("GITHUB_TOKEN")
         .or_else(|_| std::env::var("GH_TOKEN"))
@@ -770,48 +968,16 @@ pub async fn run_multi_source_research(req: &ResearchRequest) -> Result<Research
         gh_token,
     };
 
-    let uni_names = split_csv(&req.university);
-    let resolved_universities = if uni_names.is_empty() {
-        Vec::new()
-    } else {
-        resolve_universities(&ctx, &uni_names).await
-    };
-    ctx.institution_ids = resolved_universities
-        .iter()
-        .map(|u| u.openalex_id.clone())
-        .collect();
+    let resolved_universities =
+        resolve_universities_cached(&ctx, &req.university, cache_path.as_deref(), &mut warnings).await;
+    ctx.institution_ids = resolved_universities.iter().map(|u| u.openalex_id.clone()).collect();
 
-    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_SOURCES));
-    let mut tasks: JoinSet<(usize, String, Result<Vec<ResearchHit>, String>)> = JoinSet::new();
-    for (idx, src) in req.sources.iter().enumerate() {
-        let src_name = src.clone();
-        let task_ctx = ctx.clone();
-        let sem = Arc::clone(&sem);
-        tasks.spawn(async move {
-            let _permit = sem.acquire_owned().await;
-            let res = tokio::time::timeout(
-                Duration::from_secs(SOURCE_TIMEOUT_SECS),
-                fetch_single_source(&src_name, &task_ctx),
-            )
-            .await
-            .unwrap_or_else(|_| Err(format!("timed out after {SOURCE_TIMEOUT_SECS}s")));
-            (idx, src_name, res)
-        });
-    }
-
-    let mut batches: Vec<(usize, String, Vec<ResearchHit>)> = Vec::new();
-    let mut source_errors = Vec::new();
-    while let Some(joined) = tasks.join_next().await {
-        match joined {
-            Ok((idx, src, Ok(hits))) => batches.push((idx, src, hits)),
-            Ok((_, src, Err(error))) => source_errors.push(SourceError { source: src, error }),
-            Err(e) => source_errors.push(SourceError {
-                source: "runtime".to_string(),
-                error: e.to_string(),
-            }),
-        }
-    }
+    let (mut batches, live_sources, cached_sources, cache_misses) =
+        partition_cached_sources(sources, &ctx, cache_path.as_deref(), &mut warnings);
+    let (fresh, source_errors) = fetch_live_sources(live_sources, &ctx).await;
+    persist_fresh_batches(fresh, &ctx, cache_path.as_deref(), req.cache_ttl_secs, &mut warnings, &mut batches);
     batches.sort_by_key(|(idx, _, _)| *idx);
+
     let mut sources_succeeded = Vec::new();
     let mut raw_hits = Vec::new();
     for (_, src, hits) in batches {
@@ -819,6 +985,12 @@ pub async fn run_multi_source_research(req: &ResearchRequest) -> Result<Research
         raw_hits.extend(hits);
     }
 
+    let guard_scanned = if req.no_guard { 0 } else { raw_hits.len() };
+    let (raw_hits, quarantined_hits) = if req.no_guard {
+        (raw_hits, Vec::new())
+    } else {
+        research_guard::filter_hits(raw_hits)
+    };
     let hits = dedup_and_filter(raw_hits, req.peer_reviewed, req.since);
     let peer_reviewed_hits = hits.iter().filter(|h| h.peer_reviewed == Some(true)).count();
     let retracted_hits = hits.iter().filter(|h| h.retracted).count();
@@ -829,13 +1001,25 @@ pub async fn run_multi_source_research(req: &ResearchRequest) -> Result<Research
         preset: req.preset.clone(),
         university: req.university.clone(),
         resolved_universities,
-        sources_requested: req.sources.clone(),
+        sources_requested: sources.clone(),
         sources_succeeded,
         source_errors,
         total_hits: hits.len(),
         peer_reviewed_hits,
         retracted_hits,
         hits,
+        route_reason: route.map(|r| r.reason).unwrap_or_default(),
+        cache_enabled: cache_path.is_some(),
+        cache_hits: cached_sources.len(),
+        cache_misses,
+        cached_sources,
+        cache_path: cache_path.map(|p| p.display().to_string()).unwrap_or_default(),
+        guard_enabled: !req.no_guard,
+        guard_scanned,
+        guard_quarantined: quarantined_hits.len(),
+        quarantined_hits,
+        elapsed_ms: started.elapsed().as_millis(),
+        warnings,
     })
 }
 
@@ -870,24 +1054,32 @@ pub fn format_research_text(out: &ResearchOutput) -> String {
             h.source, yr, h.evidence_hint, cites, warn, h.title, inst, h.url
         ));
     }
-    for e in &out.source_errors {
-        buf.push_str(&format!("  ! source error [{}]: {}\n", e.source, e.error));
-    }
+    append_research_diagnostics(out, &mut buf);
     buf
 }
 
-pub async fn execute_research(args: &[String]) -> Result<String, String> {
-    let parsed = parse_flags(
-        args,
-        &["query", "preset", "sources", "university", "since", "limit", "api-base"],
-        &["json", "peer-reviewed"],
-    )?;
-    if parsed.help_requested {
-        return Ok(
-            "Usage: dmb-net research --query \"terms\" [--preset academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic] [--sources openalex,pubmed,crossref,...] [--university \"MIT,Stanford\"] [--peer-reviewed] [--since 2024] [--limit 5] [--json] [--api-base URL]\n"
-                .to_string(),
-        );
+fn append_research_diagnostics(out: &ResearchOutput, buf: &mut String) {
+    if !out.route_reason.is_empty() {
+        buf.push_str(&format!("  Route: {}\n", out.route_reason));
     }
+    if out.cache_hits > 0 {
+        buf.push_str(&format!("  Cache hits: {} ({})\n", out.cache_hits, out.cached_sources.join(", ")));
+    }
+    if out.guard_quarantined > 0 {
+        buf.push_str(&format!("  Guard quarantined: {} hit(s)\n", out.guard_quarantined));
+        for q in &out.quarantined_hits {
+            buf.push_str(&format!("    ! quarantined [{} {}]: {}\n", q.source, q.id, q.rules.join(", ")));
+        }
+    }
+    for w in &out.warnings {
+        buf.push_str(&format!("  ! warning: {w}\n"));
+    }
+    for e in &out.source_errors {
+        buf.push_str(&format!("  ! source error [{}]: {}\n", e.source, e.error));
+    }
+}
+
+fn parse_research_request(parsed: &crate::flags::ParsedFlags) -> Result<ResearchRequest, String> {
     let query = parsed.get_str("query", "").trim().to_string();
     let university = parsed.get_str("university", "").trim().to_string();
     if query.is_empty() && university.is_empty() {
@@ -895,34 +1087,63 @@ pub async fn execute_research(args: &[String]) -> Result<String, String> {
     }
     let preset = parsed.get_str("preset", "").to_string();
     let sources_csv = parsed.get_str("sources", "");
-    let sources = resolve_source_list(&preset, sources_csv, !university.is_empty())?;
-    let limit = parsed.get_usize("limit", 5)?;
-    let since_str = parsed.get_str("since", "");
-    let since = if since_str.trim().is_empty() {
+    let auto_route = parsed.get_bool("auto-route", false) && sources_csv.is_empty() && preset.is_empty();
+    let sources = if auto_route {
+        Vec::new()
+    } else {
+        resolve_source_list(&preset, sources_csv, !university.is_empty())?
+    };
+    let no_cache = parsed.get_bool("no-cache", false);
+    let cache_ttl_secs = parsed
+        .get_str("cache-ttl", "86400")
+        .parse::<u64>()
+        .map_err(|_| "invalid --cache-ttl".to_string())?;
+    if !no_cache && cache_ttl_secs == 0 {
+        return Err("--cache-ttl must be greater than zero".into());
+    }
+    let since_str = parsed.get_str("since", "").trim();
+    let since = if since_str.is_empty() {
         None
     } else {
         Some(
             since_str
-                .trim()
                 .parse::<u32>()
                 .map_err(|_| format!("invalid --since year: {since_str:?}"))?,
         )
     };
     let api_base = parsed.get_str("api-base", "");
-    let req = ResearchRequest {
+    Ok(ResearchRequest {
         query: if query.is_empty() { university.clone() } else { query },
         preset,
         sources,
         university,
         peer_reviewed: parsed.get_bool("peer-reviewed", false),
         since,
-        limit,
-        api_base: if api_base.is_empty() {
-            None
-        } else {
-            Some(api_base.to_string())
-        },
-    };
+        limit: parsed.get_usize("limit", 5)?,
+        auto_route,
+        no_cache,
+        cache_ttl_secs,
+        cache_dir: parsed
+            .is_explicit("cache-dir")
+            .then(|| parsed.get_str("cache-dir", "").to_string()),
+        no_guard: parsed.get_bool("no-guard", false),
+        api_base: (!api_base.is_empty()).then(|| api_base.to_string()),
+    })
+}
+
+pub async fn execute_research(args: &[String]) -> Result<String, String> {
+    let parsed = parse_flags(
+        args,
+        &["query", "preset", "sources", "university", "since", "limit", "api-base", "cache-ttl", "cache-dir"],
+        &["json", "peer-reviewed", "auto-route", "no-cache", "no-guard"],
+    )?;
+    if parsed.help_requested {
+        return Ok(
+            "Usage: dmb-net research --query \"terms\" [--preset PRESET] [--sources LIST] [--university NAME] [--peer-reviewed] [--since YEAR] [--limit N] [--auto-route] [--no-cache] [--cache-ttl SECONDS] [--cache-dir PATH] [--no-guard] [--json] [--api-base URL]\n"
+                .to_string(),
+        );
+    }
+    let req = parse_research_request(&parsed)?;
     let out = run_multi_source_research(&req).await?;
     if parsed.get_bool("json", false) {
         let mut s = serde_json::to_string_pretty(&out)
@@ -943,6 +1164,25 @@ pub async fn run_research(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedup_merges_retractions_and_metadata() {
+        let first = ResearchHit { doi: "10.1/example".into(), title: "study".into(), retracted: true, code_urls: vec!["a".into()], ..Default::default() };
+        let second = ResearchHit { doi: "10.1/example".into(), title: "study".into(), institutions: vec!["university".into()], citations: Some(10), code_urls: vec!["b".into()], ..Default::default() };
+        let result = dedup_and_filter(vec![first, second], false, None);
+        assert_eq!(result.len(), 1);
+        assert!(result[0].retracted);
+        assert_eq!(result[0].code_urls, vec!["b", "a"]);
+        assert_eq!(result[0].institutions, vec!["university"]);
+    }
+
+    #[test]
+    fn debug_redacts_token() {
+        let ctx = FetchCtx { client: reqwest::Client::new(), query: String::new(), limit: 1, peer_reviewed: false, since: None, institution_ids: vec![], university_query: String::new(), api_base: None, gh_token: Some("secret-token".into()) };
+        let debug = format!("{ctx:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("secret-token"));
+    }
 
     #[test]
     fn test_is_valid_pubmed_id_requires_ascii_digits() {
