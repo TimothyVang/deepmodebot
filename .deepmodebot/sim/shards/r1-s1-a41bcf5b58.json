@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-mode-v2",
+    "cause_key": "P-e1a54310",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+      "native/crates/dmb-hooks/src/omp.rs",
+      "native/crates/dmb-state/src/persistent/config.rs",
+      "native/crates/dmb-state/src/persistent/mod.rs"
+    ],
+    "fixed": [
+      "persona-injection",
+      "observer-autotrigger",
+      "persistent-run-launcher"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "hardcore-mode",
+    "predicted": [
+      "persona-injection",
+      "observer-autotrigger",
+      "persistent-run-launcher"
+    ],
+    "proposal_sha256": "a41bcf5b58d9ae06ef7359a4a71f06c82db62339407d86e5b44360fb206775a1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Wire byte-stable SOUL/Owner/Overview/Colleagues system prompt injection in before-agent-start, detached background Observer triggers on pre-cut/agent_end/session_shutdown, and dmb persistent run launcher"
+  },
+  "name": "Long OMP sessions bloat context and prompt-cache costs while cross-bot project findings and active-work handoffs are not persisted across compactions or shared safely across Red Citadel bots",
+  "opened_round": 1,
+  "problem_id": "P-e1a54310",
+  "proposal_id": "r1-s1-a41bcf5b58",
+  "schema_version": 1
+}

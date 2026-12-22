@@ -923,6 +923,10 @@ pub fn note_violations(
     found.into_iter().collect()
 }
 
+pub fn screen_memory_content(content: &str) -> Vec<String> {
+    note_violations("", "", content, "", "")
+}
+
 fn redacted_key(key: &str) -> String {
     if !note_violations(key, "", "", "", "").is_empty() {
         let digest = sha256_hex(key.as_bytes());
