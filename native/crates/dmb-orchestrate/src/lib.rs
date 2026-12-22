@@ -13,6 +13,7 @@ pub mod prompt_tools;
 pub mod quota;
 pub mod self_grill;
 pub mod tournament;
+pub mod translator;
 pub mod verify_proof;
 
 use std::process::ExitCode;

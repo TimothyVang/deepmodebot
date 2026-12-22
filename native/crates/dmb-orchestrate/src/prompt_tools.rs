@@ -2089,15 +2089,28 @@ pub fn suggest_prompts(root: &Path, limit: usize) -> Result<Value, String> {
     }))
 }
 
+fn dispatch_translator_subcommand(cmd: &str, rest: &[String]) -> Option<ExitCode> {
+    match cmd {
+        "translate" => Some(cli_translate(rest)),
+        "scope" => Some(cli_scope(rest)),
+        "rot" => Some(cli_rot(rest)),
+        "checkpoint" => Some(cli_checkpoint(rest)),
+        _ => None,
+    }
+}
+
 pub fn run_cli(args: &[String]) -> ExitCode {
     let Some(cmd) = args.first().map(String::as_str) else {
-        eprintln!("usage: prompt <clarify|upgrade|suggest> ...");
+        eprintln!("usage: prompt <clarify|upgrade|suggest|translate|scope|rot|checkpoint> ...");
         return ExitCode::from(2);
     };
     let rest = &args[1..];
+    if let Some(rc) = dispatch_translator_subcommand(cmd, rest) {
+        return rc;
+    }
     match cmd {
         "-h" | "--help" | "help" => {
-            println!("prompt <clarify|upgrade|suggest>");
+            println!("prompt <clarify|upgrade|suggest|translate|scope|rot|checkpoint>");
             ExitCode::SUCCESS
         }
         "clarify" => cli_clarify(rest),
@@ -2337,6 +2350,181 @@ fn cli_suggest(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("prompt suggest: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn parse_translate_args(args: &[String]) -> Result<(crate::translator::TranslateRequest, bool), String> {
+    let mut use_stdin = false;
+    let mut as_json = false;
+    let mut req = crate::translator::TranslateRequest {
+        harness: Some("omp".to_string()),
+        adapter: Some("harness".to_string()),
+        persist_catalog: true,
+        ..Default::default()
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--stdin" => use_stdin = true,
+            "--prompt" => req.prompt = next_val(args, &mut i, "--prompt")?.to_string(),
+            "--root" => req.root = Some(PathBuf::from(next_val(args, &mut i, "--root")?)),
+            "--harness" => req.harness = Some(next_val(args, &mut i, "--harness")?.to_string()),
+            "--adapter" => req.adapter = Some(next_val(args, &mut i, "--adapter")?.to_string()),
+            "--signature" => req.signature_string = Some(next_val(args, &mut i, "--signature")?.to_string()),
+            "--no-persist" => req.persist_catalog = false,
+            "--json" => as_json = true,
+            other if !other.starts_with('-') && req.prompt.is_empty() => req.prompt = other.to_string(),
+            other => return Err(format!("prompt translate: unknown arg {other:?}")),
+        }
+        i += 1;
+    }
+    if use_stdin {
+        req.prompt = read_stdin_to_string()?;
+    }
+    Ok((req, as_json))
+}
+
+fn cli_translate(args: &[String]) -> ExitCode {
+    let (req, as_json) = match parse_translate_args(args) {
+        Ok(parsed) => parsed,
+        Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
+    };
+    match crate::translator::translate_prompt(&req) {
+        Ok(res) if as_json => {
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Ok(res) => {
+            println!("{}", res.translated_prompt);
+            ExitCode::SUCCESS
+        }
+        Err(e) => { eprintln!("prompt translate: {e}"); ExitCode::from(2) }
+    }
+}
+
+fn parse_scope_args(rest: &[String]) -> (PathBuf, dmb_state::scope_contract::ScopeContract) {
+    let mut root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut contract = dmb_state::scope_contract::ScopeContract {
+        active: true,
+        name: "active-delta".to_string(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+    let mut i = 0;
+    while i < rest.len() {
+        let key = rest[i].as_str();
+        let Ok(val) = next_val(rest, &mut i, key) else {
+            i += 1;
+            continue;
+        };
+        apply_scope_flag(key, val, &mut root, &mut contract);
+        i += 1;
+    }
+    (root, contract)
+}
+
+fn apply_scope_flag(
+    key: &str,
+    val: &str,
+    root: &mut PathBuf,
+    contract: &mut dmb_state::scope_contract::ScopeContract,
+) {
+    match key {
+        "--root" => *root = PathBuf::from(val),
+        "--name" => contract.name = val.to_string(),
+        "--delta" => contract.delta_objective = val.to_string(),
+        "--anchor" => contract.anchors.push(dmb_state::scope_contract::AnchorPin {
+            path: val.to_string(),
+            kind: "code".to_string(),
+            reason: "Pinned read-only anchor".to_string(),
+            read_only: true,
+        }),
+        "--allow" => contract.allow_paths.push(val.to_string()),
+        "--forbid" => contract.forbid_paths.push(val.to_string()),
+        "--max-files" => contract.max_files = val.parse().unwrap_or(0),
+        "--max-lines" => contract.max_changed_lines = val.parse().unwrap_or(0),
+        _ => {}
+    }
+}
+
+fn cli_scope(args: &[String]) -> ExitCode {
+    let sub = args.first().map(String::as_str).unwrap_or("show");
+    let rest = args.get(1..).unwrap_or(&[]);
+    let (root, contract) = parse_scope_args(rest);
+    match sub {
+        "show" | "status" => {
+            let loaded = dmb_state::scope_contract::load_scope_contract(&root).unwrap_or_default();
+            println!("{}", serde_json::to_string_pretty(&loaded).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        "clear" => match dmb_state::scope_contract::clear_scope_contract(&root) {
+            Ok(removed) => { println!("{}", json!({"ok": true, "removed": removed})); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("prompt scope clear: {e}"); ExitCode::from(2) }
+        },
+        "set" => match dmb_state::scope_contract::save_scope_contract(&root, &contract) {
+            Ok(path) => {
+                println!("{}", json!({"ok": true, "path": path.to_string_lossy(), "contract": contract}));
+                ExitCode::SUCCESS
+            }
+            Err(e) => { eprintln!("prompt scope set: {e}"); ExitCode::from(2) }
+        },
+        other => { eprintln!("prompt scope: expected show|set|clear (got {other:?})"); ExitCode::from(2) }
+    }
+}
+
+fn cli_rot(args: &[String]) -> ExitCode {
+    let mut input = crate::translator::ContextRotInput::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--turns" => if let Ok(v) = next_val(args, &mut i, "--turns") { input.turn_count = v.parse().unwrap_or(0); },
+            "--tokens" => if let Ok(v) = next_val(args, &mut i, "--tokens") { input.total_tokens = v.parse().unwrap_or(0); },
+            "--failed-runs" => if let Ok(v) = next_val(args, &mut i, "--failed-runs") { input.failed_runs = v.parse().unwrap_or(0); },
+            "--consecutive-failures" => if let Ok(v) = next_val(args, &mut i, "--consecutive-failures") { input.consecutive_failures = v.parse().unwrap_or(0); },
+            "--scope-violations" => if let Ok(v) = next_val(args, &mut i, "--scope-violations") { input.scope_violations = v.parse().unwrap_or(0); },
+            "--loss-nodes" => if let Ok(v) = next_val(args, &mut i, "--loss-nodes") { input.loss_nodes = v.parse().unwrap_or(0); },
+            _ => {}
+        }
+        i += 1;
+    }
+    let report = crate::translator::assess_context_rot(&input);
+    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    ExitCode::SUCCESS
+}
+
+fn cli_checkpoint(args: &[String]) -> ExitCode {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    let mut root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut label = "parallel-run".to_string();
+    let mut ref_name = String::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--root" => if let Ok(v) = next_val(rest, &mut i, "--root") { root = PathBuf::from(v); },
+            "--label" => if let Ok(v) = next_val(rest, &mut i, "--label") { label = v.to_string(); },
+            "--ref" => if let Ok(v) = next_val(rest, &mut i, "--ref") { ref_name = v.to_string(); },
+            _ => {}
+        }
+        i += 1;
+    }
+    match sub {
+        "create" => match crate::translator::create_pre_parallel_git_checkpoint(&root, &label) {
+            Ok(rec) => { println!("{}", serde_json::to_string_pretty(&rec).unwrap_or_default()); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("prompt checkpoint create: {e}"); ExitCode::from(2) }
+        },
+        "list" => match crate::translator::list_git_checkpoints(&root) {
+            Ok(recs) => { println!("{}", serde_json::to_string_pretty(&json!({"checkpoints": recs})).unwrap_or_default()); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("prompt checkpoint list: {e}"); ExitCode::from(2) }
+        },
+        "rollback" => match crate::translator::rollback_git_checkpoint(&root, &ref_name) {
+            Ok(sha) => { println!("{}", json!({"ok": true, "restored_sha": sha, "ref_name": ref_name})); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("prompt checkpoint rollback: {e}"); ExitCode::from(2) }
+        },
+        other => {
+            eprintln!("prompt checkpoint: expected create|list|rollback (got {other:?})");
             ExitCode::from(2)
         }
     }
