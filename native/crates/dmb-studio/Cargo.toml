@@ -7,6 +7,8 @@ description = "Self-hosted Deepmode Studio in Rust (LangSmith + LangGraph + Open
 
 [dependencies]
 dmb-core = { workspace = true }
+dmb-state = { workspace = true }
+dmb-orchestrate = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }

@@ -74,6 +74,8 @@ pub struct MatchRecord {
     pub winner_index: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_checkpoint: Option<dmb_orchestrate::translator::GitCheckpointRecord>,
     pub candidates: Vec<CandidateResult>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -249,13 +251,24 @@ impl Manager {
             });
         }
 
+        let match_uuid = Uuid::new_v4().to_string();
+        let pre_run_checkpoint = dmb_orchestrate::translator::create_pre_parallel_git_checkpoint(
+            Path::new(&repo_root),
+            &format!("arena-{}", &match_uuid[..8]),
+        )
+        .ok();
+        if let Some(cp) = &pre_run_checkpoint {
+            let _ = self.store.record_git_checkpoint(cp, &match_uuid);
+        }
+
         let match_rec = MatchRecord {
-            id: Uuid::new_v4().to_string(),
+            id: match_uuid,
             prompt: req.prompt.clone(),
             repo_root: repo_root.clone(),
             status: "running".to_string(),
             winner_index: -1,
             merged_index: None,
+            pre_run_checkpoint,
             candidates,
             created_at: now_iso(),
             finished_at: String::new(),

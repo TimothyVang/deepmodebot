@@ -3,6 +3,7 @@ pub mod langgraph;
 pub mod langsmith;
 pub mod memory_rules;
 pub mod sandbox_mcp;
+pub mod translator_canvas;
 
 use crate::arena;
 use crate::config::RuntimeConfig;
@@ -202,6 +203,54 @@ impl Server {
             .route(
                 "/api/studio/prompts",
                 any(analytics_prompts::handle_studio_prompts),
+            )
+            .route(
+                "/api/studio/translator/translate",
+                post(translator_canvas::handle_translator_translate),
+            )
+            .route(
+                "/api/studio/canvas",
+                any(translator_canvas::handle_canvas_root),
+            )
+            .route(
+                "/api/studio/canvas/:id",
+                any(translator_canvas::handle_canvas_by_id),
+            )
+            .route(
+                "/api/studio/canvas/:id/nodes",
+                any(translator_canvas::handle_canvas_nodes_root),
+            )
+            .route(
+                "/api/studio/canvas/:id/nodes/:node_id",
+                any(translator_canvas::handle_canvas_node_by_id),
+            )
+            .route(
+                "/api/studio/canvas/:id/upload",
+                post(translator_canvas::handle_canvas_upload),
+            )
+            .route(
+                "/api/studio/canvas-media/:canvas_id/:filename",
+                get(translator_canvas::handle_canvas_media),
+            )
+            .route(
+                "/api/studio/scope",
+                any(translator_canvas::handle_studio_scope),
+            )
+            .route(
+                "/api/studio/threads/:id/rot",
+                get(translator_canvas::handle_thread_rot),
+            )
+            .route(
+                "/api/studio/threads/:id/nuke-context",
+                post(translator_canvas::handle_thread_nuke_context),
+            )
+            .route(
+                "/api/studio/checkpoints",
+                any(translator_canvas::handle_studio_checkpoints),
+            )
+            .route(
+                "/api/studio/checkpoints/rollback",
+                post(translator_canvas::handle_studio_checkpoint_rollback),
             )
             .route(
                 "/api/studio/analytics",

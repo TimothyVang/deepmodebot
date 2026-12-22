@@ -20,6 +20,19 @@ use url::Url;
 
 pub const VERSION: &str = dmb_core::VERSION;
 
+fn resolve_effective_repo_root(explicit_repo: &str, fallback_root: &str, loaded_root: &str) -> String {
+    let chosen = if !explicit_repo.trim().is_empty() {
+        explicit_repo
+    } else if !loaded_root.trim().is_empty() && std::path::Path::new(loaded_root).is_dir() {
+        loaded_root
+    } else {
+        fallback_root
+    };
+    dmb_core::paths::real_path(std::path::Path::new(chosen))
+        .to_string_lossy()
+        .to_string()
+}
+
 pub fn boot(repo_root: &str) -> Result<Arc<api::Server>, String> {
     let root = if repo_root.is_empty() {
         std::env::current_dir()
@@ -28,7 +41,8 @@ pub fn boot(repo_root: &str) -> Result<Arc<api::Server>, String> {
     } else {
         repo_root.to_string()
     };
-    let cfg = config::RuntimeConfig::load(&root);
+    let mut cfg = config::RuntimeConfig::load(&root);
+    cfg.repo_root = resolve_effective_repo_root(repo_root, &root, &cfg.repo_root);
     boot_with_config(cfg)
 }
 
@@ -241,6 +255,7 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
             repo.clone()
         };
         let mut cfg = config::RuntimeConfig::load(&root);
+        cfg.repo_root = resolve_effective_repo_root(&repo, &root, &cfg.repo_root);
         if !addr.is_empty() {
             cfg.bind_addr = addr.clone();
         }

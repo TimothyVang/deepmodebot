@@ -1590,6 +1590,7 @@ async fn test_adversarial_hardening_host_get_mcp_containment_symlink_and_merge()
             status: "completed".to_string(),
             winner_index: 0,
             merged_index: None,
+            pre_run_checkpoint: None,
             candidates: vec![dmb_studio::arena::CandidateResult {
                 index: 0,
                 label: "cand-0".to_string(),
