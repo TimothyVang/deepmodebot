@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "deepmodebot research lacked persistent caching, ingestion prompt-injection defense, deterministic multi-domain query routing, iterative question bank, lexical/counterfactual claim verification, contradiction tracking, and canonical citation repair",
+    "domain": "research",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-net/src/lib.rs",
+      "native/crates/dmb-net/src/research_cache.rs",
+      "native/crates/dmb-net/src/research_engine.rs",
+      "native/crates/dmb-net/src/research_guard.rs",
+      "native/crates/dmb-net/src/research_router.rs",
+      "native/dmb-gate/src/gap.rs",
+      "native/dmb-gate/src/lib.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 59,
+    "policy": "hardcore-deep-research",
+    "predicted": [],
+    "proposal_sha256": "1995659cdbec259a37dec8afd64ba2f17fbb4224ccd2ce45285fa322d53c2af3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 59,
+    "what": "Upgrade deepmodebot native Rust deep research engine with SQLite WAL search cache, fail-closed prompt-injection guard, multi-domain query router, iterative question bank, lexical and counterfactual claim support, contradiction ledger, canonical citation auditing, and unified CLI routing"
+  },
+  "name": "deepmodebot research lacked persistent caching, ingestion prompt-injection defense, deterministic multi-domain query routing, iterative question bank, lexical/counterfactual claim verification, contradiction tracking, and canonical citation repair",
+  "opened_round": 1,
+  "problem_id": "P-96ca1f23",
+  "proposal_id": "r1-s1-1995659cdb",
+  "schema_version": 1
+}

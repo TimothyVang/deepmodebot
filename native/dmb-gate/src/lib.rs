@@ -56,7 +56,7 @@ pub fn print_help() {
            dmb-gate skill-check [--root REPO] [DIR ...] [--json]\n\
            dmb-gate map [--root DIR] [--out FILE] [--json]\n\
            dmb-gate guard [--root DIR] [--path TARGET]\n\
-           dmb-gate gap <scan|init-research|record-claim|record-gap|verify-research> [--root DIR] [--advisory] [--json]\n\
+           dmb-gate gap <scan|init-research|add-question|update-question|record-claim|curate-claim|record-contradiction|record-gap|status|check-citations|verify-research> [--root DIR] [--json] (gap --help for flags)\n\
            dmb-gate worker <init-slice|check-write|verify-receipt> --root DIR --worker ID ...\n\
            dmb-gate f2p <verify|freeze> --root DIR ...\n\
            dmb-gate mutate [run] --root DIR --base REF [--test-cmd CMD] [--max-mutants N] [--json]\n\
