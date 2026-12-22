@@ -2,6 +2,7 @@ use crate::cli::{
     atomic_write_text_contained, ensure_contained, ensure_scratch_gitignore,
     is_symlink_or_junction, is_valid_slug, next_val, read_stdin_to_string, reject_unsafe_root,
 };
+use crate::seeds::{analyze_seeds, is_defect_fix, strip_reference_links};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -234,9 +235,7 @@ struct TournamentRegexes {
     perf_issue: Regex,
     new_app: Regex,
     behavior_hint: Regex,
-    bug_fix: Regex,
-    fix_word: Regex,
-    fix_all: Regex,
+    build_request: Regex,
 }
 
 fn rx() -> &'static TournamentRegexes {
@@ -252,7 +251,7 @@ fn rx() -> &'static TournamentRegexes {
             r"(?i)(?:^\s*tournament\b|\b(?:run|start|use|hold|do|launch)\s+(?:a\s+|the\s+)?(?:agent\s+|idea\s+|design\s+|architecture\s+|research\s+)?tournament\b|\btournament\s+(?:mode|bracket|debate|of\s+ideas|to\s+decide|on\s+(?:our|this|the)|and\s+(?:build|implement|let|wait|create|deliver|only))\b|\barena\s+debate\b|\bdebate\s+(?:research|architecture|design|system|ideas|the\s+best)\b|\b(?:architecture|architectural|research)\s+(?:gaps?|blind\s*spots?)\b|\bblind\s*spots?\b|\bwhat\s+(?:are\s+we|is\s+this\s+repo)\s+missing\b|\bpropose\s+the\s+best\s+(?:system|architecture|research|design|approach)\b|\bbest\s+(?:sota\s+)?research\s+ideas?\b|\bcompete\b.*\b(?:ideas?|agents?|proposals?|designs?)\b|\bsota\s+(?:approach|architecture|methods?|ideas?|research)\b)",
         ).expect("valid regex"),
         open_ambition: Regex::new(
-            r"(?i)(?:\brethink\b|\bre-?architect\b|\bfrom\s+first\s+principles\b|\bnext[- ]gen(?:eration)?\b|\b10x\b|\bmake\s+(?:it|this|our\s+[\w\s-]+?)\s+(?:way\s+|much\s+)?(?:better|smarter|stronger|faster|modern)\b|\bupgrade\s+(?:our|the)\s+(?:architecture|system|agent|ai|stack|pipeline)\b|\bfix\s+(?:our|the)\s+(?:whole\s+)?(?:architecture|system|design)\b|\bhow\s+should\s+we\s+(?:evolve|redesign|rethink|architect)\b|\bwhat\s+should\s+we\s+build\s+next\b|\bfigure\s+out\s+the\s+best\s+(?:way|system|architecture|direction)\b|\bexplore\s+(?:research|architectural|design)\s+(?:directions|ideas|options)\b)",
+            r"(?i)(?:\brethink\b|\bre-?architect\b|\bfrom\s+first\s+principles\b|\bnext[- ]gen(?:eration)?\b|\b10x\b|\bmake\s+(?:it|this|our\s+[\w\s-]+?)\s+(?:way\s+|much\s+)?(?:better|smarter|stronger|faster|modern)\b|\bupgrade\s+(?:our|the)\s+(?:architecture|system|agent|ai|stack|pipeline)\b|\bfix\s+(?:our|the)\s+(?:whole\s+)?(?:architecture|system|design)\b|\bhow\s+(?:should|would|could)\s+(?:we|i)\s+(?:build|design|evolve|redesign|rethink|architect)\b|\bfind\s+better\s+(?:examples?|ideas?|ways?|repos?|approaches?)\b|\bwhat\s+should\s+we\s+build\s+next\b|\bfigure\s+out\s+the\s+best\s+(?:way|system|architecture|direction)\b|\bexplore\s+(?:research|architectural|design)\s+(?:directions|ideas|options)\b)",
         ).expect("valid regex"),
         concrete_action: Regex::new(
             r"(?i)\b(?:add|create|implement|wire|store|expose|render|show|support|track|remember|allow|parse|validate|export|send|delete|remove|update|change|sort|filter|replace|move|configure|set\s+up|enable|disable|hide|limit|block|log|notify|sync|import|download|upload|convert|converts|compute|enforce|deploy|provision|migrate|optimize|instrument)\b",
@@ -370,9 +369,7 @@ fn rx() -> &'static TournamentRegexes {
         perf_issue: Regex::new(r"\b(?:\d+(?:\.\d+)?x\s+slower|got\s+slower|slowness|p9[59]\s+(?:went\s+from|jumped|is\s+\d+|(?:tail\s+)?latency)|tail\s+latency|latency\s+(?:spike|regression)|cache\s+misses|memory\s+layout|hits\s+oom|n\+1\s+quer(?:y|ies)|(?:optimize|speed\s+up)\b.{0,45}\b(?:endpoint|route|query|queries|api|backend|server|db\s+pooling|memory\s+layout|throughput|latency|serialization|pool))\b").expect("valid regex"),
         new_app: Regex::new(r"\bnew\s+(?:app|tool|cli|service|site)\b").expect("valid regex"),
         behavior_hint: Regex::new(r"(?i)\bthat\s+\w+|\bfor\s+\w+ing\b").expect("valid regex"),
-        bug_fix: Regex::new(r"\b(?:find\s+out\s+why\s+and\s+fix|wrong\s+total|is\s+wrong|typo|bug|crash(?:es|ed|ing)?|fail(?:s|ed|ing)|throws?\b|broken|regression|error\b|500\b|redirect\s+loop|deadlock|race\s+condition|should\s+be|i'?m\s+(?:struggling|stuck)|struggling\s+with|stuck\s+on|keeps?\s+(?:breaking|failing|crashing)|does(?:n'?t|\s+not)\s+work|doesnt\s+work)\b").expect("valid regex"),
-        fix_word: Regex::new(r"\bfix\b").expect("valid regex"),
-        fix_all: Regex::new(r"\bfix\s+(?:everything|it\s+all)\b").expect("valid regex"),
+        build_request: Regex::new(r"\b(?:build|create|make|start|implement|port|ship|turn|app|tool|cli|service|agent|system)\b").expect("valid regex"),
     })
 }
 
@@ -386,6 +383,7 @@ fn matches_self_grill(text: &str) -> bool {
 
 pub fn count_concrete_anchors(prompt: &str) -> usize {
     let r = rx();
+    let prompt = &strip_reference_links(prompt);
     let mut hits: HashSet<String> = r
         .concrete_anchor
         .find_iter(prompt)
@@ -517,6 +515,7 @@ pub fn classify_prompt(prompt: &str, has_factory: bool, empty_dir: bool) -> Valu
     let text = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = text.to_ascii_lowercase();
     let anchors = count_concrete_anchors(&text);
+    let seeds = analyze_seeds(&text);
     let r = rx();
 
     let out = |mode: &str, intent: &str, vagueness: &str, reason: &str, checkpoint: bool| -> Value {
@@ -542,6 +541,8 @@ pub fn classify_prompt(prompt: &str, has_factory: bool, empty_dir: bool) -> Valu
             "panel_seats": panel_seats,
             "checkpoint_before_code": final_cp,
             "anchors": anchors,
+            "reference_seeds": seeds.seeds,
+            "de_anchor_required": seeds.de_anchor_required,
             "reason": reason,
         })
     };
@@ -816,8 +817,26 @@ pub fn classify_prompt(prompt: &str, has_factory: bool, empty_dir: bool) -> Valu
             );
         }
     }
-    if r.bug_fix.is_match(&lower) || (r.fix_word.is_match(&lower) && !r.fix_all.is_match(&lower)) {
+    if is_defect_fix(&text) {
         return out("bug-fix", "execute", "low", "Concrete defect reproduction and fix.", false);
+    }
+    if anchors == 0 && seeds.has_unpinned_link() {
+        if r.build_request.is_match(&lower) {
+            return out(
+                "prior-art",
+                "execute",
+                "medium",
+                "Build request seeded by an outside link starts at prior-art to compare it with alternatives.",
+                false,
+            );
+        }
+        return out(
+            "research",
+            "question",
+            "medium",
+            "An outside link without a build request needs a multi-source comparison.",
+            false,
+        );
     }
     if anchors >= 1 || (r.concrete_action.is_match(&text) && r.concrete_surface.is_match(&text)) {
         return out("feature", "execute", "low", "Concrete feature request with identifiable target behavior.", false);
@@ -919,6 +938,8 @@ pub struct TournamentState {
     pub slug: String,
     pub root: String,
     pub prompt: String,
+    #[serde(default)]
+    pub seed_blind_prompt: String,
     pub entrant_count: usize,
     pub entrants: Vec<Entrant>,
     pub matches: Vec<BracketMatch>,
@@ -1308,6 +1329,7 @@ pub fn init_tournament(
         slug: slug.to_string(),
         root: safe_root.to_string_lossy().to_string(),
         prompt: cleaned_prompt.to_string(),
+        seed_blind_prompt: analyze_seeds(cleaned_prompt).seed_blind_prompt,
         entrant_count: entrants.len(),
         entrants,
         matches,
@@ -1317,6 +1339,7 @@ pub fn init_tournament(
     save_state(&state_path, &safe_root, &state)?;
     Ok(json!({
         "dir": tdir.to_string_lossy().to_string(),
+        "seed_blind_prompt": state.seed_blind_prompt,
         "entrant_count": state.entrant_count,
         "entrants": state.entrants,
         "matches": state.matches,
