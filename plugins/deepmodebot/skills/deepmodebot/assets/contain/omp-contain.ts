@@ -7,10 +7,10 @@ import * as path from "node:path";
 const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
 const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
 const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
-// Stop content-hashes every untracked file for anti-tamper freshness; on a cold OS cache a single
-// fingerprint of a large untracked tree was measured at 15s, so it gets more than per-tool budgets.
+// Stop checks tree freshness and quality receipts; stay below omp's 30s extension handler timeout
+// (and above Rust's 20s stop recovery deadline) so child processes are reaped cleanly on stall.
 const HOOK_TIMEOUT_MS = 10_000;
-const STOP_HOOK_TIMEOUT_MS = 60_000;
+const STOP_HOOK_TIMEOUT_MS = 25_000;
 // Commit, push and merge commands re-check the spec board and the full-CI receipt, which hash the whole
 // tree; under load that outran the 10s budget and failed closed on a legitimate merge.
 const SHIP_HOOK_TIMEOUT_MS = 60_000;

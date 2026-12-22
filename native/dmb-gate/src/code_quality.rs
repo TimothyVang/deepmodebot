@@ -2,14 +2,16 @@ use crate::util::parallel_map;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::git::git as dmb_git;
 use dmb_core::paths::{atomic_write_text, real_path};
+use dmb_core::process::new_command;
 use dmb_core::time::now_iso8601;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -4955,14 +4957,116 @@ fn read_git_blob(root: &Path, git_ref: Option<&str>, rel: &str) -> Option<String
     (res.code == 0 && (res.stdout.len() as u64) <= MAX_SOURCE_BYTES).then_some(res.stdout)
 }
 
-fn read_head_source(root: &Path, rel: &str, staged: bool) -> Option<String> {
-    if is_skipped_artifact(rel) {
+fn parse_cat_file_record<R: BufRead>(reader: &mut R, max_bytes: u64) -> Option<Option<String>> {
+    let mut header = String::new();
+    if reader.read_line(&mut header).ok()? == 0 {
         return None;
     }
-    if staged {
-        return read_git_blob(root, Some(""), rel);
+    let line = header.trim_end_matches(['\r', '\n']);
+    let mut parts = line.split_whitespace();
+    let _oid = parts.next()?;
+    let kind = parts.next()?;
+    let Some(size_str) = parts.next() else {
+        return Some(None);
+    };
+    let size = size_str.parse::<u64>().ok()?;
+    if kind != "blob" || size > max_bytes {
+        io::copy(&mut reader.take(size.saturating_add(1)), &mut io::sink()).ok()?;
+        return Some(None);
     }
-    read_capped_source_file(&root.join(rel))
+    let mut buf = vec![0u8; size as usize];
+    reader.read_exact(&mut buf).ok()?;
+    let mut nl = [0u8; 1];
+    let _ = reader.read(&mut nl);
+    Some(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+fn read_git_blobs(root: &Path, git_ref: Option<&str>, rels: &[&str]) -> Vec<Option<String>> {
+    let mut out = vec![None; rels.len()];
+    let Some(r) = git_ref else {
+        return out;
+    };
+    let mut batch_indices = Vec::new();
+    let mut specs = Vec::new();
+    for (idx, rel) in rels.iter().enumerate() {
+        if is_skipped_artifact(rel) {
+            continue;
+        }
+        if rel.contains(['\n', '\r']) {
+            out[idx] = read_git_blob(root, Some(r), rel);
+            continue;
+        }
+        batch_indices.push(idx);
+        specs.push(format!("{r}:{rel}\n"));
+    }
+    if specs.is_empty() {
+        return out;
+    }
+    let mut cmd = new_command("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotePath=false", "cat-file", "--batch"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        for idx in batch_indices {
+            out[idx] = read_git_blob(root, Some(r), rels[idx]);
+        }
+        return out;
+    };
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let mut parsed = Vec::with_capacity(batch_indices.len());
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            if let Some(mut sin) = stdin {
+                for spec in &specs {
+                    if sin.write_all(spec.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        if let Some(sout) = stdout {
+            let mut reader = BufReader::new(sout);
+            for _ in 0..batch_indices.len() {
+                let Some(entry) = parse_cat_file_record(&mut reader, MAX_SOURCE_BYTES) else {
+                    break;
+                };
+                parsed.push(entry);
+            }
+        }
+        let _ = writer.join();
+    });
+    let ok = child.wait().is_ok_and(|s| s.success());
+    if !ok || parsed.len() != batch_indices.len() {
+        for idx in batch_indices {
+            out[idx] = read_git_blob(root, Some(r), rels[idx]);
+        }
+        return out;
+    }
+    for (idx, entry) in batch_indices.into_iter().zip(parsed) {
+        out[idx] = entry;
+    }
+    out
+}
+
+fn read_head_sources(root: &Path, rels: &[&str], staged: bool) -> Vec<Option<String>> {
+    if staged {
+        return read_git_blobs(root, Some(""), rels);
+    }
+    rels.iter()
+        .map(|rel| {
+            if is_skipped_artifact(rel) {
+                None
+            } else {
+                read_capped_source_file(&root.join(rel))
+            }
+        })
+        .collect()
 }
 
 fn build_diff_headline(
@@ -5148,13 +5252,19 @@ pub fn diff_repo(
     if !include_tests {
         files.retain(|f| !is_test_path(f));
     }
+    let rel_refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    let base_blobs = read_git_blobs(&resolved, resolved_base.as_deref(), &rel_refs);
+    let head_blobs = read_head_sources(&resolved, &rel_refs, staged);
     let mut base_fns = Vec::new();
     let mut head_fns = Vec::new();
-    for rel in &files {
-        if let Some(b_src) = read_git_blob(&resolved, resolved_base.as_deref(), rel) {
+    for (rel, (b_opt, h_opt)) in files
+        .iter()
+        .zip(base_blobs.into_iter().zip(head_blobs))
+    {
+        if let Some(b_src) = b_opt {
             base_fns.extend(analyze_source(rel, &b_src));
         }
-        if let Some(h_src) = read_head_source(&resolved, rel, staged) {
+        if let Some(h_src) = h_opt {
             head_fns.extend(analyze_source(rel, &h_src));
         }
     }
@@ -5486,9 +5596,12 @@ fn compute_code_tree_sha(
     }).unwrap_or_default();
     let mut buf = format!("checkout:{checkout:?}\nbase:{}\nmode:{}\n",
         revision.trim(), if staged { "staged" } else { "worktree" });
-    for rel in sorted {
-        let b_src = read_git_blob(root, base, rel);
-        let h_src = read_head_source(root, rel, staged);
+    let base_blobs = read_git_blobs(root, base, &sorted);
+    let head_blobs = read_head_sources(root, &sorted, staged);
+    for (rel, (b_src, h_src)) in sorted
+        .into_iter()
+        .zip(base_blobs.into_iter().zip(head_blobs))
+    {
         let b_hash = sha256_text(b_src.as_deref());
         let h_hash = sha256_text(h_src.as_deref());
         buf.push_str(&format!("{rel}|{b_hash}|{h_hash}\n"));
@@ -5501,13 +5614,12 @@ fn staged_differs_from_worktree(root: &Path, include_tests: bool) -> bool {
     if !include_tests {
         staged_files.retain(|f| !is_test_path(f));
     }
-    for rel in staged_files {
-        let idx_src = read_head_source(root, &rel, true)
-            .unwrap_or_default()
-            .replace("\r\n", "\n");
-        let wt_src = read_head_source(root, &rel, false)
-            .unwrap_or_default()
-            .replace("\r\n", "\n");
+    let rel_refs: Vec<&str> = staged_files.iter().map(String::as_str).collect();
+    let idx_blobs = read_head_sources(root, &rel_refs, true);
+    let wt_blobs = read_head_sources(root, &rel_refs, false);
+    for (idx_opt, wt_opt) in idx_blobs.into_iter().zip(wt_blobs) {
+        let idx_src = idx_opt.unwrap_or_default().replace("\r\n", "\n");
+        let wt_src = wt_opt.unwrap_or_default().replace("\r\n", "\n");
         if idx_src != wt_src {
             return true;
         }
@@ -6211,10 +6323,20 @@ pub fn hook_check(
 }
 
 pub fn check_omp_stop(root: &Path, deadline: Instant) -> HookCheckResult {
-    let check = || evaluate_gate(root, None, false, &[], true, false);
-    let verdict = check();
+    let mut verdict = evaluate_gate(root, None, false, &[], true, false);
     if refresh_stale_worktree_receipt(root, &verdict, deadline) {
-        return check().into();
+        let resolved = real_path(root);
+        let (fresh, _) = check_receipt_freshness(&resolved, &verdict.code_tree_sha, false);
+        if fresh {
+            verdict.passed = true;
+            verdict.block = false;
+            verdict.receipt_fresh = true;
+            verdict.verdict = "CODE_QUALITY_PASSED".to_string();
+            verdict.status = "cq ok".to_string();
+            verdict.reason.clear();
+        } else {
+            verdict = evaluate_gate(root, None, false, &[], true, false);
+        }
     }
     verdict.into()
 }
@@ -6889,6 +7011,28 @@ mod tests {
         .expect("write app.py");
         repo.commit_all("base");
         repo
+    }
+
+    #[test]
+    fn read_git_blobs_matches_single_blob_reads() {
+        let repo = TempRepo::new("batched-blobs");
+        repo.init_git();
+        fs::write(repo.0.join("app.js"), "function realFn(x) { return x + 1; }\n").unwrap();
+        fs::write(repo.0.join("vendor.min.js"), "function minified(x){return x?1:0;}\n").unwrap();
+        let huge = format!("function hugeFn() {{\n{}\n}}\n", "  let x = 1;\n".repeat(200_000));
+        assert!(huge.len() as u64 > MAX_SOURCE_BYTES);
+        fs::write(repo.0.join("huge.js"), &huge).unwrap();
+        repo.commit_all("blobs");
+
+        let batched = read_git_blobs(
+            &repo.0,
+            Some("HEAD"),
+            &["app.js", "missing.js", "vendor.min.js", "huge.js"],
+        );
+        assert_eq!(batched[0], read_git_blob(&repo.0, Some("HEAD"), "app.js"));
+        assert!(batched[1].is_none());
+        assert!(batched[2].is_none());
+        assert!(batched[3].is_none());
     }
 
     #[test]
@@ -7573,9 +7717,12 @@ pub fn guarded_chain(raw: &str, active: bool) -> Result<String, String> {
         let report = analyze_root(&repo.0, &[], false);
         let scanned_files: Vec<&str> = report.files.iter().map(|f| f.file.as_str()).collect();
         assert_eq!(scanned_files, vec!["app.js"], "only app.js should be scanned: {scanned_files:?}");
-        assert!(read_head_source(&repo.0, "vendor.min.js", false).is_none());
-        assert!(read_head_source(&repo.0, "dist.bundle.js", false).is_none());
-        assert!(read_head_source(&repo.0, "huge.js", false).is_none());
+        let head_reads = read_head_sources(
+            &repo.0,
+            &["vendor.min.js", "dist.bundle.js", "huge.js"],
+            false,
+        );
+        assert!(head_reads.iter().all(Option::is_none));
 
         // Hand-edited vague/short/repetitive acks in acks.json (even with recomputed digest) must be flagged as tampered.
         let cq_dir = state_dir(&repo.0, true).unwrap();
