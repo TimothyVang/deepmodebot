@@ -34,7 +34,7 @@ fn print_help() {
            prove          Verify Spec-to-100 proof command(s) and refresh the code-quality diff receipt\n\
            checkpoint     Print Deepwork status + code-quality summary, or --pause to unblock WIP commits & Stop\n\
            resume         Attach session (if given), clear paused state, and print <=10-line resume banner\n\
-           research       Multi-source & university research (search|sources|init-research|record-claim|record-gap|verify-research)\n\
+           research       Adversarial research engine (search|sources|route|guard|cache-stats|init-research|add-question|update-question|record-claim|curate-claim|record-contradiction|record-gap|status|check-citations|verify-research)\n\
            setup          Install the plugin into detected tools (claude, omp, codex, agy), PATH bin, auto-update, and bootstrap repo\n\
            init           Bootstrap a project (.deepmodebot/ci.yml, policy.xml, memory DB, AGENTS.md/CLAUDE.md)\n\
            gate [sub]     Parallel Rust gate engine (slop|guardrails|reward|spec|quality|sim|ci|perf|bench|ui|taste-init|visual-gate|motion|motion-diff|seo|docs|sec|cleanup|agents|skill-check|map|guard|gap|rules|worker|f2p|mutate|arena)\n\
@@ -1491,27 +1491,51 @@ fn cmd_mcp(rest: &[String]) -> ExitCode {
     }
 }
 
+const RESEARCH_HELP: &str = "Usage: dmb research <subcommand> [options]
+
+Discovery (dmb-net):
+  search                Concurrent multi-source search (--query, --preset, --sources, --university, --peer-reviewed, --since, --limit,
+                        --auto-route, --no-cache, --cache-ttl, --cache-dir, --no-guard, --api-base)
+  sources               Browse the curated source catalog (--query, --domain, --university-only, --live-only, --peer-reviewed-only)
+  route                 Map a query to source domains and adapters (--query)
+  guard                 Scan fetched text for prompt-injection payloads (--path FILE | --text TEXT, --strict)
+  cache-stats           Inspect or maintain the research cache (--cache-dir, --prune, --clear)
+
+Ledger (dmb-gate gap; address a ledger with --dir DIR or --root ROOT --slug SLUG):
+  init-research         Create .scratch/research/<slug>/ledger.json + repo gap baseline (--question, --sources, --scope-entities)
+  add-question          Add a question-bank entry (--question, --id, --priority high|medium|low, --discovered-by, --force)
+  update-question       Update a question (--id, --status pending|in_progress|resolved|failed|discarded, --priority, --error)
+  record-claim          Record a receipt-backed claim (--id, --claim, --evidence-tier, --primary-receipt, --disconfirmation-probe,
+                        --disconfirmation-result, --caveat, --question-id, --curation, --tags, --counterfactual, --specific-to-source)
+  curate-claim          Set curation status/tags (--id, --status raw|curated|discarded, --tags)
+  record-contradiction  Record a claim conflict (--claim-a, --claim-b, --summary, --id, --status open|resolved, --resolution, --resolution-question)
+  record-gap            Record a SOTA-vs-repo gap row (--id, --capability, --source-ref, --repo-state, --repo-evidence, --priority, --leverage)
+  status                Readiness digest: questions, claims, contradictions, gaps, uncovered scope, blockers
+  check-citations       Audit a report's [n] citations against canonical receipts (--file, --repair, --strict)
+  verify-research       Gate the ledger (--strict, --require-gap-matrix, --min-support, --render [OUT.md])
+
+All subcommands accept --json.";
+
 fn cmd_research(rest: &[String]) -> ExitCode {
     match rest.first().map(String::as_str) {
+        None | Some("-h" | "--help" | "help") => {
+            println!("{RESEARCH_HELP}");
+            ExitCode::SUCCESS
+        }
         Some("search") => {
             let mut net_args = Vec::with_capacity(rest.len());
             net_args.push("research".to_string());
             net_args.extend(rest[1..].iter().cloned());
-            return dmb_net::run_cli(&net_args);
+            dmb_net::run_cli(&net_args)
         }
-        Some("sources") => {
-            return dmb_net::run_cli(rest);
+        Some("sources" | "route" | "guard" | "cache-stats") => dmb_net::run_cli(rest),
+        Some(_) => {
+            let mut forwarded = Vec::with_capacity(rest.len() + 1);
+            forwarded.push("gap".to_string());
+            forwarded.extend(rest.iter().cloned());
+            dmb_gate::run_cli(&forwarded)
         }
-        _ => {}
     }
-    let mut forwarded = Vec::with_capacity(rest.len() + 1);
-    forwarded.push("gap".to_string());
-    if rest.is_empty() {
-        forwarded.push("--help".to_string());
-    } else {
-        forwarded.extend(rest.iter().cloned());
-    }
-    dmb_gate::run_cli(&forwarded)
 }
 
 fn dispatch_deepwork(first: &str, rest: &[String]) -> Option<ExitCode> {

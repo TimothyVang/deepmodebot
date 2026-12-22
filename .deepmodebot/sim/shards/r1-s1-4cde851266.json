@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Research prompts listed only init/record/verify, so agents skipped question coverage, contradiction tracking, and citation repair that the Rust ledger now enforces",
+    "domain": "research",
+    "files": [
+      "plugins/deepmodebot/skills/research/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md",
+      "plugins/deepmodebot/agents/researcher.md",
+      "plugins/deepmodebot/commands/research.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "harness-docs",
+    "predicted": [],
+    "proposal_sha256": "4cde85126664ff9b168bcf02ac6eaf3ce852ca7020bf95589f7218da03a63463",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Sync research prompts to the upgraded dmb research ledger: question bank, lexical support gate, contradictions, curation, citation audit, and status digest"
+  },
+  "name": "Research prompts listed only init/record/verify, so agents skipped question coverage, contradiction tracking, and citation repair that the Rust ledger now enforces",
+  "opened_round": 1,
+  "problem_id": "P-922dfe55",
+  "proposal_id": "r1-s1-4cde851266",
+  "schema_version": 1
+}

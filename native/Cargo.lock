@@ -440,6 +440,7 @@ dependencies = [
  "hmac",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
