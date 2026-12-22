@@ -58,6 +58,8 @@ pub struct TranslateResult {
     pub pinned_refs: Vec<PinnedVisualRef>,
     pub scope_contract: Option<ScopeContract>,
     pub catalog_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_pinned_ids: Vec<String>,
     pub translated_prompt: String,
 }
 
@@ -120,7 +122,83 @@ pub fn is_vague_prompt(prompt: &str) -> bool {
     analyze_vagueness(prompt).0
 }
 
+pub fn is_read_only_prompt(prompt: &str) -> bool {
+    let lower = prompt.trim().to_ascii_lowercase();
+    let explicit_read_only = [
+        "without editing", "do not edit", "don't edit", "no edits", "without modifying",
+        "do not modify", "explain how to", "describe how to", "how would you", "just explain",
+    ];
+    if explicit_read_only.iter().any(|phrase| lower.contains(phrase)) {
+        return true;
+    }
+    let edit_verbs = [
+        "fix", "add", "build", "create", "implement", "refactor", "edit", "update", "change",
+        "patch", "write", "delete", "remove", "make", "improve", "upgrade", "optimize", "wire",
+        "install", "migrate",
+    ];
+    if edit_verbs.iter().any(|v| {
+        lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| tok == *v)
+    }) {
+        return false;
+    }
+    let read_prefixes = [
+        "summarize", "explain", "describe", "review", "audit", "list", "inspect", "show",
+        "read", "what is", "what are", "how does", "how do", "why does", "where is", "trace",
+        "compare", "analyze",
+    ];
+    read_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(&format!(" {p} ")))
+}
+
+fn read_only_signature_for_domain(domain_label: &str, raw_prompt: &str) -> SpecSignature {
+    let instructions = format!(
+        "Perform read-only analysis in the `{domain_label}` domain using verified files and \
+         domain terminology. Do NOT edit files or propose unrequested patches. \
+         Original operator question: \"{}\"",
+        raw_prompt.trim().replace('\n', " ")
+    );
+    let fields = vec![
+        SignatureField::input(
+            "operator_intent",
+            FieldType::Str,
+            "Read-only operator question preserved verbatim.",
+        )
+        .with_constraints(FieldConstraints {
+            min_length: Some(3),
+            required: true,
+            ..Default::default()
+        }),
+        SignatureField::input(
+            "domain_500_grounding",
+            FieldType::Json,
+            "Relevant domain subsystems, expert vocabulary, and inspection lenses.",
+        ),
+        SignatureField::input(
+            "visual_video_anchors",
+            FieldType::List(Box::new(FieldType::Image)),
+            "Pinned reference images or videos for read-only inspection.",
+        )
+        .with_constraints(FieldConstraints {
+            required: false,
+            ..Default::default()
+        }),
+        SignatureField::output(
+            "grounded_analysis",
+            FieldType::Str,
+            "Evidence-backed answer using exact domain terms and observed behavior.",
+        ),
+        SignatureField::output(
+            "evidence_citations",
+            FieldType::Str,
+            "Exact file:line anchors and commands supporting every claim.",
+        ),
+    ];
+    SpecSignature::new("DeepmodeReadOnlyTranslator", instructions, fields)
+}
+
 fn default_signature_for_domain(domain_label: &str, raw_prompt: &str) -> SpecSignature {
+    if is_read_only_prompt(raw_prompt) {
+        return read_only_signature_for_domain(domain_label, raw_prompt);
+    }
     let instructions = format!(
         "Translate and execute the operator's intent in the `{domain_label}` domain using \
          strict specification-syntax separation, pinned visual/video anchors, domain-grounded \
@@ -194,8 +272,9 @@ fn format_compact_grounding(
     catalog: &Domain500Catalog,
     pinned_ids: &[String],
     catalog_path: Option<&str>,
-) -> String {
+) -> (String, Vec<String>) {
     let mut lines = Vec::new();
+    let mut unmatched_pins = Vec::new();
     lines.push(format!(
         "Primary Domain: {} ({}) | Secondary: {} | Total Unique Entries: {}/{}",
         catalog.primary_domain_label,
@@ -209,9 +288,21 @@ fn format_compact_grounding(
     }
 
     if !pinned_ids.is_empty() {
-        lines.push("Operator-Pinned Domain Terms & Gaps:".to_string());
-        for entry in &catalog.entries {
-            if pinned_ids.iter().any(|id| id.eq_ignore_ascii_case(&entry.id)) {
+        let mut matched = Vec::new();
+        for pin_id in pinned_ids {
+            if let Some(entry) = catalog
+                .entries
+                .iter()
+                .find(|e| e.id.eq_ignore_ascii_case(pin_id))
+            {
+                matched.push(entry);
+            } else {
+                unmatched_pins.push(pin_id.clone());
+            }
+        }
+        if !matched.is_empty() {
+            lines.push("Operator-Pinned Domain Terms & Gaps:".to_string());
+            for entry in matched {
                 lines.push(format!(
                     "  - [{}][{}][{}] {} ({}) -> {}",
                     entry.id,
@@ -264,7 +355,7 @@ fn format_compact_grounding(
         ));
     }
 
-    lines.join("\n")
+    (lines.join("\n"), unmatched_pins)
 }
 
 fn format_scope_block(scope: &ScopeContract) -> String {
@@ -333,6 +424,44 @@ fn persist_domain_500_catalog(root: &Path, prompt: &str, catalog: &Domain500Cata
     Some(format!(".scratch/translator/{filename}"))
 }
 
+fn bind_signature_inputs(
+    sig: &SpecSignature,
+    raw_prompt: &str,
+    grounding_text: &str,
+    ref_lines: &[String],
+    scope_text: &str,
+) -> Vec<(String, String)> {
+    let visual_text = if ref_lines.is_empty() {
+        "None pinned yet (attach images/videos in Deepmode Studio Visual Canvas).".to_string()
+    } else {
+        ref_lines.join("\n")
+    };
+    let mut bound = vec![
+        ("operator_intent".to_string(), raw_prompt.to_string()),
+        ("domain_500_grounding".to_string(), grounding_text.to_string()),
+        ("visual_video_anchors".to_string(), visual_text.clone()),
+        ("scope_contract".to_string(), scope_text.to_string()),
+    ];
+    let has_default_intent = sig.input_fields().any(|f| f.name == "operator_intent");
+    for (idx, f) in sig.input_fields().enumerate() {
+        if bound.iter().any(|(k, _)| k == &f.name) {
+            continue;
+        }
+        let lower_n = f.name.to_ascii_lowercase();
+        let val = if !has_default_intent && idx == 0 {
+            raw_prompt.to_string()
+        } else if lower_n.contains("ref") || lower_n.contains("image") || lower_n.contains("video") {
+            visual_text.clone()
+        } else if lower_n.contains("scope") || lower_n.contains("anchor") || lower_n.contains("constraint") {
+            scope_text.to_string()
+        } else {
+            grounding_text.to_string()
+        };
+        bound.push((f.name.clone(), val));
+    }
+    bound
+}
+
 pub fn translate_prompt(req: &TranslateRequest) -> Result<TranslateResult, String> {
     let raw_prompt = req.prompt.trim().to_string();
     if raw_prompt.is_empty() {
@@ -372,7 +501,8 @@ pub fn translate_prompt(req: &TranslateRequest) -> Result<TranslateResult, Strin
     } else {
         None
     };
-    let grounding_text = format_compact_grounding(&catalog, &req.pinned_entry_ids, catalog_path.as_deref());
+    let (grounding_text, unmatched_pinned_ids) =
+        format_compact_grounding(&catalog, &req.pinned_entry_ids, catalog_path.as_deref());
     sig = sig.append_instructions(format!(
         "Ground all architectural decisions in the detected `{}` domain ({} unique subsystems/jargon/gaps synthesized; never ship shallow stubs).",
         catalog.primary_domain_label, catalog.unique_terms
@@ -451,19 +581,7 @@ pub fn translate_prompt(req: &TranslateRequest) -> Result<TranslateResult, Strin
             .unwrap_or(0),
     });
 
-    let bound_inputs = vec![
-        ("operator_intent".to_string(), raw_prompt.clone()),
-        ("domain_500_grounding".to_string(), grounding_text),
-        (
-            "visual_video_anchors".to_string(),
-            if ref_lines.is_empty() {
-                "None pinned yet (attach images/videos in Deepmode Studio Visual Canvas).".to_string()
-            } else {
-                ref_lines.join("\n")
-            },
-        ),
-        ("scope_contract".to_string(), scope_text),
-    ];
+    let bound_inputs = bind_signature_inputs(&sig, &raw_prompt, &grounding_text, &ref_lines, &scope_text);
     let translated_prompt =
         render_signature(&sig, adapter, harness, &bound_inputs, &req.pinned_refs);
     trace.push(RefinementEdit {
@@ -491,6 +609,7 @@ pub fn translate_prompt(req: &TranslateRequest) -> Result<TranslateResult, Strin
         pinned_refs: req.pinned_refs.clone(),
         scope_contract,
         catalog_path,
+        unmatched_pinned_ids,
         translated_prompt,
     })
 }
@@ -537,5 +656,59 @@ mod tests {
         assert!(res.translated_prompt.contains("<visual_anchor"));
         assert!(res.translated_prompt.contains("timestamp_sec=\"4\""));
         assert!(res.translated_prompt.contains("Harness Execution Contract (omp)"));
+    }
+
+    #[test]
+    fn translator_preserves_read_only_intent_and_custom_signature_payloads() {
+        let ro = translate_prompt(&TranslateRequest {
+            prompt: "summarize this repository".into(),
+            harness: Some("omp".into()),
+            adapter: Some("harness".into()),
+            persist_catalog: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(ro.signature.name, "DeepmodeReadOnlyTranslator");
+        assert!(ro.translated_prompt.contains("read-only"));
+        assert!(!ro.translated_prompt.contains("dmb spec init"));
+
+        let custom = translate_prompt(&TranslateRequest {
+            prompt: "explain why the boss sprite flickers".into(),
+            harness: Some("claude".into()),
+            adapter: Some("xml".into()),
+            signature_string: Some("question -> answer".into()),
+            persist_catalog: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(custom.translated_prompt.contains("<data name=\"question\""));
+        assert!(custom
+            .translated_prompt
+            .contains("explain why the boss sprite flickers"));
+
+        let ro_override = translate_prompt(&TranslateRequest {
+            prompt: "explain how to fix this without editing files".into(),
+            harness: Some("omp".into()),
+            adapter: Some("harness".into()),
+            persist_catalog: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(ro_override.signature.name, "DeepmodeReadOnlyTranslator");
+        assert!(!ro_override.translated_prompt.contains("dmb spec init"));
+
+        let extra_in = translate_prompt(&TranslateRequest {
+            prompt: "make boss slam stronger".into(),
+            harness: Some("omp".into()),
+            adapter: Some("xml".into()),
+            signature_string: Some("operator_intent, context -> answer".into()),
+            persist_catalog: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(extra_in.translated_prompt.contains("<data name=\"context\""));
+        assert!(!extra_in
+            .translated_prompt
+            .contains("name=\"context\" type=\"text/plain\" declared_type=\"str\" desc=\"Input context.\"></data>"));
     }
 }

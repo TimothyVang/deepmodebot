@@ -892,6 +892,26 @@ mod scope_contract_tests {
         let sid = format!("scope-test-{uniq}");
         fs::write(dir.join("src/anchor.rs"), "pub fn locked() {}\n").unwrap();
         fs::write(dir.join("src/delta.rs"), "pub fn ok() {}\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["config", "user.email", "test@local"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success()));
+        assert!(std::process::Command::new("git")
+            .args(["config", "user.name", "test"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success()));
+        assert!(std::process::Command::new("git")
+            .args(["add", "src/anchor.rs", "src/delta.rs"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success()));
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success()));
 
         let contract = ScopeContract {
             active: true,

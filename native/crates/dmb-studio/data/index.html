@@ -1499,6 +1499,7 @@ function renderCanvasGraph() {
 
     const card = el('div', {
       class: `vc-node st-${n.status || 'exploring'}${selectedNodeId === n.id ? ' selected' : ''}`,
+      'data-node-id': n.id,
       style: { left: (n.x || 40) + 'px', top: (n.y || 40) + 'px' },
       onclick: (e) => { if (!e.target.closest('button, video')) selectCanvasNode(n.id); }
     },
@@ -1564,8 +1565,9 @@ function renderCanvasGraph() {
 function selectCanvasNode(id, openInspector = false) {
   selectedNodeId = id;
   populateNodeEditor(id);
-  document.querySelectorAll('.vc-node').forEach(el => el.classList.remove('selected'));
-  renderCanvasGraph();
+  document.querySelectorAll('.vc-node').forEach(nodeEl => {
+    nodeEl.classList.toggle('selected', nodeEl.dataset.nodeId === id);
+  });
   if (openInspector) {
     const btn = document.querySelector('.vc-subtabs button[data-vtab="node"]');
     switchVibeInspector('node', btn);
@@ -1846,6 +1848,7 @@ async function runMetaTranslator() {
   const btn = document.getElementById('vt-run-btn');
   btn.disabled = true;
   document.getElementById('vt-status').textContent = 'Running 5-pass Meta-Prompt Functor + synthesizing 500 unique domain terms & gaps...';
+  const submittedKey = currentTranslationInputKey();
   try {
     const sigStr = document.getElementById('sig-string-in').value.trim();
     const res = await api('/api/studio/translator/translate', {
@@ -1864,10 +1867,22 @@ async function runMetaTranslator() {
       document.getElementById('vt-status').textContent = 'Translation error: ' + res.error;
       return;
     }
+    if (submittedKey !== currentTranslationInputKey()) {
+      return;
+    }
+    const validIds = new Set((res.domain_catalog?.entries || []).map(e => e.id));
+    for (const pid of Array.from(pinnedGapIds)) {
+      if (!validIds.has(pid)) pinnedGapIds.delete(pid);
+    }
+    res._inputKey = currentTranslationInputKey();
     lastTranslation = res;
     const cat = res.domain_catalog || {};
+    const droppedNote = (res.unmatched_pinned_ids || []).length
+      ? ` · Removed ${res.unmatched_pinned_ids.length} stale pin(s)`
+      : '';
     document.getElementById('vt-status').textContent =
       `Translated (${res.was_vague ? 'VAGUE->UPGRADED' : 'STRUCTURED'}) · Domain: ${cat.primary_domain_label || cat.primary_domain} · ${cat.unique_terms || 0}/${cat.total_entries || 0} unique entries · ${res.pinned_refs?.length || 0} pinned visual/video refs` +
+      droppedNote +
       (res.catalog_path ? ` · Saved: ${res.catalog_path}` : '');
     renderSpecInspector(res);
     renderDomain500List();
@@ -1882,7 +1897,7 @@ function renderSpecInspector(res) {
   if (!sigStrEl.value.trim()) {
     const ins = (sig.fields || []).filter(f => f.kind === 'input').map(f => f.name);
     const outs = (sig.fields || []).filter(f => f.kind === 'output').map(f => f.name);
-    sigStrEl.value = `${ins.join(', ')} -> ${outs.join(', ')}`;
+    sigStrEl.placeholder = `${ins.join(', ')} -> ${outs.join(', ')}`;
   }
   const fBox = document.getElementById('sig-fields-box');
   fBox.replaceChildren(...(sig.fields || []).map(f => el('span', { class: 'badge ' + (f.kind === 'input' ? 'info' : 'ok') }, `${f.kind === 'input' ? 'IN' : 'OUT'} ${f.name}`)));
@@ -1942,16 +1957,38 @@ async function copyTranslatedPrompt() {
   catch { document.getElementById('vt-status').textContent = 'Clipboard unavailable; copy from Compiled Harness Syntax panel.'; }
 }
 
+function currentTranslationInputKey() {
+  return JSON.stringify({
+    prompt: (document.getElementById('vt-prompt').value || '').trim(),
+    harness: document.getElementById('vt-harness').value,
+    adapter: document.getElementById('vt-adapter').value,
+    canvas: activeCanvasId || '',
+    sig: (document.getElementById('sig-string-in').value || '').trim(),
+    pins: Array.from(pinnedGapIds).sort(),
+  });
+}
+
 async function runTranslatedInThread() {
-  if (!lastTranslation) await runMetaTranslator();
-  if (!lastTranslation?.translated_prompt) return;
-  const harness = document.getElementById('vt-harness').value;
-  const th = await api('/threads', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ harness }) });
+  const keyBefore = currentTranslationInputKey();
+  if (!lastTranslation || lastTranslation._inputKey !== keyBefore) {
+    await runMetaTranslator();
+  }
+  if (!lastTranslation?.translated_prompt || lastTranslation._inputKey !== currentTranslationInputKey()) {
+    return;
+  }
+  const capturedPrompt = lastTranslation.translated_prompt;
+  const currentHarness = document.getElementById('vt-harness').value;
+  const th = await api('/threads', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ harness: currentHarness })
+  });
   if (!th.thread_id) { alert('Could not create thread'); return; }
   await loadThreads();
   document.querySelector('nav button[data-tab="threads"]').click();
   await selectThread(th.thread_id);
-  document.getElementById('chat-input').value = lastTranslation.translated_prompt;
+  document.getElementById('chat-input').value = capturedPrompt;
+  await sendPrompt();
 }
 
 async function loadScopeAndCheckpoints() {

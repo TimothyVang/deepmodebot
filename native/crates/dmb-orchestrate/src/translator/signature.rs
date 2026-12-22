@@ -564,6 +564,33 @@ pub fn render_signature(
     }
 }
 
+fn format_chat_constraints(c: &FieldConstraints) -> String {
+    let mut parts = Vec::new();
+    if !c.required {
+        parts.push("optional".to_string());
+    }
+    if let Some(min) = c.min_length {
+        parts.push(format!("min_len={min}"));
+    }
+    if let Some(max) = c.max_length {
+        parts.push(format!("max_len={max}"));
+    }
+    if let Some(pat) = &c.pattern {
+        parts.push(format!("pattern={pat}"));
+    }
+    if let Some(min_i) = c.min_items {
+        parts.push(format!("min_items={min_i}"));
+    }
+    if let Some(max_i) = c.max_items {
+        parts.push(format!("max_items={max_i}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", parts.join(", "))
+    }
+}
+
 fn render_chat_adapter(
     sig: &SpecSignature,
     input_values: &[(String, String)],
@@ -591,11 +618,13 @@ fn render_chat_adapter(
     }
     out.push_str("\n## Output Contract\n");
     for f in sig.output_fields() {
+        let c_txt = format_chat_constraints(&f.constraints);
         out.push_str(&format!(
-            "- **{}** (`{}`: `{}`): {}\n",
+            "- **{}** (`{}`: `{}`){}: {}\n",
             f.prefix,
             f.name,
             f.field_type.display_type(),
+            c_txt,
             f.desc
         ));
     }
@@ -648,8 +677,9 @@ fn render_xml_adapter(
             .find(|(k, _)| k == &f.name)
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
+        let c_attr = xml_constraints_attrs(&f.constraints);
         out.push_str(&format!(
-            "    <data name=\"{}\" type=\"{}\" declared_type=\"{}\" desc=\"{}\">{}</data>\n",
+            "    <data name=\"{}\" type=\"{}\" declared_type=\"{}\"{c_attr} desc=\"{}\">{}</data>\n",
             xml_escape(&f.name),
             f.field_type.mime_type(),
             xml_escape(&f.field_type.display_type()),
@@ -679,8 +709,9 @@ fn render_xml_adapter(
     out.push_str("  </input_slots>\n");
     out.push_str("  <output_schema>\n");
     for f in sig.output_fields() {
+        let c_attr = xml_constraints_attrs(&f.constraints);
         out.push_str(&format!(
-            "    <result name=\"{}\" type=\"{}\" declared_type=\"{}\" desc=\"{}\" />\n",
+            "    <result name=\"{}\" type=\"{}\" declared_type=\"{}\"{c_attr} desc=\"{}\" />\n",
             xml_escape(&f.name),
             f.field_type.mime_type(),
             xml_escape(&f.field_type.display_type()),
@@ -690,6 +721,29 @@ fn render_xml_adapter(
     out.push_str("  </output_schema>\n");
     out.push_str("</task_schema>\n");
     out
+}
+
+fn xml_constraints_attrs(c: &FieldConstraints) -> String {
+    let mut attrs = String::new();
+    if !c.required {
+        attrs.push_str(" required=\"false\"");
+    }
+    if let Some(min) = c.min_length {
+        attrs.push_str(&format!(" min_length=\"{min}\""));
+    }
+    if let Some(max) = c.max_length {
+        attrs.push_str(&format!(" max_length=\"{max}\""));
+    }
+    if let Some(pat) = &c.pattern {
+        attrs.push_str(&format!(" pattern=\"{}\"", xml_escape(pat)));
+    }
+    if let Some(min_i) = c.min_items {
+        attrs.push_str(&format!(" min_items=\"{min_i}\""));
+    }
+    if let Some(max_i) = c.max_items {
+        attrs.push_str(&format!(" max_items=\"{max_i}\""));
+    }
+    attrs
 }
 
 fn render_json_adapter(
@@ -709,42 +763,43 @@ fn render_json_adapter(
     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
+fn harness_header_read_only(harness: HarnessTarget) -> &'static str {
+    match harness {
+        HarnessTarget::Omp => "## Harness Execution Contract (omp · read-only)\n- Answer from verified files without editing code; cite exact `path:line` anchors.",
+        HarnessTarget::Claude => "## Harness Execution Contract (claude · read-only)\n- Read-only inspection; cite observed evidence without modifying files.",
+        HarnessTarget::Codex => "## Harness Execution Contract (codex · read-only)\n- Read-only analysis only; do not edit files or mutate workspace state.",
+        HarnessTarget::Agy => "## Harness Execution Contract (agy · read-only)\n- Inspect pinned references and repository files without making edits.",
+        HarnessTarget::Direct => "## Harness Execution Contract (direct · read-only)\n- Satisfy every declared read-only OutputField with verified citations.",
+    }
+}
+
+fn harness_header_edit(harness: HarnessTarget) -> &'static str {
+    match harness {
+        HarnessTarget::Omp => "## Harness Execution Contract (omp)\n- Lock Spec-to-100 proofs before edits (`dmb start` / `dmb spec init`).\n- Respect active `.deepmodebot/scope-contract.json` anchors & delta allow_paths.\n- Verify with real-artifact proof + `dmb prove` before yielding.",
+        HarnessTarget::Claude => "## Harness Execution Contract (claude)\n- Operate within declared Signature output fields and ScopeContract.\n- Inspect pinned visual/video reference slots before modifying UI or assets.\n- Prove every deliverable with executable commands.",
+        HarnessTarget::Codex => "## Harness Execution Contract (codex)\n- Execute bounded delta edits against declared allow_paths only.\n- Do not touch read-only anchor files; run targeted tests and report proof.",
+        HarnessTarget::Agy => "## Harness Execution Contract (agy)\n- Follow the multi-modal `<task_schema>` input slots and visual anchors.\n- Run full verification and record wins/losses against pinned references.",
+        HarnessTarget::Direct => "## Harness Execution Contract (direct)\n- Return every declared OutputField cleanly in order with zero omitted constraints.",
+    }
+}
+
 fn render_harness_adapter(
     sig: &SpecSignature,
     harness: HarnessTarget,
     input_values: &[(String, String)],
     pinned_refs: &[PinnedVisualRef],
 ) -> String {
-    let harness_header = match harness {
-        HarnessTarget::Omp => {
-            "## Harness Execution Contract (omp)\n\
-             - Lock Spec-to-100 proofs before edits (`dmb start` / `dmb spec init`).\n\
-             - Respect active `.deepmodebot/scope-contract.json` anchors & delta allow_paths.\n\
-             - Verify with real-artifact proof + `dmb prove` before yielding."
-        }
-        HarnessTarget::Claude => {
-            "## Harness Execution Contract (claude)\n\
-             - Operate within declared Signature output fields and ScopeContract.\n\
-             - Inspect pinned visual/video reference slots before modifying UI or assets.\n\
-             - Prove every deliverable with executable commands."
-        }
-        HarnessTarget::Codex => {
-            "## Harness Execution Contract (codex)\n\
-             - Execute bounded delta edits against declared allow_paths only.\n\
-             - Do not touch read-only anchor files; run targeted tests and report proof."
-        }
-        HarnessTarget::Agy => {
-            "## Harness Execution Contract (agy)\n\
-             - Follow the multi-modal `<task_schema>` input slots and visual anchors.\n\
-             - Run full verification and record wins/losses against pinned references."
-        }
-        HarnessTarget::Direct => {
-            "## Harness Execution Contract (direct)\n\
-             - Return every declared OutputField cleanly in order with zero omitted constraints."
-        }
+    let is_read_only = sig.name.contains("ReadOnly")
+        || sig
+            .output_fields()
+            .all(|f| f.name != "bounded_delta_patch" && !matches!(f.field_type, FieldType::Code));
+    let header = if is_read_only {
+        harness_header_read_only(harness)
+    } else {
+        harness_header_edit(harness)
     };
     let xml = render_xml_adapter(sig, input_values, pinned_refs);
-    format!("{harness_header}\n\n{xml}")
+    format!("{header}\n\n{xml}")
 }
 
 #[cfg(test)]

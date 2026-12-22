@@ -565,10 +565,17 @@ fn handle_claude_write_tool(
         if let Some(reason) = anti_tamper_write_deny_reason(target, &target_abs, &resolved_path) {
             return ClaudeOutput::deny(&reason);
         }
-        return match rust_only_no_python_deny_reason(root, &resolved_path, target) {
-            Some(py_reason) => ClaudeOutput::deny(&py_reason),
-            None => ClaudeOutput::allow(),
-        };
+        if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved_path, target) {
+            return ClaudeOutput::deny(&py_reason);
+        }
+        if let Some(violation) = dmb_state::scope_contract::check_write_against_repo_scope(
+            root,
+            &resolved_path,
+            written_line_count(tool_name, tool_input),
+        ) {
+            return ClaudeOutput::deny(&violation.reason);
+        }
+        return ClaudeOutput::allow();
     }
     if let Some(reason) = claude_write_deny_reason(
         tool_name,

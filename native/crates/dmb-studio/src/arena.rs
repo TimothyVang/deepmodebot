@@ -252,14 +252,23 @@ impl Manager {
         }
 
         let match_uuid = Uuid::new_v4().to_string();
-        let pre_run_checkpoint = dmb_orchestrate::translator::create_pre_parallel_git_checkpoint(
-            Path::new(&repo_root),
-            &format!("arena-{}", &match_uuid[..8]),
-        )
-        .ok();
-        if let Some(cp) = &pre_run_checkpoint {
-            let _ = self.store.record_git_checkpoint(cp, &match_uuid);
-        }
+        let repo_path = Path::new(&repo_root);
+        let is_git_repo = std::process::Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(repo_path)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let pre_run_checkpoint = if is_git_repo {
+            let cp = dmb_orchestrate::translator::create_pre_parallel_git_checkpoint(
+                repo_path,
+                &format!("arena-{}", &match_uuid[..8]),
+            )
+            .map_err(|e| format!("pre-parallel git checkpoint failed (aborting parallel launch): {e}"))?;
+            let _ = self.store.record_git_checkpoint(&cp, &match_uuid);
+            Some(cp)
+        } else {
+            None
+        };
 
         let match_rec = MatchRecord {
             id: match_uuid,

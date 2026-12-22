@@ -1864,6 +1864,48 @@ fn scan_visual_canvas(r: &Row<'_>) -> rusqlite::Result<VisualCanvasRecord> {
     })
 }
 
+fn validate_visual_node_tx(tx: &rusqlite::Transaction<'_>, n: &VisualNodeRecord) -> Result<(), String> {
+    let existing_canvas: Option<String> = tx
+        .query_row(
+            "SELECT canvas_id FROM visual_nodes WHERE id = ?1",
+            params![n.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("check visual_node ownership: {e}"))?;
+    if existing_canvas.as_deref().is_some_and(|owner| owner != n.canvas_id) {
+        return Err(format!("node `{}` belongs to another canvas", n.id));
+    }
+    if n.parent_id.is_empty() {
+        return Ok(());
+    }
+    if n.parent_id == n.id {
+        return Err("parent assignment would create a cycle in reference tree".to_string());
+    }
+    let mut cursor = n.parent_id.clone();
+    for _ in 0..512 {
+        if cursor.is_empty() {
+            return Ok(());
+        }
+        let next: Option<String> = tx
+            .query_row(
+                "SELECT parent_id FROM visual_nodes WHERE canvas_id = ?1 AND id = ?2",
+                params![n.canvas_id, cursor],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("validate parent_id: {e}"))?;
+        let Some(parent_of_cur) = next else {
+            return Err(format!("parent node `{cursor}` not found in canvas `{}`", n.canvas_id));
+        };
+        if parent_of_cur == n.id {
+            return Err("parent assignment would create a cycle in reference tree".to_string());
+        }
+        cursor = parent_of_cur;
+    }
+    Err("parent assignment would create a cycle in reference tree".to_string())
+}
+
 fn scan_visual_node(r: &Row<'_>) -> rusqlite::Result<VisualNodeRecord> {
     let ts: Option<i64> = r.get(7)?;
     let wins_raw: String = r.get(13)?;
@@ -1983,8 +2025,12 @@ impl Store {
             n.created_at = now.clone();
         }
         n.updated_at = now;
-        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin upsert_visual_node tx: {e}"))?;
+        validate_visual_node_tx(&tx, n)?;
+        tx.execute(
             "INSERT INTO visual_nodes (
                 id, canvas_id, parent_id, label, media_kind, media_path, media_url, timestamp_sec,
                 status, x, y, notes, delta_summary, wins_json, losses_json, improvements_json,
@@ -2034,6 +2080,7 @@ impl Store {
             ],
         )
         .map_err(|e| format!("upsert visual_node: {e}"))?;
+        tx.commit().map_err(|e| format!("commit upsert_visual_node: {e}"))?;
         Ok(())
     }
 

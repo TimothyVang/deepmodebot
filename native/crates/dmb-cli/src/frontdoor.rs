@@ -158,92 +158,25 @@ pub fn resolve_deepmode_frontdoor(args: &[String]) -> FrontdoorAction {
 
 // Default to a small scheduling hint. Explicit routing retains the full
 // workspace intelligence packet and --no-route passes the prompt through.
-fn select_route_callback(explicit_route: bool, head: &[&str]) -> fn(&str, &Path) -> RouteContext {
-    let no_tr = head.contains(&"--no-translate");
-    let force_tr = head.contains(&"--translate");
-    match (explicit_route, no_tr, force_tr) {
-        (true, true, _) => build_autoroute_context_no_translate,
-        (true, false, true) => build_autoroute_context_force_translate,
-        (true, false, false) => build_autoroute_context,
-        (false, true, _) => budget_context_no_translate,
-        (false, false, true) => budget_context_force_translate,
-        (false, false, false) => budget_context,
-    }
-}
-
 pub fn run_task(args: &[String]) -> std::process::ExitCode {
-    let head: Vec<&str> = args
+    if args
         .iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .map(String::as_str)
-        .collect();
-    let explicit_route = head.iter().any(|arg| matches!(*arg, "--route" | "--no-route"));
-    let cb = select_route_callback(explicit_route, &head);
-    if explicit_route {
-        return dmb_studio::cli_runner::run_with_route(args, Some(&cb));
+        .take_while(|arg| *arg != "--")
+        .any(|arg| matches!(arg.as_str(), "--route" | "--no-route"))
+    {
+        return dmb_studio::cli_runner::run_with_route(args, Some(&build_autoroute_context));
     }
     let mut routed = vec!["--route".to_string()];
     routed.extend_from_slice(args);
-    dmb_studio::cli_runner::run_with_route(&routed, Some(&cb))
-}
-
-fn maybe_translate_prefix(prompt: &str, repo: &Path, force: bool, disabled: bool) -> Option<String> {
-    if disabled {
-        return None;
-    }
-    if !force && !dmb_orchestrate::translator::is_vague_prompt(prompt) {
-        return None;
-    }
-    let req = dmb_orchestrate::translator::TranslateRequest {
-        prompt: prompt.to_string(),
-        root: Some(repo.to_path_buf()),
-        harness: Some("omp".to_string()),
-        adapter: Some("harness".to_string()),
-        persist_catalog: true,
-        ..Default::default()
-    };
-    dmb_orchestrate::translator::translate_prompt(&req)
-        .ok()
-        .map(|res| {
-            format!(
-                "[Deepmode Meta-Prompt Translator: auto-translated vague prompt -> {} ({} unique domain entries)]\n{}",
-                res.domain_catalog.primary_domain,
-                res.domain_catalog.unique_terms,
-                res.translated_prompt
-            )
-        })
-}
-
-fn budget_context_with_mode(prompt: &str, repo: &Path, force: bool, disabled: bool) -> RouteContext {
-    let plan = dmb_orchestrate::quota::auto_plan(repo, prompt);
-    let mut prefix = budget_hint(&plan);
-    if let Some(translated) = maybe_translate_prefix(prompt, repo, force, disabled) {
-        prefix = format!("{prefix}\n\n{translated}");
-    }
-    RouteContext {
-        prompt_prefix: prefix,
-        ..RouteContext::default()
-    }
+    dmb_studio::cli_runner::run_with_route(&routed, Some(&budget_context))
 }
 
 fn budget_context(prompt: &str, repo: &Path) -> RouteContext {
-    budget_context_with_mode(prompt, repo, false, false)
-}
-
-fn budget_context_force_translate(prompt: &str, repo: &Path) -> RouteContext {
-    budget_context_with_mode(prompt, repo, true, false)
-}
-
-fn budget_context_no_translate(prompt: &str, repo: &Path) -> RouteContext {
-    budget_context_with_mode(prompt, repo, false, true)
-}
-
-fn build_autoroute_context_force_translate(prompt: &str, repo_dir: &Path) -> RouteContext {
-    build_autoroute_context_with_mode(prompt, repo_dir, true, false)
-}
-
-fn build_autoroute_context_no_translate(prompt: &str, repo_dir: &Path) -> RouteContext {
-    build_autoroute_context_with_mode(prompt, repo_dir, false, true)
+    let plan = dmb_orchestrate::quota::auto_plan(repo, prompt);
+    RouteContext {
+        prompt_prefix: budget_hint(&plan),
+        ..RouteContext::default()
+    }
 }
 
 pub fn budget_hint(plan: &serde_json::Value) -> String {
@@ -267,15 +200,6 @@ fn append_menu(lines: &mut Vec<String>, menu: &serde_json::Value) {
 }
 
 pub fn build_autoroute_context(prompt: &str, repo_dir: &Path) -> RouteContext {
-    build_autoroute_context_with_mode(prompt, repo_dir, false, false)
-}
-
-fn build_autoroute_context_with_mode(
-    prompt: &str,
-    repo_dir: &Path,
-    force_translate: bool,
-    disable_translate: bool,
-) -> RouteContext {
     let budget = dmb_orchestrate::quota::auto_plan(repo_dir, prompt);
     let read_only = budget["measured_size"] == "none";
     let catalog = dmb_orchestrate::autoroute::discover_live_catalog(Some(repo_dir));
@@ -315,12 +239,6 @@ fn build_autoroute_context_with_mode(
     }
     if !read_only {
         lines.push("Reuse fresh proofs. Verify changed work before concluding.".to_string());
-    }
-    if let Some(translated) =
-        maybe_translate_prefix(prompt, repo_dir, force_translate, disable_translate)
-    {
-        lines.push(String::new());
-        lines.push(translated);
     }
 
     RouteContext {
@@ -406,11 +324,37 @@ mod tests {
     #[test]
     fn frontdoor_auto_translates_vague_prompts_into_500_gap_task_schema() {
         let root = std::env::current_dir().unwrap();
-        let ctx = budget_context("make the boss sprite attack look better", &root);
-        assert!(ctx.prompt_prefix.contains("Deepmode Meta-Prompt Translator"));
-        assert!(ctx.prompt_prefix.contains("500 unique domain entries"));
-        assert!(ctx.prompt_prefix.contains("<task_schema"));
-        assert!(ctx.prompt_prefix.contains("game_dev_visual"));
+        let args = vec![
+            "--dry-run".into(),
+            "--harness".into(),
+            "auto".into(),
+            "make the boss sprite attack look better".into(),
+        ];
+        let effective = dmb_studio::cli_runner::preview_cli_effective_prompt(
+            &args,
+            &root,
+            "claude",
+            Some(&budget_context),
+        )
+        .unwrap();
+        assert!(effective.contains("Deepmode Meta-Prompt Translator"));
+        assert!(effective.contains("500 unique domain entries, harness=claude"));
+        assert!(effective.contains("Harness Execution Contract (claude)"));
+        assert!(effective.contains("<task_schema"));
+
+        let opt_out = vec![
+            "--dry-run".into(),
+            "--no-translate".into(),
+            "make the boss sprite attack look better".into(),
+        ];
+        let raw_effective = dmb_studio::cli_runner::preview_cli_effective_prompt(
+            &opt_out,
+            &root,
+            "claude",
+            Some(&budget_context),
+        )
+        .unwrap();
+        assert!(!raw_effective.contains("Deepmode Meta-Prompt Translator"));
     }
 
     #[test]

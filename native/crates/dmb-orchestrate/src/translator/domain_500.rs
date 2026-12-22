@@ -674,6 +674,21 @@ fn discover_repo_subsystems(root: Option<&Path>) -> Vec<String> {
     found
 }
 
+fn semantic_entry_id(domain: &str, normalized_key: &str) -> String {
+    let mut hash: u32 = 2_166_136_261;
+    for b in domain.bytes().chain(std::iter::once(b':')).chain(normalized_key.bytes()) {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let prefix: String = domain
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    format!("{}-{hash:08x}", if prefix.is_empty() { "DOM".to_string() } else { prefix })
+}
+
 fn push_unique(
     entries: &mut Vec<DomainEntry>,
     seen: &mut HashSet<String>,
@@ -689,12 +704,12 @@ fn push_unique(
         return;
     }
     let key = normalize_key(&term);
-    if key.is_empty() || !seen.insert(key) {
+    if key.is_empty() || !seen.insert(key.clone()) {
         return;
     }
-    let idx = entries.len() + 1;
+    let id = semantic_entry_id(domain, &key);
     entries.push(DomainEntry {
-        id: format!("D{idx:03}"),
+        id,
         term,
         kind,
         domain: domain.to_string(),

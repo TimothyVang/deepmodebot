@@ -551,6 +551,85 @@ fn json_str_list(val: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn maybe_translate_cli_prompt(
+    opts: &RunCliOpts,
+    repo_dir: &Path,
+    selected_harness: &str,
+) -> Option<String> {
+    if opts.translate == Some(false) {
+        return None;
+    }
+    let force = opts.translate == Some(true);
+    if !force && !dmb_orchestrate::translator::is_vague_prompt(&opts.prompt) {
+        return None;
+    }
+    let effective_harness = if selected_harness.trim().is_empty() || selected_harness == "auto" {
+        "omp"
+    } else {
+        selected_harness
+    };
+    let req = dmb_orchestrate::translator::TranslateRequest {
+        prompt: opts.prompt.clone(),
+        root: Some(repo_dir.to_path_buf()),
+        harness: Some(effective_harness.to_string()),
+        adapter: Some("harness".to_string()),
+        persist_catalog: !opts.dry_run,
+        ..Default::default()
+    };
+    dmb_orchestrate::translator::translate_prompt(&req)
+        .ok()
+        .map(|res| {
+            format!(
+                "[Deepmode Meta-Prompt Translator: auto-translated vague prompt -> {} ({} unique domain entries, harness={effective_harness})]\n{}",
+                res.domain_catalog.primary_domain,
+                res.domain_catalog.unique_terms,
+                res.translated_prompt
+            )
+        })
+}
+
+pub fn attach_translated_route(
+    opts: &RunCliOpts,
+    repo_dir: &Path,
+    selected_harness: &str,
+    route: &mut Option<RouteContext>,
+) {
+    let Some(translated) = maybe_translate_cli_prompt(opts, repo_dir, selected_harness) else {
+        return;
+    };
+    let ctx = route.get_or_insert_with(RouteContext::default);
+    if ctx.prompt_prefix.trim().is_empty() {
+        ctx.prompt_prefix = translated;
+    } else {
+        ctx.prompt_prefix = format!("{}\n\n{translated}", ctx.prompt_prefix);
+    }
+}
+
+pub fn preview_cli_effective_prompt(
+    args: &[String],
+    repo_dir: &Path,
+    selected_harness: &str,
+    route_builder: Option<&dyn Fn(&str, &Path) -> RouteContext>,
+) -> Result<String, String> {
+    let opts = match parse_run_args(args) {
+        ParseOutcome::Parsed(o) => o,
+        ParseOutcome::Help => return Err("help".to_string()),
+        ParseOutcome::UsageError(e) => return Err(e),
+    };
+    let mut route = if opts.route {
+        route_builder.map(|f| f(&opts.prompt, repo_dir))
+    } else {
+        None
+    };
+    let effective = if opts.harness.trim().is_empty() || opts.harness == "auto" {
+        selected_harness
+    } else {
+        opts.harness.as_str()
+    };
+    attach_translated_route(&opts, repo_dir, effective, &mut route);
+    Ok(compose_prompt(&opts.prompt, route.as_ref()))
+}
+
 fn compose_prompt(prompt: &str, route: Option<&RouteContext>) -> String {
     let Some(r) = route else {
         return prompt.to_string();
@@ -735,7 +814,7 @@ fn emit_run_error(
 async fn execute_cli_run(
     opts: RunCliOpts,
     repo_dir: PathBuf,
-    route: Option<RouteContext>,
+    mut route: Option<RouteContext>,
 ) -> ExitCode {
     let repo_str = repo_dir.to_string_lossy().to_string();
     let srv = match crate::boot(&repo_str) {
@@ -745,6 +824,11 @@ async fn execute_cli_run(
             return ExitCode::from(1);
         }
     };
+    let resolved_harness = srv
+        .harness
+        .select_harness(&opts.harness)
+        .unwrap_or_else(|_| opts.harness.clone());
+    attach_translated_route(&opts, &repo_dir, &resolved_harness, &mut route);
     if opts.dry_run {
         return match build_dry_run_payload(&srv, &opts, &repo_dir, route.as_ref()) {
             Ok(plan) => emit_dry_run(&plan, opts.as_json),

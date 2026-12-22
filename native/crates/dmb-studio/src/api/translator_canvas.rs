@@ -53,6 +53,30 @@ fn media_mime_for_ext(ext: &str) -> Option<&'static str> {
     }
 }
 
+fn canonical_media_url(media_url: &str) -> String {
+    if media_url.starts_with("/api/studio/canvas-media/") {
+        media_url.split('?').next().unwrap_or(media_url).to_string()
+    } else {
+        media_url.to_string()
+    }
+}
+
+fn attach_scoped_media_url(srv: &Server, media_url: &str) -> String {
+    if !media_url.starts_with("/api/studio/canvas-media/") {
+        return media_url.to_string();
+    }
+    let base = canonical_media_url(media_url);
+    let auth_token = srv
+        .cfg
+        .read()
+        .map(|c| c.auth_token.clone())
+        .unwrap_or_default();
+    match super::sign_scoped_media_token(&auth_token, &base, 3600) {
+        Some(mtok) => format!("{base}?mtok={mtok}"),
+        None => base,
+    }
+}
+
 fn node_to_pinned_ref(n: &VisualNodeRecord) -> PinnedVisualRef {
     PinnedVisualRef {
         id: n.id.clone(),
@@ -264,7 +288,10 @@ pub async fn handle_canvas_by_id(
             let Ok(Some(canvas)) = srv.store.get_visual_canvas(&canvas_id) else {
                 return json_resp(StatusCode::NOT_FOUND, json!({"error": "canvas not found"}));
             };
-            let nodes = srv.store.list_visual_nodes(&canvas_id).unwrap_or_default();
+            let mut nodes = srv.store.list_visual_nodes(&canvas_id).unwrap_or_default();
+            for n in &mut nodes {
+                n.media_url = attach_scoped_media_url(&srv, &n.media_url);
+            }
             let edges: Vec<Value> = nodes
                 .iter()
                 .filter(|n| !n.parent_id.is_empty())
@@ -352,6 +379,7 @@ pub async fn handle_canvas_nodes_root(
                 Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
             };
             node.canvas_id = canvas_id.clone();
+            node.media_url = canonical_media_url(&node.media_url);
             if node.label.trim().is_empty() {
                 node.label = "Reference Node".to_string();
             }
@@ -373,7 +401,14 @@ pub async fn handle_canvas_nodes_root(
             }
             match srv.store.upsert_visual_node(&mut node) {
                 Ok(()) => json_ser(StatusCode::CREATED, &node),
-                Err(e) => json_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e})),
+                Err(e) => {
+                    let st = if e.contains("cycle") || e.contains("not found") || e.contains("belongs to another canvas") {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    };
+                    json_resp(st, json!({"error": e}))
+                }
             }
         }
         _ => json_resp(StatusCode::METHOD_NOT_ALLOWED, json!({"error": "GET or POST required"})),
@@ -448,9 +483,17 @@ async fn patch_canvas_node(
         existing.parent_id = pid.clone();
     }
     apply_node_patch(&mut existing, patch);
+    existing.media_url = canonical_media_url(&existing.media_url);
     match srv.store.upsert_visual_node(&mut existing) {
         Ok(()) => json_ser(StatusCode::OK, &existing),
-        Err(e) => json_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e})),
+        Err(e) => {
+            let st = if e.contains("cycle") || e.contains("not found") || e.contains("belongs to another canvas") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            json_resp(st, json!({"error": e}))
+        }
     }
 }
 
@@ -480,20 +523,74 @@ struct UploadMediaReq {
     pub data_base64: String,
 }
 
+fn ensure_no_symlink_in_path(root: &Path, rel_parts: &[&str]) -> Result<PathBuf, String> {
+    let base = real_path(root);
+    let mut cur = base.clone();
+    for part in rel_parts {
+        cur = cur.join(part);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err("symlink path segment is forbidden inside canvas media store".to_string());
+            }
+        }
+    }
+    if !inside(&cur, &base) {
+        return Err("resolved media path escapes workspace root".to_string());
+    }
+    Ok(cur)
+}
+
+fn parse_http_byte_range(spec: &str, total: usize) -> Result<Option<(usize, usize)>, ()> {
+    let raw = spec.trim();
+    if raw.contains(',') || !raw.contains('-') {
+        return Ok(None);
+    }
+    let (lhs, rhs) = raw.split_once('-').unwrap_or(("", ""));
+    if total == 0 {
+        return Err(());
+    }
+    if lhs.is_empty() {
+        let Ok(suffix) = rhs.parse::<usize>() else { return Ok(None); };
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        return Ok(Some((start, total - 1)));
+    }
+    let Ok(start) = lhs.parse::<usize>() else { return Ok(None); };
+    if start >= total {
+        return Err(());
+    }
+    let end = if rhs.is_empty() {
+        total - 1
+    } else {
+        let Ok(e) = rhs.parse::<usize>() else { return Ok(None); };
+        if e < start {
+            return Err(());
+        }
+        e.min(total - 1)
+    };
+    Ok(Some((start, end)))
+}
+
 pub async fn handle_canvas_upload(
     State(srv): State<Arc<Server>>,
     AxumPath(canvas_id): AxumPath<String>,
     body: Body,
 ) -> Response<Body> {
     let safe_cid = sanitize_slug(&canvas_id);
-    if safe_cid.is_empty() || safe_cid.contains("..") {
+    if safe_cid.is_empty() || safe_cid != canvas_id || safe_cid.contains("..") {
         return json_resp(StatusCode::BAD_REQUEST, json!({"error": "invalid canvas_id"}));
+    }
+    if !matches!(srv.store.get_visual_canvas(&safe_cid), Ok(Some(_))) {
+        return json_resp(StatusCode::NOT_FOUND, json!({"error": "canvas not found"}));
     }
     let repo_root = configured_repo_root(&srv);
     if repo_root.is_empty() {
         return json_resp(StatusCode::BAD_REQUEST, json!({"error": "no workspace root configured"}));
     }
-    let raw = match to_bytes(body, MAX_MEDIA_UPLOAD_BYTES + (8 << 20)).await {
+    let max_encoded_body = (MAX_MEDIA_UPLOAD_BYTES * 4 / 3) + (4 << 20);
+    let raw = match to_bytes(body, max_encoded_body).await {
         Ok(b) => b,
         Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
     };
@@ -544,15 +641,24 @@ pub async fn handle_canvas_upload(
         stem.chars().take(36).collect()
     };
     let stored_name = format!("{}-{}.{ext}", &digest[..12], safe_stem);
-    let media_dir = real_path(Path::new(&repo_root))
-        .join(".scratch")
-        .join("canvas-media")
-        .join(&safe_cid);
+    let media_dir = match ensure_no_symlink_in_path(
+        Path::new(&repo_root),
+        &[".scratch", "canvas-media", &safe_cid],
+    ) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
     if let Err(e) = fs::create_dir_all(&media_dir) {
         return json_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": format!("mkdir media dir: {e}")}));
     }
-    let full_path = media_dir.join(&stored_name);
-    if let Err(e) = fs::write(&full_path, &decoded) {
+    let full_path = match ensure_no_symlink_in_path(
+        Path::new(&repo_root),
+        &[".scratch", "canvas-media", &safe_cid, &stored_name],
+    ) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
+    if let Err(e) = dmb_core::paths::atomic_write_bytes(&full_path, &decoded) {
         return json_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": format!("write media: {e}")}));
     }
 
@@ -562,7 +668,8 @@ pub async fn handle_canvas_upload(
         "image"
     };
     let rel_path = format!(".scratch/canvas-media/{safe_cid}/{stored_name}");
-    let media_url = format!("/api/studio/canvas-media/{safe_cid}/{stored_name}");
+    let base_url = format!("/api/studio/canvas-media/{safe_cid}/{stored_name}");
+    let media_url = attach_scoped_media_url(&srv, &base_url);
     json_resp(
         StatusCode::CREATED,
         json!({
@@ -600,45 +707,64 @@ pub async fn handle_canvas_media(
     if repo_root.is_empty() {
         return json_resp(StatusCode::NOT_FOUND, json!({"error": "no workspace root"}));
     }
-    let base_dir = real_path(Path::new(&repo_root))
-        .join(".scratch")
-        .join("canvas-media")
-        .join(&safe_cid);
-    let candidate = base_dir.join(&safe_file);
+    let candidate = match ensure_no_symlink_in_path(
+        Path::new(&repo_root),
+        &[".scratch", "canvas-media", &safe_cid, &safe_file],
+    ) {
+        Ok(p) => p,
+        Err(e) => return json_resp(StatusCode::FORBIDDEN, json!({"error": e})),
+    };
+    let workspace_root = real_path(Path::new(&repo_root));
     let Ok(canon) = fs::canonicalize(&candidate).map(|p| dmb_core::paths::strip_win_namespace(&p)) else {
         return json_resp(StatusCode::NOT_FOUND, json!({"error": "media file not found"}));
     };
-    if !inside(&canon, &base_dir) {
+    if !inside(&canon, &workspace_root.join(".scratch").join("canvas-media")) {
         return json_resp(StatusCode::FORBIDDEN, json!({"error": "media escapes containment"}));
     }
-    let Ok(bytes) = fs::read(&canon) else {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(&canon) else {
         return json_resp(StatusCode::NOT_FOUND, json!({"error": "cannot read media"}));
     };
-    let total = bytes.len();
+    if fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+        return json_resp(StatusCode::FORBIDDEN, json!({"error": "symlink media target rejected"}));
+    }
+    let total = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
 
     if let Some(range_val) = headers.get("range").and_then(|v| v.to_str().ok()) {
         if let Some(spec) = range_val.strip_prefix("bytes=") {
-            let mut parts = spec.split('-');
-            let start = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let end = parts
-                .next()
-                .and_then(|s| if s.is_empty() { None } else { s.parse::<usize>().ok() })
-                .unwrap_or_else(|| total.saturating_sub(1))
-                .min(total.saturating_sub(1));
-            if start <= end && start < total {
-                let slice = bytes[start..=end].to_vec();
-                return Response::builder()
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header("Content-Type", mime)
-                    .header("Accept-Ranges", "bytes")
-                    .header("Content-Range", format!("bytes {start}-{end}/{total}"))
-                    .header("X-Content-Type-Options", "nosniff")
-                    .body(Body::from(slice))
-                    .expect("valid partial response");
+            match parse_http_byte_range(spec, total) {
+                Ok(Some((start, end))) => {
+                    let len = end - start + 1;
+                    let mut slice = vec![0u8; len];
+                    if file.seek(SeekFrom::Start(start as u64)).is_ok()
+                        && file.read_exact(&mut slice).is_ok()
+                    {
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header("Content-Type", mime)
+                            .header("Accept-Ranges", "bytes")
+                            .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                            .header("X-Content-Type-Options", "nosniff")
+                            .body(Body::from(slice))
+                            .expect("valid partial response");
+                    }
+                }
+                Err(()) => {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header("Content-Range", format!("bytes */{total}"))
+                        .body(Body::empty())
+                        .expect("valid 416 response");
+                }
+                Ok(None) => {}
             }
         }
     }
 
+    let mut bytes = Vec::with_capacity(total.min(MAX_MEDIA_UPLOAD_BYTES));
+    if file.read_to_end(&mut bytes).is_err() {
+        return json_resp(StatusCode::NOT_FOUND, json!({"error": "cannot read media"}));
+    }
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", mime)
@@ -765,6 +891,177 @@ struct NukeContextReq {
     pub model: Option<String>,
 }
 
+fn load_nuke_canvas_context(
+    srv: &Server,
+    canvas_id: Option<&str>,
+) -> (Option<SpecSignature>, Vec<PinnedVisualRef>) {
+    let Some(cid) = canvas_id.filter(|s| !s.trim().is_empty()) else {
+        return (None, Vec::new());
+    };
+    let sig_opt = srv
+        .store
+        .get_visual_canvas(cid)
+        .ok()
+        .flatten()
+        .and_then(|c| SpecSignature::load_state(&c.signature).ok());
+    let pinned_refs = srv
+        .store
+        .list_visual_nodes(cid)
+        .unwrap_or_default()
+        .iter()
+        .filter(|n| n.pinned || matches!(n.status.as_str(), "anchor" | "win" | "loss"))
+        .map(node_to_pinned_ref)
+        .collect();
+    (sig_opt, pinned_refs)
+}
+
+fn resolve_nuke_sandbox_tier(old_thread: &crate::store::ThreadRecord, repo_root: &str) -> String {
+    old_thread
+        .metadata
+        .get("sandbox_tier")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            if !old_thread.worktree_path.is_empty() && old_thread.worktree_path != repo_root {
+                "worktree".to_string()
+            } else {
+                "none".to_string()
+            }
+        })
+}
+
+async fn nuke_thread_context_core(
+    srv: &Server,
+    thread_id: &str,
+    canvas_id: Option<&str>,
+    next_delta: &str,
+    harness_override: Option<String>,
+    model_override: Option<String>,
+) -> Result<Value, (StatusCode, String)> {
+    let _ = srv.orchestrator.cancel_thread_runs(thread_id);
+    let tlock = srv.orchestrator.thread_lock(thread_id);
+    let _thread_guard = tlock.lock().await;
+    let mut old_thread = srv
+        .store
+        .get_thread(thread_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "thread not found".to_string()))?;
+    if old_thread.status == "busy" {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("thread `{thread_id}` has an active run; wait for cancellation before nuking context"),
+        ));
+    }
+    let rot_input = compute_thread_rot_input(srv, thread_id, canvas_id).unwrap_or_default();
+    let rot_report = assess_context_rot(&rot_input);
+
+    let active_workspace = if !old_thread.worktree_path.is_empty() {
+        old_thread.worktree_path.clone()
+    } else if !old_thread.repo_root.is_empty() {
+        old_thread.repo_root.clone()
+    } else {
+        configured_repo_root(srv)
+    };
+    let repo_root = if !old_thread.repo_root.is_empty() {
+        old_thread.repo_root.clone()
+    } else {
+        active_workspace.clone()
+    };
+
+    let is_git_ws = !active_workspace.is_empty()
+        && std::process::Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(&active_workspace)
+            .output()
+            .is_ok_and(|o| o.status.success());
+    let checkpoint = if is_git_ws {
+        let cp = create_pre_parallel_git_checkpoint(
+            Path::new(&active_workspace),
+            &format!("nuke-{}", &thread_id.chars().take(8).collect::<String>()),
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("pre-nuke git checkpoint failed: {e}")))?;
+        let _ = srv.store.record_git_checkpoint(&cp, thread_id);
+        Some(cp)
+    } else {
+        None
+    };
+    let (cp_ref, cp_sha) = checkpoint
+        .as_ref()
+        .map(|c| (c.ref_name.as_str(), c.commit_sha.as_str()))
+        .unwrap_or(("", ""));
+
+    let (sig_opt, pinned_refs) = load_nuke_canvas_context(srv, canvas_id);
+    let scope_opt = (!active_workspace.is_empty())
+        .then(|| load_scope_contract(Path::new(&active_workspace)))
+        .flatten();
+
+    let packet = build_fresh_handoff_packet(
+        thread_id,
+        rot_report,
+        sig_opt.as_ref(),
+        scope_opt.as_ref(),
+        &pinned_refs,
+        cp_ref,
+        cp_sha,
+        next_delta,
+    );
+
+    let harness = harness_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| old_thread.harness.clone());
+    let model = model_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| old_thread.model.clone());
+    let sandbox_tier = resolve_nuke_sandbox_tier(&old_thread, &repo_root);
+    let meta = json!({
+        "nuked_from_thread_id": thread_id,
+        "handoff_id": packet.handoff_id,
+        "pending_handoff_prompt": packet.handoff_prompt,
+        "git_checkpoint_ref": packet.git_checkpoint_ref,
+        "git_checkpoint_sha": packet.git_checkpoint_sha,
+    });
+    let mut fresh = srv
+        .orchestrator
+        .create_thread("deepmode-worker", &harness, &model, &repo_root, &sandbox_tier, meta)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !fresh.worktree_path.is_empty() && fresh.worktree_path != active_workspace {
+        if cp_ref.is_empty() {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cannot carry workspace files into separate successor worktree without a git checkpoint".to_string(),
+            ));
+        }
+        if let Err(e) = rollback_git_checkpoint(Path::new(&fresh.worktree_path), cp_ref) {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("hydrate successor worktree from checkpoint `{cp_ref}` failed: {e}"),
+            ));
+        }
+    }
+    fresh.values = json!({
+        "messages": [{
+            "role": "system",
+            "content": packet.handoff_prompt,
+            "handoff_id": packet.handoff_id,
+        }]
+    });
+    let _ = srv.store.update_thread(&mut fresh);
+
+    old_thread.status = "nuked".to_string();
+    let _ = srv.store.update_thread(&mut old_thread);
+
+    Ok(json!({
+        "ok": true,
+        "old_thread_id": thread_id,
+        "nuked_thread_id": thread_id,
+        "fresh_thread": fresh,
+        "handoff": packet,
+        "git_checkpoint": checkpoint,
+    }))
+}
+
 pub async fn handle_thread_nuke_context(
     State(srv): State<Arc<Server>>,
     AxumPath(thread_id): AxumPath<String>,
@@ -779,104 +1076,18 @@ pub async fn handle_thread_nuke_context(
             Err(e) => return json_resp(StatusCode::BAD_REQUEST, json!({"error": e.to_string()})),
         }
     };
-
-    let Ok(Some(mut old_thread)) = srv.store.get_thread(&thread_id) else {
-        return json_resp(StatusCode::NOT_FOUND, json!({"error": "thread not found"}));
-    };
-    let rot_input = compute_thread_rot_input(&srv, &thread_id, req.canvas_id.as_deref())
-        .unwrap_or_default();
-    let rot_report = assess_context_rot(&rot_input);
-
-    let repo_root = if !old_thread.repo_root.is_empty() {
-        old_thread.repo_root.clone()
-    } else {
-        configured_repo_root(&srv)
-    };
-
-    let mut cp_ref = String::new();
-    let mut cp_sha = String::new();
-    if !repo_root.is_empty() {
-        if let Ok(cp) = create_pre_parallel_git_checkpoint(
-            Path::new(&repo_root),
-            &format!("nuke-{}", &thread_id.chars().take(8).collect::<String>()),
-        ) {
-            let _ = srv.store.record_git_checkpoint(&cp, &thread_id);
-            cp_ref = cp.ref_name;
-            cp_sha = cp.commit_sha;
-        }
-    }
-
-    let mut pinned_refs = Vec::new();
-    let mut sig_opt: Option<SpecSignature> = None;
-    if let Some(cid) = req.canvas_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Ok(Some(canvas)) = srv.store.get_visual_canvas(cid) {
-            sig_opt = SpecSignature::load_state(&canvas.signature).ok();
-        }
-        if let Ok(nodes) = srv.store.list_visual_nodes(cid) {
-            pinned_refs = nodes
-                .iter()
-                .filter(|n| n.pinned || matches!(n.status.as_str(), "anchor" | "win" | "loss"))
-                .map(node_to_pinned_ref)
-                .collect();
-        }
-    }
-    let scope_opt = (!repo_root.is_empty())
-        .then(|| load_scope_contract(Path::new(&repo_root)))
-        .flatten();
-
-    let packet = build_fresh_handoff_packet(
+    match nuke_thread_context_core(
+        &srv,
         &thread_id,
-        rot_report,
-        sig_opt.as_ref(),
-        scope_opt.as_ref(),
-        &pinned_refs,
-        &cp_ref,
-        &cp_sha,
+        req.canvas_id.as_deref(),
         &req.next_delta,
-    );
-
-    old_thread.status = "nuked".to_string();
-    let _ = srv.store.update_thread(&mut old_thread);
-
-    let harness = req
-        .harness
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| old_thread.harness.clone());
-    let model = req
-        .model
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| old_thread.model.clone());
-    let meta = json!({
-        "nuked_from_thread_id": thread_id,
-        "handoff_id": packet.handoff_id,
-        "git_checkpoint_ref": packet.git_checkpoint_ref,
-        "git_checkpoint_sha": packet.git_checkpoint_sha,
-    });
-    match srv
-        .orchestrator
-        .create_thread("deepmode-worker", &harness, &model, &repo_root, "none", meta)
-        .await
+        req.harness,
+        req.model,
+    )
+    .await
     {
-        Ok(mut fresh) => {
-            fresh.values = json!({
-                "messages": [{
-                    "role": "system",
-                    "content": packet.handoff_prompt,
-                    "handoff_id": packet.handoff_id,
-                }]
-            });
-            let _ = srv.store.update_thread(&mut fresh);
-            json_resp(
-                StatusCode::CREATED,
-                json!({
-                    "ok": true,
-                    "old_thread_id": thread_id,
-                    "fresh_thread": fresh,
-                    "handoff": packet,
-                }),
-            )
-        }
-        Err(e) => json_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e})),
+        Ok(val) => json_resp(StatusCode::CREATED, val),
+        Err((st, e)) => json_resp(st, json!({"error": e})),
     }
 }
 
@@ -1084,63 +1295,18 @@ async fn mcp_thread_nuke_context(
     args: &serde_json::Map<String, Value>,
 ) -> Result<Value, String> {
     let thread_id = mcp_str(args, "thread_id");
-    let Some(mut old_thread) = srv.store.get_thread(&thread_id)? else {
-        return Err(format!("thread not found: {thread_id}"));
-    };
     let canvas_id = mcp_str(args, "canvas_id");
     let next_delta = mcp_str(args, "next_delta");
-    let repo_root = if !old_thread.repo_root.is_empty() {
-        old_thread.repo_root.clone()
-    } else {
-        configured_repo_root(srv)
-    };
-    let cid_opt = (!canvas_id.is_empty()).then_some(canvas_id.as_str());
-    let rot_input = compute_thread_rot_input(srv, &thread_id, cid_opt)?;
-    let rot_report = assess_context_rot(&rot_input);
-    let pinned_refs = load_pinned_refs_for_canvas(srv, &canvas_id);
-    let scope = load_scope_contract(Path::new(&repo_root)).filter(|s| s.active);
-    let checkpoint = create_pre_parallel_git_checkpoint(
-        Path::new(&repo_root),
-        &format!("nuke-{}", &thread_id.chars().take(8).collect::<String>()),
-    )
-    .ok();
-    if let Some(cp) = &checkpoint {
-        let _ = srv.store.record_git_checkpoint(cp, &thread_id);
-    }
-    let (cp_ref, cp_sha) = checkpoint
-        .as_ref()
-        .map(|c| (c.ref_name.as_str(), c.commit_sha.as_str()))
-        .unwrap_or(("", ""));
-    let handoff = build_fresh_handoff_packet(
+    nuke_thread_context_core(
+        srv,
         &thread_id,
-        rot_report,
-        None,
-        scope.as_ref(),
-        &pinned_refs,
-        cp_ref,
-        cp_sha,
+        (!canvas_id.is_empty()).then_some(canvas_id.as_str()),
         &next_delta,
-    );
-    old_thread.status = "nuked".to_string();
-    let _ = srv.store.update_thread(&mut old_thread);
-    let meta = json!({
-        "nuked_from_thread_id": thread_id,
-        "handoff_id": handoff.handoff_id,
-        "handoff_prompt": handoff.handoff_prompt,
-        "git_checkpoint_ref": cp_ref,
-        "git_checkpoint_sha": cp_sha,
-    });
-    let fresh = srv
-        .orchestrator
-        .create_thread("deepmode-worker", &old_thread.harness, &old_thread.model, &repo_root, "none", meta)
-        .await?;
-    Ok(json!({
-        "ok": true,
-        "nuked_thread_id": thread_id,
-        "fresh_thread": fresh,
-        "handoff": handoff,
-        "git_checkpoint": checkpoint,
-    }))
+        None,
+        None,
+    )
+    .await
+    .map_err(|(_, e)| e)
 }
 
 fn mcp_git_checkpoint(
@@ -1296,6 +1462,13 @@ mod tests {
         assert_eq!(st, StatusCode::PARTIAL_CONTENT);
         assert_eq!(&bytes, b"\x89PNG");
 
+        let (st, bytes) = http.call("GET", &media_url, None, Some("bytes=-4")).await;
+        assert_eq!(st, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(&bytes, b"fake");
+
+        let (st, _) = http.call("GET", &media_url, None, Some("bytes=9999-10000")).await;
+        assert_eq!(st, StatusCode::RANGE_NOT_SATISFIABLE);
+
         let (st, bytes) = http
             .call(
                 "POST",
@@ -1413,6 +1586,10 @@ mod tests {
         let nuked = parse_json(&bytes);
         assert_eq!(nuked["ok"], json!(true));
         assert_ne!(nuked["fresh_thread"]["thread_id"], json!(th.thread_id));
+        assert!(nuked["fresh_thread"]["metadata"]["pending_handoff_prompt"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ZERO-ROT FRESH CONTEXT HANDOFF"));
         assert_eq!(srv.store.get_thread(&th.thread_id).unwrap().unwrap().status, "nuked");
 
         let _ = fs::remove_dir_all(&repo);

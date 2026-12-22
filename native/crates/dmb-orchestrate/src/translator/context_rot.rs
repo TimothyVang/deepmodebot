@@ -2,7 +2,7 @@ use crate::translator::signature::{PinnedVisualRef, SpecSignature};
 use chrono::Utc;
 use dmb_state::scope_contract::ScopeContract;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct GitOut {
@@ -306,26 +306,116 @@ fn sanitize_ref_label(raw: &str) -> String {
     }
 }
 
+fn run_git_with_index(repo_root: &Path, index_file: &Path, args: &[&str]) -> GitOut {
+    match Command::new("git")
+        .args(args)
+        .current_dir(repo_root)
+        .env("GIT_INDEX_FILE", index_file)
+        .output()
+    {
+        Ok(o) => GitOut {
+            ok: o.status.success(),
+            stdout: String::from_utf8_lossy(&o.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&o.stderr).to_string(),
+        },
+        Err(e) => GitOut {
+            ok: false,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    }
+}
+
+fn capture_full_worktree_snapshot(
+    top_dir: &Path,
+    base_head: &str,
+    index_tree: &str,
+    label: &str,
+) -> Result<String, String> {
+    let tmp_idx = std::env::temp_dir().join(format!(
+        "dmb-cp-idx-{}-{}.idx",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let _ = std::fs::remove_file(&tmp_idx);
+    let read_res = run_git_with_index(top_dir, &tmp_idx, &["read-tree", base_head]);
+    if !read_res.ok {
+        let _ = std::fs::remove_file(&tmp_idx);
+        return Err(format!("git read-tree HEAD failed: {}", read_res.stderr.trim()));
+    }
+    let add_res = run_git_with_index(top_dir, &tmp_idx, &["add", "-A", "--", ".", ":!.scratch"]);
+    if !add_res.ok {
+        let _ = std::fs::remove_file(&tmp_idx);
+        return Err(format!("git add -A snapshot failed: {}", add_res.stderr.trim()));
+    }
+    let tree_res = run_git_with_index(top_dir, &tmp_idx, &["write-tree"]);
+    let _ = std::fs::remove_file(&tmp_idx);
+    if !tree_res.ok {
+        return Err(format!("git write-tree snapshot failed: {}", tree_res.stderr.trim()));
+    }
+    let wt_tree = tree_res.stdout.trim();
+    let idx_commit = run_git_in(
+        top_dir,
+        &[
+            "commit-tree",
+            index_tree,
+            "-p",
+            base_head,
+            "-m",
+            "deepmodebot checkpoint index snapshot",
+        ],
+    );
+    if !idx_commit.ok {
+        return Err(format!("git commit-tree index failed: {}", idx_commit.stderr.trim()));
+    }
+    let idx_commit_sha = idx_commit.stdout.trim();
+    let msg = format!(
+        "deepmodebot pre-parallel checkpoint: {label}\n\ndmb-index-commit: {idx_commit_sha}\ndmb-index-tree: {index_tree}\ndmb-base-head: {base_head}"
+    );
+    let commit = run_git_in(
+        top_dir,
+        &[
+            "commit-tree",
+            wt_tree,
+            "-p",
+            base_head,
+            "-p",
+            idx_commit_sha,
+            "-m",
+            &msg,
+        ],
+    );
+    if !commit.ok {
+        return Err(format!("git commit-tree snapshot failed: {}", commit.stderr.trim()));
+    }
+    Ok(commit.stdout.trim().to_string())
+}
+
 pub fn create_pre_parallel_git_checkpoint(
     repo_root: &Path,
     label: &str,
 ) -> Result<GitCheckpointRecord, String> {
-    let head = run_git_in(repo_root, &["rev-parse", "--verify", "HEAD"]);
+    let top_res = run_git_in(repo_root, &["rev-parse", "--show-toplevel"]);
+    if !top_res.ok {
+        return Err(format!("not a git repository: {}", top_res.stderr.trim()));
+    }
+    let top_dir = PathBuf::from(top_res.stdout.trim());
+    let head = run_git_in(&top_dir, &["rev-parse", "--verify", "HEAD"]);
     if !head.ok {
         return Err(format!("git rev-parse HEAD failed: {}", head.stderr.trim()));
     }
     let base_head = head.stdout.trim().to_string();
-
-    let stash = run_git_in(
-        repo_root,
-        &["stash", "create", "deepmodebot pre-parallel checkpoint"],
-    );
-    let stash_sha = stash.stdout.trim().to_string();
-    let (commit_sha, dirty_snapshot) = if stash.ok && !stash_sha.is_empty() {
-        (stash_sha, true)
-    } else {
-        (base_head.clone(), false)
-    };
+    let idx_tree_res = run_git_in(&top_dir, &["write-tree"]);
+    if !idx_tree_res.ok {
+        return Err(format!("git write-tree index failed: {}", idx_tree_res.stderr.trim()));
+    }
+    let index_tree = idx_tree_res.stdout.trim().to_string();
+    let status = run_git_in(&top_dir, &["status", "--porcelain"]);
+    if !status.ok {
+        return Err(format!("git status failed: {}", status.stderr.trim()));
+    }
+    let dirty_snapshot = status.stdout.lines().any(|l| !l.trim().is_empty());
+    let commit_sha = capture_full_worktree_snapshot(&top_dir, &base_head, &index_tree, label)?;
 
     let now = Utc::now();
     let ts = now.format("%Y%m%dT%H%M%S%3fZ").to_string();
@@ -333,14 +423,14 @@ pub fn create_pre_parallel_git_checkpoint(
     let id = format!("{safe_label}-{ts}");
     let ref_name = format!("refs/deepmodebot/checkpoints/{id}");
 
-    let upd = run_git_in(repo_root, &["update-ref", &ref_name, &commit_sha]);
+    let upd = run_git_in(&top_dir, &["update-ref", &ref_name, &commit_sha]);
     if !upd.ok {
         return Err(format!("git update-ref failed: {}", upd.stderr.trim()));
     }
 
     Ok(GitCheckpointRecord {
         id,
-        repo_root: repo_root.to_string_lossy().to_string(),
+        repo_root: top_dir.to_string_lossy().to_string(),
         ref_name,
         commit_sha,
         base_head,
@@ -394,14 +484,39 @@ pub fn rollback_git_checkpoint(repo_root: &Path, ref_name: &str) -> Result<Strin
     if !ref_name.starts_with("refs/deepmodebot/checkpoints/") || ref_name.contains("..") {
         return Err("invalid checkpoint ref name".to_string());
     }
-    let verify = run_git_in(repo_root, &["rev-parse", "--verify", ref_name]);
+    let top_res = run_git_in(repo_root, &["rev-parse", "--show-toplevel"]);
+    if !top_res.ok {
+        return Err(format!("git rev-parse --show-toplevel failed: {}", top_res.stderr.trim()));
+    }
+    let top_dir = PathBuf::from(top_res.stdout.trim());
+    let verify = run_git_in(&top_dir, &["rev-parse", "--verify", ref_name]);
     if !verify.ok {
         return Err(format!("checkpoint ref not found: {ref_name}"));
     }
     let sha = verify.stdout.trim().to_string();
-    let restore = run_git_in(repo_root, &["checkout", &sha, "--", "."]);
+    let msg_res = run_git_in(&top_dir, &["log", "-1", "--format=%B", &sha]);
+    let saved_index_tree = msg_res
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("dmb-index-tree:").map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(tree_sha) = &saved_index_tree {
+        let check_tree = run_git_in(&top_dir, &["cat-file", "-e", &format!("{tree_sha}^{{tree}}")]);
+        if !check_tree.ok {
+            return Err(format!("checkpoint index tree `{tree_sha}` is unavailable; rollback aborted before mutating workspace"));
+        }
+    }
+    let restore = run_git_in(&top_dir, &["read-tree", "--reset", "-u", &sha]);
     if !restore.ok {
-        return Err(format!("git checkout restore failed: {}", restore.stderr.trim()));
+        return Err(format!("git read-tree restore failed: {}", restore.stderr.trim()));
+    }
+    let idx_restore = match saved_index_tree.as_deref() {
+        Some(tree_sha) => run_git_in(&top_dir, &["read-tree", tree_sha]),
+        None => run_git_in(&top_dir, &["reset", "--mixed", "HEAD"]),
+    };
+    if !idx_restore.ok {
+        return Err(format!("git index restore failed: {}", idx_restore.stderr.trim()));
     }
     Ok(sha)
 }

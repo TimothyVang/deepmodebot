@@ -1,7 +1,10 @@
-use dmb_core::paths::{inside, real_path};
+use dmb_core::paths::{atomic_write_text, inside, real_path};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub const SCOPE_CONTRACT_REL: &str = ".deepmodebot/scope-contract.json";
 
@@ -72,21 +75,131 @@ pub fn scope_contract_path(root: &Path) -> PathBuf {
     real_path(root).join(SCOPE_CONTRACT_REL)
 }
 
-pub fn load_scope_contract(root: &Path) -> Option<ScopeContract> {
+pub fn load_scope_contract_checked(root: &Path) -> Result<Option<ScopeContract>, String> {
     let path = scope_contract_path(root);
-    let raw = fs::read_to_string(&path).ok()?;
-    serde_json::from_str::<ScopeContract>(&raw).ok()
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<ScopeContract>(&raw)
+            .map(Some)
+            .map_err(|e| {
+                format!(
+                    "deepmodebot scope-contract fail-closed: malformed `{}` ({e}); repair or clear the contract before writing.",
+                    path.display()
+                )
+            }),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "deepmodebot scope-contract fail-closed: unreadable `{}` ({e}); restore permissions before writing.",
+            path.display()
+        )),
+    }
+}
+
+pub fn load_scope_contract(root: &Path) -> Option<ScopeContract> {
+    load_scope_contract_checked(root).ok().flatten()
 }
 
 pub fn save_scope_contract(root: &Path, contract: &ScopeContract) -> Result<PathBuf, String> {
     let path = scope_contract_path(root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create scope dir: {e}"))?;
-    }
+    let Some(parent) = path.parent() else {
+        return Err("scope contract has no parent directory".to_string());
+    };
+    fs::create_dir_all(parent).map_err(|e| format!("create scope dir: {e}"))?;
     let body = serde_json::to_string_pretty(contract)
         .map_err(|e| format!("serialize scope contract: {e}"))?;
-    fs::write(&path, body).map_err(|e| format!("write scope contract: {e}"))?;
+    atomic_write_text(&path, &body).map_err(|e| format!("atomic write scope contract: {e}"))?;
     Ok(path)
+}
+
+pub fn resolve_main_checkout_for_worktree(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&dot_git).ok()?;
+    let gitdir_raw = raw.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let gitdir = if Path::new(gitdir_raw).is_absolute() {
+        PathBuf::from(gitdir_raw)
+    } else {
+        root.join(gitdir_raw)
+    };
+    let common_raw = fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common_dir = real_path(&gitdir.join(common_raw.trim()));
+    common_dir.parent().map(Path::to_path_buf)
+}
+
+fn git_dirty_files_checked(root: &Path) -> Result<(HashSet<String>, Vec<String>), String> {
+    if !root.join(".git").exists() {
+        return Ok((HashSet::new(), Vec::new()));
+    }
+    let out = Command::new("git")
+        .args(["status", "--porcelain=v1", "-z", "-uall"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git status failed while enforcing scope budget: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git status failed while enforcing scope budget: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut dirty = HashSet::new();
+    let mut untracked = Vec::new();
+    let mut iter = out.stdout.split(|b| *b == 0);
+    while let Some(rec) = iter.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        let status = &rec[..2];
+        let raw_path = String::from_utf8_lossy(&rec[3..]).to_string();
+        if matches!(status[0], b'R' | b'C') || matches!(status[1], b'R' | b'C') {
+            let _ = iter.next();
+        }
+        let norm = norm_rel(&raw_path);
+        if norm.is_empty() || is_always_allowed_scratch(&norm) {
+            continue;
+        }
+        if status == b"??" {
+            untracked.push(norm.clone());
+        }
+        dirty.insert(norm);
+    }
+    Ok((dirty, untracked))
+}
+
+fn git_cumulative_changed_lines_checked(root: &Path, untracked: &[String]) -> Result<usize, String> {
+    if !root.join(".git").exists() {
+        return Ok(0);
+    }
+    let out = Command::new("git")
+        .args(["diff", "--numstat", "HEAD"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git diff --numstat failed while enforcing scope budget: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !stderr.contains("unknown revision") && !stderr.contains("ambiguous argument 'HEAD'") {
+            return Err(format!(
+                "git diff --numstat failed while enforcing scope budget: {}",
+                stderr.trim()
+            ));
+        }
+    }
+    let mut total = 0usize;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split('\t');
+        let added = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let deleted = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let path = parts.next().map(norm_rel).unwrap_or_default();
+        if !is_always_allowed_scratch(&path) {
+            total = total.saturating_add(added).saturating_add(deleted);
+        }
+    }
+    for rel in untracked {
+        if let Ok(text) = fs::read_to_string(root.join(rel)) {
+            total = total.saturating_add(text.lines().count());
+        }
+    }
+    Ok(total)
 }
 
 pub fn clear_scope_contract(root: &Path) -> Result<bool, String> {
@@ -250,17 +363,107 @@ pub fn check_write_against_contract(
     None
 }
 
+fn check_repo_budgets(
+    contract: &ScopeContract,
+    owner_root: &Path,
+    rel: &str,
+    changed_lines: usize,
+) -> Option<ScopeViolation> {
+    if is_always_allowed_scratch(rel) || (contract.max_files == 0 && contract.max_changed_lines == 0) {
+        return None;
+    }
+    let (mut files, untracked) = match git_dirty_files_checked(owner_root) {
+        Ok(pair) => pair,
+        Err(reason) => {
+            return Some(ScopeViolation {
+                target: rel.to_string(),
+                rule: "budget_probe_failed".to_string(),
+                reason: format!("deepmodebot scope-contract fail-closed: {reason}"),
+            });
+        }
+    };
+    if contract.max_files > 0 {
+        files.insert(rel.to_string());
+        if files.len() > contract.max_files {
+            return Some(ScopeViolation {
+                target: rel.to_string(),
+                rule: format!("max_files:{}", contract.max_files),
+                reason: format!(
+                    "deepmodebot scope-contract blocked write to `{rel}`: {} modified files exceeds max_files={}.",
+                    files.len(),
+                    contract.max_files
+                ),
+            });
+        }
+    }
+    if contract.max_changed_lines > 0 {
+        let prior = match git_cumulative_changed_lines_checked(owner_root, &untracked) {
+            Ok(n) => n,
+            Err(reason) => {
+                return Some(ScopeViolation {
+                    target: rel.to_string(),
+                    rule: "budget_probe_failed".to_string(),
+                    reason: format!("deepmodebot scope-contract fail-closed: {reason}"),
+                });
+            }
+        };
+        let projected = prior.saturating_add(changed_lines);
+        if projected > contract.max_changed_lines {
+            return Some(ScopeViolation {
+                target: rel.to_string(),
+                rule: format!("max_changed_lines:{}", contract.max_changed_lines),
+                reason: format!(
+                    "deepmodebot scope-contract blocked write of {changed_lines} lines (projected {projected} cumulative): exceeds delta limit of {} lines.",
+                    contract.max_changed_lines
+                ),
+            });
+        }
+    }
+    None
+}
+
 pub fn check_write_against_repo_scope(
     root: &Path,
     resolved_target: &Path,
     changed_lines: usize,
 ) -> Option<ScopeViolation> {
-    let contract = load_scope_contract(root)?;
-    if !contract.active {
+    let main_opt = resolve_main_checkout_for_worktree(root)
+        .filter(|m| real_path(m) != real_path(root));
+    let (owner_root, rel) = if let Some(r) = rel_inside_root(root, resolved_target) {
+        (root.to_path_buf(), r)
+    } else if let Some(m) = &main_opt {
+        let r = rel_inside_root(m, resolved_target)?;
+        (m.clone(), r)
+    } else {
         return None;
+    };
+    let mut policy_roots = vec![owner_root.clone()];
+    if let Some(m) = main_opt {
+        if real_path(&m) != real_path(&owner_root) {
+            policy_roots.push(m);
+        }
     }
-    let rel = rel_inside_root(root, resolved_target)?;
-    check_write_against_contract(&contract, &rel, changed_lines)
+    for cand in policy_roots {
+        match load_scope_contract_checked(&cand) {
+            Ok(Some(contract)) if contract.active => {
+                if let Some(v) = check_write_against_contract(&contract, &rel, changed_lines) {
+                    return Some(v);
+                }
+                if let Some(v) = check_repo_budgets(&contract, &owner_root, &rel, changed_lines) {
+                    return Some(v);
+                }
+            }
+            Ok(Some(_)) | Ok(None) => continue,
+            Err(reason) => {
+                return Some(ScopeViolation {
+                    target: scope_contract_path(&cand).to_string_lossy().to_string(),
+                    rule: "malformed_contract".to_string(),
+                    reason,
+                });
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -325,6 +528,22 @@ mod tests {
         assert!(check_write_against_repo_scope(&dir, &dir.join("ui/canvas.html"), 10).is_none());
         assert!(check_write_against_repo_scope(&dir, &dir.join("server/auth.rs"), 10).is_some());
         assert!(clear_scope_contract(&dir).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_scope_contract_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "dmb-scope-malformed-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".deepmodebot")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join(".deepmodebot/scope-contract.json"), "{broken-json").unwrap();
+        let v = check_write_against_repo_scope(&dir, &dir.join("src/a.rs"), 5)
+            .expect("malformed scope contract must block fail-closed");
+        assert_eq!(v.rule, "malformed_contract");
         let _ = fs::remove_dir_all(&dir);
     }
 }
