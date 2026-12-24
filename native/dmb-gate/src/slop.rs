@@ -1,3 +1,4 @@
+use crate::changes::Changes;
 use crate::util::{glob_match, json_escape, parallel_map, strip_xml_comments};
 use std::collections::BTreeSet;
 use std::fs;
@@ -123,25 +124,20 @@ fn change_scope(
     Ok((paths.into_iter().collect(), baseline))
 }
 
-fn added_lines_for_file(root: &Path, rel: &str, staged: bool, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
-    if !staged {
-        let full = root.join(rel);
+fn added_lines_for_file(changes: &Changes, rel: &str, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
+    if !changes.staged {
+        let full = changes.root.join(rel);
         let Ok(meta) = fs::symlink_metadata(&full) else {
             return Vec::new();
         };
         if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1_048_576 {
             return Vec::new();
         }
-        if baseline.is_none() || !matches!(git(root, &["ls-files", "--error-unmatch", "--", rel]), Some((true, _))) {
+        if baseline.is_none() || !changes.is_tracked(rel) {
             return text.lines().enumerate().map(|(i, l)| (i + 1, l.to_owned())).collect();
         }
     }
-    let args: Vec<&str> = if staged {
-        vec!["diff", "--cached", "-U0", "--", rel]
-    } else {
-        vec!["diff", baseline.unwrap_or("HEAD"), "-U0", "--", rel]
-    };
-    let Some((true, diff)) = git(root, &args) else {
+    let Some(diff) = changes.diff(rel) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -2744,6 +2740,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let baseline = baseline.as_deref();
+    let changes = Changes::new(&root, staged, baseline);
     let scan_scratch = !staged && explicit_files.is_empty();
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
@@ -2770,7 +2767,7 @@ pub fn run(args: &[String]) -> ExitCode {
         if !staged && test_target && ext == "py" && !python_declares_tests(&text) {
             local.push(empty_test_finding(rel));
         }
-        let mut added = added_lines_for_file(&root, rel, staged, baseline, &text);
+        let mut added = added_lines_for_file(&changes, rel, baseline, &text);
         if added.is_empty() && !explicit_files.is_empty() {
             added = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
         }
@@ -2782,7 +2779,7 @@ pub fn run(args: &[String]) -> ExitCode {
         scan_added_lines_ctx(rel, Some(&text), &added, &rs_test_ranges, &mut local);
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
-        let (_, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, baseline);
+        let (_, r_hunks) = crate::reward::diff_file_hunks(&changes, rel);
         if !added.is_empty() || !r_hunks.is_empty() {
             let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
@@ -2924,19 +2921,12 @@ pub fn run(args: &[String]) -> ExitCode {
         let Some(text) = read_target_source(&root, rel, staged, 2_000_000) else {
             continue;
         };
-        let added_pairs = added_lines_for_file(&root, rel, staged, baseline, &text);
-        let added_set: Option<BTreeSet<usize>> = if !explicit_files.is_empty()
-            || (!staged
-                && (baseline.is_none()
-                    || !matches!(
-                        git(&root, &["cat-file", "-e", &format!("{}:{rel}", baseline.unwrap_or("HEAD"))]),
-                        Some((true, _))
-                    )))
-        {
-            None
-        } else {
-            Some(added_pairs.iter().map(|(ln, _)| *ln).collect())
-        };
+        let added_set: Option<BTreeSet<usize>> =
+            if !explicit_files.is_empty() || (!staged && !changes.in_base(rel)) {
+                None
+            } else {
+                Some(added_lines_for_file(&changes, rel, baseline, &text).into_iter().map(|(ln, _)| ln).collect())
+            };
         for gf in crate::guardrails::scan_file_guardrails(&root, rel, &text, added_set.as_ref(), &g_catalog) {
             let sig = (gf.file.clone(), gf.line, gf.rule.clone());
             if existing_sigs.insert(sig) {
@@ -3112,7 +3102,7 @@ mod tests {
         let (files, baseline) = change_scope(root, false, &[], None).unwrap();
         assert_eq!(files, ["app.py"]);
         let baseline = baseline.unwrap();
-        let added = added_lines_for_file(root, "app.py", false, Some(&baseline), text);
+        let added = added_lines_for_file(&Changes::new(root, false, Some(&baseline)), "app.py", Some(&baseline), text);
         assert_eq!(added.last().map(|(line, _)| *line), Some(5));
         let mut findings = Vec::new();
         let (_, old) = git(root, &["show", &format!("{baseline}:app.py")]).unwrap();

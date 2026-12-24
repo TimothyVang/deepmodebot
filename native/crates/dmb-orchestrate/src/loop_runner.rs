@@ -3018,33 +3018,28 @@ fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, Str
     }
     let lout = list_res.stdout;
     let norm_skip: HashSet<String> = skip.iter().map(|s| normcase_key(s)).collect();
-    for rel in lout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    let is_scanned = |rel: &&str| {
         let ext = Path::new(rel)
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
             .unwrap_or_default();
-        if !CODE_EXTS.contains(&ext.as_str()) {
-            continue;
-        }
-        if rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p)) || norm_skip.contains(&normcase_key(rel)) {
-            continue;
-        }
-        let blob_res = run_git(root, &["show", &format!("HEAD:{rel}")]);
-        if blob_res.code != 0 {
-            continue;
-        }
-        let numbered: Vec<(usize, String)> = blob_res
-            .stdout
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
+        CODE_EXTS.contains(&ext.as_str())
+            && !rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p))
+            && !norm_skip.contains(&normcase_key(rel))
+    };
+    let rels: Vec<&str> = lout.lines().map(str::trim).filter(|l| !l.is_empty()).filter(is_scanned).collect();
+    let specs: Vec<String> = rels.iter().map(|rel| format!("HEAD:{rel}")).collect();
+    dmb_core::git::for_each_git_blob(root, &specs, u64::MAX, |idx, content| {
+        let Some(bytes) = content else { return };
+        let text = String::from_utf8_lossy(&bytes);
+        let numbered: Vec<(usize, String)> =
+            text.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
         let mut findings = Vec::new();
-        scan_added_lines_with_source(rel, &blob_res.stdout, &numbered, &mut findings);
+        scan_added_lines_with_source(rels[idx], &text, &numbered, &mut findings);
         for f in findings {
             *counts.entry((f.file, f.rule.to_string())).or_insert(0) += 1;
         }
-    }
+    });
     counts
 }
 

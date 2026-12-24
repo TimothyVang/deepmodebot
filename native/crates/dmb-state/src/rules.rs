@@ -316,27 +316,13 @@ fn clean_text(text: &str) -> String {
     out
 }
 
-fn git_raw(root: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> Option<(i32, Vec<u8>)> {
-    let mut cmd = new_command("git");
-    cmd.arg("-C").arg(root).args(args);
-    if stdin_bytes.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(bytes);
-        }
-    }
-    let out = child.wait_with_output().ok()?;
+fn git_raw(root: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+    let out = new_command("git").arg("-C").arg(root).args(args).stdin(Stdio::null()).output().ok()?;
     Some((out.status.code().unwrap_or(1), out.stdout))
 }
 
 fn git_text(root: &Path, args: &[&str]) -> Option<String> {
-    let (code, bytes) = git_raw(root, args, None)?;
+    let (code, bytes) = git_raw(root, args)?;
     if code != 0 {
         return None;
     }
@@ -372,41 +358,7 @@ fn eol_norm(data: Vec<u8>) -> Vec<u8> {
 }
 
 fn cat_blobs(root: &Path, specs: &[String]) -> HashMap<String, Option<Vec<u8>>> {
-    let clean_specs: Vec<&String> = specs.iter().filter(|s| !s.contains('\n')).collect();
-    let mut res: HashMap<String, Option<Vec<u8>>> =
-        clean_specs.iter().map(|s| ((*s).clone(), None)).collect();
-    if clean_specs.is_empty() {
-        return res;
-    }
-    let mut input = String::new();
-    for s in &clean_specs {
-        input.push_str(s);
-        input.push('\n');
-    }
-    let Some((0, out)) = git_raw(root, &["cat-file", "--batch"], Some(input.as_bytes())) else {
-        return res;
-    };
-    let mut pos = 0usize;
-    for spec_str in clean_specs {
-        let Some(rel_nl) = out[pos..].iter().position(|b| *b == b'\n') else {
-            break;
-        };
-        let nl = pos + rel_nl;
-        let header = String::from_utf8_lossy(&out[pos..nl]);
-        let parts: Vec<&str> = header.split_whitespace().collect();
-        pos = nl + 1;
-        if parts.len() != 3 {
-            continue;
-        }
-        let Ok(size) = parts[2].parse::<usize>() else {
-            continue;
-        };
-        if parts[1] == "blob" && pos + size <= out.len() {
-            res.insert(spec_str.clone(), Some(out[pos..pos + size].to_vec()));
-        }
-        pos = (pos + size + 1).min(out.len());
-    }
-    res
+    specs.iter().cloned().zip(dmb_core::git::git_blobs(root, specs, u64::MAX)).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -486,7 +438,7 @@ impl Source {
     }
 
     fn git_list(&self, args: &[&str]) -> Option<Vec<String>> {
-        let (code, bytes) = git_raw(&self.root, args, None)?;
+        let (code, bytes) = git_raw(&self.root, args)?;
         if code != 0 {
             return None;
         }
@@ -2235,7 +2187,7 @@ pub fn ledger_enabled(root: &Path) -> bool {
     let mut found = false;
     for (ref_name, _) in &refs {
         let spec = format!("{ref_name}:{LEDGER_REL}");
-        if matches!(git_raw(git_root, &["cat-file", "-e", &spec], None), Some((0, _))) {
+        if matches!(git_raw(git_root, &["cat-file", "-e", &spec]), Some((0, _))) {
             found = true;
             break;
         }

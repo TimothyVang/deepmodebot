@@ -9,6 +9,7 @@ use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{inside, real_path};
 use dmb_core::walk::{walk_files, SKIP_DIRS};
 use dmb_gate::perf::scan_text as perf_scan_text;
+use dmb_gate::changes::Changes;
 use dmb_gate::reward::{diff_file_hunks, find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
 use dmb_gate::ui::scan_ui;
 use regex::Regex;
@@ -721,6 +722,7 @@ fn scan_backend_perf_traps(root: &Path, files: &[String]) -> Vec<Value> {
 }
 
 fn scan_reward_hacks(root: &Path, files: &[String], base: Option<&str>, staged: bool) -> Vec<Value> {
+    let changes = Changes::new(root, staged, base);
     let mut out = Vec::new();
     for rel in files {
         let p = root.join(rel);
@@ -730,7 +732,7 @@ fn scan_reward_hacks(root: &Path, files: &[String], base: Option<&str>, staged: 
         let Ok(full_text) = fs::read_to_string(&p) else {
             continue;
         };
-        let (diff_added, hunks) = diff_file_hunks(root, rel, staged, base);
+        let (diff_added, hunks) = diff_file_hunks(&changes, rel);
         let added: Vec<(usize, String)> = if !diff_added.is_empty() {
             diff_added
         } else {

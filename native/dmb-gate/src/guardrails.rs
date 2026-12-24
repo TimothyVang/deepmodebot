@@ -1,3 +1,4 @@
+use crate::changes::Changes;
 use crate::util::{glob_match, parallel_map, SKIP_DIRS};
 use dmb_core::git::git as dmb_git;
 use dmb_core::process::{run_cmd_in, which};
@@ -1698,24 +1699,14 @@ fn resolve_scope(
     (changed.into_iter().collect(), baseline)
 }
 
-fn added_line_numbers(root: &Path, rel: &str, staged: bool, baseline: Option<&str>) -> Option<BTreeSet<usize>> {
-    let diff = if staged {
-        dmb_git(root, &["diff", "--cached", "-U0", "--", rel])
-    } else if let Some(b) = baseline {
-        let chk = dmb_git(root, &["cat-file", "-e", &format!("{b}:{rel}")]);
-        if chk.code != 0 {
-            return None;
-        }
-        dmb_git(root, &["diff", "-U0", b, "--", rel])
-    } else {
-        return None;
-    };
-    if diff.code != 0 {
+fn added_line_numbers(changes: &Changes, rel: &str) -> Option<BTreeSet<usize>> {
+    if !changes.staged && !changes.in_base(rel) {
         return None;
     }
+    let diff = changes.diff(rel)?;
     let mut nums = BTreeSet::new();
     let mut cur = 0usize;
-    for line in diff.stdout.lines() {
+    for line in diff.lines() {
         if line.starts_with("@@") {
             if let Some(plus_idx) = line.find('+') {
                 let rest = &line[plus_idx + 1..];
@@ -1783,6 +1774,7 @@ pub fn scan_guardrails(
     let catalog = load_catalog(Some(&resolved));
     let lookup = build_lookup(&catalog);
     let (files, baseline) = resolve_scope(&resolved, staged, base, explicit_files, all_files);
+    let changes = Changes::new(&resolved, staged, baseline.as_deref());
 
     let per_file = parallel_map(&files, |rel| {
         if rel.split('/').any(|part| SKIP_DIRS.contains(&part)) {
@@ -1810,7 +1802,7 @@ pub fn scan_guardrails(
         let added = if all_files || !explicit_files.is_empty() {
             None
         } else {
-            added_line_numbers(&resolved, rel, staged, baseline.as_deref())
+            added_line_numbers(&changes, rel)
         };
         scan_file_guardrails(&resolved, rel, &text, added.as_ref(), &catalog)
     });

@@ -1,3 +1,4 @@
+use crate::changes::Changes;
 use crate::util::{json_escape, parallel_map, sha256_hex};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1553,14 +1554,10 @@ pub fn scan_hunk_weakening(
 }
 
 pub fn diff_file_hunks(
-    root: &Path,
+    changes: &Changes,
     rel: &str,
-    staged: bool,
-    base: Option<&str>,
 ) -> (Vec<(usize, String)>, Vec<(Vec<String>, Vec<(usize, String)>)>) {
-    let has_head = git(root, &["rev-parse", "--verify", "HEAD"])
-        .map(|(ok, _)| ok)
-        .unwrap_or(false);
+    let (root, staged) = (changes.root, changes.staged);
     if staged {
         if let Some((true, ls)) = git(root, &["ls-files", "-s", "--", rel]) {
             if ls.trim_start().starts_with("120000 ") {
@@ -1575,10 +1572,7 @@ pub fn diff_file_hunks(
         if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
             return (Vec::new(), Vec::new());
         }
-        let tracked = git(root, &["ls-files", "--error-unmatch", "--", rel])
-            .map(|(ok, _)| ok)
-            .unwrap_or(false);
-        if !has_head || !tracked {
+        if !changes.has_head() || !changes.is_tracked(rel) {
             let Ok(txt) = fs::read_to_string(&full) else {
                 return (Vec::new(), Vec::new());
             };
@@ -1590,14 +1584,7 @@ pub fn diff_file_hunks(
             return (added.clone(), vec![(Vec::new(), added)]);
         }
     }
-    let args: Vec<&str> = if staged {
-        vec!["diff", "--cached", "-U0", "--", rel]
-    } else if let Some(b) = base {
-        vec!["diff", b, "-U0", "--", rel]
-    } else {
-        vec!["diff", "HEAD", "-U0", "--", rel]
-    };
-    let Some((true, diff)) = git(root, &args) else {
+    let Some(diff) = changes.diff(rel) else {
         if staged {
             if let Some((true, txt)) = git(root, &["show", &format!(":{rel}")]) {
                 if txt.len() <= 16 * 1024 * 1024 {
@@ -2711,9 +2698,10 @@ fn changed_files(
 pub(crate) fn scan_root_findings(root: &Path) -> Vec<RewardFinding> {
     let root = dmb_core::paths::real_path(root);
     let changed = changed_files(&root, false, &[], None, true);
+    let changes = Changes::new(&root, false, None);
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
-        let (added, hunks) = diff_file_hunks(&root, rel, false, None);
+        let (added, hunks) = diff_file_hunks(&changes, rel);
         let full_txt = fs::read_to_string(root.join(rel)).ok();
         let rs_cfg_ln = if rel.ends_with(".rs") {
             full_txt.as_deref().and_then(find_rs_cfg_test_line)
@@ -2807,9 +2795,10 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let root = dmb_core::paths::real_path(&root);
     let changed = changed_files(&root, staged, &explicit_files, base_ref.as_deref(), include_scratch);
+    let changes = Changes::new(&root, staged, base_ref.as_deref());
     let per_file = parallel_map(&changed, |rel| {
         let mut local = Vec::new();
-        let (mut added, hunks) = diff_file_hunks(&root, rel, staged, base_ref.as_deref());
+        let (mut added, hunks) = diff_file_hunks(&changes, rel);
         let full_txt = if staged {
             git(&root, &["show", &format!(":{rel}")]).filter(|(ok, _)| *ok).map(|(_, text)| text)
         } else {
@@ -2963,7 +2952,7 @@ pub fn prod_gate() -> bool {
         assert!(git(root, &["add", "src_gate.rs"]).is_some_and(|(ok, _)| ok));
         fs::remove_file(&target).expect("remove worktree file");
 
-        let (added, hunks) = diff_file_hunks(root, "src_gate.rs", true, None);
+        let (added, hunks) = diff_file_hunks(&Changes::new(root, true, None), "src_gate.rs");
         assert!(
             !added.is_empty() && !hunks.is_empty(),
             "staged diff_file_hunks must still return staged hunks when worktree file is removed"
@@ -3033,7 +3022,7 @@ pub fn prod_gate() -> bool {
             .is_some_and(|(ok, _)| ok)
         );
         fs::write(root.join("ops.js"), "++count;\n").unwrap();
-        let (added, diff_hunks) = diff_file_hunks(root, "ops.js", false, Some("HEAD"));
+        let (added, diff_hunks) = diff_file_hunks(&Changes::new(root, false, Some("HEAD")), "ops.js");
         assert!(added.iter().any(|(_, l)| l == "++count;"), "added ++ line dropped: {added:?}");
         assert!(
             diff_hunks.iter().any(|(rem, _)| rem.iter().any(|l| l == "--old;")),

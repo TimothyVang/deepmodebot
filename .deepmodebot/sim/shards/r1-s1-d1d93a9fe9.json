@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Gates start one git process per file or per SIM shard, so hook and loop startup time grows with the repository",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-core/src/git.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner.rs",
+      "native/crates/dmb-orchestrate/src/self_grill.rs",
+      "native/crates/dmb-state/src/rules.rs",
+      "native/crates/dmb-state/src/spec_rubric.rs"
+    ],
+    "fixed": [
+      "per-file-git-spawns"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "per-file-git-spawns"
+    ],
+    "proposal_sha256": "d1d93a9fe94bc61166d5e75e25a8216aed505aa7677177bb973aba9cf56fa08c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Read git blobs in one batch and diff each changed file once per gate"
+  },
+  "name": "Gates start one git process per file or per SIM shard, so hook and loop startup time grows with the repository",
+  "opened_round": 1,
+  "problem_id": "P-b0be9e36",
+  "proposal_id": "r1-s1-d1d93a9fe9",
+  "schema_version": 1
+}

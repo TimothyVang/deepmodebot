@@ -661,13 +661,18 @@ fn git_raw(root: &Path, source: StoreSource) -> Result<RawStore, StoreError> {
         pairs.push((fname, path));
     }
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut shards = Vec::with_capacity(pairs.len());
-    for (fname, path) in pairs {
-        let blob = git(root, &["show", &format!("{prefix}{path}")])
-            .ok_or_else(|| (format!("Cannot read SIM shard {path}."), FIX_RESTORE))?;
-        shards.push((fname, blob.into_bytes()));
-    }
-    Ok(RawStore { sim: git(root, &["show", &sim_spec]).map(String::into_bytes), shards })
+    let mut specs = vec![sim_spec];
+    specs.extend(pairs.iter().map(|(_, path)| format!("{prefix}{path}")));
+    let mut blobs = dmb_core::git::git_blobs(root, &specs, u64::MAX).into_iter();
+    let sim = blobs.next().flatten();
+    let shards = pairs
+        .into_iter()
+        .zip(blobs)
+        .map(|((fname, path), blob)| {
+            blob.map(|b| (fname, b)).ok_or_else(|| (format!("Cannot read SIM shard {path}."), FIX_RESTORE))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(RawStore { sim, shards })
 }
 
 fn parse_store_object(bytes: &[u8]) -> Result<Value, StoreError> {
