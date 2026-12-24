@@ -1,0 +1,45 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-mode-v1",
+    "cause_key": "Long OMP sessions bloat context and prompt-cache costs while cross-bot project findings and active-work handoffs are not persisted across compactions or shared safely across Red Citadel bots",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+      "native/crates/dmb-hooks/src/omp.rs",
+      "native/crates/dmb-cli/src/clients.rs",
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "persistent-core-tests",
+      "context-engine-replay-savings",
+      "shared-spaces-tests",
+      "omp-hooks-tests",
+      "tern-plugin-tests",
+      "e2e-proof"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "hardcore-mode",
+    "predicted": [
+      "persistent-core-tests",
+      "context-engine-replay-savings",
+      "shared-spaces-tests",
+      "omp-hooks-tests",
+      "tern-plugin-tests",
+      "e2e-proof"
+    ],
+    "proposal_sha256": "72a439297014f8dabd79c315815c63278861b041bd9f0135d328291b58f90b2c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Add Persistent Mode (Red Citadel OMP) to deepmodebot: cache-aware OMP context engine with monotonic batched cuts and zero-LLM compaction fold, cheap-model background note-taker, hybrid FTS5/trigram/embedding/wikilink/reranker memory brain, permissioned shared project spaces, and Tern plugin"
+  },
+  "name": "Long OMP sessions bloat context and prompt-cache costs while cross-bot project findings and active-work handoffs are not persisted across compactions or shared safely across Red Citadel bots",
+  "opened_round": 1,
+  "problem_id": "P-e1a54310",
+  "proposal_id": "r1-s1-72a4392970",
+  "schema_version": 1
+}

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-mode-v2",
+    "cause_key": "P-e1a54310",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/persistent/library.rs",
+      "native/crates/dmb-state/src/persistent/mod.rs"
+    ],
+    "fixed": [
+      "git-facts-windows-budget",
+      "colleague-helper-clean"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "hardcore-mode",
+    "predicted": [
+      "git-facts-windows-budget",
+      "colleague-helper-clean"
+    ],
+    "proposal_sha256": "a9672d68f332a46b26ca8f7b3608a4fe124f69e7252bbcc9eca83ef2ca5fc0b8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Cache origin branch tip lookups in check_git_facts with Windows-safe 4s budget and flatten bot_system_prompt_block colleague lookup"
+  },
+  "name": "Long OMP sessions bloat context and prompt-cache costs while cross-bot project findings and active-work handoffs are not persisted across compactions or shared safely across Red Citadel bots",
+  "opened_round": 1,
+  "problem_id": "P-e1a54310",
+  "proposal_id": "r1-s1-a9672d68f3",
+  "schema_version": 1
+}

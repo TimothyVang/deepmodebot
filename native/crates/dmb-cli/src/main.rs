@@ -43,6 +43,7 @@ fn print_help() {
            spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check) [alias: spec-rubric]\n\
            map [sub]      Workspace map SQLite index (build|overview|query|status|symbols|worktrees|prs|prune)\n\
            memory [sub]   Project memory SQLite WAL+FTS5 (init|put|recall|compact|stats|scan)\n\
+           persistent     Red Citadel Persistent Mode (enable|init-citadel|bot|space|search|recall|remember|observe|replay|tern-plugin)\n\
            model-setup    Inspect/plan/write model tier configs\n\
            hook <kind>    Cross-harness lifecycle hooks (agy|claude|omp|git) — zero Python/Node subprocesses\n\
            mcp <kind>     Native stdio MCP servers (omp|studio)\n\
@@ -1538,6 +1539,17 @@ fn cmd_research(rest: &[String]) -> ExitCode {
     }
 }
 
+fn dispatch_persistent(first: &str, rest: &[String]) -> ExitCode {
+    if matches!(first, "bot" | "space") {
+        let mut forwarded = Vec::with_capacity(rest.len() + 1);
+        forwarded.push(first.to_string());
+        forwarded.extend(rest.iter().cloned());
+        dmb_state::persistent::run_cli(&forwarded)
+    } else {
+        dmb_state::persistent::run_cli(rest)
+    }
+}
+
 fn dispatch_deepwork(first: &str, rest: &[String]) -> Option<ExitCode> {
     match first {
         "start" => Some(deepwork::cmd_start(rest)),
@@ -1657,6 +1669,7 @@ fn main() -> ExitCode {
         }
         "map" | "workspace-map" => dmb_state::workspace_map::run_cli(rest),
         "memory" | "project-memory" => dmb_state::memory::run_cli(rest),
+        "persistent" | "citadel" | "bot" | "space" => dispatch_persistent(first, rest),
         "project-setup" => dmb_state::setup::run_project_setup_cli(rest),
         "model-setup" => dmb_state::setup::run_model_setup_cli(rest),
         "hook" => dmb_hooks::run_cli(rest),
