@@ -32,11 +32,71 @@ impl CmdResult {
     }
 }
 
+/// Git for Windows linked mimalloc until mid-2026, which commits 32 MB up front in every process.
+/// Callers that clear the environment must pass this on to `git` themselves.
+pub const GIT_LEAN_ENV: (&str, &str) = ("MIMALLOC_EAGER_COMMIT", "0");
+
+/// `<Git>\cmd\git.exe` only starts `<Git>\mingw64\bin\git.exe` as a second process and waits for it.
+#[cfg(windows)]
+fn git_behind_launcher(launcher: &Path) -> Option<PathBuf> {
+    let install = launcher.parent()?.parent()?;
+    ["mingw64", "clangarm64", "mingw32"]
+        .iter()
+        .map(|arch| install.join(arch).join("bin").join("git.exe"))
+        .find(|exe| exe.is_file())
+}
+
+#[cfg(windows)]
+fn git_command(program: &str) -> Option<Command> {
+    static ON_PATH: std::sync::LazyLock<Option<PathBuf>> =
+        std::sync::LazyLock::new(|| git_behind_launcher(&which("git")?));
+    let direct = if program == "git" {
+        ON_PATH.clone()
+    } else if Path::new(program).file_name()?.eq_ignore_ascii_case("git.exe") {
+        git_behind_launcher(Path::new(program))
+    } else {
+        return None;
+    };
+    let mut cmd = direct.map_or_else(|| Command::new(program), Command::new);
+    cmd.env(GIT_LEAN_ENV.0, GIT_LEAN_ENV.1);
+    Some(cmd)
+}
+
 pub fn new_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    {
+        let mut cmd = git_command(program).unwrap_or_else(|| Command::new(program));
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    Command::new(program)
+}
+
+/// Runs `cmd` to completion and reports its peak memory in bytes: on Windows the memory committed
+/// by its whole process tree, elsewhere the resident size of the largest process in that tree.
+pub fn status_with_peak_memory(cmd: &mut Command) -> io::Result<(std::process::ExitStatus, u64)> {
+    #[cfg(windows)]
+    {
+        let job = crate::windows_job::JobGuard::new_tracking()?;
+        let status = job.spawn_owned(cmd)?.wait()?;
+        Ok((status, job.peak_memory()?))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let pid = cmd.spawn()?.id() as libc::pid_t;
+        let mut status = 0;
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        while unsafe { libc::wait4(pid, &mut status, 0, &mut usage) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+        Ok((std::process::ExitStatus::from_raw(status), usage.ru_maxrss as u64 * unit))
+    }
 }
 
 pub fn is_win_batch_script(path: &Path) -> bool {

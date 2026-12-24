@@ -1,7 +1,6 @@
+pub use dmb_core::walk::{parallel_map, parallel_map_limited};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 fn valid_value(arg: &str) -> bool {
     !arg.is_empty() && !arg.starts_with('-')
@@ -74,59 +73,6 @@ pub const SKIP_DIRS: &[&str] = &[
     ".nuxt",
     ".svelte-kit",
 ];
-
-pub fn worker_count(items: usize) -> usize {
-    if items <= 1 {
-        return 1;
-    }
-    let cpus = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    cpus.min(items).max(1)
-}
-
-pub fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-    F: Fn(&T) -> R + Sync,
-{
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let n_threads = worker_count(items.len());
-    if n_threads == 1 {
-        return items.iter().map(f).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let mut slots: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
-    let f_ref = &f;
-    let next_ref = &next;
-    let buckets: Vec<Vec<(usize, R)>> = thread::scope(|s| {
-        let mut handles = Vec::with_capacity(n_threads);
-        for _ in 0..n_threads {
-            handles.push(s.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= items.len() {
-                        break;
-                    }
-                    local.push((idx, f_ref(&items[idx])));
-                }
-                local
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    for chunk in buckets {
-        for (idx, val) in chunk {
-            slots[idx] = Some(val);
-        }
-    }
-    slots.into_iter().flatten().collect()
-}
 
 pub fn normalize_rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)

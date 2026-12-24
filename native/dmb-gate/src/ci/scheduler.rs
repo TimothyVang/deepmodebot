@@ -111,6 +111,26 @@ fn memory_cap(budget: Option<u64>, available: Option<u64>, per_job: u64, active:
     configured.min(live).min(usize::MAX as u64) as usize
 }
 
+/// Cargo starts a compiler per core, and each holds 600 MB on a large crate. When tests take most of
+/// the run, as in this repository, one compiler finishes the gate as fast as 32 in 1/14 the memory.
+fn cargo_jobs_for(available_mb: Option<u64>, cpus: usize) -> usize {
+    let affordable = available_mb.map_or(1, |mb| (mb / (12 * 1024)).max(1));
+    usize::try_from(affordable).map_or(cpus, |jobs| jobs.min(cpus))
+}
+
+/// The job count for cargo steps, or `None` when the environment or the repository sets its own.
+pub(super) fn cargo_jobs(root: &Path) -> Option<usize> {
+    let configured = |name: &str| {
+        fs::read_to_string(root.join(".cargo").join(name)).ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .is_some_and(|config| config.get("build").and_then(|build| build.get("jobs")).is_some())
+    };
+    if std::env::var_os("CARGO_BUILD_JOBS").is_some() || configured("config.toml") || configured("config") {
+        return None;
+    }
+    Some(cargo_jobs_for(available_memory_mb(), thread::available_parallelism().map_or(1, |n| n.get())))
+}
+
 fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
     let started = Instant::now();
     for step in &job.steps {
@@ -214,6 +234,21 @@ pub(super) fn dispatch_with_pool(root: &Path, wf: &Workflow, hashes: &BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_jobs_follow_free_memory_and_yield_to_the_repository_setting() {
+        assert_eq!(cargo_jobs_for(Some(900), 32), 1);
+        assert_eq!(cargo_jobs_for(Some(20 * 1024), 32), 1);
+        assert_eq!(cargo_jobs_for(Some(48 * 1024), 32), 4);
+        assert_eq!(cargo_jobs_for(Some(512 * 1024), 8), 8);
+        assert_eq!(cargo_jobs_for(None, 32), 1);
+
+        let root = std::env::temp_dir().join(format!("dmb-gate-cargo-jobs-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 3\n").unwrap();
+        assert_eq!(cargo_jobs(&root), None);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn autonomy_ci_adaptation_respects_memory_and_measured_throughput() {

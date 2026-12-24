@@ -6,8 +6,9 @@ use crate::util::{json_escape, sha256_hex};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
+use dmb_core::process::new_command;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 pub const SIM_REL: &str = ".deepmodebot/sim.json";
 
@@ -520,7 +521,7 @@ pub fn compare_with_base(base: &Value, cur: &Value) -> (Vec<Finding>, Vec<Value>
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
+    let out = new_command("git").arg("-C").arg(root).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -2044,7 +2045,7 @@ mod tests {
         let repo = crate::tests::TestRepo::new("sim-merge");
         let root = &repo.0;
         let run = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = new_command("git")
                 .arg("-C")
                 .arg(root)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])

@@ -843,7 +843,9 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -
         c
     };
     cmd.current_dir(root)
-        .env("PYTHONDONTWRITEBYTECODE", "1");
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .envs([dmb_core::process::GIT_LEAN_ENV])
+        .envs(scheduler::cargo_jobs(root).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
         if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }
     }

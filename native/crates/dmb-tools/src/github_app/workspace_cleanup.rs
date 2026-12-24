@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::norm_compare_key;
-use dmb_core::process::new_command;
+use dmb_core::process::{new_command, GIT_LEAN_ENV};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -154,6 +154,7 @@ fn git_clean_env(cwd: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .env_clear()
         .envs(&env)
+        .envs([GIT_LEAN_ENV])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

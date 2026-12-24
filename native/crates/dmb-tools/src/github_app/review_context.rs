@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use dmb_core::process::new_command;
+use dmb_core::process::{new_command, GIT_LEAN_ENV};
 use regex::Regex;
 
 const EXTENSIONS: &[&str] = &[
@@ -68,6 +68,7 @@ fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> R
         .current_dir(repo)
         .env_clear()
         .envs(&env)
+        .envs([GIT_LEAN_ENV])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

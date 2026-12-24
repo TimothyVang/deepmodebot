@@ -997,12 +997,9 @@ pub fn scan_repo_gaps(root: &Path) -> (usize, Vec<GapFinding>) {
     }
     let files_checked = all_texts.len();
     let (gate_subs, net_subs) = discover_cli_subcommands(root);
-    let entries: Vec<(String, String)> = all_texts
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let entries: Vec<(&String, &String)> = all_texts.iter().collect();
 
-    let per_file = parallel_map(&entries, |(rel, txt)| {
+    let per_file = parallel_map(&entries, |&(rel, txt)| {
         let mut local = Vec::new();
         let ext = Path::new(rel)
             .extension()

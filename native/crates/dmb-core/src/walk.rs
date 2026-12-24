@@ -40,10 +40,20 @@ where
     R: Send,
     F: Fn(&T) -> R + Sync,
 {
+    parallel_map_limited(items, usize::MAX, f)
+}
+
+/// [`parallel_map`] on at most `max_threads` threads, for work that holds a child process each.
+pub fn parallel_map_limited<T, R, F>(items: &[T], max_threads: usize, f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
     if items.is_empty() {
         return Vec::new();
     }
-    let n_threads = worker_count(items.len());
+    let n_threads = worker_count(items.len()).min(max_threads);
     if n_threads == 1 {
         return items.iter().map(f).collect();
     }

@@ -16,8 +16,8 @@ mod imp {
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, OpenThread, ResumeThread, CREATE_SUSPENDED, PROCESS_SET_QUOTA,
@@ -32,26 +32,48 @@ mod imp {
     unsafe impl Sync for JobGuard {}
 
     impl JobGuard {
+        /// A job that accounts for its processes and leaves them running when it is dropped.
+        pub fn new_tracking() -> std::io::Result<Self> {
+            let handle = unsafe { CreateJobObjectW(null_mut(), null_mut()) };
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { handle })
+        }
+
         pub fn new_kill_on_close() -> std::io::Result<Self> {
+            let job = Self::new_tracking()?;
             unsafe {
-                let handle = CreateJobObjectW(null_mut(), null_mut());
-                if handle.is_null() {
-                    return Err(std::io::Error::last_os_error());
-                }
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 let ok = SetInformationJobObject(
-                    handle,
+                    job.handle,
                     JobObjectExtendedLimitInformation,
                     (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
                     std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 );
                 if ok == 0 {
-                    let err = std::io::Error::last_os_error();
-                    CloseHandle(handle);
-                    return Err(err);
+                    return Err(std::io::Error::last_os_error());
                 }
-                Ok(Self { handle })
+            }
+            Ok(job)
+        }
+
+        /// The most memory, in bytes, that all processes of the job had committed at one time.
+        pub fn peak_memory(&self) -> std::io::Result<u64> {
+            unsafe {
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+                let ok = QueryInformationJobObject(
+                    self.handle,
+                    JobObjectExtendedLimitInformation,
+                    (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    null_mut(),
+                );
+                if ok == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(info.PeakJobMemoryUsed as u64)
             }
         }
 

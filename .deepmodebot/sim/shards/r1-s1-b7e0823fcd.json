@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The trivial-wrapper block fires on Rust impl From conversions, whose one-argument signature the trait dictates, so idiomatic error enums cannot ship and the block cannot be acknowledged",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs"
+    ],
+    "fixed": [
+      "from-impl-not-blocked",
+      "inherent-from-still-blocked"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "anthropic",
+    "predicted": [
+      "from-impl-not-blocked",
+      "inherent-from-still-blocked"
+    ],
+    "proposal_sha256": "b7e0823fcdf1e1a2f70b4333e6c5ff8c1cbff8bd5b0265dd1a88b56d96c825a1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Skip the trivial-wrapper block for functions inside a Rust impl From<..> for block only; inherent from functions, other traits and every other metric stay as they were"
+  },
+  "name": "The trivial-wrapper block fires on Rust impl From conversions, whose one-argument signature the trait dictates, so idiomatic error enums cannot ship and the block cannot be acknowledged",
+  "opened_round": 1,
+  "problem_id": "P-cdf9888a",
+  "proposal_id": "r1-s1-b7e0823fcd",
+  "schema_version": 1
+}

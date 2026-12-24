@@ -1,0 +1,63 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Gates and CI start more processes at once than they need and each git child commits 32 MB up front, so peak memory reaches gigabytes",
+    "domain": "harness",
+    "files": [
+      ".deepmodebot/ci.yml",
+      "native/Cargo.toml",
+      "native/crates/dmb-core/src/git.rs",
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-core/src/walk.rs",
+      "native/crates/dmb-core/src/windows_job.rs",
+      "native/crates/dmb-hooks/src/target.rs",
+      "native/crates/dmb-state/src/workspace_map.rs",
+      "native/crates/dmb-studio/src/arena.rs",
+      "native/crates/dmb-studio/src/guard.rs",
+      "native/crates/dmb-studio/src/sandbox.rs",
+      "native/crates/dmb-tools/src/github_app/local_updates.rs",
+      "native/crates/dmb-tools/src/github_app/review_context.rs",
+      "native/crates/dmb-tools/src/github_app/workspace_cleanup.rs",
+      "native/dmb-gate/src/bench.rs",
+      "native/dmb-gate/src/changes.rs",
+      "native/dmb-gate/src/ci.rs",
+      "native/dmb-gate/src/ci/receipt.rs",
+      "native/dmb-gate/src/gap.rs",
+      "native/dmb-gate/src/map.rs",
+      "native/dmb-gate/src/reward.rs",
+      "native/dmb-gate/src/sim.rs",
+      "native/dmb-gate/src/slop.rs",
+      "native/dmb-gate/src/util.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/perf-issue.md"
+    ],
+    "fixed": [
+      "git-child-commit-10x",
+      "slop-peak-10x",
+      "map-overview-peak-10x"
+    ],
+    "missed": [
+      "ci-cargo-peak-10x"
+    ],
+    "passed": 3,
+    "policy": "anthropic",
+    "predicted": [
+      "git-child-commit-10x",
+      "slop-peak-10x",
+      "map-overview-peak-10x",
+      "ci-cargo-peak-10x"
+    ],
+    "proposal_sha256": "29473f8d067daf7f7181162ac90f197b52f2e71e7ad90dba49b4743ba17b6cc4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Start git without its launcher or 32 MB eager commit, diff a scan once, bound child processes, build tests without debug info at two jobs, and add a peak-memory budget to gate bench cmd"
+  },
+  "name": "Gates and CI start more processes at once than they need and each git child commits 32 MB up front, so peak memory reaches gigabytes",
+  "opened_round": 1,
+  "problem_id": "P-ab0f838b",
+  "proposal_id": "r1-s1-29473f8d06",
+  "schema_version": 1
+}

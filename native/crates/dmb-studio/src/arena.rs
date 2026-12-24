@@ -1,6 +1,7 @@
 use crate::orchestrator::{self, RunInput};
 use crate::sandbox;
 use crate::store::{now_iso, GateVerdictRecord, Store};
+use dmb_core::process::new_command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -487,9 +488,7 @@ impl Manager {
         let patch_arg = patch_path.to_string_lossy().to_string();
 
         // Fail-closed dry-run check before applying (patch file avoids OS stdin/stderr pipe deadlocks).
-        let mut chk_cmd = tokio::process::Command::new("git");
-        #[cfg(windows)]
-        chk_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        let mut chk_cmd = tokio::process::Command::from(new_command("git"));
         chk_cmd
             .kill_on_drop(true)
             .args(["-C", &match_rec.repo_root, "apply", "--check", &patch_arg])
@@ -505,9 +504,7 @@ impl Manager {
             ));
         }
 
-        let mut apply_cmd = tokio::process::Command::new("git");
-        #[cfg(windows)]
-        apply_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        let mut apply_cmd = tokio::process::Command::from(new_command("git"));
         apply_cmd
             .kill_on_drop(true)
             .args(["-C", &match_rec.repo_root, "apply", &patch_arg])
@@ -539,7 +536,7 @@ impl Manager {
 }
 
 async fn git_output_with_index(root: &str, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::from(new_command("git"));
     cmd.kill_on_drop(true).args(["-C", root]).args(args).stdin(Stdio::null());
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);

@@ -270,6 +270,20 @@ pub fn git_worktrees(root: &Path) -> Vec<WorktreeInfo> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn git_children_commit_little_memory_with_or_without_the_launcher_path() {
+        use crate::process::{status_with_peak_memory, which};
+        let on_path = which("git").expect("git on PATH");
+        for program in ["git", &on_path.to_string_lossy()] {
+            let mut cmd = new_command(program);
+            cmd.arg("--version").stdout(Stdio::null());
+            let (status, peak) = status_with_peak_memory(&mut cmd).unwrap();
+            assert!(status.success());
+            assert!(peak < 6 << 20, "{program} committed {peak} bytes");
+        }
+    }
+
     #[test]
     fn git_handles_non_ascii_paths_without_octal_quoting() {
         let dir = std::env::temp_dir().join(format!(

@@ -1,9 +1,10 @@
 use crate::changes::Changes;
 use crate::util::{json_escape, parallel_map, sha256_hex};
+use dmb_core::process::new_command;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewardFinding {
@@ -117,7 +118,7 @@ const PRIMITIVE_FN_CALLS: &[&str] = &[
 ];
 
 fn git(root: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new("git")
+    let out = new_command("git")
         .arg("-c")
         .arg("core.quotePath=false")
         .arg("-C")

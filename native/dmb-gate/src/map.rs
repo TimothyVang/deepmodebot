@@ -1,7 +1,8 @@
 use crate::util::{json_escape, normalize_rel, parallel_map, walk_files, SKIP_DIRS};
+use dmb_core::process::new_command;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 const CODE_EXTS: &[&str] = &["py", "rs", "go", "ts", "tsx", "js", "mjs"];
 
@@ -74,7 +75,7 @@ pub fn extract_symbols(ext: &str, text: &str) -> Vec<String> {
 }
 
 fn git_branch(root: &Path) -> String {
-    Command::new("git")
+    new_command("git")
         .args(["-C", &root.to_string_lossy(), "branch", "--show-current"])
         .output()
         .ok()

@@ -261,7 +261,7 @@ fn verify_merge_checkout(root: &Path, repo: &str, sha: &str) -> Result<(), Strin
 
 fn canonical_target_root(target: &Path, allowed: &[PathBuf]) -> Option<PathBuf> {
     if let Some(repo) = target.ancestors().find(|p| p.join(".git").exists()) {
-        let output = std::process::Command::new("git").arg("-C").arg(repo)
+        let output = dmb_core::process::new_command("git").arg("-C").arg(repo)
             .args(["rev-parse", "--show-toplevel"]).output().ok()?;
         if !output.status.success() {
             return None;
