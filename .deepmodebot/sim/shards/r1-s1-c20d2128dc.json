@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-de615859",
+    "domain": "harness",
+    "files": [
+      "native/Cargo.toml",
+      "native/Cargo.lock",
+      ".agents/plugins/marketplace.json"
+    ],
+    "fixed": [
+      "unpublished-fixes"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "unpublished-fixes"
+    ],
+    "proposal_sha256": "c20d2128dccf5d2e03bff2271512f95f2fc4e0f2db0c48929099f7c97267c848",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Align versions at 0.11.11 for release (part 1)"
+  },
+  "name": "Merged fixes stay unpublished until every manifest carries a new version",
+  "opened_round": 1,
+  "problem_id": "P-de615859",
+  "proposal_id": "r1-s1-c20d2128dc",
+  "schema_version": 1
+}
