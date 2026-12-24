@@ -9,6 +9,7 @@ pub mod gen_ui;
 pub mod improve_ratchet;
 mod loop_delivery;
 pub mod loop_runner;
+pub mod loop_state;
 pub mod prompt_tools;
 pub mod quota;
 pub mod seeds;
