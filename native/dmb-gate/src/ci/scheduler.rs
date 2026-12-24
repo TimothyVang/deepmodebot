@@ -105,8 +105,9 @@ impl Adaptive {
 
 fn memory_cap(budget: Option<u64>, available: Option<u64>, per_job: u64, active: usize) -> usize {
     let configured = budget.map(|mb| mb / per_job).unwrap_or(u64::MAX);
-    // Keep a quarter of currently available memory free for the OS and other work.
-    let live = available.map(|mb| (mb - mb / 4) / per_job + active as u64).unwrap_or(1);
+    // Keep a quarter of currently available memory free for the OS and other work. Other programs
+    // using the memory slow a gate to one job at a time; only a configured budget can refuse it.
+    let live = available.map_or(1, |mb| ((mb - mb / 4) / per_job + active as u64).max(1));
     configured.min(live).min(usize::MAX as u64) as usize
 }
 
@@ -217,7 +218,9 @@ mod tests {
     #[test]
     fn autonomy_ci_adaptation_respects_memory_and_measured_throughput() {
         assert_eq!(memory_cap(Some(2048), Some(4096), 512, 0), 4);
-        assert_eq!(memory_cap(None, Some(256), 512, 0), 0);
+        assert_eq!(memory_cap(None, Some(256), 512, 0), 1);
+        assert_eq!(memory_cap(None, Some(256), 512, 1), 1);
+        assert_eq!(memory_cap(Some(256), Some(8192), 512, 0), 0);
         assert_eq!(memory_cap(None, None, 512, 0), 1);
         let mut policy = Adaptive::new(4);
         policy.observe(1.0, true);

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Local CI fails every job when other programs use the memory, so a busy machine looks like a broken change",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/ci/scheduler.rs"
+    ],
+    "fixed": [
+      "memory-pressure-gate-failure"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "memory-pressure-gate-failure"
+    ],
+    "proposal_sha256": "5c0952ae68ebb2b7fba049b29b358066de0c42bee7f5efb81528b9fc8a0b0d91",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Run gate jobs one at a time when live memory is short instead of failing them"
+  },
+  "name": "Local CI fails every job when other programs use the memory, so a busy machine looks like a broken change",
+  "opened_round": 2,
+  "problem_id": "P-4ea0026e",
+  "proposal_id": "r2-s1-5c0952ae68",
+  "schema_version": 1
+}
