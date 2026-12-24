@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-d8e8698a",
+    "domain": "harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md"
+    ],
+    "fixed": [
+      "loop-loses-progress"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "loop-loses-progress"
+    ],
+    "proposal_sha256": "83fd839bb14d774ad9f0ce8acb4ebb8cee2a2960d96735fc1456d8cb794da540",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document loop resume, harness retries and quota waiting"
+  },
+  "name": "Goal loops keep progress only in memory, so a crash, timeout, or leftover process loses or hangs the run",
+  "opened_round": 2,
+  "problem_id": "P-d8e8698a",
+  "proposal_id": "r2-s1-83fd839bb1",
+  "schema_version": 1
+}

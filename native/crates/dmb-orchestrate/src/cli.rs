@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -457,24 +457,8 @@ pub fn run_cmd_limited(
         }
     }
 
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let (out_tx, out_rx) = mpsc::channel();
-    let (err_tx, err_rx) = mpsc::channel();
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = out_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = err_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        let _ = err_tx.send(String::from_utf8_lossy(&buf).into_owned());
-    });
+    let out_pipe = PipeReader::start(child.stdout.take());
+    let err_pipe = PipeReader::start(child.stderr.take());
 
     let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.05));
     let mut exit_code: Option<i32> = None;
@@ -510,24 +494,60 @@ pub fn run_cmd_limited(
         }
     }
 
-    let (stdout, stderr) = if timed_out {
-        let wait_cap = Duration::from_millis(250);
-        let stdout = out_rx.recv_timeout(wait_cap).unwrap_or_default();
-        let stderr = err_rx.recv_timeout(wait_cap).unwrap_or_default();
-        (stdout, stderr)
-    } else {
-        let stdout = out_rx.recv().unwrap_or_default();
-        let stderr = err_rx.recv().unwrap_or_default();
-        let _ = out_handle.join();
-        let _ = err_handle.join();
-        (stdout, stderr)
-    };
+    // A background process the command left behind (a dev server, a watcher) keeps the pipes open for
+    // as long as it lives, so stop it instead of waiting for it.
+    let grace = Instant::now() + Duration::from_secs(2);
+    if !(out_pipe.closed_by(grace) && err_pipe.closed_by(grace)) {
+        if let Some(guard) = &job {
+            guard.terminate(1);
+        }
+        kill_process_tree(pid);
+        let grace = Instant::now() + Duration::from_secs(2);
+        out_pipe.closed_by(grace);
+        err_pipe.closed_by(grace);
+    }
     Ok(LimitedRunOutput {
         exit_code,
         timed_out,
-        stdout,
-        stderr,
+        stdout: out_pipe.text(),
+        stderr: err_pipe.text(),
     })
+}
+
+/// Collects a child's output as it arrives, so what was read is kept even if the pipe never closes.
+struct PipeReader {
+    data: Arc<Mutex<Vec<u8>>>,
+    closed: mpsc::Receiver<()>,
+}
+
+impl PipeReader {
+    fn start(pipe: Option<impl Read + Send + 'static>) -> Self {
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let (tx, closed) = mpsc::channel();
+        let sink = Arc::clone(&data);
+        thread::spawn(move || {
+            // Dropping `tx` when this thread ends is what signals `closed`.
+            let _tx = tx;
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0u8; 16 * 1024];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock().expect("no panic while held").extend_from_slice(&chunk[..n]);
+            }
+        });
+        Self { data, closed }
+    }
+
+    fn closed_by(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.closed.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Disconnected)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.data.lock().expect("no panic while held")).into_owned()
+    }
 }
 
 pub fn run_shell_limited(
