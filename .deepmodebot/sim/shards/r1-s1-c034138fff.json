@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Gate reports keep only the last 600 characters, so noisy stderr hides which test failed and flakes cannot be diagnosed",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-studio/src/arena.rs",
+      "native/dmb-gate/src/ci.rs",
+      "native/dmb-gate/src/ci/scheduler.rs",
+      "native/dmb-gate/src/ci/test_ci.rs"
+    ],
+    "fixed": [
+      "hidden-gate-failure"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "hidden-gate-failure"
+    ],
+    "proposal_sha256": "c034138fff22cde5539736a68e2da641fcd25d8d4b82d81f0f5d19398b64d4d8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Name the failing test in gate reports, keep the full log, and give the arena acceptance test a realistic deadline"
+  },
+  "name": "Gate reports keep only the last 600 characters, so noisy stderr hides which test failed and flakes cannot be diagnosed",
+  "opened_round": 1,
+  "problem_id": "P-7a7eba42",
+  "proposal_id": "r1-s1-c034138fff",
+  "schema_version": 1
+}

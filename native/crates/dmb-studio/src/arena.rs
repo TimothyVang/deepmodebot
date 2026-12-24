@@ -712,6 +712,10 @@ pub fn score_candidate(cr: &CandidateResult) -> f64 {
 mod tests {
     use super::*;
 
+    /// Generous on purpose: a slow machine must not turn an acceptance into a timeout, or pass a
+    /// rejection that never ran.
+    const ACCEPTANCE_LIMIT: Duration = Duration::from_secs(120);
+
     #[tokio::test]
     async fn autonomy_arena_rejects_unverified_and_mutated_candidates() {
         let dir = std::env::temp_dir().join(format!("dmb-arena-test-{}", Uuid::new_v4()));
@@ -741,20 +745,20 @@ mod tests {
         let verifier = verifier_identity(&repo, &command).unwrap();
         std::fs::write(worktree.join("ignored"), "candidate-only").unwrap();
         std::fs::write(repo.join(".git/info/exclude"), "ignored\n").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_ok());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_ok());
         let original = std::fs::read(&script).unwrap();
         std::fs::write(&script, "raise SystemExit(1)").unwrap();
         let reject = verifier_identity(&repo, &command).unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &reject, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &reject, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(&script, &original).unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &reject, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &reject, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(worktree.join("file.txt"), "tampered\n").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(worktree.join("file.txt"), "candidate\n").unwrap();
         std::fs::write(worktree.join("untracked.txt"), "new file").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_err());
         let with_new_file = candidate_patch(root, &base).await.unwrap();
-        assert!(verify_candidate(root, &base, &with_new_file, &command, &verifier, Duration::from_secs(5)).await.is_ok());
+        assert!(verify_candidate(root, &base, &with_new_file, &command, &verifier, ACCEPTANCE_LIMIT).await.is_ok());
         assert!(with_new_file.contains("untracked.txt"));
         let status = String::from_utf8(git_output(root, &["status", "--porcelain"]).await.unwrap()).unwrap();
         assert!(status.lines().any(|line| line == "?? untracked.txt"));

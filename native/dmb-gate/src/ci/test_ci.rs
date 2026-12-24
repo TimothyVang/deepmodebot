@@ -56,6 +56,20 @@ fn autonomy_ci_full_receipt_rejects_stale_invalid_and_failed_attempts() {
 }
 
 #[test]
+fn failed_job_report_names_the_failure_behind_noisy_output_and_keeps_the_full_log() {
+    let repo = fixture("ci-failure-report");
+    let noise = "warning: LF will be replaced by CRLF\n".repeat(100);
+    let output = format!("test fine ... ok\ntest a::broken ... FAILED\nthread 'a::broken' panicked at src/a.rs:7\n{noise}");
+    let report = failure_report(&repo.0, "unit tests", &output);
+    assert!(report.starts_with("test a::broken ... FAILED\nthread 'a::broken' panicked at src/a.rs:7\n"), "{report}");
+    assert!(!report.contains("test fine"));
+    assert!(report.len() < 1500, "the report stays short: {}", report.len());
+    assert!(report.ends_with("full output: .scratch/logs/ci-unit_tests.log"), "{report}");
+    assert_eq!(fs::read_to_string(repo.0.join(".scratch/logs/ci-unit_tests.log")).unwrap(), output);
+    assert_eq!(failure_report(&repo.0, "x", "exit 7").lines().next(), Some("exit 7"));
+}
+
+#[test]
 fn autonomy_ci_merge_receipt_binds_resolved_tool_bytes_outside_source_snapshot() {
     let repo = fixture("autonomy-ci-tool-receipt");
     let (tool, command) = if cfg!(windows) {
