@@ -4434,12 +4434,32 @@ fn next_switch_arm(
     hi
 }
 
+/// Token ranges of `impl From<..> for ..` bodies. The trait dictates that `from` takes one value and
+/// returns the converted one, so a body that only wraps it has no caller to be inlined into.
+fn rust_from_impl_bodies(tokens: &[String], closes: &HashMap<usize, usize>) -> Vec<(usize, usize)> {
+    let limit = tokens.len();
+    let body_of = |impl_at: usize| {
+        let from_at = skip_generic_angles(tokens, impl_at + 1, limit);
+        if tokens.get(from_at)? != "From" {
+            return None;
+        }
+        let for_at = skip_generic_angles(tokens, from_at + 1, limit);
+        if tokens.get(for_at)? != "for" {
+            return None;
+        }
+        let open = find_body_brace(tokens, closes, for_at, limit)?;
+        Some((open, closes[&open]))
+    };
+    (0..limit).filter(|&i| tokens[i] == "impl").filter_map(body_of).collect()
+}
+
 pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
     let (tokens, tok_lines, closes) = tokenize_brace(text, ext);
     if tokens.is_empty() {
         return Vec::new();
     }
     let raw_lines: Vec<&str> = text.lines().collect();
+    let from_impls = if ext == ".rs" { rust_from_impl_bodies(&tokens, &closes) } else { Vec::new() };
     let mut results = Vec::new();
     for (qname, start_line, open_p, body_open, body_close) in
         extract_brace_functions(&tokens, &tok_lines, &closes, ext)
@@ -4449,6 +4469,7 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
         let analyzer = BraceBodyAnalyzer::new(&tokens, &closes, ext);
         let (cog, cyc, nest, npath_raw, exits, fan_out, trivial) =
             analyzer.measure(body_open, body_close, &param_names);
+        let in_from_impl = from_impls.iter().any(|&(open, close)| open < body_open && body_close < close);
         let npath = npath_raw.max(1).min(NPATH_TEXT_CAP);
         let sloc = count_code_lines(&raw_lines, start_line, end_line, ext);
         results.push(FunctionMetrics {
@@ -4465,7 +4486,7 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
             lines: sloc.max(1),
             params: count_brace_params(&tokens, &closes, open_p),
             fan_out,
-            trivial_wrapper: trivial,
+            trivial_wrapper: trivial && !in_from_impl,
         });
     }
     results
@@ -7094,6 +7115,28 @@ def coerce(x):
         assert!(fns["calculate_shipping"].trivial_wrapper);
         assert!(!fns["discounted_shipping"].trivial_wrapper);
         assert!(!fns["coerce"].trivial_wrapper);
+    }
+
+    #[test]
+    fn rust_from_impls_are_not_trivial_wrappers_but_other_forwarders_are() {
+        let wrappers = |rel: &str, src: &str| -> Vec<String> {
+            analyze_source(rel, src).into_iter().filter(|f| f.trivial_wrapper).map(|f| f.name).collect()
+        };
+        for header in [
+            "impl From<io::Error> for Error",
+            "impl<T> From<Vec<Vec<T>>> for Error",
+            "impl<'a> From<&'a str> for Error<'a>",
+        ] {
+            let src = format!("{header} {{\n    fn from(value: X) -> Self {{\n        Self::Io(value)\n    }}\n}}\n");
+            assert_eq!(analyze_source("e.rs", &src).len(), 1, "{header}");
+            assert!(wrappers("e.rs", &src).is_empty(), "{header}");
+        }
+        for header in ["impl Error", "impl Convert<From> for Error", "impl Load for From<Error>"] {
+            let src = format!("{header} {{\n    fn from(value: X) -> Self {{\n        Self::Io(value)\n    }}\n}}\n");
+            assert_eq!(wrappers("e.rs", &src).len(), 1, "{header}");
+        }
+        let after = "impl From<A> for B {\n    fn from(a: A) -> Self {\n        Self(a)\n    }\n}\n\nfn load(path: P) -> R {\n    read(path)\n}\n";
+        assert_eq!(wrappers("e.rs", after), ["load"]);
     }
 
     #[test]
