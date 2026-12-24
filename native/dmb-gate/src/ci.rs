@@ -792,6 +792,42 @@ fn output_tail(output: &str) -> &str {
     &output[start..]
 }
 
+/// Lines that name what failed. Runners print them before trailing noise that fills the tail.
+fn failure_lines(output: &str) -> Vec<&str> {
+    const PREFIXES: &[&str] = &["not ok ", "✖ ", "--- FAIL:", "FAILED ", "error: ", "error["];
+    let mut lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.ends_with("... FAILED") || line.contains("panicked at") || PREFIXES.iter().any(|p| line.starts_with(p))
+        })
+        .collect();
+    lines.dedup();
+    lines.truncate(12);
+    lines
+}
+
+/// What a failed job shows: the lines naming the failure, the end of the output, and where the
+/// complete output was saved.
+fn failure_report(root: &Path, id: &str, output: &str) -> String {
+    let tail = output_tail(output);
+    let mut parts: Vec<String> = failure_lines(output)
+        .into_iter()
+        .filter(|line| !tail.contains(line))
+        .map(|line| line.chars().take(300).collect())
+        .collect();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    let name: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let rel = format!(".scratch/logs/ci-{name}.log");
+    let saved = fs::create_dir_all(root.join(".scratch/logs")).and_then(|()| fs::write(root.join(&rel), output));
+    if saved.is_ok() {
+        parts.push(format!("full output: {rel}"));
+    }
+    parts.join("\n")
+}
+
 fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -> (bool, String) {
     #[cfg(windows)]
     let mut cmd = {

@@ -116,12 +116,9 @@ fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<
         let (ok, output) = run_shell(root, &step.run, pool);
         let failure = if ok && !step.allow_zero_tests { test_count_failure(&step.run, &output) } else { None };
         if failure.is_some() || !ok && !step.continue_on_error {
-            let tail = output_tail(&output);
+            let report = failure_report(root, id, &output);
             return JobResult { id: id.into(), status: "failed", seconds: started.elapsed().as_secs_f64(), hash: None,
-                tail: match failure {
-                    Some(reason) if !tail.is_empty() => format!("{reason}\n{tail}"),
-                    Some(reason) => reason, None => tail.into(),
-                } };
+                tail: failure.map_or_else(|| report.clone(), |reason| format!("{reason}\n{report}")) };
         }
     }
     JobResult { id: id.into(), status: "passed", seconds: started.elapsed().as_secs_f64(), hash, tail: String::new() }
