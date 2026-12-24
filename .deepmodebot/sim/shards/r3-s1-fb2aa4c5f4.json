@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-b0be9e36",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/reward.rs",
+      "native/dmb-gate/src/sim.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "per-file-git-spawns"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "per-file-git-spawns"
+    ],
+    "proposal_sha256": "fb2aa4c5f451ee6069895e8dd91376b752bf6a20833a325620f79856e6499155",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use the shared change view and batched blob reads in the reward, SIM and slop gates"
+  },
+  "name": "Gates start one git process per file or per SIM shard, so hook and loop startup time grows with the repository",
+  "opened_round": 3,
+  "problem_id": "P-b0be9e36",
+  "proposal_id": "r3-s1-fb2aa4c5f4",
+  "schema_version": 1
+}

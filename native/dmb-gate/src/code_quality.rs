@@ -2,16 +2,14 @@ use crate::util::parallel_map;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::git::git as dmb_git;
 use dmb_core::paths::{atomic_write_text, real_path};
-use dmb_core::process::new_command;
 use dmb_core::time::now_iso8601;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -4933,52 +4931,24 @@ fn changed_files(
     if staged {
         collect_git_nul_paths(root, &["diff", "--cached", "--name-only", "-z"], &mut rels);
     } else {
-        if let Some(b) = base {
-            collect_git_nul_paths(root, &["diff", "--name-only", "-z", b], &mut rels);
-        }
-        collect_git_nul_paths(
-            root,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            &mut rels,
-        );
+        let mut untracked = BTreeSet::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                collect_git_nul_paths(
+                    root,
+                    &["ls-files", "--others", "--exclude-standard", "-z"],
+                    &mut untracked,
+                )
+            });
+            if let Some(b) = base {
+                collect_git_nul_paths(root, &["diff", "--name-only", "-z", b], &mut rels);
+            }
+        });
+        rels.append(&mut untracked);
     }
     rels.into_iter()
         .filter(|r| !is_skipped_artifact(r) && is_supported_ext(&file_ext_lower(r)))
         .collect()
-}
-
-fn read_git_blob(root: &Path, git_ref: Option<&str>, rel: &str) -> Option<String> {
-    if is_skipped_artifact(rel) {
-        return None;
-    }
-    let r = git_ref?;
-    let spec = format!("{r}:{rel}");
-    let res = dmb_git(root, &["show", &spec]);
-    (res.code == 0 && (res.stdout.len() as u64) <= MAX_SOURCE_BYTES).then_some(res.stdout)
-}
-
-fn parse_cat_file_record<R: BufRead>(reader: &mut R, max_bytes: u64) -> Option<Option<String>> {
-    let mut header = String::new();
-    if reader.read_line(&mut header).ok()? == 0 {
-        return None;
-    }
-    let line = header.trim_end_matches(['\r', '\n']);
-    let mut parts = line.split_whitespace();
-    let _oid = parts.next()?;
-    let kind = parts.next()?;
-    let Some(size_str) = parts.next() else {
-        return Some(None);
-    };
-    let size = size_str.parse::<u64>().ok()?;
-    if kind != "blob" || size > max_bytes {
-        io::copy(&mut reader.take(size.saturating_add(1)), &mut io::sink()).ok()?;
-        return Some(None);
-    }
-    let mut buf = vec![0u8; size as usize];
-    reader.read_exact(&mut buf).ok()?;
-    let mut nl = [0u8; 1];
-    let _ = reader.read(&mut nl);
-    Some(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 fn read_git_blobs(root: &Path, git_ref: Option<&str>, rels: &[&str]) -> Vec<Option<String>> {
@@ -4986,71 +4956,11 @@ fn read_git_blobs(root: &Path, git_ref: Option<&str>, rels: &[&str]) -> Vec<Opti
     let Some(r) = git_ref else {
         return out;
     };
-    let mut batch_indices = Vec::new();
-    let mut specs = Vec::new();
-    for (idx, rel) in rels.iter().enumerate() {
-        if is_skipped_artifact(rel) {
-            continue;
-        }
-        if rel.contains(['\n', '\r']) {
-            out[idx] = read_git_blob(root, Some(r), rel);
-            continue;
-        }
-        batch_indices.push(idx);
-        specs.push(format!("{r}:{rel}\n"));
-    }
-    if specs.is_empty() {
-        return out;
-    }
-    let mut cmd = new_command("git");
-    cmd.arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotePath=false", "cat-file", "--batch"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        for idx in batch_indices {
-            out[idx] = read_git_blob(root, Some(r), rels[idx]);
-        }
-        return out;
-    };
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let mut parsed = Vec::with_capacity(batch_indices.len());
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || {
-            if let Some(mut sin) = stdin {
-                for spec in &specs {
-                    if sin.write_all(spec.as_bytes()).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-        if let Some(sout) = stdout {
-            let mut reader = BufReader::new(sout);
-            for _ in 0..batch_indices.len() {
-                let Some(entry) = parse_cat_file_record(&mut reader, MAX_SOURCE_BYTES) else {
-                    break;
-                };
-                parsed.push(entry);
-            }
-        }
-        let _ = writer.join();
+    let wanted: Vec<usize> = (0..rels.len()).filter(|&i| !is_skipped_artifact(rels[i])).collect();
+    let specs: Vec<String> = wanted.iter().map(|&i| format!("{r}:{}", rels[i])).collect();
+    dmb_core::git::for_each_git_blob(root, &specs, MAX_SOURCE_BYTES, |n, content| {
+        out[wanted[n]] = content.map(|b| String::from_utf8_lossy(&b).into_owned());
     });
-    let ok = child.wait().is_ok_and(|s| s.success());
-    if !ok || parsed.len() != batch_indices.len() {
-        for idx in batch_indices {
-            out[idx] = read_git_blob(root, Some(r), rels[idx]);
-        }
-        return out;
-    }
-    for (idx, entry) in batch_indices.into_iter().zip(parsed) {
-        out[idx] = entry;
-    }
     out
 }
 
@@ -7014,7 +6924,7 @@ mod tests {
     }
 
     #[test]
-    fn read_git_blobs_matches_single_blob_reads() {
+    fn read_git_blobs_skips_missing_generated_and_oversized_files() {
         let repo = TempRepo::new("batched-blobs");
         repo.init_git();
         fs::write(repo.0.join("app.js"), "function realFn(x) { return x + 1; }\n").unwrap();
@@ -7029,7 +6939,7 @@ mod tests {
             Some("HEAD"),
             &["app.js", "missing.js", "vendor.min.js", "huge.js"],
         );
-        assert_eq!(batched[0], read_git_blob(&repo.0, Some("HEAD"), "app.js"));
+        assert_eq!(batched[0].as_deref(), Some("function realFn(x) { return x + 1; }\n"));
         assert!(batched[1].is_none());
         assert!(batched[2].is_none());
         assert!(batched[3].is_none());

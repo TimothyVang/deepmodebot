@@ -340,10 +340,12 @@ fn worktree_mode(meta: &fs::Metadata, index_mode: Option<&str>) -> String {
 /// one git's clean/EOL filters would hide) or mode change stales it. Paths come from
 /// NUL-delimited git output, so names with quotes, tabs or newlines are never mangled.
 fn git_content_entries(root: &Path) -> Option<BTreeMap<String, String>> {
-    let (0, idx_out) = run_git_nolock(root, &["ls-files", "-s", "-z"])? else {
-        return None;
-    };
-    let (0, st_out) = run_git_nolock(root, &["status", "--porcelain=v1", "-uall", "-z"])? else {
+    let (index, status) = std::thread::scope(|scope| {
+        let index = scope.spawn(|| run_git_nolock(root, &["ls-files", "-s", "-z"]));
+        let status = run_git_nolock(root, &["status", "--porcelain=v1", "-uall", "-z"]);
+        (index.join().ok().flatten(), status)
+    });
+    let ((0, idx_out), (0, st_out)) = (index?, status?) else {
         return None;
     };
     let mut modes: BTreeMap<String, Option<String>> = BTreeMap::new();

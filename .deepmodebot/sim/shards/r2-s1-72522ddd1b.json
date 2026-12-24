@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-b0be9e36",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/changes.rs",
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/guardrails.rs",
+      "native/dmb-gate/src/lib.rs"
+    ],
+    "fixed": [
+      "per-file-git-spawns"
+    ],
+    "missed": [],
+    "passed": 194,
+    "policy": "anthropic",
+    "predicted": [
+      "per-file-git-spawns"
+    ],
+    "proposal_sha256": "72522ddd1b4cd3262a09fd97e9065452ae8bedfc068a143547e050b8aa01c0c7",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 194,
+    "what": "Share one change view across slop, reward and guardrail gates (part 1)"
+  },
+  "name": "Gates start one git process per file or per SIM shard, so hook and loop startup time grows with the repository",
+  "opened_round": 2,
+  "problem_id": "P-b0be9e36",
+  "proposal_id": "r2-s1-72522ddd1b",
+  "schema_version": 1
+}

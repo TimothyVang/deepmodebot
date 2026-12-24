@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod arena;
 pub mod bench;
+pub mod changes;
 pub mod ci;
 pub mod cleanup;
 pub mod code_quality;

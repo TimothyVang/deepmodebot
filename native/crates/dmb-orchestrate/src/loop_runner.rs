@@ -19,6 +19,7 @@ use crate::loop_delivery::DeliveryTarget;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{home_dir, real_path};
 use dmb_core::time::now_iso8601 as now_iso_utc;
+use dmb_core::walk::parallel_map;
 use dmb_gate::gap::scan_repo_gaps;
 use dmb_gate::guardrails::{compile_guardrail_prompt, scan_guardrails};
 use dmb_gate::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
@@ -2920,63 +2921,57 @@ pub fn ensure_improve_goal(
 // ============================================================================
 
 fn scan_repo_slop_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, usize, String, String)> {
-    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
-    let mut out = Vec::new();
-    for rel in walk_files(root, ".", skip, false, &skip_names) {
-        let ext = Path::new(&rel)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
-            .unwrap_or_default();
-        if !CODE_EXTS.contains(&ext.as_str()) {
-            continue;
+    scan_repo_files(root, skip, |rel| {
+        if !is_code_file(rel) {
+            return Vec::new();
         }
-        let full = root.join(&rel);
-        if is_symlink_or_junction(&full) || !full.is_file() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&full) {
-            if meta.len() > 1_048_576 {
-                continue;
-            }
-        }
-        let Ok(text) = fs::read_to_string(&full) else {
-            continue;
+        let Some(text) = read_scannable(root, rel, 1_048_576) else {
+            return Vec::new();
         };
-        let numbered: Vec<(usize, String)> = text
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
         let mut findings = Vec::new();
-        scan_added_lines_with_source(&rel, &text, &numbered, &mut findings);
-        for f in findings {
-            out.push((f.file, f.line, f.rule.to_string(), f.message));
-        }
+        scan_added_lines_with_source(rel, &text, &numbered_lines(&text), &mut findings);
+        findings.into_iter().map(|f| (f.file, f.line, f.rule.to_string(), f.message)).collect()
+    })
+}
+
+/// Runs `scan` on every repository file across all cores, keeping findings in path order.
+fn scan_repo_files(
+    root: &Path,
+    skip: &HashSet<String>,
+    scan: impl Fn(&str) -> Vec<(String, usize, String, String)> + Sync,
+) -> Vec<(String, usize, String, String)> {
+    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
+    let files = walk_files(root, ".", skip, false, &skip_names);
+    parallel_map(&files, |rel| scan(rel)).into_iter().flatten().collect()
+}
+
+fn is_code_file(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .is_some_and(|e| CODE_EXTS.contains(&format!(".{}", e.to_string_lossy().to_ascii_lowercase()).as_str()))
+}
+
+fn read_scannable(root: &Path, rel: &str, max_bytes: u64) -> Option<String> {
+    let full = root.join(rel);
+    if is_symlink_or_junction(&full) || !full.is_file() {
+        return None;
     }
-    out
+    if fs::symlink_metadata(&full).is_ok_and(|meta| meta.len() > max_bytes) {
+        return None;
+    }
+    fs::read_to_string(&full).ok()
+}
+
+fn numbered_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect()
 }
 
 fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, usize, String, String)> {
-    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
-    let mut out = Vec::new();
-    for rel in walk_files(root, ".", skip, false, &skip_names) {
-        let full = root.join(&rel);
-        if is_symlink_or_junction(&full) || !full.is_file() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&full) {
-            if meta.len() > 2_097_152 {
-                continue;
-            }
-        }
-        let Ok(text) = fs::read_to_string(&full) else {
-            continue;
+    scan_repo_files(root, skip, |rel| {
+        let Some(text) = read_scannable(root, rel, 2_097_152) else {
+            return Vec::new();
         };
-        let added: Vec<(usize, String)> = text
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
+        let added = numbered_lines(&text);
         let rs_cfg = if rel.ends_with(".rs") {
             find_rs_cfg_test_line(&text)
         } else {
@@ -2989,7 +2984,7 @@ fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, 
         };
         let mut findings = Vec::new();
         scan_file_reward_hacks_full(
-            &rel,
+            rel,
             &added,
             &[],
             false,
@@ -2999,11 +2994,8 @@ fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, 
             Some(&text),
             &mut findings,
         );
-        for f in findings {
-            out.push((f.file, f.line, f.rule.to_string(), f.message));
-        }
-    }
-    out
+        findings.into_iter().map(|f| (f.file, f.line, f.rule.to_string(), f.message)).collect()
+    })
 }
 
 fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, String), usize> {
@@ -3018,30 +3010,25 @@ fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, Str
     }
     let lout = list_res.stdout;
     let norm_skip: HashSet<String> = skip.iter().map(|s| normcase_key(s)).collect();
-    for rel in lout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let ext = Path::new(rel)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
-            .unwrap_or_default();
-        if !CODE_EXTS.contains(&ext.as_str()) {
-            continue;
-        }
-        if rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p)) || norm_skip.contains(&normcase_key(rel)) {
-            continue;
-        }
-        let blob_res = run_git(root, &["show", &format!("HEAD:{rel}")]);
-        if blob_res.code != 0 {
-            continue;
-        }
-        let numbered: Vec<(usize, String)> = blob_res
-            .stdout
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
-        let mut findings = Vec::new();
-        scan_added_lines_with_source(rel, &blob_res.stdout, &numbered, &mut findings);
-        for f in findings {
+    let is_scanned = |rel: &&str| {
+        is_code_file(rel)
+            && !rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p))
+            && !norm_skip.contains(&normcase_key(rel))
+    };
+    let rels: Vec<&str> = lout.lines().map(str::trim).filter(|l| !l.is_empty()).filter(is_scanned).collect();
+    // Bounded groups keep a large repository's sources from all being in memory at once.
+    for group in rels.chunks(512) {
+        let specs: Vec<String> = group.iter().map(|rel| format!("HEAD:{rel}")).collect();
+        let blobs = dmb_core::git::git_blobs(root, &specs, u64::MAX);
+        let sources: Vec<(&str, Vec<u8>)> =
+            group.iter().zip(blobs).filter_map(|(rel, blob)| Some((*rel, blob?))).collect();
+        let found = parallel_map(&sources, |(rel, bytes)| {
+            let text = String::from_utf8_lossy(bytes);
+            let mut findings = Vec::new();
+            scan_added_lines_with_source(rel, &text, &numbered_lines(&text), &mut findings);
+            findings
+        });
+        for f in found.into_iter().flatten() {
             *counts.entry((f.file, f.rule.to_string())).or_insert(0) += 1;
         }
     }
@@ -5763,5 +5750,41 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             print_loop_help();
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slop_guard_reports_only_violations_added_since_head_in_path_order() {
+        let root = env::temp_dir().join(format!("dmb-loop-slop-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let existing = "#[allow(dead_code)]\nfn spare() {}\n";
+        for i in 0..40 {
+            fs::write(root.join(format!("src/f{i:02}.rs")), existing).unwrap();
+        }
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+        ] {
+            assert_eq!(run_git(&root, args).code, 0);
+        }
+        let skip = HashSet::new();
+        let baseline = head_slop_counts(&root, &skip);
+        let violations = || new_rule_violations(scan_repo_slop_native(&root, &skip), &baseline, "slop_guard", "forbid_slop");
+        assert!(violations().is_none(), "code already in HEAD is not a new violation");
+
+        for name in ["src/f31.rs", "src/f07.rs", "src/new.rs"] {
+            let added = "#[allow(dead_code)]\nfn extra() {}\n";
+            let before = fs::read_to_string(root.join(name)).unwrap_or_default();
+            fs::write(root.join(name), before + added).unwrap();
+        }
+        let output = violations().expect("added suppressions must fail the gate").output;
+        let files: Vec<&str> = output.lines().skip(1).filter_map(|l| l.split(':').next()).collect();
+        assert_eq!(files, ["src/f07.rs", "src/f31.rs", "src/new.rs"], "{output}");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
