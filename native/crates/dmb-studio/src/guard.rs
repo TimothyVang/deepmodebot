@@ -1005,9 +1005,7 @@ fn parse_shell_segments(cmd: &str) -> Vec<Vec<String>> {
 pub(crate) async fn run_cmd_async(dir: &str, timeout: Duration, bin: &str, args: &[&str]) -> GateResult {
     use tokio::io::AsyncReadExt;
     let operation = async {
-        let mut cmd = tokio::process::Command::new(bin);
-        #[cfg(windows)]
-        cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        let mut cmd = tokio::process::Command::from(dmb_core::process::new_command(bin));
         #[cfg(unix)]
         cmd.process_group(0);
         cmd.kill_on_drop(true).args(args).stdin(Stdio::null())

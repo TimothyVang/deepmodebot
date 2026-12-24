@@ -1,5 +1,6 @@
 use crate::changes::Changes;
-use crate::util::{glob_match, json_escape, parallel_map, strip_xml_comments};
+use crate::util::{glob_match, json_escape, parallel_map, parallel_map_limited, strip_xml_comments};
+use dmb_core::process::new_command;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,7 +45,7 @@ const GUARDRAIL_CONFIGS: &[&str] = &[
 ];
 
 fn git(root: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new("git")
+    let out = new_command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -2399,6 +2400,9 @@ fn execute_linter_job(root: &Path, linter: &Linter<'_>, child_path: Option<&std:
     findings
 }
 
+/// Every linter is its own process holding tens of MB, and `node --check` takes one file at a time.
+const MAX_LINTER_PROCESSES: usize = 4;
+
 fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, Vec<Finding>) {
     let path_os = std::env::var_os("PATH");
     let trusted = repo_linters_trusted(root);
@@ -2455,7 +2459,7 @@ fn run_parallel_linters_with_env(
     }
     let child_path_ref = (!trusted).then(|| env.effective_path.as_deref().unwrap_or_else(|| std::ffi::OsStr::new("")));
     all_findings.extend(
-        parallel_map(&linters, |linter| execute_linter_job(root, linter, child_path_ref))
+        parallel_map_limited(&linters, MAX_LINTER_PROCESSES, |linter| execute_linter_job(root, linter, child_path_ref))
             .into_iter()
             .flatten(),
     );

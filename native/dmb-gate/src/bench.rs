@@ -1,4 +1,4 @@
-use dmb_core::process::new_command;
+use dmb_core::process::{new_command, status_with_peak_memory};
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -31,6 +31,7 @@ pub struct CmdBenchResult {
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub max_ms: f64,
+    pub peak_mb: f64,
 }
 
 pub fn percentile(sorted_vals: &[f64], pct: f64) -> f64 {
@@ -281,18 +282,20 @@ pub fn run_cmd_bench(cmd: &[String], runs: usize, warmup: usize) -> Result<CmdBe
     }
     let mut times_ms = Vec::with_capacity(runs);
     let mut errors = 0usize;
+    let mut peak = 0u64;
     for _ in 0..runs {
         let t0 = Instant::now();
-        let st = new_command(prog)
-            .args(rest)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let result = status_with_peak_memory(
+            new_command(prog).args(rest).stdout(Stdio::null()).stderr(Stdio::null()),
+        );
         let dt_ms = t0.elapsed().as_secs_f64() * 1000.0;
         times_ms.push(dt_ms);
-        match st {
-            Ok(s) if s.success() => {}
-            _ => errors += 1,
+        match result {
+            Ok((status, bytes)) => {
+                peak = peak.max(bytes);
+                errors += usize::from(!status.success());
+            }
+            Err(_) => errors += 1,
         }
     }
     times_ms.sort_by(|a, b| a.total_cmp(b));
@@ -304,11 +307,12 @@ pub fn run_cmd_bench(cmd: &[String], runs: usize, warmup: usize) -> Result<CmdBe
         p50_ms: round3(percentile(&times_ms, 50.0)),
         p95_ms: round3(percentile(&times_ms, 95.0)),
         max_ms: times_ms.last().copied().map(round3).unwrap_or(0.0),
+        peak_mb: round1(peak as f64 / (1024.0 * 1024.0)),
     })
 }
 
 fn validate_options(args: &[String]) -> Option<ExitCode> {
-    const USAGE: &str = "dmb gate bench http --url URL [--concurrency N] [--duration SECONDS] [--warmup SECONDS] [--gzip] [--json] | cmd [--runs N] [--warmup N] [--json] [--] COMMAND [ARG...]";
+    const USAGE: &str = "dmb gate bench http --url URL [--concurrency N] [--duration SECONDS] [--warmup SECONDS] [--gzip] [--json] | cmd [--runs N] [--warmup N] [--max-peak-mb MB] [--json] [--] COMMAND [ARG...]";
     if let Some(sub) = args.first().map(String::as_str) {
         match sub {
             "http" => {
@@ -319,7 +323,7 @@ fn validate_options(args: &[String]) -> Option<ExitCode> {
                 while end < args.len() {
                     match args[end].as_str() {
                         "--" => break,
-                        "--runs" | "--warmup" => {
+                        "--runs" | "--warmup" | "--max-peak-mb" => {
                             end += 1;
                             if end < args.len() && !args[end].starts_with('-') { end += 1; }
                         }
@@ -327,13 +331,76 @@ fn validate_options(args: &[String]) -> Option<ExitCode> {
                         _ => break,
                     }
                 }
-                if let Some(code) = crate::util::gate_args("bench cmd", &args[1..end], USAGE, &["--json"], &["--runs", "--warmup"], 0, false, false) { return Some(code); }
+                if let Some(code) = crate::util::gate_args("bench cmd", &args[1..end], USAGE, &["--json"], &["--runs", "--warmup", "--max-peak-mb"], 0, false, false) { return Some(code); }
             }
             "--help" | "-h" | "help" if args.len() == 1 => { println!("Usage: {USAGE}"); return Some(ExitCode::SUCCESS); }
             _ => {}
         }
     }
     None
+}
+
+struct CmdOptions {
+    runs: usize,
+    warmup: usize,
+    max_peak_mb: Option<f64>,
+    as_json: bool,
+    command: Vec<String>,
+}
+
+/// Reads options that [`validate_options`] already checked for unknown flags and missing values.
+fn parse_cmd_options(args: &[String]) -> Result<CmdOptions, String> {
+    let mut options = CmdOptions { runs: 10, warmup: 2, max_peak_mb: None, as_json: false, command: Vec::new() };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--json" => options.as_json = true,
+            "--runs" => options.runs = rest.next().and_then(|v| v.parse().ok()).unwrap_or(options.runs),
+            "--warmup" => options.warmup = rest.next().and_then(|v| v.parse().ok()).unwrap_or(options.warmup),
+            "--max-peak-mb" => {
+                let value = rest.next().map_or("", String::as_str);
+                let limit = value.parse().ok().filter(|mb: &f64| mb.is_finite() && *mb > 0.0);
+                options.max_peak_mb = Some(limit.ok_or_else(|| format!("--max-peak-mb needs a positive number, got '{value}'"))?);
+            }
+            first => {
+                options.command.extend((first != "--").then(|| first.to_string()));
+                options.command.extend(rest.by_ref().cloned());
+            }
+        }
+    }
+    if options.command.is_empty() {
+        return Err("a command is required after --".to_string());
+    }
+    Ok(options)
+}
+
+fn run_cmd_cli(args: &[String]) -> ExitCode {
+    let measured = parse_cmd_options(args)
+        .and_then(|options| Ok((run_cmd_bench(&options.command, options.runs, options.warmup)?, options)));
+    let (res, options) = match measured {
+        Ok(measured) => measured,
+        Err(e) => {
+            eprintln!("bench cmd: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if options.as_json {
+        println!("{}", serde_json::to_string_pretty(&res).expect("valid json"));
+    } else {
+        println!(
+            "CMD runs={} min={}ms p50={}ms p95={}ms max={}ms peak={}MB errors={}",
+            res.runs, res.min_ms, res.p50_ms, res.p95_ms, res.max_ms, res.peak_mb, res.errors
+        );
+    }
+    let exceeded = options.max_peak_mb.filter(|limit| res.peak_mb > *limit);
+    if let Some(limit) = exceeded {
+        eprintln!("bench cmd: peak memory {}MB is over the {limit}MB budget", res.peak_mb);
+    }
+    if res.errors > 0 || exceeded.is_some() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -413,68 +480,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        "cmd" => {
-            let mut runs = 10usize;
-            let mut warmup = 2usize;
-            let mut cmd: Vec<String> = Vec::new();
-            let mut i = 1;
-            let mut in_cmd = false;
-            while i < args.len() {
-                if in_cmd {
-                    cmd.push(args[i].clone());
-                    i += 1;
-                    continue;
-                }
-                match args[i].as_str() {
-                    "--" => {
-                        in_cmd = true;
-                        i += 1;
-                    }
-                    "--runs" if i + 1 < args.len() => {
-                        runs = args[i + 1].parse().unwrap_or(10);
-                        i += 2;
-                    }
-                    "--warmup" if i + 1 < args.len() => {
-                        warmup = args[i + 1].parse().unwrap_or(2);
-                        i += 2;
-                    }
-                    "--json" => {
-                        as_json = true;
-                        i += 1;
-                    }
-                    other if !other.starts_with('-') => {
-                        cmd.push(other.to_string());
-                        in_cmd = true;
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
-            if cmd.is_empty() {
-                eprintln!("bench cmd requires a command after --");
-                return ExitCode::from(2);
-            }
-            let res = match run_cmd_bench(&cmd, runs, warmup) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("bench cmd error: {e}");
-                    return ExitCode::from(2);
-                }
-            };
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res).expect("valid json"));
-            } else {
-                println!(
-                    "CMD runs={} min={}ms p50={}ms p95={}ms max={}ms errors={}",
-                    res.runs, res.min_ms, res.p50_ms, res.p95_ms, res.max_ms, res.errors
-                );
-            }
-            if res.errors > 0 {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
+        "cmd" => run_cmd_cli(&args[1..]),
         other => {
             eprintln!("dmb-gate bench: unknown subcommand '{other}' (expected http or cmd)");
             ExitCode::from(2)
@@ -493,6 +499,19 @@ mod tests {
         assert_eq!(super::run(&args(&["http", "--url", "--json"])), std::process::ExitCode::from(2));
         assert_eq!(super::run(&args(&["cmd", "--bogus", "should-not-run"])), std::process::ExitCode::from(2));
         assert_eq!(super::run(&args(&["cmd", "--runs", "--json"])), std::process::ExitCode::from(2));
+        for bad in ["0", "-5", "lots", "NaN", "inf"] {
+            assert_eq!(super::run(&args(&["cmd", "--max-peak-mb", bad, "should-not-run"])), std::process::ExitCode::from(2), "{bad}");
+        }
+    }
+
+    #[test]
+    fn bench_cmd_enforces_the_memory_budget() {
+        let git = |budget: &str| {
+            let args = ["cmd", "--runs", "1", "--warmup", "0", "--max-peak-mb", budget, "--", "git", "--version"];
+            super::run(&args.map(str::to_string))
+        };
+        assert_eq!(git("500"), std::process::ExitCode::SUCCESS);
+        assert_eq!(git("0.1"), std::process::ExitCode::from(1));
     }
 
     use super::*;

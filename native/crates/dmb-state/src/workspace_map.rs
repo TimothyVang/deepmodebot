@@ -2,6 +2,7 @@ use dmb_core::paths::{
     ensure_scratch_dir, home_dir, lexically_normalize, norm_compare_key, real_path,
 };
 use dmb_core::process::{new_command, run_cmd_full, which, CmdResult};
+use dmb_core::walk::parallel_map_limited;
 use regex::Regex;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ pub const DEFAULT_OVERVIEW_BYTES: usize = 1400;
 pub const DEFAULT_PRUNE_DAYS: f64 = 30.0;
 pub const MMAP_SIZE_BYTES: i64 = 0;
 pub const MAX_DIRTY_CHECK_WORKTREES: usize = 16;
+const MAX_STATUS_PROCESSES: usize = 3;
 
 const PR_JSON_FIELDS: &str = "number,title,headRefName,baseRefName,state,isDraft,mergeStateStatus,reviewDecision,url,updatedAt,statusCheckRollup";
 
@@ -1867,7 +1869,7 @@ fn parse_git_worktrees(checkout_root: &Path, main_checkout: &Path) -> Option<Vec
 }
 
 fn check_dirty(raw_path: &Path) -> (i64, i64) {
-    let res = run_git_text(raw_path, &["status", "--porcelain"]);
+    let res = run_git_text(raw_path, &["-c", "core.preloadIndex=false", "status", "--porcelain"]);
     if res.code != 0 {
         return (0, 0);
     }
@@ -1913,16 +1915,7 @@ fn populate_dirty_status(worktrees: &mut [WorktreeRow], current_wkey: &str, fast
         .iter()
         .map(|&i| (i, worktrees[i].raw_path.clone()))
         .collect();
-    let results: Vec<(usize, (i64, i64))> = std::thread::scope(|s| {
-        let handles: Vec<_> = paths
-            .into_iter()
-            .map(|(idx, p)| s.spawn(move || (idx, check_dirty(&p))))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .collect()
-    });
+    let results = parallel_map_limited(&paths, MAX_STATUS_PROCESSES, |(idx, path)| (*idx, check_dirty(path)));
     for (idx, (is_dirty, dirty_count)) in results {
         worktrees[idx].is_dirty = is_dirty;
         worktrees[idx].dirty_count = dirty_count;
@@ -2953,10 +2946,14 @@ pub fn perform_sync(
     let started = Instant::now();
 
     // Phase 1: Do all filesystem, git, orca, and gh scanning OUTSIDE the SQLite write transaction.
-    let file_plan = prepare_files_and_symbols(conn, repo_info)?;
-    let ws_plan = prepare_workspaces(repo_info, no_orca, include_foreign_orca, fast);
-    let pr_plan = prepare_prs(conn, repo_info, offline, force_prs)?;
-    let ps_records = scan_project_state_for_checkout(&repo_info.checkout_root);
+    let (file_plan, ws_plan, pr_plan, ps_records) = std::thread::scope(|scope| -> Result<_, String> {
+        let workspaces = scope.spawn(|| prepare_workspaces(repo_info, no_orca, include_foreign_orca, fast));
+        let file_plan = prepare_files_and_symbols(conn, repo_info)?;
+        let pr_plan = prepare_prs(conn, repo_info, offline, force_prs)?;
+        let ps_records = scan_project_state_for_checkout(&repo_info.checkout_root);
+        let ws_plan = workspaces.join().map_err(|_| "worktree scan panicked".to_string())?;
+        Ok((file_plan, ws_plan, pr_plan, ps_records))
+    })?;
 
     // Phase 2: Apply all DB writes in a single atomic BEGIN IMMEDIATE ... COMMIT transaction.
     conn.execute_batch("BEGIN IMMEDIATE")
