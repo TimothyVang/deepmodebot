@@ -4434,9 +4434,12 @@ fn next_switch_arm(
     hi
 }
 
-/// Token ranges of `impl From<..> for ..` bodies. The trait dictates that `from` takes one value and
-/// returns the converted one, so a body that only wraps it has no caller to be inlined into.
-fn rust_from_impl_bodies(tokens: &[String], closes: &HashMap<usize, usize>) -> Vec<(usize, usize)> {
+/// Token ranges of Rust `impl From<..> for ..` bodies. The trait dictates that `from` takes one value
+/// and returns the converted one, so a body that only wraps it has no caller to be inlined into.
+fn from_impl_bodies(tokens: &[String], closes: &HashMap<usize, usize>, ext: &str) -> Vec<(usize, usize)> {
+    if ext != ".rs" {
+        return Vec::new();
+    }
     let limit = tokens.len();
     let body_of = |impl_at: usize| {
         let from_at = skip_generic_angles(tokens, impl_at + 1, limit);
@@ -4453,13 +4456,17 @@ fn rust_from_impl_bodies(tokens: &[String], closes: &HashMap<usize, usize>) -> V
     (0..limit).filter(|&i| tokens[i] == "impl").filter_map(body_of).collect()
 }
 
+fn encloses(ranges: &[(usize, usize)], position: usize) -> bool {
+    ranges.iter().any(|&(open, close)| open < position && position < close)
+}
+
 pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
     let (tokens, tok_lines, closes) = tokenize_brace(text, ext);
     if tokens.is_empty() {
         return Vec::new();
     }
     let raw_lines: Vec<&str> = text.lines().collect();
-    let from_impls = if ext == ".rs" { rust_from_impl_bodies(&tokens, &closes) } else { Vec::new() };
+    let from_impls = from_impl_bodies(&tokens, &closes, ext);
     let mut results = Vec::new();
     for (qname, start_line, open_p, body_open, body_close) in
         extract_brace_functions(&tokens, &tok_lines, &closes, ext)
@@ -4469,7 +4476,6 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
         let analyzer = BraceBodyAnalyzer::new(&tokens, &closes, ext);
         let (cog, cyc, nest, npath_raw, exits, fan_out, trivial) =
             analyzer.measure(body_open, body_close, &param_names);
-        let in_from_impl = from_impls.iter().any(|&(open, close)| open < body_open && body_close < close);
         let npath = npath_raw.max(1).min(NPATH_TEXT_CAP);
         let sloc = count_code_lines(&raw_lines, start_line, end_line, ext);
         results.push(FunctionMetrics {
@@ -4486,7 +4492,7 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
             lines: sloc.max(1),
             params: count_brace_params(&tokens, &closes, open_p),
             fan_out,
-            trivial_wrapper: trivial && !in_from_impl,
+            trivial_wrapper: trivial && !encloses(&from_impls, body_open),
         });
     }
     results
