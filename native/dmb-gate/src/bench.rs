@@ -32,6 +32,8 @@ pub struct CmdBenchResult {
     pub p95_ms: f64,
     pub max_ms: f64,
     pub peak_mb: f64,
+    #[serde(skip)]
+    pub peak_bytes: u64,
 }
 
 pub fn percentile(sorted_vals: &[f64], pct: f64) -> f64 {
@@ -307,7 +309,8 @@ pub fn run_cmd_bench(cmd: &[String], runs: usize, warmup: usize) -> Result<CmdBe
         p50_ms: round3(percentile(&times_ms, 50.0)),
         p95_ms: round3(percentile(&times_ms, 95.0)),
         max_ms: times_ms.last().copied().map(round3).unwrap_or(0.0),
-        peak_mb: round1(peak as f64 / (1024.0 * 1024.0)),
+        peak_mb: round1(peak as f64 / BYTES_PER_MB),
+        peak_bytes: peak,
     })
 }
 
@@ -338,6 +341,13 @@ fn validate_options(args: &[String]) -> Option<ExitCode> {
         }
     }
     None
+}
+
+const BYTES_PER_MB: f64 = 1024.0 * 1024.0;
+
+/// Compares unrounded values, so a peak just over the limit fails even when it prints as equal.
+fn over_budget(peak_bytes: u64, limit_mb: f64) -> bool {
+    peak_bytes as f64 > limit_mb * BYTES_PER_MB
 }
 
 struct CmdOptions {
@@ -392,9 +402,9 @@ fn run_cmd_cli(args: &[String]) -> ExitCode {
             res.runs, res.min_ms, res.p50_ms, res.p95_ms, res.max_ms, res.peak_mb, res.errors
         );
     }
-    let exceeded = options.max_peak_mb.filter(|limit| res.peak_mb > *limit);
+    let exceeded = options.max_peak_mb.filter(|&limit| over_budget(res.peak_bytes, limit));
     if let Some(limit) = exceeded {
-        eprintln!("bench cmd: peak memory {}MB is over the {limit}MB budget", res.peak_mb);
+        eprintln!("bench cmd: peak memory {:.3}MB is over the {limit}MB budget", res.peak_bytes as f64 / BYTES_PER_MB);
     }
     if res.errors > 0 || exceeded.is_some() {
         ExitCode::from(1)
@@ -512,6 +522,10 @@ mod tests {
         };
         assert_eq!(git("500"), std::process::ExitCode::SUCCESS);
         assert_eq!(git("0.1"), std::process::ExitCode::from(1));
+
+        let hundred = 100 << 20;
+        assert!(!super::over_budget(hundred, 100.0));
+        assert!(super::over_budget(hundred + 1, 100.0));
     }
 
     use super::*;
