@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Loop gates scan every repository file on one core in each iteration",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/loop_runner.rs"
+    ],
+    "fixed": [
+      "single-core-loop-scan"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "single-core-loop-scan"
+    ],
+    "proposal_sha256": "ae07c3930eacfef098b6efbabc9b78b5843db703be1307865ea21960e5a158a0",
+    "round": 4,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Scan repository files on all cores in the loop slop and reward gates"
+  },
+  "name": "Loop gates scan every repository file on one core in each iteration",
+  "opened_round": 4,
+  "problem_id": "P-be797fa6",
+  "proposal_id": "r4-s1-ae07c3930e",
+  "schema_version": 1
+}
