@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "autoroute route passes its 33 KB prompt as a command-line argument, which exceeds the Windows limit, and gives agy a bare -p that takes the next flag as the prompt, so live routing never starts",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/autoroute.rs"
+    ],
+    "fixed": [
+      "live-route-returns-a-plan-on-windows"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "live-route-returns-a-plan-on-windows"
+    ],
+    "proposal_sha256": "1f6c378687ec4568ac34f629f78c8a67e449c8646021290a505e74d79af39890",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Send the router prompt to agy, claude and codex on stdin"
+  },
+  "name": "autoroute route passes its 33 KB prompt as a command-line argument, which exceeds the Windows limit, and gives agy a bare -p that takes the next flag as the prompt, so live routing never starts",
+  "opened_round": 1,
+  "problem_id": "P-b8964995",
+  "proposal_id": "r1-s1-1f6c378687",
+  "schema_version": 1
+}

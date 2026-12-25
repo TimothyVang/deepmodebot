@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { dmbBin, envWithoutDmbBin, testEnv } from "./dmb-bin.mjs";
@@ -66,6 +66,46 @@ test("Rust dmb hook agy enforces rust-only-no-python policy on write_file", () =
   assert.equal(out.decision, "deny");
   assert.match(out.reason, /rust-only-no-python|no-python/i);
 });
+
+for (const harness of ["agy", "claude", "codex"]) {
+  test(`dmb autoroute route gives ${harness} a prompt longer than a Windows command line`, () => {
+    const dir = join(tmp, `route-${harness}`);
+    const seen = join(dir, "seen.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "harness.mjs"),
+      `import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const print = args.indexOf("-p");
+if (${JSON.stringify(harness)} === "agy" && print >= 0 && (args[print + 1] ?? "-").startsWith("-")) {
+  console.error("Error: -p took a flag as its prompt");
+  process.exit(2);
+}
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, stdin: readFileSync(0, "utf8") }));
+console.log("{}");
+`,
+    );
+    if (process.platform === "win32") {
+      writeFileSync(join(dir, `${harness}.cmd`), `@"${process.execPath}" "%~dp0harness.mjs" %*\r\n`);
+    } else {
+      writeFileSync(join(dir, harness), `#!/bin/sh\nexec "${process.execPath}" "${dir}/harness.mjs" "$@"\n`, { mode: 0o755 });
+    }
+    const env = { ...testEnv(), LOCALAPPDATA: dir };
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+    env[pathKey] = dir + delimiter + env[pathKey];
+    const ask = `rename the settings page ${"and keep its links ".repeat(2000)}marker-at-the-end`;
+    const res = spawnSync(process.execPath, [cliBin, "autoroute", "route", "--stdin", "--harness", harness, "--json"], {
+      input: ask,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(existsSync(seen), true, res.stdout + res.stderr);
+    const { args, stdin } = JSON.parse(readFileSync(seen, "utf8"));
+    assert.ok(stdin.length > 32_767, `prompt was ${stdin.length} characters`);
+    assert.match(stdin, /rename the settings page/);
+    assert.doesNotMatch(args.join(" "), /rename the settings page/);
+  });
+}
 
 test("Rust dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
   const reqs = [

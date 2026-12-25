@@ -1589,6 +1589,8 @@ pub fn extract_json_object(raw_text: &str) -> Result<Value, String> {
     })
 }
 
+/// The command that answers one prompt read from stdin. The router prompt is longer than a Windows
+/// command line may be.
 pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String>), String> {
     let choice = harness.trim().to_ascii_lowercase();
     if choice == "omp" {
@@ -1628,9 +1630,6 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
                     "agy".into(),
                     vec![
                         exe,
-                        "-p".into(),
-                        "--mode".into(),
-                        "plan".into(),
                         "--sandbox".into(),
                         "--disable-slash-commands".into(),
                         "--output-format".into(),
@@ -1660,6 +1659,7 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
                         "-s".into(),
                         "read-only".into(),
                         "--skip-git-repo-check".into(),
+                        "-".into(),
                     ],
                 ))
             }
@@ -1690,10 +1690,9 @@ pub fn invoke_subscription_llm(
     cwd: Option<&Path>,
     timeout_sec: f64,
 ) -> Result<String, String> {
-    let (resolved_name, mut argv) = resolve_subscription_harness(harness)?;
-    argv.push(prompt_text.to_string());
+    let (resolved_name, argv) = resolve_subscription_harness(harness)?;
     let env = strip_subscription_api_keys(std::env::vars());
-    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), None)?;
+    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), Some(prompt_text.as_bytes()))?;
     if res.exit_code != Some(0) {
         let msg = if !res.stderr.trim().is_empty() {
             res.stderr.trim()
