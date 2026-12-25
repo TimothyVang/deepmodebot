@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Nested hover predicate computes transition cascade and selector scope together",
+    "domain": "ui",
+    "files": [
+      "native/dmb-gate/src/ui_craft.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 11,
+    "policy": "ui-craft",
+    "predicted": [],
+    "proposal_sha256": "85b0fd164929c08b77af564a1bc14dca1cd23666cd8df64f8d8c2bd3df6c4649",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Separate hover applicability from declaration classification"
+  },
+  "name": "Nested hover predicate computes transition cascade and selector scope together",
+  "opened_round": 1,
+  "problem_id": "P-ce5dfa34",
+  "proposal_id": "hover-gate-simplification",
+  "schema_version": 1
+}

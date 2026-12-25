@@ -823,12 +823,61 @@ fn view_transition_unguarded(ctx: &Ctx) -> Vec<usize> {
     Vec::new()
 }
 
+fn css_value(value: &str) -> &str {
+    value.split_once('!').map_or(value, |(value, _)| value).trim()
+}
+
+fn css_important(value: &str) -> bool {
+    value.split_once('!').is_some_and(|(_, priority)| priority.trim().eq_ignore_ascii_case("important"))
+}
+
+fn media_requires(block: &CssBlock<'_>, feature: &str, value: &str) -> bool {
+    block.guards.iter().filter_map(|guard| guard.strip_prefix("@media"))
+        .any(|condition| requires_feature(condition, feature, Some(value), 32))
+}
+
+fn transform_property(name: &str) -> bool {
+    matches!(name, "transform" | "-webkit-transform" | "transform-origin" | "-webkit-transform-origin" | "translate" | "scale" | "rotate")
+}
+
+fn winning_declaration<'a>(declarations: &[(&str, &'a str)], names: &[&str]) -> Option<&'a str> {
+    declarations.iter().filter(|(property, _)| names.contains(property))
+        .map(|&(_, value)| value).max_by_key(|value| css_important(value))
+}
+
+fn important_none(value: &str) -> bool {
+    css_important(value) && css_value(value).eq_ignore_ascii_case("none")
+}
+
+fn resets_transform(property: &str, declarations: &[(&str, &str)]) -> bool {
+    !matches!(property, "transform-origin" | "-webkit-transform-origin")
+        && winning_declaration(declarations, &[property]).is_some_and(important_none)
+}
+
+fn transition_mentions_transform(value: &str) -> bool {
+    css_value(value).split(|c: char| c.is_ascii_whitespace() || c == ',').any(transform_property)
+}
+
+fn has_transform_motion(block: &CssBlock<'_>) -> bool {
+    let declarations = decls(block.body);
+    let standard = winning_declaration(&declarations, &["transition", "transition-property"]);
+    let prefixed = winning_declaration(&declarations, &["-webkit-transition", "-webkit-transition-property"]);
+    let reset = standard.is_some_and(important_none) && prefixed.is_none_or(important_none)
+        && media_requires(block, "prefers-reduced-motion", "reduce");
+    declarations.iter().any(|&(property, value)| {
+        if transform_property(property) {
+            !reset || !resets_transform(property, &declarations)
+        } else {
+            !reset && matches!(property, "transition" | "transition-property" | "-webkit-transition" | "-webkit-transition-property")
+                && transition_mentions_transform(value)
+        }
+    })
+}
+
 fn hover_motion_on_touch(ctx: &Ctx) -> Vec<usize> {
     css_blocks(ctx).into_iter()
-        .filter(|b| b.selector.contains(":hover")
-            && ["transform", "translate", "scale"].iter().any(|k| b.body.contains(k))
-            && !b.guards.iter().filter_map(|g| g.strip_prefix("@media"))
-                .any(|condition| requires_feature(condition, "hover", Some("hover"), 32)))
+        .filter(|b| b.selector.contains(":hover") && !media_requires(b, "hover", "hover"))
+        .filter(has_transform_motion)
         .map(|b| b.line).collect()
 }
 
@@ -1182,6 +1231,35 @@ mod tests {
             let hits: Vec<_> = scan_ui("a.css", css).into_iter().filter(|f| f.rule == id).map(|f| f.line).collect();
             assert_eq!(hits, vec![line], "{id}");
         }
+    }
+
+    #[test]
+    fn hover_reset_does_not_trigger_but_motion_still_does() {
+        let css = "@media (prefers-reduced-motion: reduce) { .a:hover { transform: none !important; transition: none !important; } }\n.b:hover { translate: 2px; }\n.c:hover { rotate: 10deg; }\n.d:hover { transition: opacity 1s, transform 200ms; }\n.e:hover { transform: var(--active); }\n.f:hover { transform: none; }\n@media (prefers-reduced-motion: reduce) { .g:hover { transform: scale(2); transition: none !important; } }\n.h:hover { transform-origin: left top; }\n@media (prefers-reduced-motion: reduce) { .i:hover { transform: none !important; } }";
+        let hits: Vec<_> = scan_ui("a.css", css).into_iter()
+            .filter(|f| f.rule == "ui-hover-motion-on-touch").map(|f| f.line).collect();
+        assert_eq!(hits, vec![2, 3, 4, 5, 6, 7, 8, 9]);
+        let css = ".a:hover { transition: 200ms transform!important; }\n.b:hover { -webkit-transform-origin: left top; }\n.c:hover { -webkit-transition: -webkit-transform 200ms; }\n@media (prefers-reduced-motion: reduce) { .d:hover { transform: none !important; transition: transform 200ms; transition: none !IMPORTANT; transition-property: transform; } }";
+        let hits: Vec<_> = scan_ui("a.css", css).into_iter()
+            .filter(|f| f.rule == "ui-hover-motion-on-touch").map(|f| f.line).collect();
+        assert_eq!(hits, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn hover_reset_respects_transform_priority_and_source_order() {
+        let css = concat!(
+            "@media (prefers-reduced-motion: reduce) {\n",
+            ".a:hover { transform: scale(2); transform: none !important; transition: none !important; }\n",
+            ".b:hover { transform: none !important; transform: scale(2); transition: none !important; }\n",
+            ".c:hover { transform: none !important; transform: scale(2) !important; transition: none !important; }\n",
+            ".d:hover { transform: none !important; translate: 2px; transition: none !important; }\n",
+            ".e:hover { transform-origin: 0 0; transform-origin: none !important; transition: none !important; }\n",
+            ".f:hover { transition: transform 200ms !important; transition-property: 200ms !important; }\n",
+            "}",
+        );
+        let hits: Vec<_> = scan_ui("a.css", css).into_iter()
+            .filter(|f| f.rule == "ui-hover-motion-on-touch").map(|f| f.line).collect();
+        assert_eq!(hits, vec![4, 5, 6, 7]);
     }
 
     #[test]

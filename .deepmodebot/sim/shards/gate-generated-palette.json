@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Several palette colors exceed sRGB",
+    "domain": "ui",
+    "files": [
+      "native/crates/dmb-orchestrate/src/gen_ui_template.html",
+      "native/dmb-gate/src/ui_craft.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "ui-craft",
+    "predicted": [],
+    "proposal_sha256": "ea14d3c24f26b0291503b1aef1224d9e88d932d314fc9d6bf7c1225da234acb1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep generated status and accent colors in sRGB"
+  },
+  "name": "Several palette colors exceed sRGB",
+  "opened_round": 1,
+  "problem_id": "P-510750fa",
+  "proposal_id": "gate-generated-palette",
+  "schema_version": 1
+}

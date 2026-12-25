@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Overridden transform declarations still trigger the hover motion detector",
+    "domain": "ui",
+    "files": [
+      "native/dmb-gate/src/ui_craft.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 12,
+    "policy": "ui-craft",
+    "predicted": [],
+    "proposal_sha256": "63f2c13b8c02976e5f1e3c54d79b9f0e21fd92133c79687cafe0f61cb5004ec0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Honor winning explicit important transform reset within a reduced-motion declaration block"
+  },
+  "name": "Overridden transform declarations still trigger the hover motion detector",
+  "opened_round": 1,
+  "problem_id": "P-19ce038d",
+  "proposal_id": "hover-transform-cascade",
+  "schema_version": 1
+}

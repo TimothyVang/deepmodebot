@@ -3475,7 +3475,7 @@ fn tokenize_brace(text: &str, ext: &str) -> (Vec<String>, Vec<usize>, HashMap<us
                 | b'<'
                 | b'>'
                 | b'/'
-        ) {
+        ) || (b == b'*' && JS_EXTS.contains(&ext) && tokens.last().is_some_and(|token| token == "function")) {
             let val = (b as char).to_string();
             let idx = tokens.len();
             track_bracket(&val, idx, &mut stack, &mut closes, &tokens);
@@ -3645,13 +3645,27 @@ fn brace_param_names(
     names
 }
 
+fn is_function_keyword(tokens: &[String], i: usize) -> bool {
+    tokens.get(i).is_some_and(|token| token == "function")
+        && !matches!(tokens.get(i.wrapping_sub(1)).map(String::as_str), Some("." | "?."))
+}
+
+fn keyword_declaration(tokens: &[String], i: usize, ext: &str) -> bool {
+    tokens[i] != "function" || !JS_EXTS.contains(&ext) || is_function_keyword(tokens, i)
+}
+
+fn generator_start(tokens: &[String], i: usize) -> bool {
+    is_function_keyword(tokens, i) && tokens.get(i + 1).is_some_and(|token| token == "*")
+}
+
 fn match_keyword_func(
     tokens: &[String],
     closes: &HashMap<usize, usize>,
     i: usize,
     limit: usize,
+    ext: &str,
 ) -> Option<(String, usize, usize, usize)> {
-    let mut cursor = i + 1;
+    let mut cursor = i + 1 + usize::from(JS_EXTS.contains(&ext) && generator_start(tokens, i));
     let mut receiver = String::new();
     if tokens[i] == "func" && cursor < limit && tokens[cursor] == "(" {
         if let Some(&recv_end) = closes.get(&cursor) {
@@ -3773,7 +3787,7 @@ fn match_method_or_c_func(
         None
     }?;
     let body_close = *closes.get(&body)?;
-    if JS_EXTS.contains(&ext) && i > 0 && matches!(tokens[i - 1].as_str(), "else" | "=>") {
+    if JS_EXTS.contains(&ext) && i > 0 && matches!(tokens[i - 1].as_str(), "else" | "=>" | "*") {
         return None;
     }
     Some((name.clone(), open_p, body, body_close))
@@ -3824,6 +3838,27 @@ fn enter_type_scope(
     Some((full, cursor, body_close))
 }
 
+type BraceFunction = (String, usize, usize, usize, usize);
+
+fn nested_generators(
+    tokens: &[String], lines: &[usize], closes: &HashMap<usize, usize>,
+    range: std::ops::Range<usize>, name: &str, out: &mut Vec<BraceFunction>,
+) {
+    let mut scopes = vec![(range.end, name.to_owned())];
+    for i in range {
+        if !is_function_keyword(tokens, i) { continue; }
+        while scopes.last().is_some_and(|(end, _)| i >= *end) { scopes.pop(); }
+        let Some((end, scope)) = scopes.last() else { break };
+        if let Some((child, params, open, close)) = match_keyword_func(tokens, closes, i, *end, ".js") {
+            let name = format!("{scope}.{child}");
+            if generator_start(tokens, i) {
+                out.push((name.clone(), lines[i], params, open, close));
+            }
+            scopes.push((close, name));
+        }
+    }
+}
+
 fn extract_brace_functions(
     tokens: &[String],
     lines: &[usize],
@@ -3871,7 +3906,7 @@ fn extract_brace_functions(
                 }
             }
             let matched = if FUNC_INTRO_KEYWORDS.contains(&tok) {
-                match_keyword_func(tokens, closes, i, hi)
+                keyword_declaration(tokens, i, ext).then(|| match_keyword_func(tokens, closes, i, hi, ext)).flatten()
             } else if matches!(tok, "const" | "let" | "var") && JS_EXTS.contains(&ext) {
                 match_arrow_func(tokens, closes, i, hi)
             } else if !matches!(ext, ".rs" | ".go" | ".baml" | ".zig") {
@@ -4161,12 +4196,22 @@ impl<'a> BraceBodyAnalyzer<'a> {
         last_logic
     }
 
+    fn nested_generator_end(&self, start: usize, end: usize) -> Option<usize> {
+        if !JS_EXTS.contains(&self.ext) || !generator_start(self.tokens, start) { return None; }
+        match_keyword_func(self.tokens, self.closes, start, end, self.ext).map(|(_, _, _, close)| close)
+    }
+
     fn walk_block(&mut self, lo: usize, hi: usize, depth: usize) -> u128 {
         let mut paths = 1u128;
         let mut i = lo;
         let mut last_logic = "";
         while i < hi {
             let tok = self.tokens[i].as_str();
+            if let Some(end) = self.nested_generator_end(i, hi) {
+                i = end + 1;
+                last_logic = "";
+                continue;
+            }
             if tok == "if" {
                 let (branch_paths, next_i) = self.walk_if_chain(i, hi, depth, false);
                 paths = npath_mul(paths, branch_paths);
@@ -4468,9 +4513,15 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
     let raw_lines: Vec<&str> = text.lines().collect();
     let from_impls = from_impl_bodies(&tokens, &closes, ext);
     let mut results = Vec::new();
-    for (qname, start_line, open_p, body_open, body_close) in
-        extract_brace_functions(&tokens, &tok_lines, &closes, ext)
-    {
+    let mut functions = extract_brace_functions(&tokens, &tok_lines, &closes, ext);
+    if JS_EXTS.contains(&ext) {
+        let mut generators = Vec::new();
+        for (name, _, params, _, close) in &functions {
+            nested_generators(&tokens, &tok_lines, &closes, params + 1..*close, name, &mut generators);
+        }
+        functions.extend(generators);
+    }
+    for (qname, start_line, open_p, body_open, body_close) in functions {
         let end_line = tok_lines[body_close];
         let param_names = brace_param_names(&tokens, &closes, open_p);
         let analyzer = BraceBodyAnalyzer::new(&tokens, &closes, ext);
@@ -4496,6 +4547,39 @@ pub fn analyze_brace(rel: &str, text: &str, ext: &str) -> Vec<FunctionMetrics> {
         });
     }
     results
+}
+
+#[cfg(test)]
+#[test]
+fn named_js_generators_report_their_own_paths() {
+    let functions = analyze_source("preview.js", r#"
+        function mount(flag) {
+            function* cues(items) {
+                for (const item of items) { if (item.ready) yield item; }
+            }
+            if (flag) return cues([]);
+        }
+        async function* frames(ready) { if (ready) yield 1; }
+        obj.function * topLevel()
+        { if (ready) hit(); }
+        function variants(g = function* start() { if (ready) yield 0; }) {
+            function* branch() { function* leaf() { if (ready) yield 1; } }
+            function helper() { return obj.function * function* inline() { if (ready) yield 2; }; }
+            obj.function * ordinary()
+            { if (ready) hit(); }
+        }
+    "#);
+    let complexity = |name| functions.iter().find(|row| row.name == name).unwrap().cyclomatic;
+    assert_eq!(complexity("mount"), 2);
+    assert_eq!(complexity("mount.cues"), 3);
+    assert_eq!(complexity("frames"), 2);
+    assert_eq!(complexity("variants"), 2);
+    assert_eq!(complexity("variants.start"), 2);
+    assert_eq!(complexity("variants.branch"), 1);
+    assert_eq!(complexity("variants.branch.leaf"), 2);
+    assert_eq!(complexity("variants.helper.inline"), 2);
+    assert_eq!(functions.len(), 8);
+    assert!(!functions.iter().any(|row| row.name.ends_with("ordinary") || row.name == "topLevel"));
 }
 
 pub fn analyze_source(rel: &str, text: &str) -> Vec<FunctionMetrics> {
