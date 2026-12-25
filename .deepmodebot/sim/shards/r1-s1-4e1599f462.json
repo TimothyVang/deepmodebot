@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-b8964995",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/autoroute.rs"
+    ],
+    "fixed": [
+      "live-route-uses-documented-protocol"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "live-route-uses-documented-protocol"
+    ],
+    "proposal_sha256": "4e1599f4627317d26f0ed796ddcc46610fcdb826d5ca552a002326bd4c836fc7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use agy's documented stream-json stdin events and read the reply from its result event"
+  },
+  "name": "autoroute route passes its 33 KB prompt as a command-line argument, which exceeds the Windows limit, and gives agy a bare -p that takes the next flag as the prompt, so live routing never starts",
+  "opened_round": 1,
+  "problem_id": "P-b8964995",
+  "proposal_id": "r1-s1-4e1599f462",
+  "schema_version": 1
+}
