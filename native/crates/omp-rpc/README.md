@@ -121,4 +121,4 @@ Once the server sends `host_uri_cancel`, nothing is sent for that request, even 
 
 ## Origin
 
-This crate is a copy of `sdk/rust/omp-rpc` from [oh-my-pi](https://github.com/can1357/oh-my-pi) (MIT, see `LICENSE`). Paths such as `packages/coding-agent/` and the `bun run gen:rpc` command refer to that repository. Its two smoke tests need omp's source tree, so they are not included here.
+This crate is a copy of `sdk/rust/omp-rpc` from [oh-my-pi](https://github.com/can1357/oh-my-pi) (MIT, see `LICENSE`). Paths such as `packages/coding-agent/` and the `bun run gen:rpc` command refer to that repository. Its two smoke tests need omp's source tree, so they are not included here. One behavior differs: when the server refuses a new set of host tools or URI schemes, the client keeps the previous set.

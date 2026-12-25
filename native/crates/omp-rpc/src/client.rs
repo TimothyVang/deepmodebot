@@ -940,6 +940,24 @@ impl Client {
 		self.shared.enqueue(frame, None)
 	}
 
+	/// Installs `next` before asking the server, which may call an entry before it
+	/// answers. A refusal puts the previous entries back; after a timeout the
+	/// server may hold either set, so `next` stays.
+	fn replace_registry<T, C: Command>(
+		&self,
+		registry: &Mutex<Vec<T>>,
+		next: Vec<T>,
+		command: &C,
+	) -> Result<C::Output, Error> {
+		let entries = || registry.lock().unwrap_or_else(PoisonError::into_inner);
+		let previous = std::mem::replace(&mut *entries(), next);
+		let result = self.call(command);
+		if matches!(result, Err(Error::Command { .. })) {
+			*entries() = previous;
+		}
+		result
+	}
+
 	/// Replaces the host tools (`set_host_tools`); returns the names the server
 	/// registered.
 	pub fn set_custom_tools(&self, tools: Vec<HostTool>) -> Result<Vec<String>, Error> {
@@ -948,12 +966,7 @@ impl Client {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner);
 		let definitions = tools.iter().map(|tool| tool.definition().clone()).collect();
-		*self
-			.shared
-			.tools
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner) = tools;
-		self.call(&SetHostToolsCommand { tools: definitions })
+		self.replace_registry(&self.shared.tools, tools, &SetHostToolsCommand { tools: definitions })
 	}
 
 	/// Replaces the host URI schemes (`set_host_uri_schemes`); returns the
@@ -964,12 +977,7 @@ impl Client {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner);
 		let schemes = uris.iter().map(HostUri::definition).collect();
-		*self
-			.shared
-			.uris
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner) = uris;
-		self.call(&SetHostUriSchemesCommand { schemes })
+		self.replace_registry(&self.shared.uris, uris, &SetHostUriSchemesCommand { schemes })
 	}
 
 	/// Submits `prompt` and waits (up to `timeout`) for its own `prompt_result`.

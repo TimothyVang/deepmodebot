@@ -556,6 +556,23 @@ fn host_tool_definitions_are_registered() {
 }
 
 #[test]
+fn a_refused_registration_keeps_the_previous_tools() {
+	let (client, _events, mut server) = connect(ready_v2(), vec![echo_tool(Arc::default())]);
+	let script = thread::spawn(move || {
+		let frame = server.expect("set_host_tools");
+		server.fail(&frame, "busy", "session_busy");
+		server
+	});
+	let other = HostTool::new("other", "Never registered", schema(), |_, _| Ok("other".into()));
+	let error = client.set_custom_tools(vec![other]).unwrap_err();
+	assert!(matches!(error, Error::Command { .. }), "{error:?}");
+	let mut server = script.join().unwrap();
+	server.send(&json!({"type": "host_tool_call", "id": "h1", "toolCallId": "c1", "toolName": "echo", "arguments": {"message": "hi"}}));
+	assert_eq!(server.recv()["type"], "host_tool_update");
+	assert_eq!(server.recv()["result"]["content"][0]["text"], "host:hi");
+}
+
+#[test]
 fn unknown_host_tool_and_non_object_arguments_are_errors() {
 	let (_client, _events, mut server) = connect(ready_v2(), vec![echo_tool(Arc::default())]);
 	server.send(&json!({"type": "host_tool_call", "id": "h1", "toolCallId": "c1", "toolName": "nope", "arguments": {}}));

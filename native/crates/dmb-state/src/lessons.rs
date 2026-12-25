@@ -62,6 +62,9 @@ pub fn search_lessons(
         .collect();
     let mut hits = Vec::new();
     for lesson in lessons {
+        if hits.len() >= limit {
+            break;
+        }
         if let Some(d) = domain {
             if !d.is_empty() && !lesson.domain.eq_ignore_ascii_case(d) {
                 continue;
@@ -84,9 +87,6 @@ pub fn search_lessons(
             }
         }
         hits.push(lesson.clone());
-        if hits.len() >= limit {
-            break;
-        }
     }
     hits
 }
@@ -256,6 +256,7 @@ mod tests {
         assert_eq!(ids("ssrf", Some("web"), 10), ["1", "2"]);
         assert_eq!(ids("SSRF Timing", None, 10), ["2"]);
         assert_eq!(ids("ssrf", None, 1), ["1"]);
+        assert!(ids("ssrf", None, 0).is_empty());
         assert_eq!(lesson_stats(&lessons)["total"], 3);
     }
 
