@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-cdf9888a",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs"
+    ],
+    "fixed": [
+      "analyze-brace-complexity-unregressed"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "analyze-brace-complexity-unregressed"
+    ],
+    "proposal_sha256": "b930fc73576f1d1f09253e44b746f6ff1d9d9c69b93f649b74752c77fb25e961",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Move the From impl exemption out of analyze_brace into its helper so the shared analyzer keeps its complexity"
+  },
+  "name": "The trivial-wrapper block fires on Rust impl From conversions, whose one-argument signature the trait dictates, so idiomatic error enums cannot ship and the block cannot be acknowledged",
+  "opened_round": 1,
+  "problem_id": "P-cdf9888a",
+  "proposal_id": "r1-s1-b930fc7357",
+  "schema_version": 1
+}

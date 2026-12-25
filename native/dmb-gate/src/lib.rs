@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod arena;
 pub mod bench;
+pub mod changes;
 pub mod ci;
 pub mod cleanup;
 pub mod code_quality;
@@ -23,6 +24,7 @@ pub mod seo;
 pub mod sim;
 pub mod skill_check;
 pub mod slop;
+pub mod structure;
 pub mod ui;
 pub mod ui_craft;
 pub mod ui_extras;
@@ -50,6 +52,7 @@ pub fn print_help() {
            dmb-gate motion-diff <REF> <CAND> [--fps 25] [--mode motion|pixel] [--json]\n\
            dmb-gate seo [PATH] [--root DIR] [--strict] [--json]\n\
            dmb-gate docs <PATH> [--root DIR] [--strict] [--json]\n\
+           dmb-gate structure [scan|init|index FOLDER] [--root DIR] [--staged] [--json]\n\
            dmb-gate sec [--root DIR] [--strict] [--advisory] [--json]\n\
            dmb-gate cleanup [--root DIR] [--dry-run | --apply] [--json]\n\
            dmb-gate agents [build|check|user] [--root DIR] [--overwrite] [--dry-run] [--write] [--json]\n\
@@ -93,6 +96,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         "motion-diff" => ui_extras::run_motion_diff(&args[1..]),
         "seo" => seo::run(&args[1..]),
         "docs" => docs::run(&args[1..]),
+        "structure" => structure::run(&args[1..]),
         "sec" => sec::run(&args[1..]),
         "cleanup" => cleanup::run(&args[1..]),
         "agents" => agents::run(&args[1..]),

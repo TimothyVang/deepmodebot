@@ -105,9 +105,30 @@ impl Adaptive {
 
 fn memory_cap(budget: Option<u64>, available: Option<u64>, per_job: u64, active: usize) -> usize {
     let configured = budget.map(|mb| mb / per_job).unwrap_or(u64::MAX);
-    // Keep a quarter of currently available memory free for the OS and other work.
-    let live = available.map(|mb| (mb - mb / 4) / per_job + active as u64).unwrap_or(1);
+    // Keep a quarter of currently available memory free for the OS and other work. Other programs
+    // using the memory slow a gate to one job at a time; only a configured budget can refuse it.
+    let live = available.map_or(1, |mb| ((mb - mb / 4) / per_job + active as u64).max(1));
     configured.min(live).min(usize::MAX as u64) as usize
+}
+
+/// Cargo starts a compiler per core, and each holds 600 MB on a large crate. When tests take most of
+/// the run, as in this repository, one compiler finishes the gate as fast as 32 in 1/14 the memory.
+fn cargo_jobs_for(available_mb: Option<u64>, cpus: usize) -> usize {
+    let affordable = available_mb.map_or(1, |mb| (mb / (12 * 1024)).max(1));
+    usize::try_from(affordable).map_or(cpus, |jobs| jobs.min(cpus))
+}
+
+/// The job count for cargo steps, or `None` when the environment or the repository sets its own.
+pub(super) fn cargo_jobs(root: &Path) -> Option<usize> {
+    let configured = |name: &str| {
+        fs::read_to_string(root.join(".cargo").join(name)).ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .is_some_and(|config| config.get("build").and_then(|build| build.get("jobs")).is_some())
+    };
+    if std::env::var_os("CARGO_BUILD_JOBS").is_some() || configured("config.toml") || configured("config") {
+        return None;
+    }
+    Some(cargo_jobs_for(available_memory_mb(), thread::available_parallelism().map_or(1, |n| n.get())))
 }
 
 fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
@@ -116,12 +137,9 @@ fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<
         let (ok, output) = run_shell(root, &step.run, pool);
         let failure = if ok && !step.allow_zero_tests { test_count_failure(&step.run, &output) } else { None };
         if failure.is_some() || !ok && !step.continue_on_error {
-            let tail = output_tail(&output);
+            let report = failure_report(root, id, &output);
             return JobResult { id: id.into(), status: "failed", seconds: started.elapsed().as_secs_f64(), hash: None,
-                tail: match failure {
-                    Some(reason) if !tail.is_empty() => format!("{reason}\n{tail}"),
-                    Some(reason) => reason, None => tail.into(),
-                } };
+                tail: failure.map_or_else(|| report.clone(), |reason| format!("{reason}\n{report}")) };
         }
     }
     JobResult { id: id.into(), status: "passed", seconds: started.elapsed().as_secs_f64(), hash, tail: String::new() }
@@ -218,9 +236,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cargo_jobs_follow_free_memory_and_yield_to_the_repository_setting() {
+        assert_eq!(cargo_jobs_for(Some(900), 32), 1);
+        assert_eq!(cargo_jobs_for(Some(20 * 1024), 32), 1);
+        assert_eq!(cargo_jobs_for(Some(48 * 1024), 32), 4);
+        assert_eq!(cargo_jobs_for(Some(512 * 1024), 8), 8);
+        assert_eq!(cargo_jobs_for(None, 32), 1);
+
+        let root = std::env::temp_dir().join(format!("dmb-gate-cargo-jobs-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 3\n").unwrap();
+        assert_eq!(cargo_jobs(&root), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn autonomy_ci_adaptation_respects_memory_and_measured_throughput() {
         assert_eq!(memory_cap(Some(2048), Some(4096), 512, 0), 4);
-        assert_eq!(memory_cap(None, Some(256), 512, 0), 0);
+        assert_eq!(memory_cap(None, Some(256), 512, 0), 1);
+        assert_eq!(memory_cap(None, Some(256), 512, 1), 1);
+        assert_eq!(memory_cap(Some(256), Some(8192), 512, 0), 0);
         assert_eq!(memory_cap(None, None, 512, 0), 1);
         let mut policy = Adaptive::new(4);
         policy.observe(1.0, true);

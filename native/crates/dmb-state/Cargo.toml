@@ -7,6 +7,7 @@ description = "Durable local SQLite/JSON state engines: workspace-map, rule-ledg
 
 [dependencies]
 dmb-core = { workspace = true }
+omp-rpc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }

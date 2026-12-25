@@ -37,3 +37,17 @@
 - UX rules: enforce the 150 binary pass/fail rules in `<frontend-ui skill>/references/playbook/10-ux-rules.md` (install as `UX_RULES.md` via `dmb gate taste-init`).
 - Pre-ship UI gate: keep 95% monochrome + 1 accent, border depth <= 1, zero AI-slop clichés; pass `dmb gate ui <target> --fail-on-p1` and `dmb gate visual-gate` (1440x900, 390x844, prefers-reduced-motion, `contact-sheet.png`, fresh `.scratch/ui-gate/ui-gate-receipt.json`).
 <!-- deepmodebot:end -->
+
+## Where things live
+
+| Folder | Its one job |
+|---|---|
+| `bin/` | npm launchers that find and start the right prebuilt `dmb` |
+| `brand/` | names and logos that `dmb whitelabel` builds from |
+| `docs/` | the public site, the project brief, research notes and published evidence |
+| `evals/` | evaluation cases and their recorded results |
+| `integrations/` | ready-made setups for other agent platforms |
+| `native/` | the Rust workspace: every command, gate, hook and service in `dmb` |
+| `plugins/` | what users install: skills, commands, agents and plugin manifests |
+| `test/` | Node tests of the packaged command line |
+| `trending/` | the generated catalog of trending repositories |

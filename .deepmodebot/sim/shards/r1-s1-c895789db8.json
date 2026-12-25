@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-ab0f838b",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/bench.rs"
+    ],
+    "fixed": [
+      "budget-enforced-before-rounding"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "budget-enforced-before-rounding"
+    ],
+    "proposal_sha256": "c895789db893b6d7cad33b2256d6861232249bac1a0bdf75ff450bfad38cc43c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Enforce the bench memory budget on the measured bytes instead of the rounded display value"
+  },
+  "name": "Gates and CI start more processes at once than they need and each git child commits 32 MB up front, so peak memory reaches gigabytes",
+  "opened_round": 1,
+  "problem_id": "P-ab0f838b",
+  "proposal_id": "r1-s1-c895789db8",
+  "schema_version": 1
+}

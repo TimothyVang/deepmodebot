@@ -3,11 +3,13 @@ use crate::cli::{
     ensure_scratch_gitignore, is_git_root_or_worktree, is_symlink_or_junction, is_valid_slug,
     next_val, norm_posix, read_stdin_to_string, reject_unsafe_root, run_git,
 };
+use crate::seeds::analyze_seeds;
 use crate::verify_proof::scan_proof_file;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{inside, real_path};
 use dmb_core::walk::{walk_files, SKIP_DIRS};
 use dmb_gate::perf::scan_text as perf_scan_text;
+use dmb_gate::changes::Changes;
 use dmb_gate::reward::{diff_file_hunks, find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
 use dmb_gate::ui::scan_ui;
 use regex::Regex;
@@ -720,6 +722,7 @@ fn scan_backend_perf_traps(root: &Path, files: &[String]) -> Vec<Value> {
 }
 
 fn scan_reward_hacks(root: &Path, files: &[String], base: Option<&str>, staged: bool) -> Vec<Value> {
+    let changes = Changes::new(root, staged, base);
     let mut out = Vec::new();
     for rel in files {
         let p = root.join(rel);
@@ -729,7 +732,7 @@ fn scan_reward_hacks(root: &Path, files: &[String], base: Option<&str>, staged: 
         let Ok(full_text) = fs::read_to_string(&p) else {
             continue;
         };
-        let (diff_added, hunks) = diff_file_hunks(root, rel, staged, base);
+        let (diff_added, hunks) = diff_file_hunks(&changes, rel);
         let added: Vec<(usize, String)> = if !diff_added.is_empty() {
             diff_added
         } else {
@@ -1451,6 +1454,27 @@ fn append_motion_graphics_questions(motion_paths: &[String], items: &mut Vec<Gri
     }
 }
 
+fn append_seed_question(prompt: &str, items: &mut Vec<GrillQuestion>) {
+    let seeds = analyze_seeds(prompt);
+    if !seeds.de_anchor_required {
+        return;
+    }
+    let names: Vec<&str> = seeds.unpinned().take(4).map(|s| s.seed.as_str()).collect();
+    items.push(GrillQuestion {
+        id: "seed-comparison".to_string(),
+        severity: "critical".to_string(),
+        category: "plan".to_string(),
+        prompt: format!(
+            "The user offered {} as a reference, not a requirement. Which 2 or more alternatives did you compare it with on the user's own requirements, and what evidence decided the choice?",
+            names.join(", ")
+        ),
+        trigger: "prompt-seed".to_string(),
+        status: "open".to_string(),
+        answer: String::new(),
+        receipt: String::new(),
+    });
+}
+
 pub fn inspect_diff(
     root: &Path,
     base: Option<&str>,
@@ -1738,6 +1762,22 @@ pub fn is_valid_receipt(receipt_text: &str, root: Option<&Path>) -> bool {
     false
 }
 
+/// Answers to plan questions stay valid across a refresh; diff questions must be answered again.
+fn answered_plan_questions(old_state: &Value) -> HashMap<String, GrillQuestion> {
+    old_state["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| serde_json::from_value::<GrillQuestion>(q.clone()).ok())
+        .filter(|q| {
+            matches!(q.category.as_str(), "plan" | "hardcore")
+                && matches!(q.trigger.as_str(), "always-plan" | "prompt-seed")
+                && q.status != "open"
+        })
+        .map(|q| (q.id.clone(), q))
+        .collect()
+}
+
 pub fn init_session(
     root: &Path,
     slug: &str,
@@ -1747,6 +1787,7 @@ pub fn init_session(
     explicit_files: Option<&[String]>,
     force: bool,
     refresh: bool,
+    prompt: &str,
 ) -> Result<Value, String> {
     if !is_valid_slug(slug) {
         return Err(format!("invalid slug {slug:?}: use lowercase kebab-case"));
@@ -1766,23 +1807,16 @@ pub fn init_session(
         &safe_root,
     )?;
     let state_path = gdir.join("grill.json");
+    let mut prompt = prompt.trim().to_string();
     let mut existing_answers: HashMap<String, GrillQuestion> = HashMap::new();
     if state_path.exists() {
         if refresh {
             let raw = fs::read_to_string(&state_path).map_err(|e| e.to_string())?;
             let old_data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            if let Some(qs) = old_data["questions"].as_array() {
-                for qv in qs {
-                    if let Ok(q) = serde_json::from_value::<GrillQuestion>(qv.clone()) {
-                        if matches!(q.category.as_str(), "plan" | "hardcore")
-                            && q.trigger == "always-plan"
-                            && q.status != "open"
-                        {
-                            existing_answers.insert(q.id.clone(), q);
-                        }
-                    }
-                }
+            if prompt.is_empty() {
+                prompt = old_data["prompt"].as_str().unwrap_or("").to_string();
             }
+            existing_answers = answered_plan_questions(&old_data);
         } else if !force {
             return Err(format!(
                 "self-grill session already exists at {}; pass --refresh or --force",
@@ -1829,9 +1863,14 @@ pub fn init_session(
         diff_info["ui_receipt_status"].as_str().unwrap_or("none"),
     );
     append_motion_graphics_questions(&str_vec(&diff_info["motion_paths"]), &mut questions);
+    if matches!(norm_phase, "plan" | "both") {
+        append_seed_question(&prompt, &mut questions);
+    }
 
     for q in &mut questions {
-        if let Some(prev) = existing_answers.get(&q.id) {
+        if let Some(prev) = existing_answers.get(&q.id).filter(|prev| {
+            q.trigger != "prompt-seed" || prev.prompt == q.prompt
+        }) {
             q.status = prev.status.clone();
             q.answer = prev.answer.clone();
             q.receipt = prev.receipt.clone();
@@ -1841,6 +1880,7 @@ pub fn init_session(
     let payload = json!({
         "slug": slug,
         "phase": norm_phase,
+        "prompt": prompt,
         "root": safe_root.to_string_lossy().to_string(),
         "head_sha": diff_info["head_sha"],
         "tree_digest": diff_info["tree_digest"],
@@ -3194,6 +3234,7 @@ fn cli_init(args: &[String]) -> ExitCode {
     let mut root: Option<PathBuf> = None;
     let mut slug: Option<String> = None;
     let mut phase = "checks".to_string();
+    let mut prompt = String::new();
     let mut base: Option<String> = None;
     let mut staged = false;
     let mut files: Vec<String> = Vec::new();
@@ -3203,27 +3244,18 @@ fn cli_init(args: &[String]) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--root" => match next_val(args, &mut i, "--root") {
-                Ok(v) => root = Some(PathBuf::from(v)),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
+            flag @ ("--root" | "--slug" | "--phase" | "--prompt") => {
+                match next_val(args, &mut i, flag) {
+                    Ok(v) if flag == "--root" => root = Some(PathBuf::from(v)),
+                    Ok(v) if flag == "--slug" => slug = Some(v.to_string()),
+                    Ok(v) if flag == "--phase" => phase = v.to_string(),
+                    Ok(v) => prompt = v.to_string(),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
                 }
-            },
-            "--slug" => match next_val(args, &mut i, "--slug") {
-                Ok(v) => slug = Some(v.to_string()),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
-            "--phase" => match next_val(args, &mut i, "--phase") {
-                Ok(v) => phase = v.to_string(),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(2);
-                }
-            },
+            }
             "--base" => match next_val(args, &mut i, "--base")
                 .and_then(|v| validate_git_ref(v, "--base").map(|()| v))
             {
@@ -3259,7 +3291,17 @@ fn cli_init(args: &[String]) -> ExitCode {
     } else {
         Some(files.as_slice())
     };
-    match init_session(&root, &slug, &phase, base.as_deref(), staged, explicit, force, refresh) {
+    match init_session(
+        &root,
+        &slug,
+        &phase,
+        base.as_deref(),
+        staged,
+        explicit,
+        force,
+        refresh,
+        &prompt,
+    ) {
         Ok(out) => {
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());

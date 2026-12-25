@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-de615859",
+    "domain": "harness",
+    "files": [
+      ".agents/plugins/marketplace.json"
+    ],
+    "fixed": [
+      "unpublished-fixes"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "unpublished-fixes"
+    ],
+    "proposal_sha256": "e4241e23731116338fd2a6464fa5acfe4a74fbecfaf146a1271d3d3f470b9060",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Align the agents marketplace version at 0.11.10 with the package"
+  },
+  "name": "Merged fixes stay unpublished until every manifest carries a new version",
+  "opened_round": 2,
+  "problem_id": "P-de615859",
+  "proposal_id": "r2-s1-e4241e2373",
+  "schema_version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-f80eab0a",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-core/src/github.rs",
+      "native/crates/dmb-core/src/lib.rs"
+    ],
+    "fixed": [
+      "example-link-miscounted-as-anchor"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "example-link-miscounted-as-anchor"
+    ],
+    "proposal_sha256": "1bf939fb5844cd0c4e002884eca30f73bdfb55a900f474de426cc6f6311f2d73",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Share one GitHub repo link parser between prompt routing and trending expand"
+  },
+  "name": "Shared example links count as concrete local anchors, so routing treats a user's example as the spec and never compares alternatives",
+  "opened_round": 2,
+  "problem_id": "P-f80eab0a",
+  "proposal_id": "r2-s1-1bf939fb58",
+  "schema_version": 1
+}

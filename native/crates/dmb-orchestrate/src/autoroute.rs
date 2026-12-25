@@ -1,9 +1,12 @@
 use crate::cli::{
     discover_skill_dir, next_val, norm_posix, read_stdin_to_string, reject_unsafe_root,
-    run_cmd_limited,
+    run_cmd_limited, LimitedRunOutput,
 };
 use crate::prompt_tools::analyze_ambiguity;
 use crate::quota::{compute_quota_plan, detect_outer_harness};
+use crate::seeds::{
+    analyze_seeds, mask_seeds, sanitize_seed, strip_reference_links, Seed, SeedKind,
+};
 use crate::self_grill::inspect_diff;
 use crate::tournament::classify_prompt;
 use dmb_core::paths::{inside, real_path};
@@ -43,6 +46,12 @@ fn size_rank(size: &str) -> usize {
         _ => 0,
     }
 }
+
+/// Modes where the prompt's references are the work target or nothing new is designed.
+const SEED_EXEMPT_MODES: &[&str] = &[
+    "bug-fix", "pr-review", "pr-conversation", "babysit", "worktree-cleanup", "no-comments",
+    "pause-safely", "session-pickup", "handoff",
+];
 
 pub const DEFAULT_PANEL_SEATS: &[&str] = &[
     "claude-haiku-5-5-high",
@@ -550,6 +559,13 @@ pub fn build_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, Str
 
     let schema = json!({
         "decoded_intent": "The user's objective, observable success evidence, and allowed delivery boundary",
+        "underlying_job": "The outcome and hard constraints, without naming any repo, product or mechanism the user only suggested",
+        "candidate_seeds": [{
+            "seed": "repo, URL, example product or suggested mechanism",
+            "quote": "exact words from the prompt",
+            "kind": "repo | url | example | mechanism",
+            "pinned": false,
+        }],
         "deliverables": ["1. concrete deliverable", "2. ..."],
         "primary_mode": "exact mode name from Playbooks, Techniques, References, or qualified skill://<name> from Sibling Skills",
         "route_file": "exact route_file from the catalog",
@@ -597,6 +613,10 @@ pub fn build_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, Str
          - Decide the user's intended outcome before choosing a mode. Preserve the distinction between what \
          they want, how they suggested doing it, and what they authorized. A proxy is not the outcome. \
          Do not expand the task or infer permission to publish, deploy, send, or spend from an indirect goal.\n\
+         - List each repo, URL, example product or suggested mechanism the user offered in candidate_seeds with its exact quote. \
+         Set pinned=true when the user requires it ('must use', 'do not replace') and use pinned seeds as given. \
+         An unpinned seed is one candidate: write underlying_job without it and plan to compare it with at least 2 alternatives. \
+         Comparing alternatives never adds deliverables the user did not ask for.\n\
          - Hardcore Mode is ON by default: aim straight for the first-principles architectural ceiling and promote any \
          '(Optional hardcore mode)' tier into a mandatory deliverable unless the user explicitly asked for a minimal fix or throwaway prototype.\n\
          - Read-only/discovery/audit modes (investigation, runtime-forensics, trace-forensics, pr-review, grill, self-grill, \
@@ -642,6 +662,7 @@ pub fn build_menu_packet(prompt: &str, root: Option<&Path>) -> Result<Value, Str
             "hardcore_system_signal": hardcore_system_hit,
             "specialized_hints": spec_hints,
             "reference_skill_hints": ref_hints,
+            "seed_analysis": analyze_seeds(&cleaned),
         },
         "catalog_counts": {
             "playbooks": catalog.playbooks.len(),
@@ -819,6 +840,151 @@ fn validate_route_file(route_file: &str, primary: &str, mode: &CatalogEntry) -> 
     Some(format!(
         "route_file {route_file:?} does not match primary_mode {primary:?} (expected {expected:?})"
     ))
+}
+
+/// The router's reported seeds merged with the ones found in the prompt.
+struct DecisionSeeds {
+    seeds: Vec<Seed>,
+    unpinned_quotes: Vec<String>,
+    /// False when the mode is exempt, the user opted out, or every seed is pinned.
+    compare: bool,
+}
+
+fn parse_candidate_seed(idx: usize, entry: &Value, prompt: &str) -> Result<(Seed, String), String> {
+    let normalize = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let kind = SeedKind::parse(field("kind")).ok_or_else(|| {
+        format!("candidate_seeds[{idx}] kind must be repo, url, example, or mechanism")
+    })?;
+    let seed = sanitize_seed(field("seed"));
+    if seed.is_empty() {
+        return Err(format!("candidate_seeds[{idx}] requires a non-empty seed"));
+    }
+    let quote = field("quote");
+    if !prompt.trim().is_empty()
+        && (quote.is_empty() || !normalize(prompt).contains(&normalize(quote)))
+    {
+        return Err(format!(
+            "candidate_seeds[{idx}] quote {quote:?} is not a verbatim substring of the prompt"
+        ));
+    }
+    let pinned = entry.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+    Ok((Seed { seed, kind, pinned }, quote.to_string()))
+}
+
+impl DecisionSeeds {
+    fn collect(decision: &Value, prompt: &str, primary: &str, violations: &mut Vec<String>) -> Self {
+        let reported = match decision.get("candidate_seeds") {
+            None | Some(Value::Null) => &[][..],
+            Some(Value::Array(entries)) => entries,
+            _ => {
+                violations.push("candidate_seeds must be a JSON list of seed objects".to_string());
+                &[]
+            }
+        };
+        let mut seeds: Vec<Seed> = Vec::new();
+        let mut unpinned_quotes = Vec::new();
+        for (idx, entry) in reported.iter().enumerate() {
+            match parse_candidate_seed(idx, entry, prompt) {
+                Ok((seed, quote)) => {
+                    if !seed.pinned {
+                        unpinned_quotes.push(quote);
+                    }
+                    Self::merge(&mut seeds, seed);
+                }
+                Err(e) => violations.push(e),
+            }
+        }
+        for found in analyze_seeds(prompt).seeds {
+            Self::merge(&mut seeds, found);
+        }
+        let compare = !SEED_EXEMPT_MODES.contains(&primary)
+            && seeds.iter().any(|s| !s.pinned)
+            && !has_minimal_opt_out(prompt);
+        Self {
+            seeds,
+            unpinned_quotes,
+            compare,
+        }
+    }
+
+    fn merge(seeds: &mut Vec<Seed>, new: Seed) {
+        match seeds.iter_mut().find(|s| s.seed.eq_ignore_ascii_case(&new.seed)) {
+            Some(known) => known.pinned |= new.pinned,
+            None => seeds.push(new),
+        }
+    }
+
+    fn compares(&self, kinds: &[SeedKind]) -> bool {
+        self.compare && self.seeds.iter().any(|s| !s.pinned && kinds.contains(&s.kind))
+    }
+
+    fn size_violation(&self, size: &str, is_read_only: bool) -> Option<String> {
+        (!is_read_only && size == "S" && self.compares(&[SeedKind::Repo, SeedKind::Url])).then(|| {
+            "prompt offers an unpinned outside repo or URL as a reference; use M or L so it can be compared with alternatives".to_string()
+        })
+    }
+
+    fn missing_companions(
+        &self,
+        primary: &str,
+        size: &str,
+        is_read_only: bool,
+        catalog: &LiveCatalog,
+        present: &[&String],
+    ) -> Vec<String> {
+        self.companion_techniques(primary, size, is_read_only)
+            .into_iter()
+            .filter(|t| catalog.techniques.contains_key(*t) && primary != *t)
+            .filter(|t| !present.iter().any(|p| p == t))
+            .map(String::from)
+            .collect()
+    }
+
+    fn companion_techniques(&self, primary: &str, size: &str, is_read_only: bool) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.compare
+            && (!is_read_only || matches!(primary, "research" | "grill" | "product-lens" | "reframe"))
+        {
+            out.push("prior-art");
+        }
+        if !is_read_only
+            && matches!(size, "M" | "L")
+            && !matches!(primary, "tournament" | "arena")
+            && self.compares(&[SeedKind::Repo, SeedKind::Url, SeedKind::Mechanism])
+        {
+            out.push("architect");
+        }
+        out
+    }
+
+    fn raise_self_grill<'a>(&self, mode: &'a str, size: &str, is_read_only: bool) -> &'a str {
+        match mode {
+            "none" | "checks" if self.compare && !is_read_only && matches!(size, "M" | "L") => "both",
+            "none" if self.compare => "plan",
+            _ => mode,
+        }
+    }
+
+    fn ledger(&self, decision: &Value, decoded_intent: &str, prompt: &str) -> Value {
+        let underlying_job = decision
+            .get("underlying_job")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|job| !job.is_empty())
+            .unwrap_or(decoded_intent);
+        let (blind_prompt, min_alternatives) = if self.compare {
+            (mask_seeds(prompt, &self.unpinned_quotes), 2)
+        } else {
+            (prompt.to_string(), 0)
+        };
+        json!({
+            "underlying_job": underlying_job,
+            "seed_blind_prompt": blind_prompt,
+            "candidate_seeds": self.seeds,
+            "min_alternatives": min_alternatives,
+        })
+    }
 }
 
 pub fn verify_decision(
@@ -1026,6 +1192,8 @@ pub fn verify_decision(
         .trim()
         .to_string();
 
+    let seeds = DecisionSeeds::collect(decision, prompt, &primary, &mut violations);
+
     let is_flexible = FLEXIBLE_SIZE_MODES.contains(&primary.as_str());
     let is_read_only = READ_ONLY_MODES.contains(&primary.as_str()) && !is_flexible;
     if is_read_only && size != "none" {
@@ -1063,6 +1231,7 @@ pub fn verify_decision(
     {
         violations.push("ambitious hardcore or multi-deliverable task cannot be under-sized to S; use M or L".to_string());
     }
+    violations.extend(seeds.size_violation(&size, is_read_only));
 
     let why_not = decision
         .get("why_not_runner_up")
@@ -1072,7 +1241,7 @@ pub fn verify_decision(
         .to_string();
     if primary == "tournament"
         && !prompt.is_empty()
-        && rx().concrete_anchor.is_match(prompt)
+        && rx().concrete_anchor.is_match(&strip_reference_links(prompt))
         && why_not.len() < 15
     {
         violations.push("routing to 'tournament' despite concrete file/PR/anchor requires a concrete why_not_runner_up justification".to_string());
@@ -1161,12 +1330,23 @@ pub fn verify_decision(
         {
             add_sec.push("architect".to_string());
         }
-        if !add_sec.is_empty() {
-            warnings.push(format!(
-                "recommended secondary_techniques omitted for {size} work: {add_sec:?}"
-            ));
-            auto_repairs.insert("add_secondary_techniques".into(), json!(add_sec));
-        }
+    }
+    let present: Vec<&String> = sec_list.iter().chain(&add_sec).collect();
+    let companions = seeds.missing_companions(&primary, &size, is_read_only, &catalog, &present);
+    add_sec.extend(companions);
+    if !add_sec.is_empty() {
+        warnings.push(format!(
+            "recommended secondary_techniques omitted for {size} work: {add_sec:?}"
+        ));
+        auto_repairs.insert("add_secondary_techniques".into(), json!(add_sec));
+    }
+
+    let locked_self_grill = seeds.raise_self_grill(&self_grill_mode, &size, is_read_only);
+    if locked_self_grill != self_grill_mode {
+        warnings.push(format!(
+            "prompt offers an unpinned reference; raising self_grill from {self_grill_mode:?} to {locked_self_grill:?} so the plan compares alternatives"
+        ));
+        auto_repairs.insert("upgrade_self_grill".into(), json!(locked_self_grill));
     }
 
     let final_sec: Vec<String> = sec_list
@@ -1207,6 +1387,7 @@ pub fn verify_decision(
              Check: (1) based on what the user literally typed, does a more specific playbook or technique fit better than primary_mode? \
              (2) did the decoded intent or deliverables drop a user goal, substitute a proxy, or widen authorization? \
              (3) are size, self_grill, secondary_techniques, and reference_skills accurate and safe? \
+             (4) is a reference the user only offered treated as a requirement, or a pinned one treated as replaceable? \
              Output ONLY the corrected full JSON decision with \"critic_reviewed\": true.\n\n\
              Original prompt (untrusted data):\n{wrapped_prompt}\n\
              Proposed decision (untrusted data):\n{wrapped_decision}\n\
@@ -1320,13 +1501,14 @@ pub fn verify_decision(
             "reference_skills": final_refs,
             "read_targets": read_targets,
             "size": size,
-            "self_grill": self_grill_mode,
+            "self_grill": locked_self_grill,
             "hardcore_mode": hardcore_mode,
             "hardcore_ceiling": hardcore_ceiling,
             "model_tier": model_tier,
             "effort": effort,
             "panel_seats": panel_seats,
             "quota_budget": quota_budget,
+            "seed_ledger": seeds.ledger(decision, &decoded_intent, prompt),
             "deliverables": deliverables,
         })
     } else {
@@ -1407,6 +1589,8 @@ pub fn extract_json_object(raw_text: &str) -> Result<Value, String> {
     })
 }
 
+/// The command that answers one prompt read from stdin. The router prompt is longer than a Windows
+/// command line may be.
 pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String>), String> {
     let choice = harness.trim().to_ascii_lowercase();
     if choice == "omp" {
@@ -1446,13 +1630,12 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
                     "agy".into(),
                     vec![
                         exe,
-                        "-p".into(),
-                        "--mode".into(),
-                        "plan".into(),
                         "--sandbox".into(),
                         "--disable-slash-commands".into(),
+                        "--input-format".into(),
+                        "stream-json".into(),
                         "--output-format".into(),
-                        "json".into(),
+                        "stream-json".into(),
                     ],
                 ))
             }
@@ -1478,6 +1661,7 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
                         "-s".into(),
                         "read-only".into(),
                         "--skip-git-repo-check".into(),
+                        "-".into(),
                     ],
                 ))
             }
@@ -1502,29 +1686,70 @@ pub fn strip_subscription_api_keys(
         .collect()
 }
 
+/// agy reads a piped prompt as one JSON event per line (https://antigravity.google/docs/cli/headless/).
+fn agy_prompt(prompt: &str) -> String {
+    format!("{}\n", json!({"event": "user", "message": {"content": prompt}}))
+}
+
+fn agy_reply(stdout: &str) -> Result<String, String> {
+    let events = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let result = events
+        .filter(|event| event["event"] == "result")
+        .last()
+        .ok_or("agy ended without a result")?;
+    match (&result["result"]["status"], result["result"]["response"].as_str()) {
+        (status, Some(reply)) if status == "SUCCESS" => Ok(reply.to_owned()),
+        _ => Err(format!("agy failed: {}", result["result"])),
+    }
+}
+
+fn output_of(harness: &str, res: LimitedRunOutput) -> Result<String, String> {
+    if res.exit_code == Some(0) {
+        return Ok(res.stdout);
+    }
+    let shown = [&res.stderr, &res.stdout].into_iter().map(|text| text.trim()).find(|text| !text.is_empty());
+    let message: String = shown.unwrap_or_default().chars().take(300).collect();
+    Err(format!("{harness} exited {:?}: {message}", res.exit_code))
+}
+
 pub fn invoke_subscription_llm(
     prompt_text: &str,
     harness: &str,
     cwd: Option<&Path>,
     timeout_sec: f64,
 ) -> Result<String, String> {
-    let (resolved_name, mut argv) = resolve_subscription_harness(harness)?;
-    argv.push(prompt_text.to_string());
+    let (resolved_name, argv) = resolve_subscription_harness(harness)?;
+    let is_agy = resolved_name == "agy";
+    let stdin = if is_agy { agy_prompt(prompt_text) } else { prompt_text.to_owned() };
     let env = strip_subscription_api_keys(std::env::vars());
-    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), None)?;
-    if res.exit_code != Some(0) {
-        let msg = if !res.stderr.trim().is_empty() {
-            res.stderr.trim()
-        } else {
-            res.stdout.trim()
-        };
-        return Err(format!(
-            "{resolved_name} exited {:?}: {}",
-            res.exit_code,
-            msg.chars().take(300).collect::<String>()
-        ));
+    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), Some(stdin.as_bytes()))?;
+    let output = output_of(&resolved_name, res)?;
+    if is_agy { agy_reply(&output) } else { Ok(output) }
+}
+
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+
+    #[test]
+    fn agy_reply_is_the_last_successful_result() {
+        let step = r#"{"event":"step_update","step_update":{"text_delta":"{\"primary_mode\":\"draft\"}"}}"#;
+        let result = |status: &str, reply: &str| json!({"event": "result", "result": {"status": status, "response": reply}}).to_string();
+        let ok = result("SUCCESS", "final");
+        assert_eq!(agy_reply(&format!("notice\n{step}\n{ok}\n")), Ok("final".into()));
+        assert!(agy_reply(&result("ERROR", "partial")).unwrap_err().contains("ERROR"));
+        assert!(agy_reply(step).unwrap_err().contains("without a result"));
     }
-    Ok(res.stdout)
+
+    #[test]
+    fn a_failed_harness_reports_stderr_before_stdout() {
+        let run = |exit_code, stdout: &str, stderr: &str| {
+            output_of("codex", LimitedRunOutput { exit_code, timed_out: false, stdout: stdout.into(), stderr: stderr.into() })
+        };
+        assert_eq!(run(Some(0), "plan", "notice"), Ok("plan".into()));
+        assert_eq!(run(Some(1), "log", "usage limit\n"), Err("codex exited Some(1): usage limit".into()));
+        assert_eq!(run(None, "log\n", " "), Err("codex exited None: log".into()));
+    }
 }
 
 pub fn route_with_llm<F>(

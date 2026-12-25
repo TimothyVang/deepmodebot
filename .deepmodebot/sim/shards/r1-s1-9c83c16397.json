@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-ea8fc57c",
+    "domain": "harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/structure.md",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/structure.md",
+      "plugins/deepmodebot/skills/deepmodebot/LICENSE",
+      "plugins/deepmodebot/skills/deepmodebot/assets/structure/stage-CONTEXT.md",
+      "plugins/deepmodebot/skills/deepmodebot/assets/structure/pipeline-CONTEXT.md",
+      "plugins/deepmodebot/skills/deepmodebot/assets/structure/schema.md",
+      "plugins/deepmodebot/skills/deepmodebot/assets/structure/object.md",
+      "plugins/deepmodebot/skills/deepmodebot/assets/structure/process.md"
+    ],
+    "fixed": [
+      "walkthrough-matches-live-behavior"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "walkthrough-matches-live-behavior"
+    ],
+    "proposal_sha256": "9c83c1639763ab7f3cfb498310ab9fc3a536c75a5f9de9d64450e5109143c77d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Ship the workspace templates with their MIT notice, and a verification walkthrough for the structure gate"
+  },
+  "name": "Folder layout and domain vocabulary are only prose advice, so agents add undeclared folders, steps without contracts and synonyms for existing concepts, and no gate notices",
+  "opened_round": 1,
+  "problem_id": "P-ea8fc57c",
+  "proposal_id": "r1-s1-9c83c16397",
+  "schema_version": 1
+}

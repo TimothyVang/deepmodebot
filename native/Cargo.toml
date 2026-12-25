@@ -11,10 +11,11 @@ members = [
     "crates/dmb-net",
     "crates/dmb-studio",
     "crates/dmb-cli",
+    "crates/omp-rpc",
 ]
 
 [workspace.package]
-version = "0.11.9"
+version = "0.11.14"
 edition = "2021"
 license = "MIT"
 
@@ -28,6 +29,7 @@ dmb-orchestrate = { path = "crates/dmb-orchestrate" }
 dmb-tools = { path = "crates/dmb-tools" }
 dmb-net = { path = "crates/dmb-net" }
 dmb-studio = { path = "crates/dmb-studio" }
+omp-rpc = { path = "crates/omp-rpc" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
@@ -62,6 +64,12 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_System_ProcessStatus",
 ] }
+
+# Building every test binary with debug info at one job per core peaks above 10 GB.
+# For a debugger session: CARGO_PROFILE_DEV_DEBUG=2 cargo build
+[profile.dev]
+debug = 0
+codegen-units = 16
 
 [profile.release]
 opt-level = "s"

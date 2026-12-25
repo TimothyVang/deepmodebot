@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::atomic_write_text;
-use dmb_core::process::{new_command, run_cmd_full};
+use dmb_core::process::{new_command, run_cmd_full, GIT_LEAN_ENV};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -145,6 +145,7 @@ fn git_bytes(path: &Path, args: &[&str], check: bool) -> Result<(i32, Vec<u8>, S
         .args(args)
         .env_clear()
         .envs(&env)
+        .envs([GIT_LEAN_ENV])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

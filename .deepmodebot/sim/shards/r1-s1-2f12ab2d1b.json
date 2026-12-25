@@ -1,0 +1,53 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Shared example links count as concrete local anchors, so routing treats a user's example as the spec and never compares alternatives",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/seeds.rs",
+      "native/crates/dmb-orchestrate/src/lib.rs",
+      "native/crates/dmb-orchestrate/src/autoroute.rs",
+      "native/crates/dmb-orchestrate/src/prompt_tools.rs",
+      "native/crates/dmb-orchestrate/src/self_grill.rs",
+      "native/crates/dmb-orchestrate/src/tournament.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner.rs",
+      "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs",
+      "native/crates/dmb-tools/src/seed_expand.rs",
+      "native/crates/dmb-tools/src/lib.rs",
+      "native/crates/dmb-tools/src/repo_ops.rs",
+      "native/crates/dmb-net/src/trending.rs",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/autoroute.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/prior-art.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/prompt-upgrade.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/tournament.md"
+    ],
+    "fixed": [
+      "example-link-miscounted-as-anchor",
+      "unpinned-seed-never-compared"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "anthropic",
+    "predicted": [
+      "example-link-miscounted-as-anchor",
+      "unpinned-seed-never-compared"
+    ],
+    "proposal_sha256": "2f12ab2d1bf694ad3572acae556e823d04af8ae9f65c352c23cb524854922988",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Detect unpinned example, repo and URL seeds, compare alternatives against them, and keep pinned constraints and user scope intact"
+  },
+  "name": "Shared example links count as concrete local anchors, so routing treats a user's example as the spec and never compares alternatives",
+  "opened_round": 1,
+  "problem_id": "P-f80eab0a",
+  "proposal_id": "r1-s1-2f12ab2d1b",
+  "schema_version": 1
+}

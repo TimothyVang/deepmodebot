@@ -5,12 +5,12 @@ use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
 use chrono::{SecondsFormat, Utc};
+use dmb_core::process::new_command;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -233,7 +233,7 @@ impl Manager {
                     }
                     sb.base_commit = git_head(repo_root);
                     if !wt_dir.exists() {
-                        let mut git_cmd = tokio::process::Command::new("git");
+                        let mut git_cmd = tokio::process::Command::from(new_command("git"));
                         git_cmd.kill_on_drop(true);
                         let out = git_cmd
                             .args([
@@ -506,10 +506,10 @@ impl Manager {
         if root_path.is_empty() || !is_git_repo(root_path) {
             return String::new();
         }
-        let _ = Command::new("git")
+        let _ = new_command("git")
             .args(["-C", root_path, "add", "-A"])
             .output();
-        let _ = Command::new("git")
+        let _ = new_command("git")
             .args([
                 "-C",
                 root_path,
@@ -535,7 +535,7 @@ impl Manager {
             args.push(base_commit);
         }
         args.push("--");
-        match Command::new("git").args(&args).output() {
+        match new_command("git").args(&args).output() {
             Ok(out) => {
                 let mut s = String::from_utf8_lossy(&out.stdout).to_string();
                 if s.is_empty() {
@@ -567,7 +567,7 @@ impl Manager {
             && !sb.root_path.is_empty()
             && sb.root_path != sb.repo_root
         {
-            let _ = tokio::process::Command::new("git")
+            let _ = tokio::process::Command::from(new_command("git"))
                 .args([
                     "-C",
                     &sb.repo_root,
@@ -930,7 +930,7 @@ pub fn is_git_repo(dir: &str) -> bool {
     if dir.is_empty() {
         return false;
     }
-    match Command::new("git")
+    match new_command("git")
         .args(["-C", dir, "rev-parse", "--is-inside-work-tree"])
         .output()
     {
@@ -940,7 +940,7 @@ pub fn is_git_repo(dir: &str) -> bool {
 }
 
 pub fn git_head(dir: &str) -> String {
-    match Command::new("git")
+    match new_command("git")
         .args(["-C", dir, "rev-parse", "--verify", "HEAD"])
         .output()
     {

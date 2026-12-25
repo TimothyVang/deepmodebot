@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Goal loops keep progress only in memory, so a crash, timeout, or leftover process loses or hangs the run",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/deepwork.rs",
+      "native/crates/dmb-orchestrate/src/cli.rs",
+      "native/crates/dmb-orchestrate/src/lib.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner.rs",
+      "native/crates/dmb-orchestrate/src/loop_state.rs"
+    ],
+    "fixed": [
+      "loop-loses-progress"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "loop-loses-progress"
+    ],
+    "proposal_sha256": "a8c46e1a390126a8039536c2d53262c04119cbcd9aefed75c4430052e0fe7507",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Persist goal loop progress, lock each goal, and retry harness crashes and timeouts"
+  },
+  "name": "Goal loops keep progress only in memory, so a crash, timeout, or leftover process loses or hangs the run",
+  "opened_round": 1,
+  "problem_id": "P-d8e8698a",
+  "proposal_id": "r1-s1-a8c46e1a39",
+  "schema_version": 1
+}

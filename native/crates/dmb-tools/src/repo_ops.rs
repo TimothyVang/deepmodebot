@@ -933,7 +933,7 @@ pub fn merge_trending_items(
     cat.updated = Some(today_s);
 }
 
-fn project_trending_dir() -> PathBuf {
+pub(crate) fn project_trending_dir() -> PathBuf {
     let root = dmb_core::paths::find_git_root(&std::env::current_dir().unwrap_or_default())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let published = root.join("trending");
@@ -951,6 +951,7 @@ pub fn run_trending(args: &[String]) -> ExitCode {
             "Usage:\n\
   dmb trending list [--out DIR] [--limit 20] [--json]\n\
   dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]\n\
+  dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]\n\
   dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]\n\
   dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]"
         );
@@ -962,6 +963,7 @@ pub fn run_trending(args: &[String]) -> ExitCode {
     let today = Utc::now().date_naive();
 
     match sub {
+        "expand" => crate::seed_expand::run_expand(rest, today),
         "list" => {
             let mut out_dir = project_trending_dir();
             let mut limit = 20usize;

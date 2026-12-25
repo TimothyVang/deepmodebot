@@ -27,7 +27,7 @@ pub(super) fn fingerprint(root: &Path, wf: &Workflow) -> Result<String, String> 
     let build_identity = super::build_pool::receipt_identity(root)?;
     payload.extend_from_slice(&(build_identity.len() as u64).to_le_bytes());
     payload.extend_from_slice(build_identity.as_bytes());
-    let inside = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--is-inside-work-tree"]).output()
+    let inside = dmb_core::process::new_command("git").arg("-C").arg(root).args(["rev-parse", "--is-inside-work-tree"]).output()
         .map_err(|error| format!("cannot inspect Git state: {error}"))?;
     // The source digest already covers every file's content, so HEAD and the index stay out:
     // committing the tree that passed keeps the receipt valid for merge.

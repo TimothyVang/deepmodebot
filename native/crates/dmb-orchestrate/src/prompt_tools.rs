@@ -6,6 +6,7 @@ use crate::cli::{
     is_git_root_or_worktree, is_symlink_or_junction, next_val, norm_posix, read_stdin_to_string,
     reject_unsafe_root, run_git,
 };
+use crate::seeds::{analyze_seeds, mask_seeds, Seed, SeedAnalysis};
 use crate::self_grill::{
     comment_body, ext_of, inspect_diff, is_test_path, match_workaround_smell, BACKEND_EXTS,
     CODE_EXTS, JS_TS_SMELL_EXTS,
@@ -534,6 +535,44 @@ fn promote_optional_hardcore_item(item: &str) -> (String, bool) {
     (item.to_string(), false)
 }
 
+/// Raises a route so its plan has room to compare the user's reference with alternatives.
+fn raise_route_for_seeds(route: &mut Value) {
+    if route["size"] == "S" {
+        route["size"] = json!("M");
+    }
+    let raised = match (route["size"].as_str(), route["self_grill"].as_str()) {
+        (Some("none"), Some("none")) => "plan",
+        (Some("M" | "L"), Some("none" | "checks" | "plan")) => "both",
+        _ => return,
+    };
+    route["self_grill"] = json!(raised);
+}
+
+fn seed_directives(seeds: &SeedAnalysis) -> Vec<String> {
+    let names = |list: Vec<&Seed>| {
+        list.iter()
+            .take(4)
+            .map(|s| s.seed.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut lines = Vec::new();
+    let pinned: Vec<&Seed> = seeds.pinned().collect();
+    if !pinned.is_empty() {
+        lines.push(format!(
+            "- Pinned by the user ({}): use it as given and do not propose a replacement.",
+            names(pinned)
+        ));
+    }
+    if seeds.de_anchor_required {
+        lines.push(format!(
+            "- Reference check ({}): the user offered this as an example, not a requirement. State the job without naming it, compare it with at least 2 alternatives on the user's own requirements (`dmb trending expand \"<repo or terms>\" --prompt \"<ask>\" --json` finds peer repos), and report which one you chose and why. Do not add scope the user did not ask for.",
+            names(seeds.unpinned().collect())
+        ));
+    }
+    lines
+}
+
 pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, String> {
     let cleaned = raw_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
@@ -568,6 +607,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     let mut route = classify_prompt(&cleaned, has_factory, empty_dir);
     let raw_deliverables = extract_deliverables(raw_prompt, true);
     let routing_parts = extract_deliverables(raw_prompt, false).len();
+    let seeds = analyze_seeds(raw_prompt);
     let hardcore_mode = !has_minimal_opt_out(&cleaned);
     let hardcore_system = is_hardcore_system(&cleaned);
     let is_sensitive = is_sensitive_prompt(&cleaned)
@@ -659,6 +699,10 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
     if hardcore_mode && (promoted_hardcore || r.optional_hardcore.is_match(&cleaned)) {
         weaknesses.push("watered_down_or_optional_hardcore");
     }
+    if seeds.de_anchor_required {
+        weaknesses.push("seed_or_example_tunnel_risk");
+        raise_route_for_seeds(&mut route);
+    }
 
     let deliverable_lines = deliverables
         .iter()
@@ -716,6 +760,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
         },
         "- Ground in real repo files and git state first; resolve reversible ambiguity from evidence and state assumptions.".to_string(),
     ];
+    upgraded_lines.extend(seed_directives(&seeds));
     if r.backend_signal.is_match(&cleaned)
         || matches!(route["mode"].as_str(), Some("perf-issue" | "hillclimb"))
     {
@@ -744,6 +789,7 @@ pub fn upgrade_prompt(raw_prompt: &str, root: Option<&Path>) -> Result<Value, St
         "hardcore_mode": hardcore_mode,
         "promoted_optional_hardcore": promoted_hardcore,
         "decoded_deliverables": deliverables,
+        "seed_analysis": seeds,
         "weaknesses": weaknesses,
         "needs_upgrade": needs_upgrade,
         "clarification": clarification,
@@ -2101,7 +2147,7 @@ fn dispatch_translator_subcommand(cmd: &str, rest: &[String]) -> Option<ExitCode
 
 pub fn run_cli(args: &[String]) -> ExitCode {
     let Some(cmd) = args.first().map(String::as_str) else {
-        eprintln!("usage: prompt <clarify|upgrade|suggest|translate|scope|rot|checkpoint> ...");
+        eprintln!("usage: prompt <clarify|upgrade|mask-seeds|suggest|translate|scope|rot|checkpoint> ...");
         return ExitCode::from(2);
     };
     let rest = &args[1..];
@@ -2110,11 +2156,12 @@ pub fn run_cli(args: &[String]) -> ExitCode {
     }
     match cmd {
         "-h" | "--help" | "help" => {
-            println!("prompt <clarify|upgrade|suggest|translate|scope|rot|checkpoint>");
+            println!("prompt <clarify|upgrade|mask-seeds|suggest|translate|scope|rot|checkpoint>");
             ExitCode::SUCCESS
         }
         "clarify" => cli_clarify(rest),
         "upgrade" => cli_upgrade(rest),
+        "mask-seeds" => cli_mask_seeds(rest),
         "suggest" => cli_suggest(rest),
         other => {
             eprintln!("prompt: unknown subcommand {other:?}");
@@ -2190,6 +2237,58 @@ fn cli_clarify(args: &[String]) -> ExitCode {
         }
     } else {
         println!("clarify [CLEAR_RUN_AUTONOMOUSLY]: 0 questions needed");
+    }
+    ExitCode::SUCCESS
+}
+
+fn cli_mask_seeds(args: &[String]) -> ExitCode {
+    let mut use_stdin = false;
+    let mut prompt = String::new();
+    let mut quotes: Vec<String> = Vec::new();
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        let value = match args[i].as_str() {
+            "--stdin" => {
+                use_stdin = true;
+                Ok(())
+            }
+            "--json" => {
+                as_json = true;
+                Ok(())
+            }
+            "--prompt" => next_val(args, &mut i, "--prompt").map(|v| prompt = v.to_string()),
+            "--quote" => next_val(args, &mut i, "--quote").map(|v| quotes.push(v.to_string())),
+            other => Err(format!("prompt mask-seeds: unknown arg {other:?}")),
+        };
+        if let Err(e) = value {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+        i += 1;
+    }
+    if use_stdin {
+        match read_stdin_to_string() {
+            Ok(s) => prompt = s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if prompt.trim().is_empty() {
+        eprintln!("prompt mask-seeds: prompt cannot be empty");
+        return ExitCode::from(2);
+    }
+    let masked = mask_seeds(&prompt, &quotes);
+    if as_json {
+        let out = json!({
+            "seed_blind_prompt": masked,
+            "seeds": analyze_seeds(&prompt).seeds,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!("{masked}");
     }
     ExitCode::SUCCESS
 }

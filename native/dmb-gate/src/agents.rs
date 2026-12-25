@@ -349,6 +349,12 @@ fn repo_block(report: &RepoAudit, root: &Path) -> String {
     if has_policy {
         lines.push("- Governance policy: `.deepmodebot/policy.xml` (containment, CI gate, UI gate, hard stops).".to_string());
     }
+    if crate::structure::is_required(root) {
+        lines.push(
+            "- Folder structure and names: one folder, one job. A new top-level folder needs a row in the `Folder` table of this file, a numbered stage needs a `CONTEXT.md`, and names use the words in `GLOSSARY.md`. Check with `dmb-gate structure`."
+                .to_string(),
+        );
+    }
     if has_ci || has_policy {
         lines.push("- Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5).".to_string());
     }

@@ -58,6 +58,33 @@ pub fn clean_org_name(org: &str) -> String {
     s.split('/').next().unwrap_or("").trim().to_string()
 }
 
+/// Reads one GitHub API resource. `path` starts after the API base, e.g. `/repos/owner/name`.
+pub async fn fetch_github_json(
+    client: &reqwest::Client,
+    base_url: &str,
+    path: &str,
+    github_token: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let validated = crate::validate_egress_url(base_url)?;
+    let mut req = client
+        .get(format!("{}{path}", base_url.trim_end_matches('/')))
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", format!("deepmodebot-dmb-net/{VERSION}"));
+    if let Some(tok) = crate::github_token_for_url(&validated, github_token) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    let status = resp.status();
+    if status != reqwest::StatusCode::OK {
+        return Err(format!("github status {}", status.as_u16()));
+    }
+    let body = read_bounded_body(resp, MAX_BODY_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|e| format!("decode error: {e}"))
+}
+
 pub async fn fetch_topic_repos(
     client: &reqwest::Client,
     base_url: &str,

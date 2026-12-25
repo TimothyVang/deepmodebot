@@ -1,6 +1,7 @@
 use crate::orchestrator::{self, RunInput};
 use crate::sandbox;
 use crate::store::{now_iso, GateVerdictRecord, Store};
+use dmb_core::process::new_command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -509,9 +510,7 @@ impl Manager {
         let patch_arg = patch_path.to_string_lossy().to_string();
 
         // Fail-closed dry-run check before applying (patch file avoids OS stdin/stderr pipe deadlocks).
-        let mut chk_cmd = tokio::process::Command::new("git");
-        #[cfg(windows)]
-        chk_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        let mut chk_cmd = tokio::process::Command::from(new_command("git"));
         chk_cmd
             .kill_on_drop(true)
             .args(["-C", &match_rec.repo_root, "apply", "--check", &patch_arg])
@@ -527,9 +526,7 @@ impl Manager {
             ));
         }
 
-        let mut apply_cmd = tokio::process::Command::new("git");
-        #[cfg(windows)]
-        apply_cmd.creation_flags(dmb_core::process::CREATE_NO_WINDOW);
+        let mut apply_cmd = tokio::process::Command::from(new_command("git"));
         apply_cmd
             .kill_on_drop(true)
             .args(["-C", &match_rec.repo_root, "apply", &patch_arg])
@@ -561,7 +558,7 @@ impl Manager {
 }
 
 async fn git_output_with_index(root: &str, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::from(new_command("git"));
     cmd.kill_on_drop(true).args(["-C", root]).args(args).stdin(Stdio::null());
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -734,6 +731,10 @@ pub fn score_candidate(cr: &CandidateResult) -> f64 {
 mod tests {
     use super::*;
 
+    /// Generous on purpose: a slow machine must not turn an acceptance into a timeout, or pass a
+    /// rejection that never ran.
+    const ACCEPTANCE_LIMIT: Duration = Duration::from_secs(120);
+
     #[tokio::test]
     async fn autonomy_arena_rejects_unverified_and_mutated_candidates() {
         let dir = std::env::temp_dir().join(format!("dmb-arena-test-{}", Uuid::new_v4()));
@@ -763,20 +764,20 @@ mod tests {
         let verifier = verifier_identity(&repo, &command).unwrap();
         std::fs::write(worktree.join("ignored"), "candidate-only").unwrap();
         std::fs::write(repo.join(".git/info/exclude"), "ignored\n").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_ok());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_ok());
         let original = std::fs::read(&script).unwrap();
         std::fs::write(&script, "raise SystemExit(1)").unwrap();
         let reject = verifier_identity(&repo, &command).unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &reject, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &reject, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(&script, &original).unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &reject, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &reject, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(worktree.join("file.txt"), "tampered\n").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_err());
         std::fs::write(worktree.join("file.txt"), "candidate\n").unwrap();
         std::fs::write(worktree.join("untracked.txt"), "new file").unwrap();
-        assert!(verify_candidate(root, &base, &diff, &command, &verifier, Duration::from_secs(5)).await.is_err());
+        assert!(verify_candidate(root, &base, &diff, &command, &verifier, ACCEPTANCE_LIMIT).await.is_err());
         let with_new_file = candidate_patch(root, &base).await.unwrap();
-        assert!(verify_candidate(root, &base, &with_new_file, &command, &verifier, Duration::from_secs(5)).await.is_ok());
+        assert!(verify_candidate(root, &base, &with_new_file, &command, &verifier, ACCEPTANCE_LIMIT).await.is_ok());
         assert!(with_new_file.contains("untracked.txt"));
         let status = String::from_utf8(git_output(root, &["status", "--porcelain"]).await.unwrap()).unwrap();
         assert!(status.lines().any(|line| line == "?? untracked.txt"));

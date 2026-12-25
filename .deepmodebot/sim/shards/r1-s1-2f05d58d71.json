@@ -1,0 +1,45 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Folder layout and domain vocabulary are only prose advice, so agents add undeclared folders, steps without contracts and synonyms for existing concepts, and no gate notices",
+    "domain": "harness",
+    "files": [
+      "AGENTS.md",
+      ".omp/RULES.md",
+      ".deepmodebot/policy.xml",
+      ".deepmodebot/ci.yml",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/folder-structure.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/domain-model.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/setup.md",
+      "plugins/deepmodebot/skills/software-architecture/SKILL.md"
+    ],
+    "fixed": [
+      "repo-passes-own-structure-gate"
+    ],
+    "missed": [
+      "agent-routes-to-folder-structure"
+    ],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "agent-routes-to-folder-structure",
+      "repo-passes-own-structure-gate"
+    ],
+    "proposal_sha256": "2f05d58d71ce70f3a7fb6a69ae98a7dcdaf8d0a3e8c64a12b3253e5dcd360854",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Teach the ICM method (one folder one job, contracts, checks, catalog, five forms) as one technique with templates, and apply it to this repository"
+  },
+  "name": "Folder layout and domain vocabulary are only prose advice, so agents add undeclared folders, steps without contracts and synonyms for existing concepts, and no gate notices",
+  "opened_round": 1,
+  "problem_id": "P-ea8fc57c",
+  "proposal_id": "r1-s1-2f05d58d71",
+  "schema_version": 1
+}

@@ -718,10 +718,22 @@ pub fn cmd_resume(args: &[String]) -> ExitCode {
         }
     }
 
+    let loops = dmb_orchestrate::loop_state::interrupted(&root);
+    if !as_json {
+        for (dir, state) in &loops {
+            println!(
+                "Interrupted goal loop {}: {} of {} iterations used. Continue it with `dmb loop resume`.",
+                dir.file_name().unwrap_or_default().to_string_lossy(),
+                state.iteration,
+                state.limit
+            );
+        }
+    }
     match dmb_state::spec_rubric::resume_board(&root, slug_opt.as_deref(), session_opt.as_deref()) {
         Ok((state, banner)) => {
             if as_json {
-                let payload = json!({ "ok": true, "banner": banner, "board": state });
+                let loops: Vec<_> = loops.into_iter().map(|(_, state)| state).collect();
+                let payload = json!({ "ok": true, "banner": banner, "board": state, "interrupted_loops": loops });
                 println!("{}", dmb_core::json::to_pretty(&payload));
             } else {
                 println!("{banner}");

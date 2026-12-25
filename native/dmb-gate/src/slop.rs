@@ -1,4 +1,6 @@
-use crate::util::{glob_match, json_escape, parallel_map, strip_xml_comments};
+use crate::changes::Changes;
+use crate::util::{glob_match, json_escape, parallel_map, parallel_map_limited, strip_xml_comments};
+use dmb_core::process::new_command;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,7 +45,7 @@ const GUARDRAIL_CONFIGS: &[&str] = &[
 ];
 
 fn git(root: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new("git")
+    let out = new_command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -123,25 +125,20 @@ fn change_scope(
     Ok((paths.into_iter().collect(), baseline))
 }
 
-fn added_lines_for_file(root: &Path, rel: &str, staged: bool, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
-    if !staged {
-        let full = root.join(rel);
+fn added_lines_for_file(changes: &Changes, rel: &str, baseline: Option<&str>, text: &str) -> Vec<(usize, String)> {
+    if !changes.staged {
+        let full = changes.root.join(rel);
         let Ok(meta) = fs::symlink_metadata(&full) else {
             return Vec::new();
         };
         if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1_048_576 {
             return Vec::new();
         }
-        if baseline.is_none() || !matches!(git(root, &["ls-files", "--error-unmatch", "--", rel]), Some((true, _))) {
+        if baseline.is_none() || !changes.is_tracked(rel) {
             return text.lines().enumerate().map(|(i, l)| (i + 1, l.to_owned())).collect();
         }
     }
-    let args: Vec<&str> = if staged {
-        vec!["diff", "--cached", "-U0", "--", rel]
-    } else {
-        vec!["diff", baseline.unwrap_or("HEAD"), "-U0", "--", rel]
-    };
-    let Some((true, diff)) = git(root, &args) else {
+    let Some(diff) = changes.diff(rel) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1631,7 +1628,7 @@ fn scan_python_structural(
     }
 }
 
-fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
+pub(crate) fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
     for q in ['"', '\''] {
         let needle = format!("{key}={q}");
         if let Some(idx) = tag.find(&needle) {
@@ -1818,6 +1815,27 @@ fn check_policy_file_budget(
     }
 }
 
+fn policy_xml(root: &Path, staged: bool) -> Option<String> {
+    let indexed = staged.then(|| git(root, &["show", ":.deepmodebot/policy.xml"])).flatten();
+    let raw = match indexed {
+        Some((true, text)) => text,
+        _ => fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()?,
+    };
+    Some(strip_xml_comments(&raw))
+}
+
+/// Files that may keep a lint suppression, such as generated code nobody may edit. Each is named by
+/// its exact path, with a reason. Editing the list is itself a `config-tamper` finding.
+fn allowed_suppressions(root: &Path, staged: bool) -> BTreeSet<String> {
+    let xml = policy_xml(root, staged).unwrap_or_default();
+    xml.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<allow-suppression "))
+        .filter(|line| parse_xml_attr(line, "reason").is_some_and(|reason| !reason.trim().is_empty()))
+        .filter_map(|line| parse_xml_attr(line, "path"))
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
     check_policy_xml_with_staged(root, changed, false, out);
@@ -1829,18 +1847,9 @@ pub(crate) fn check_policy_xml_with_staged(
     staged: bool,
     out: &mut Vec<Finding>,
 ) {
-    let xml_opt = if staged {
-        git(root, &["show", ":.deepmodebot/policy.xml"])
-            .filter(|(ok, _)| *ok)
-            .map(|(_, text)| text)
-            .or_else(|| fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok())
-    } else {
-        fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()
-    };
-    let Some(raw_xml) = xml_opt else {
+    let Some(xml) = policy_xml(root, staged) else {
         return;
     };
-    let xml = strip_xml_comments(&raw_xml);
     let mut forbids: Vec<(String, String, String)> = Vec::new();
     let rust_only_no_python = xml_enables_no_python(&xml);
     for line in xml.lines() {
@@ -2403,6 +2412,9 @@ fn execute_linter_job(root: &Path, linter: &Linter<'_>, child_path: Option<&std:
     findings
 }
 
+/// Every linter is its own process holding tens of MB, and `node --check` takes one file at a time.
+const MAX_LINTER_PROCESSES: usize = 4;
+
 fn run_parallel_linters(root: &Path, changed: &[String]) -> (Vec<&'static str>, Vec<Finding>) {
     let path_os = std::env::var_os("PATH");
     let trusted = repo_linters_trusted(root);
@@ -2459,7 +2471,7 @@ fn run_parallel_linters_with_env(
     }
     let child_path_ref = (!trusted).then(|| env.effective_path.as_deref().unwrap_or_else(|| std::ffi::OsStr::new("")));
     all_findings.extend(
-        parallel_map(&linters, |linter| execute_linter_job(root, linter, child_path_ref))
+        parallel_map_limited(&linters, MAX_LINTER_PROCESSES, |linter| execute_linter_job(root, linter, child_path_ref))
             .into_iter()
             .flatten(),
     );
@@ -2487,7 +2499,7 @@ fn read_source(path: &Path, max_bytes: u64) -> Option<String> {
     })
 }
 
-fn read_target_source(root: &Path, rel: &str, staged: bool, max_bytes: u64) -> Option<String> {
+pub(crate) fn read_target_source(root: &Path, rel: &str, staged: bool, max_bytes: u64) -> Option<String> {
     if staged {
         let (ok, text) = git(root, &["show", &format!(":{rel}")])?;
         return (ok && (text.len() as u64) <= max_bytes).then_some(text);
@@ -2744,7 +2756,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let baseline = baseline.as_deref();
+    let changes = Changes::new(&root, staged, baseline);
     let scan_scratch = !staged && explicit_files.is_empty();
+    let glossary = crate::structure::required_glossary(&root);
+    let may_suppress = allowed_suppressions(&root, staged);
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
     // Parallel diff & line scanning across all changed files
@@ -2770,7 +2785,7 @@ pub fn run(args: &[String]) -> ExitCode {
         if !staged && test_target && ext == "py" && !python_declares_tests(&text) {
             local.push(empty_test_finding(rel));
         }
-        let mut added = added_lines_for_file(&root, rel, staged, baseline, &text);
+        let mut added = added_lines_for_file(&changes, rel, baseline, &text);
         if added.is_empty() && !explicit_files.is_empty() {
             added = text.lines().enumerate().map(|(i, line)| (i + 1, line.to_owned())).collect();
         }
@@ -2780,9 +2795,15 @@ pub fn run(args: &[String]) -> ExitCode {
             Vec::new()
         };
         scan_added_lines_ctx(rel, Some(&text), &added, &rs_test_ranges, &mut local);
+        if may_suppress.contains(rel) {
+            local.retain(|finding| finding.rule != "suppression-comment");
+        }
+        if let Some(glossary) = &glossary {
+            glossary.check_types(rel, &added, &mut local);
+        }
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
-        let (_, r_hunks) = crate::reward::diff_file_hunks(&root, rel, staged, baseline);
+        let (_, r_hunks) = crate::reward::diff_file_hunks(&changes, rel);
         if !added.is_empty() || !r_hunks.is_empty() {
             let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
@@ -2900,6 +2921,7 @@ pub fn run(args: &[String]) -> ExitCode {
     crate::reward::check_contract_locks(&root, &mut lock_findings);
     append_reward(&mut findings, lock_findings);
     check_policy_xml_with_staged(&root, &changed, staged, &mut findings);
+    findings.extend(crate::structure::check_required(&root, staged, &changed));
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
     let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
     findings.extend(crate::sim::check(&root, sim_changed, staged, sim_base).findings);
@@ -2924,19 +2946,12 @@ pub fn run(args: &[String]) -> ExitCode {
         let Some(text) = read_target_source(&root, rel, staged, 2_000_000) else {
             continue;
         };
-        let added_pairs = added_lines_for_file(&root, rel, staged, baseline, &text);
-        let added_set: Option<BTreeSet<usize>> = if !explicit_files.is_empty()
-            || (!staged
-                && (baseline.is_none()
-                    || !matches!(
-                        git(&root, &["cat-file", "-e", &format!("{}:{rel}", baseline.unwrap_or("HEAD"))]),
-                        Some((true, _))
-                    )))
-        {
-            None
-        } else {
-            Some(added_pairs.iter().map(|(ln, _)| *ln).collect())
-        };
+        let added_set: Option<BTreeSet<usize>> =
+            if !explicit_files.is_empty() || (!staged && !changes.in_base(rel)) {
+                None
+            } else {
+                Some(added_lines_for_file(&changes, rel, baseline, &text).into_iter().map(|(ln, _)| ln).collect())
+            };
         for gf in crate::guardrails::scan_file_guardrails(&root, rel, &text, added_set.as_ref(), &g_catalog) {
             let sig = (gf.file.clone(), gf.line, gf.rule.clone());
             if existing_sigs.insert(sig) {
@@ -3112,7 +3127,7 @@ mod tests {
         let (files, baseline) = change_scope(root, false, &[], None).unwrap();
         assert_eq!(files, ["app.py"]);
         let baseline = baseline.unwrap();
-        let added = added_lines_for_file(root, "app.py", false, Some(&baseline), text);
+        let added = added_lines_for_file(&Changes::new(root, false, Some(&baseline)), "app.py", Some(&baseline), text);
         assert_eq!(added.last().map(|(line, _)| *line), Some(5));
         let mut findings = Vec::new();
         let (_, old) = git(root, &["show", &format!("{baseline}:app.py")]).unwrap();
@@ -3232,6 +3247,34 @@ mod tests {
         let mut findings = Vec::new();
         scan_scratch_reward(root, &mut findings);
         assert!(findings.iter().any(|f| f.rule == "reward-hack-snapshot-overwrite" && f.file == ".scratch/score.ps1"));
+    }
+
+    #[test]
+    fn suppressions_are_allowed_only_for_a_file_the_policy_names_with_a_reason() {
+        let repo = crate::tests::TestRepo::new("slop-allow-suppression");
+        let root = &repo.0;
+        fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        let suppressed = "#![allow(dead_code, clippy::all, rustdoc::all)]\npub fn a() {}\n";
+        fs::write(root.join("src/wire.rs"), suppressed).unwrap();
+        fs::write(root.join("src/lib.rs"), suppressed).unwrap();
+        let blocked = |file: &str, line: &str| {
+            fs::write(root.join(".deepmodebot/policy.xml"), format!("<policy>\n  {line}\n</policy>\n")).unwrap();
+            let args = ["--root", &root.to_string_lossy(), "--files", file, "--no-linters", "--allow-untested"].map(str::to_owned);
+            run(&args) != ExitCode::SUCCESS
+        };
+        let allow = "<allow-suppression path=\"src/wire.rs\" reason=\"generated\"/>";
+        assert!(!blocked("src/wire.rs", allow));
+        assert!(blocked("src/lib.rs", allow));
+        assert!(blocked("src/wire.rs", ""));
+        assert!(blocked("src/wire.rs", "<allow-suppression path=\"src/wire.rs\"/>"));
+        assert!(blocked("src/wire.rs", "<allow-suppression path=\"src/*.rs\" reason=\"generated\"/>"));
+        assert!(blocked("src/wire.rs", &format!("<!-- {allow} -->")));
+
+        for other_rule in [format!("{suppressed}const KEY: &str = \"{}1234567890ABCDEF\";\n", "AKIA"), "#![allow(warnings)]\n".into()] {
+            fs::write(root.join("src/wire.rs"), other_rule).unwrap();
+            assert!(blocked("src/wire.rs", allow));
+        }
     }
 
     #[test]

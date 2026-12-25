@@ -16,9 +16,11 @@ use crate::cli::{
     run_cmd_limited, run_git, run_shell_limited, shlex_join, shlex_split,
 };
 use crate::loop_delivery::DeliveryTarget;
+use crate::loop_state::{self, RunIdentity, RunState};
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{home_dir, real_path};
 use dmb_core::time::now_iso8601 as now_iso_utc;
+use dmb_core::walk::parallel_map;
 use dmb_gate::gap::scan_repo_gaps;
 use dmb_gate::guardrails::{compile_guardrail_prompt, scan_guardrails};
 use dmb_gate::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
@@ -44,6 +46,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const REQUIRED_GOAL_FIELDS: &[&str] = &["goal", "check", "protect", "max_iterations"];
 pub const INVENTORY_STATUSES: &[&str] = &["included", "duplicate", "non_target", "blocked", "pending"];
+pub const SEED_STATUSES: &[&str] = &["adopted", "superseded", "reference_only"];
 pub const SME_GATE_VALUES: &[&str] = &["none", "required", "cleared"];
 pub const SME_GATE_MESSAGE: &str =
     "SME gate required before advancing; run sme-review / questionnaire and mark sme_gate: cleared";
@@ -527,6 +530,7 @@ pub fn parse_goal_text(text: &str, goal_label: &str) -> Result<ParsedGoal, Strin
             "{goal_label}: rate_limit_backoff_seconds must be a positive finite number"
         ));
     }
+    loop_state::validate_fields(&fields, goal_label)?;
     for args_key in [
         "harness_args",
         "escalate_harness_args",
@@ -650,6 +654,72 @@ pub fn load_manifest(
     Ok((rel, data))
 }
 
+fn validate_seed_ledger(
+    ledger: &Value,
+    slice_ids: &HashSet<String>,
+    source_label: &str,
+) -> Result<(), String> {
+    let text = |v: &Value, key: &str| {
+        v.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
+    };
+    if text(ledger, "underlying_job").is_empty() {
+        return Err(format!(
+            "{source_label}: manifest 'seed_ledger' requires a non-empty 'underlying_job' string"
+        ));
+    }
+    let Some(candidates) = ledger.get("candidates").and_then(Value::as_array) else {
+        return Err(format!(
+            "{source_label}: seed_ledger requires a 'candidates' array"
+        ));
+    };
+    let mut targets = slice_ids.clone();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        let n = idx + 1;
+        let id = text(cand, "id");
+        if id.is_empty() || text(cand, "ref").is_empty() {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} requires non-empty 'id' and 'ref' strings"
+            ));
+        }
+        if !SEED_STATUSES.contains(&text(cand, "status").as_str()) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} ({id}) 'status' must be one of {}",
+                SEED_STATUSES.join(", ")
+            ));
+        }
+        if cand.get("pinned").is_some_and(|p| !p.is_boolean()) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate #{n} ({id}) 'pinned' must be a boolean"
+            ));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("{source_label}: duplicate seed_ledger candidate id {id:?}"));
+        }
+        targets.insert(id);
+    }
+    for cand in candidates.iter().filter(|c| text(c, "status") == "superseded") {
+        let id = text(cand, "id");
+        if cand.get("pinned").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "{source_label}: seed_ledger candidate {id:?} is pinned by the user and cannot be 'superseded'"
+            ));
+        }
+        let replaced_by = text(cand, "replaced_by");
+        if replaced_by == id || !targets.contains(&replaced_by) {
+            return Err(format!(
+                "{source_label}: superseded seed_ledger candidate {id:?} requires 'replaced_by' naming another candidate or slice id"
+            ));
+        }
+        if text(cand, "evidence").is_empty() {
+            return Err(format!(
+                "{source_label}: superseded seed_ledger candidate {id:?} requires non-empty 'evidence'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), String> {
     let Some(obj) = data.as_object() else {
         return Err(format!("{source_label}: manifest must be a JSON object"));
@@ -720,6 +790,10 @@ pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), S
                 ));
             }
         }
+    }
+
+    if let Some(ledger) = obj.get("seed_ledger") {
+        validate_seed_ledger(ledger, &seen_ids, source_label)?;
     }
 
     if let Some(inv_val) = obj.get("inventory") {
@@ -2849,63 +2923,57 @@ pub fn ensure_improve_goal(
 // ============================================================================
 
 fn scan_repo_slop_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, usize, String, String)> {
-    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
-    let mut out = Vec::new();
-    for rel in walk_files(root, ".", skip, false, &skip_names) {
-        let ext = Path::new(&rel)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
-            .unwrap_or_default();
-        if !CODE_EXTS.contains(&ext.as_str()) {
-            continue;
+    scan_repo_files(root, skip, |rel| {
+        if !is_code_file(rel) {
+            return Vec::new();
         }
-        let full = root.join(&rel);
-        if is_symlink_or_junction(&full) || !full.is_file() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&full) {
-            if meta.len() > 1_048_576 {
-                continue;
-            }
-        }
-        let Ok(text) = fs::read_to_string(&full) else {
-            continue;
+        let Some(text) = read_scannable(root, rel, 1_048_576) else {
+            return Vec::new();
         };
-        let numbered: Vec<(usize, String)> = text
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
         let mut findings = Vec::new();
-        scan_added_lines_with_source(&rel, &text, &numbered, &mut findings);
-        for f in findings {
-            out.push((f.file, f.line, f.rule.to_string(), f.message));
-        }
+        scan_added_lines_with_source(rel, &text, &numbered_lines(&text), &mut findings);
+        findings.into_iter().map(|f| (f.file, f.line, f.rule.to_string(), f.message)).collect()
+    })
+}
+
+/// Runs `scan` on every repository file across all cores, keeping findings in path order.
+fn scan_repo_files(
+    root: &Path,
+    skip: &HashSet<String>,
+    scan: impl Fn(&str) -> Vec<(String, usize, String, String)> + Sync,
+) -> Vec<(String, usize, String, String)> {
+    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
+    let files = walk_files(root, ".", skip, false, &skip_names);
+    parallel_map(&files, |rel| scan(rel)).into_iter().flatten().collect()
+}
+
+fn is_code_file(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .is_some_and(|e| CODE_EXTS.contains(&format!(".{}", e.to_string_lossy().to_ascii_lowercase()).as_str()))
+}
+
+fn read_scannable(root: &Path, rel: &str, max_bytes: u64) -> Option<String> {
+    let full = root.join(rel);
+    if is_symlink_or_junction(&full) || !full.is_file() {
+        return None;
     }
-    out
+    if fs::symlink_metadata(&full).is_ok_and(|meta| meta.len() > max_bytes) {
+        return None;
+    }
+    fs::read_to_string(&full).ok()
+}
+
+fn numbered_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect()
 }
 
 fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, usize, String, String)> {
-    let skip_names: HashSet<String> = SLOP_SKIP_DIRS.iter().map(|s| (*s).to_string()).collect();
-    let mut out = Vec::new();
-    for rel in walk_files(root, ".", skip, false, &skip_names) {
-        let full = root.join(&rel);
-        if is_symlink_or_junction(&full) || !full.is_file() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&full) {
-            if meta.len() > 2_097_152 {
-                continue;
-            }
-        }
-        let Ok(text) = fs::read_to_string(&full) else {
-            continue;
+    scan_repo_files(root, skip, |rel| {
+        let Some(text) = read_scannable(root, rel, 2_097_152) else {
+            return Vec::new();
         };
-        let added: Vec<(usize, String)> = text
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
+        let added = numbered_lines(&text);
         let rs_cfg = if rel.ends_with(".rs") {
             find_rs_cfg_test_line(&text)
         } else {
@@ -2918,7 +2986,7 @@ fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, 
         };
         let mut findings = Vec::new();
         scan_file_reward_hacks_full(
-            &rel,
+            rel,
             &added,
             &[],
             false,
@@ -2928,11 +2996,8 @@ fn scan_repo_reward_native(root: &Path, skip: &HashSet<String>) -> Vec<(String, 
             Some(&text),
             &mut findings,
         );
-        for f in findings {
-            out.push((f.file, f.line, f.rule.to_string(), f.message));
-        }
-    }
-    out
+        findings.into_iter().map(|f| (f.file, f.line, f.rule.to_string(), f.message)).collect()
+    })
 }
 
 fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, String), usize> {
@@ -2947,30 +3012,25 @@ fn head_slop_counts(root: &Path, skip: &HashSet<String>) -> HashMap<(String, Str
     }
     let lout = list_res.stdout;
     let norm_skip: HashSet<String> = skip.iter().map(|s| normcase_key(s)).collect();
-    for rel in lout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let ext = Path::new(rel)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
-            .unwrap_or_default();
-        if !CODE_EXTS.contains(&ext.as_str()) {
-            continue;
-        }
-        if rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p)) || norm_skip.contains(&normcase_key(rel)) {
-            continue;
-        }
-        let blob_res = run_git(root, &["show", &format!("HEAD:{rel}")]);
-        if blob_res.code != 0 {
-            continue;
-        }
-        let numbered: Vec<(usize, String)> = blob_res
-            .stdout
-            .lines()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l.to_string()))
-            .collect();
-        let mut findings = Vec::new();
-        scan_added_lines_with_source(rel, &blob_res.stdout, &numbered, &mut findings);
-        for f in findings {
+    let is_scanned = |rel: &&str| {
+        is_code_file(rel)
+            && !rel.split('/').any(|p| SLOP_SKIP_DIRS.contains(&p))
+            && !norm_skip.contains(&normcase_key(rel))
+    };
+    let rels: Vec<&str> = lout.lines().map(str::trim).filter(|l| !l.is_empty()).filter(is_scanned).collect();
+    // Bounded groups keep a large repository's sources from all being in memory at once.
+    for group in rels.chunks(512) {
+        let specs: Vec<String> = group.iter().map(|rel| format!("HEAD:{rel}")).collect();
+        let blobs = dmb_core::git::git_blobs(root, &specs, u64::MAX);
+        let sources: Vec<(&str, Vec<u8>)> =
+            group.iter().zip(blobs).filter_map(|(rel, blob)| Some((*rel, blob?))).collect();
+        let found = parallel_map(&sources, |(rel, bytes)| {
+            let text = String::from_utf8_lossy(bytes);
+            let mut findings = Vec::new();
+            scan_added_lines_with_source(rel, &text, &numbered_lines(&text), &mut findings);
+            findings
+        });
+        for f in found.into_iter().flatten() {
             *counts.entry((f.file, f.rule.to_string())).or_insert(0) += 1;
         }
     }
@@ -3043,9 +3103,14 @@ impl GateEvalOutcome {
             "invalid_feedback" => Some(("invalid_feedback", 4)),
             "tampered_holdout" => Some(("tampered_holdout", 4)),
             "sme_gate" => Some(("sme_gate_required", 6)),
-            _ if self.exit_code.is_none() => Some(("check_timeout", 5)),
             _ => None,
         }
+    }
+
+    /// Before the first iteration a check that never finishes is a broken goal, not agent feedback.
+    fn first_stop_reason(&self, state: &RunState) -> Option<(&'static str, u8)> {
+        let timed_out = self.exit_code.is_none() && state.iteration == 0;
+        self.stop_reason().or(timed_out.then_some(("check_timeout", 5)))
     }
 }
 
@@ -4071,7 +4136,9 @@ fn print_loop_help() {
          \x20 manifest <init|add|update|check|<manifest.json>> [flags]\n\
          \x20 status <goal.md> [--sprint N] [--json]\n\
          \x20 check <goal.md> [--sprint N] [--json]\n\
-         \x20 run <goal.md> [--harness auto|claude|codex|agy|omp] [--max-iterations N] [--sprint N] [--dry-run]\n\
+         \x20 run <goal.md> [--harness auto|claude|codex|agy|omp] [--max-iterations N] [--sprint N] [--fresh] [--dry-run]\n\
+         \x20     continues the goal's interrupted run, if any; --fresh starts over\n\
+         \x20 resume [path]   continue every interrupted run in this project\n\
          \x20 improve [path_or_goal] [--cycles N] [--harness auto|claude|codex|agy|omp] [--ratchet] [--net-negative] [--max-cost USD] [--dry-run]\n\
          \x20 holdout add --root R --name N --cmd CMD [--cwd REL] [--timeout S] [--suite-dir DIR]\n\
          \x20 holdout run --root R [--json]\n\
@@ -4693,6 +4760,7 @@ struct LoopCliOpts {
     net_negative_flag: bool,
     init_ratchet: bool,
     reset_ratchet: bool,
+    fresh: bool,
     write_goal_opt: Option<PathBuf>,
 }
 
@@ -4739,6 +4807,7 @@ fn parse_loop_cli_opts(action: &str, args: &[String]) -> Result<LoopCliOpts, Str
         if !apply_loop_value_flag(&mut opts, arg, args, &mut i)? {
             match arg {
                 "--dry-run" => opts.dry_run = true,
+                "--fresh" => opts.fresh = true,
                 "--json" => opts.as_json = true,
                 "--strict" => opts.strict = true,
                 "--ratchet" => opts.ratchet_flag = true,
@@ -4787,6 +4856,34 @@ fn apply_audit_ratchet_flags(root: &Path, init_ratchet: bool, reset_ratchet: boo
     }
 }
 
+/// Continues each interrupted run in turn; the first failing run decides the exit code.
+fn resume_interrupted(path: &Path) -> ExitCode {
+    let root = project_root(path).unwrap_or_else(|_| lex_clean(path));
+    let runs = loop_state::interrupted(&root);
+    if runs.is_empty() {
+        println!("no interrupted loops in {}", root.display());
+    }
+    let codes: Vec<ExitCode> = runs
+        .into_iter()
+        .map(|(_, state)| {
+            println!("dmb loop {}", shlex_join(&state.args));
+            run_loop_cli(&state.args)
+        })
+        .collect();
+    codes.into_iter().find(|c| *c != ExitCode::SUCCESS).unwrap_or(ExitCode::SUCCESS)
+}
+
+/// `args` with the target made absolute, so the run can be continued from any directory.
+fn replayable_args(args: &[String], target: Option<&str>, goal_path: &Path) -> Vec<String> {
+    let goal = real_path(goal_path).to_string_lossy().into_owned();
+    let mut out: Vec<String> = args.iter().filter(|a| *a != "--fresh").cloned().collect();
+    match out.iter().position(|a| Some(a.as_str()) == target) {
+        Some(i) => out[i] = goal,
+        None => out.insert(1, goal),
+    }
+    out
+}
+
 pub fn run_loop_cli(args: &[String]) -> ExitCode {
     let Some(action) = args.first().map(String::as_str) else {
         print_loop_help();
@@ -4805,6 +4902,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
     if action == "plan" {
         return run_plan_cli(&args[1..]);
     }
+    if action == "resume" {
+        return resume_interrupted(Path::new(args.get(1).map_or(".", String::as_str)));
+    }
 
     let LoopCliOpts {
         target,
@@ -4820,6 +4920,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
         net_negative_flag,
         init_ratchet,
         reset_ratchet,
+        fresh,
         write_goal_opt,
     } = match parse_loop_cli_opts(action, args) {
         Ok(opts) => opts,
@@ -4880,7 +4981,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             }
         }
     } else {
-        let Some(t) = target else {
+        let Some(t) = &target else {
             eprintln!("loop {action} requires a <goal.md> path");
             return ExitCode::from(2);
         };
@@ -4991,20 +5092,25 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         "workflow": parsed.fields.get("delivery_workflow").cloned().unwrap_or_default(),
                     })
                 });
-            let guidance = build_status_guidance(
-                &goal_rel,
-                &trail_rel,
-                summary.as_ref(),
-                scope.as_ref(),
-                improve_cp.is_some(),
-                delivery.is_some(),
-                active_sprint,
-            );
+            let run_state = RunState::load(&log_dir);
+            let guidance = match &run_state {
+                Some(st) => st.guidance(&format!("dmb loop status {goal_rel}"), loop_state::is_running(&log_dir)),
+                None => build_status_guidance(
+                    &goal_rel,
+                    &trail_rel,
+                    summary.as_ref(),
+                    scope.as_ref(),
+                    improve_cp.is_some(),
+                    delivery.is_some(),
+                    active_sprint,
+                ),
+            };
             let resume_cmd = guidance["resume_command"].as_str().unwrap_or("").to_string();
             let payload = json!({
                 "goal": parsed.fields.get("goal").cloned().unwrap_or_default(),
                 "goal_file": goal_rel,
                 "latest_summary": summary,
+                "run_state": run_state,
                 "scope": scope,
                 "delivery": delivery,
                 "improve_checkpoint": improve_cp,
@@ -5230,8 +5336,6 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 .fields
                 .get("escalate_after")
                 .and_then(|s| s.parse::<usize>().ok());
-            let escalate_args = parsed.fields.get("escalate_harness_args").cloned();
-            let fallback_args = parsed.fields.get("fallback_harness_args").cloned();
             let checkpoint_every = parsed
                 .fields
                 .get("checkpoint_every")
@@ -5242,6 +5346,27 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 guardrail_state(&root, &own)
             } else {
                 BTreeMap::new()
+            };
+            let new_state = RunState {
+                identity: RunIdentity {
+                    frontmatter_sha256: parsed.frontmatter_sha256.clone(),
+                    harness: harness.clone(),
+                    active_sprint,
+                    is_improve,
+                },
+                run_id: format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S"), std::process::id()),
+                args: replayable_args(args, target.as_deref(), &goal_path),
+                pid: std::process::id(),
+                limit,
+                guard_digest: sha256_hex(json!([guard, config_guard]).to_string().as_bytes()),
+                ..RunState::default()
+            };
+            let (_lock, mut state) = match loop_state::begin(&log_dir, new_state, fresh) {
+                Ok(begun) => begun,
+                Err((e, exit)) => {
+                    eprintln!("loop {action}: {e}");
+                    return ExitCode::from(exit);
+                }
             };
             let slop_base = head_slop_counts(&root, &slop_skip);
             let reward_base = HashMap::new();
@@ -5263,20 +5388,16 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 check_m,
                 true,
             );
-            let run_id = format!(
-                "{}-{}",
-                chrono::Utc::now().format("%Y%m%dT%H%M%S"),
-                std::process::id()
-            );
+            let run_id = state.run_id.clone();
             clock.measure(run_started);
             let initial_seconds = clock.seconds.get();
-            let initial_failure = initial.stop_reason();
+            let initial_failure = initial.first_stop_reason(&state);
             let mut cur_code = initial.exit_code;
             let mut cur_stage = initial.stage;
             let mut cur_output = initial.output;
             let last_manifest = std::cell::RefCell::new(initial.manifest_summary);
 
-            let spent_usd = std::cell::Cell::new(0.0f64);
+            let spent_usd = std::cell::Cell::new(state.spent_usd);
             let write_summary = |exit_code: i32,
                                  reason: &str,
                                  iters: usize,
@@ -5327,6 +5448,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 let enc = format!("{}\n", serde_json::to_string_pretty(&payload).unwrap_or_default());
                 let _ = fs::write(log_dir.join(format!("{run_id}-summary.json")), &enc);
                 let _ = atomic_write_text_contained(&latest_summary_path, &enc, &log_dir);
+                RunState::clear(&log_dir);
             };
 
             if let Some((reason, exit)) = initial_failure {
@@ -5375,16 +5497,13 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 }
             }
 
-            let mut active_args = extra_args;
-            let mut escalated = false;
-            let mut on_fallback = false;
-            let mut consecutive_failures = 0usize;
-            let mut unchanged = 0usize;
             let mut last_output_norm = normalize_stall_output(&cur_output);
             let mut last_post_state = workspace_state(&root, &own);
             own.insert(".scratch/loop".to_string());
 
-            for iter in 1..=limit {
+            let mut retry_delay = Duration::ZERO;
+            for iter in state.iteration + 1..=limit {
+                thread::sleep(std::mem::take(&mut retry_delay));
                 if let Some(cap) = effective_max_cost {
                     let cur_spent = spent_usd.get();
                     if cur_spent >= cap || (cap - cur_spent) <= 1e-9 {
@@ -5398,7 +5517,9 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                 }
                 let mut rate_retry = 0usize;
                 let harness_exit: Option<i32>;
+                state.iteration = iter;
                 loop {
+                    state.save(&log_dir, "harness");
                     let cur_parsed = match parse_goal(&goal_path) {
                         Ok(p) => p,
                         Err(_) => {
@@ -5417,7 +5538,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     }
                     let remaining_cost = effective_max_cost.map(|cap| (cap - spent_usd.get()).max(0.0));
                     let iter_fields = fields_for_cost(remaining_cost);
-                    let cmd_now = match harness_command(&iter_fields, &harness, &active_args) {
+                    let cmd_now = match harness_command(&iter_fields, &harness, state.harness_args(&parsed.fields)) {
                         Ok(c) => c,
                         Err(e) => {
                             eprintln!("{e}");
@@ -5450,7 +5571,7 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         &cur_output,
                         iter,
                         limit,
-                        unchanged,
+                        state.unchanged,
                         &imp_block,
                         &improve_state.changed,
                     );
@@ -5477,6 +5598,8 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     if let Some(iter_cost) = extract_cost_usd_from_log(&hlog) {
                         spent_usd.set(spent_usd.get() + iter_cost);
                     }
+                    state.spent_usd = spent_usd.get();
+                    state.save(&log_dir, "checking");
                     let log_file = log_dir.join(format!("{run_id}-iteration-{iter}.log"));
                     let _ = fs::write(&log_file, &hlog);
                     if let Ok(mut tf) = fs::OpenOptions::new().append(true).open(&trail_path) {
@@ -5487,11 +5610,6 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                             hexit.map(|c| c.to_string()).unwrap_or_else(|| "timeout".to_string()),
                             iter_start.elapsed().as_secs_f64()
                         );
-                    }
-                    if hexit.is_none() {
-                        eprintln!("iteration {iter}: harness timed out after {iter_m}m");
-                        write_summary(5, "harness_timeout", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
-                        return ExitCode::from(5);
                     }
                     // Post-harness tamper checks
                     if parse_goal(&goal_path)
@@ -5520,37 +5638,23 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         }
                     }
 
-                    if hexit != Some(0) {
+                    if hexit.is_some_and(|code| code != 0) {
                         let (kind, retry_after) = classify_harness_failure(&hlog);
-                        if kind == "quota" {
-                            if let Some(ref fb) = fallback_args {
-                                if !on_fallback {
-                                    active_args = fb.clone();
-                                    on_fallback = true;
-                                    continue;
-                                }
-                            }
-                            write_summary(5, "quota_exhausted", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
-                            return ExitCode::from(5);
+                        if kind == "rate_limit" && rate_retry < max_rate_retries {
+                            let delay = retry_after
+                                .unwrap_or(0.0)
+                                .max(base_backoff * 2f64.powi(rate_retry as i32))
+                                .min(3600.0);
+                            thread::sleep(Duration::from_secs_f64(delay));
+                            rate_retry += 1;
+                            continue;
                         }
-                        if kind == "rate_limit" {
-                            if rate_retry < max_rate_retries {
-                                let delay = retry_after
-                                    .unwrap_or(0.0)
-                                    .max(base_backoff * 2f64.powi(rate_retry as i32))
-                                    .min(3600.0);
-                                thread::sleep(Duration::from_secs_f64(delay));
-                                rate_retry += 1;
+                        if kind != "other" {
+                            if state.use_fallback(&parsed.fields) || state.wait_for_quota(&log_dir, &parsed.fields) {
                                 continue;
                             }
-                            if let Some(ref fb) = fallback_args {
-                                if !on_fallback {
-                                    active_args = fb.clone();
-                                    on_fallback = true;
-                                    continue;
-                                }
-                            }
-                            write_summary(5, "rate_limit_exhausted", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
+                            let reason = format!("{kind}_exhausted");
+                            write_summary(5, &reason, iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
                             return ExitCode::from(5);
                         }
                     }
@@ -5603,8 +5707,8 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     };
                     match advance_improve_stage(&ctx, &mut improve_state, &mut cycle_start_files) {
                         ImproveAdvance::NextStage => {
-                            unchanged = 0;
-                            consecutive_failures = 0;
+                            state.unchanged = 0;
+                            state.consecutive_failures = 0;
                             continue;
                         }
                         ImproveAdvance::Completed => {
@@ -5637,16 +5741,19 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
 
-                if harness_exit != Some(0) {
-                    write_summary(5, "harness_failure", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
-                    return ExitCode::from(5);
-                }
+                retry_delay = match state.after_harness(harness_exit, &parsed.fields) {
+                    Ok(delay) => delay,
+                    Err(reason) => {
+                        write_summary(5, reason, iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
+                        return ExitCode::from(5);
+                    }
+                };
 
                 let cur_output_norm = normalize_stall_output(&cur_output);
                 if progressed || cur_output_norm != last_output_norm {
-                    unchanged = 0;
+                    state.unchanged = 0;
                 } else {
-                    unchanged += 1;
+                    state.unchanged += 1;
                 }
                 last_output_norm = cur_output_norm;
                 if let Some(cap) = effective_max_cost {
@@ -5657,11 +5764,11 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
-                consecutive_failures += 1;
+                state.consecutive_failures += 1;
 
                 if let Some(ce) = checkpoint_every {
                     if iter % ce == 0 {
-                        if unchanged >= stall_after {
+                        if state.unchanged >= stall_after {
                             write_summary(3, "stalled", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
                             return ExitCode::from(3);
                         }
@@ -5669,17 +5776,13 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
                         return ExitCode::from(6);
                     }
                 }
-                if !escalated && !on_fallback {
-                    if let (Some(ea), Some(ref eargs)) = (escalate_after, escalate_args.as_ref()) {
-                        if consecutive_failures >= ea && iter < limit {
-                            active_args = eargs.to_string();
-                            escalated = true;
-                            unchanged = 0;
-                            continue;
-                        }
-                    }
-                }
-                if unchanged >= stall_after {
+                let escalates = !state.escalated
+                    && !state.on_fallback
+                    && escalate_after.is_some_and(|ea| state.consecutive_failures >= ea && iter < limit);
+                if escalates {
+                    state.escalated = true;
+                    state.unchanged = 0;
+                } else if state.unchanged >= stall_after {
                     write_summary(3, "stalled", iter, &cur_stage, cur_code, is_improve.then_some(&improve_state));
                     return ExitCode::from(3);
                 }
@@ -5692,5 +5795,41 @@ pub fn run_loop_cli(args: &[String]) -> ExitCode {
             print_loop_help();
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slop_guard_reports_only_violations_added_since_head_in_path_order() {
+        let root = env::temp_dir().join(format!("dmb-loop-slop-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let existing = "#[allow(dead_code)]\nfn spare() {}\n";
+        for i in 0..40 {
+            fs::write(root.join(format!("src/f{i:02}.rs")), existing).unwrap();
+        }
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+        ] {
+            assert_eq!(run_git(&root, args).code, 0);
+        }
+        let skip = HashSet::new();
+        let baseline = head_slop_counts(&root, &skip);
+        let violations = || new_rule_violations(scan_repo_slop_native(&root, &skip), &baseline, "slop_guard", "forbid_slop");
+        assert!(violations().is_none(), "code already in HEAD is not a new violation");
+
+        for name in ["src/f31.rs", "src/f07.rs", "src/new.rs"] {
+            let added = "#[allow(dead_code)]\nfn extra() {}\n";
+            let before = fs::read_to_string(root.join(name)).unwrap_or_default();
+            fs::write(root.join(name), before + added).unwrap();
+        }
+        let output = violations().expect("added suppressions must fail the gate").output;
+        let files: Vec<&str> = output.lines().skip(1).filter_map(|l| l.split(':').next()).collect();
+        assert_eq!(files, ["src/f07.rs", "src/f31.rs", "src/new.rs"], "{output}");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

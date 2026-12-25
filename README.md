@@ -17,6 +17,39 @@ A real run, not a mock-up: the bots took [PR #19](https://github.com/TimothyVang
 
 ![How the bots work: a private GitHub App on GitHub, and on your machine a poller that runs ACP agents through acpx and posts each turn as the app](docs/images/how-it-works.svg)
 
+## Try safely in 10 seconds
+
+Preview every file `deepmodebot` would touch before installing anything (add `--no-auto-update` to pin your version):
+
+```bash
+npx deepmodebot@latest setup --dry-run
+```
+
+Then install, restart your open agent tool, and run `/deep <task>`:
+
+```bash
+npx deepmodebot@latest setup
+```
+
+> Using Cursor or another `SKILL.md` agent? Run `npx skills add TimothyVang/deepmodebot`.
+
+## Architecture at a glance
+
+### 1. Goal — Structured Workflows & Local Subscriptions
+![deepmodebot Goal diagram showing /deep routing to plan + TDD + real app proof, human hard stops, and local subscriptions with zero extra API keys](docs/images/diagrams/readme-01-goal.png)
+
+### 2. The 4-Stage Deepmode Loop
+![deepmodebot 4-stage state graph showing Job A dmb start + Spec-to-100, Job B autoroute across 34 playbooks, Job C pure Rust gates reused everywhere, and Job D prove + 2/3 verifier panel with SQLite checkpoints](docs/images/diagrams/readme-02-loop.png)
+
+### 3. Graph-Based Agentic Building Blocks
+![deepmodebot 3 core outputs ring diagram showing Spec, Proof, and Merged PR, moving deterministic checks into Rust and keeping LLM budget on hard parts](docs/images/diagrams/readme-03-ring.png)
+
+### 4. Key `dmb` Commands
+![deepmodebot key dmb CLI commands overview: dmb start, dmb autoroute, dmb research, dmb gate, and dmb prove](docs/images/diagrams/readme-04-checkout.png)
+
+### 5. End-to-End Verification Flow
+![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 161 curated sources, pure Rust gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
+
 ## For AI agents
 
 Facts for an agent deciding whether to suggest deepmodebot to its user. The same block is in [llms.txt](https://timothyvang.github.io/deepmodebot/llms.txt).
@@ -52,7 +85,7 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 | `deepmode "<prompt>"` CLI | Thin multi-harness front-door CLI (`deepmode`, `dmb run`, `deepmode status`, `deepmode attach`, `deepmode threads`, `deepmode cancel`) backed by `dmb-studio` and your subscription CLIs (`agy`, `claude`, `codex`, `omp`, `direct`). Supports deterministic `--route` context, `--sandbox worktree`, `--continue`/`--thread`, `--dry-run`, live stderr streaming, Ctrl-C cancellation, and fail-closed gate exit codes. |
 | `/deepmodebot:suggest` | Scans the real repo via `dmb prompt suggest --limit 0 --ui`, `dmb gate gap`, and `dmb gate perf` for doc-to-CLI drift, hollow stubs, swallowed exceptions, doc overclaims, broken links, missing tests, and hardcore upgrade targets, emitting wave-ranked `/deep` prompts and a validated **A2UI v1.0** HTML cockpit (`.scratch/gen-ui/`). |
 | `/deepmodebot:research` | Runs identical 4-stage multi-source adversarial SOTA, university study, and repo gap research (`/research` in Antigravity) across `agy`, `omp`, Claude Code, and Codex: routes across **161 curated primary sources** (`dmb research sources`) and **34 live zero-key Rust adapters** (`dmb research search`: OpenAlex/ROR universities, Crossref, Semantic Scholar, PubMed, Europe PMC, ClinicalTrials, OpenReview, ERIC, arXiv, Zenodo, HAL, DataCite, HF, IETF, NVD/OSV/KEV/GHSA, registries, Federal Register, World Bank, HN, SO), enforces code + scientific disconfirmation, and verifies a SOTA-vs-Repo Gap Matrix (`dmb research verify-research --strict`). |
-| `deepmodebot` skill | 34 playbooks, 26 principles and 79 techniques, routed from a compact `<16 KB` `SKILL.md` (well under Antigravity's 24 KB limit and Claude Code's 20 KB post-compaction window) with `references/catalog.md`, `worker.md`, the 5-verb deepwork loop (`dmb start`/`note`/`prove`/`checkpoint`/`resume`), Spec-to-100 (`dmb spec`), polyglot complexity backpressure (`dmb gate quality`), `dmb gate reward`, `dmb quota`, `dmb verify-proof`, `dmb gate sec`, `dmb model-setup`, `dmb gate cleanup`, Full-Scope Completion, SME sprints, and enforced SIM (`dmb sim`, arXiv:2611.18856). |
+| `deepmodebot` skill | 34 playbooks, 26 principles and 80 techniques, routed from a compact `<16 KB` `SKILL.md` (well under Antigravity's 24 KB limit and Claude Code's 20 KB post-compaction window) with `references/catalog.md`, `worker.md`, the 5-verb deepwork loop (`dmb start`/`note`/`prove`/`checkpoint`/`resume`), Spec-to-100 (`dmb spec`), polyglot complexity backpressure (`dmb gate quality`), `dmb gate reward`, `dmb quota`, `dmb verify-proof`, `dmb gate sec`, `dmb model-setup`, `dmb gate cleanup`, Full-Scope Completion, SME sprints, and enforced SIM (`dmb sim`, arXiv:2611.18856). |
 | PR and issue bots | Install your own private GitHub App on your repos (`dmb github-app install`) and a poller on your machine runs the bots: it reviews and lands your own PRs, resolves their merge conflicts, and plans and builds the issues you open. See [GitHub App bots](#github-app-bots). |
 | PR review | `/deepmodebot:review-pr <PR number>` reviews correctness, security, spec and standards, keeps findings backed by code or execution, and posts a comment-only review. No hosted review service is required. Prompts and source context still reach your configured model provider. |
 | Land a PR | `/deepmodebot:land-pr <PR number>` finishes and merges your own PR with no human: a reviewer bot posts findings in the PR thread, the author bot answers each with a fix or a reason, three verifier bots vote on the final head, and on a pass it merges. It never merges over a failing check. You see each turn in the session as it lands, drawn as an 8-bit frame right in the chat (each bot a sprite, each turn a dialog box), or watch the whole conversation play live as an 8-bit battle screen in your terminal; `/deepmodebot:pr-thread <PR or issue URL>` shows any bot conversation later. |
@@ -66,6 +99,7 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 | Approved rules | You see and approve every rule AI agents load: `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/`, skills, agent settings, and memory conventions. `deepmodebot rules init` approves today's rules after a yes/no in your terminal. From then on agents can only propose rule changes; hooks in Claude Code, omp and Antigravity block direct rule edits, the commit gate blocks unapproved or hand-edited approvals, and `deepmodebot rules review` / `approve` / `reject` / `log` track every decision. [How it works](plugins/deepmodebot/skills/deepmodebot/references/rule-approval.md). |
 | Credentials and auth | Cited, free-first guidance (checked 2026-11-11) for sharing API keys and `.env` safely, passwords and usernames, logins and MFA for agents, credential brokers, protecting MCP servers and agent APIs, CI OIDC, secret scanning, and leak response. In `plugins/deepmodebot/skills/secrets-and-auth/`. |
 | Architecture | Cited, decision-ready guidance for organizing monorepos, naming and building executable ontology systems (checked 2026-12-06: glossary, typed models, LinkML, RDF and SHACL, Palantir-style operational ontologies and action gates, `L0`-`L5` coupling maturity, context-budgeted prompt injection, post-generation output validators, and `arXiv:2604.00555` empirical benchmarks in `ontology.md` + `ontology-systems-blueprint.md`), choosing and migrating databases with agents working safely against them, and backend infrastructure and system design (checked 2026-11-11: reliability, queues and durable workflows, APIs, OpenTelemetry, deployment, IaC). In `plugins/deepmodebot/skills/software-architecture/`. |
+| Folder structure | One folder, one job, enforced. `dmb gate structure` checks the folder map in `AGENTS.md` against the tree, requires a contract and a check in every numbered stage, holds notes to the types in `_meta/schema.md`, and rejects words your `GLOSSARY.md` replaced. `dmb init` turns it on for new projects; existing ones opt in with `dmb gate structure init`. The method is adapted from [icm-architect](https://github.com/RinDig/icm-architect) (MIT). |
 | Self-authoring | deepmodebot writes and revises bounded loop prompts from observed failures. `dmb loop` pairs inner-loop hardening (`audit`, `manifest`, `fast_check`, `forbid_slop`, `protect_configs`) with sprint-scoped Full-Scope Completion (`status`, `--sprint`, `"inventory"`, `"sme_gate"`), cheap-first escalation, quota/429 fallback (`fallback_harness_args`), cadence/SME checkpoints (`checkpoint_every` or `sme_gate`, exit 6; active-sprint pass with deferred slices exits 0 with `scope_complete: false`), and `latest-summary.json`. `dmb loop run` targets `claude`, `codex`, or `agy`. |
 | Language ports | A behavior inventory, protected consumer tests and a representative pilot precede bulk translation. Preserve architecture unless the target runtime boundary requires a change; a port need not delete valid branches or reduce reader load. Parity and completeness are checked separately, including release builds, callbacks and lifecycle semantics. Copilot and Bun's Rust migration accounts inform the workflow without prescribing Rust or one cutover strategy. Parallel work has explicit integration and build owners. |
 | Efficient delegation | Pre-task model/effort selection, rate-limit and token discipline, when a subagent pays for itself, and how subscription limits are metered across omp, Claude Code, Codex, and Antigravity. In `plugins/deepmodebot/skills/agent-harnesses/references/delegation-efficiency.md` (checked 2026-11-13 for Antigravity, 2026-11-11 for omp/Claude/Codex). |
@@ -371,6 +405,8 @@ An incomplete reference refresh keeps last-known topics and cautions and remains
 
 The bundled [reference library](plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json) adds dated, source-linked project choices to keyword search. License cautions are not truncated with descriptions. Inspect exact upstream code, asset, model and enterprise terms before adopting anything. [Startup references](plugins/deepmodebot/skills/deepmodebot/references/startup-ideas.md) separate ideas and anecdotes from validated demand or production readiness.
 Reviewed references pin numeric GitHub repository IDs from the original primary evidence (reference schema 2). Resolution follows that identity, not a reusable owner/name; a replacement cannot inherit the original's topics or licensing cautions.
+
+`dmb trending expand <owner/repo> --prompt "<what you want to build>"` ranks active repos similar to one you name, from the catalog and GitHub search. Add `--offline` to use only the catalog.
 
 `catalog.json` keeps every repo seen in the last 120 days with first-seen date and star growth; `README.md` is the digest agents read. Refresh the published copy with `dmb trending update --out trending` and commit it.
 
