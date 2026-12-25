@@ -76,13 +76,19 @@ for (const harness of ["agy", "claude", "codex"]) {
       join(dir, "harness.mjs"),
       `import { readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
-const print = args.indexOf("-p");
-if (${JSON.stringify(harness)} === "agy" && print >= 0 && (args[print + 1] ?? "-").startsWith("-")) {
-  console.error("Error: -p took a flag as its prompt");
-  process.exit(2);
+const answer = JSON.stringify({ decoded_intent: "answer from ${harness}" });
+let prompt = readFileSync(0, "utf8");
+if (${JSON.stringify(harness)} === "agy") {
+  if (args.join(" ").split("stream-json").length !== 3) throw new Error("agy reads stdin events only with both stream-json formats");
+  const event = JSON.parse(prompt);
+  if (event.event !== "user") throw new Error("not a user event");
+  prompt = event.message.content;
+  console.log(JSON.stringify({ event: "init", init: {} }));
+  console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: answer } }));
+} else {
+  console.log(answer);
 }
-writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, stdin: readFileSync(0, "utf8") }));
-console.log("{}");
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, prompt }));
 `,
     );
     if (process.platform === "win32") {
@@ -100,10 +106,11 @@ console.log("{}");
       env,
     });
     assert.equal(existsSync(seen), true, res.stdout + res.stderr);
-    const { args, stdin } = JSON.parse(readFileSync(seen, "utf8"));
-    assert.ok(stdin.length > 32_767, `prompt was ${stdin.length} characters`);
-    assert.match(stdin, /rename the settings page/);
+    const { args, prompt } = JSON.parse(readFileSync(seen, "utf8"));
+    assert.ok(prompt.length > 32_767, `prompt was ${prompt.length} characters`);
+    assert.match(prompt, /rename the settings page/);
     assert.doesNotMatch(args.join(" "), /rename the settings page/);
+    assert.equal(JSON.parse(res.stdout).rounds[0].decision.decoded_intent, `answer from ${harness}`);
   });
 }
 

@@ -1632,8 +1632,10 @@ pub fn resolve_subscription_harness(harness: &str) -> Result<(String, Vec<String
                         exe,
                         "--sandbox".into(),
                         "--disable-slash-commands".into(),
+                        "--input-format".into(),
+                        "stream-json".into(),
                         "--output-format".into(),
-                        "json".into(),
+                        "stream-json".into(),
                     ],
                 ))
             }
@@ -1684,6 +1686,23 @@ pub fn strip_subscription_api_keys(
         .collect()
 }
 
+/// agy reads a piped prompt as one JSON event per line (https://antigravity.google/docs/cli/headless/).
+fn agy_prompt(prompt: &str) -> String {
+    format!("{}\n", json!({"event": "user", "message": {"content": prompt}}))
+}
+
+fn agy_reply(stdout: &str) -> Result<String, String> {
+    let events = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let result = events
+        .filter(|event| event["event"] == "result")
+        .last()
+        .ok_or("agy ended without a result")?;
+    match (&result["result"]["status"], result["result"]["response"].as_str()) {
+        (status, Some(reply)) if status == "SUCCESS" => Ok(reply.to_owned()),
+        _ => Err(format!("agy failed: {}", result["result"])),
+    }
+}
+
 pub fn invoke_subscription_llm(
     prompt_text: &str,
     harness: &str,
@@ -1691,8 +1710,10 @@ pub fn invoke_subscription_llm(
     timeout_sec: f64,
 ) -> Result<String, String> {
     let (resolved_name, argv) = resolve_subscription_harness(harness)?;
+    let is_agy = resolved_name == "agy";
+    let stdin = if is_agy { agy_prompt(prompt_text) } else { prompt_text.to_owned() };
     let env = strip_subscription_api_keys(std::env::vars());
-    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), Some(prompt_text.as_bytes()))?;
+    let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), Some(stdin.as_bytes()))?;
     if res.exit_code != Some(0) {
         let msg = if !res.stderr.trim().is_empty() {
             res.stderr.trim()
@@ -1705,7 +1726,22 @@ pub fn invoke_subscription_llm(
             msg.chars().take(300).collect::<String>()
         ));
     }
-    Ok(res.stdout)
+    if is_agy { agy_reply(&res.stdout) } else { Ok(res.stdout) }
+}
+
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+
+    #[test]
+    fn agy_reply_is_the_last_successful_result() {
+        let step = r#"{"event":"step_update","step_update":{"text_delta":"{\"primary_mode\":\"draft\"}"}}"#;
+        let result = |status: &str, reply: &str| json!({"event": "result", "result": {"status": status, "response": reply}}).to_string();
+        let ok = result("SUCCESS", "final");
+        assert_eq!(agy_reply(&format!("notice\n{step}\n{ok}\n")), Ok("final".into()));
+        assert!(agy_reply(&result("ERROR", "partial")).unwrap_err().contains("ERROR"));
+        assert!(agy_reply(step).unwrap_err().contains("without a result"));
+    }
 }
 
 pub fn route_with_llm<F>(
