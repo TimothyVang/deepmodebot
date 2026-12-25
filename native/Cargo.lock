@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-cli"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-core"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "chrono",
  "hex",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-gate"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-hooks"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "chrono",
  "dmb-core",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-mcp"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "dmb-core",
  "serde",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-net"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "axum",
  "dmb-core",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-orchestrate"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -471,12 +471,13 @@ dependencies = [
 
 [[package]]
 name = "dmb-state"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "dmb-core",
  "hex",
+ "omp-rpc",
  "regex",
  "rusqlite",
  "serde",
@@ -486,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-studio"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -512,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "dmb-tools"
-version = "0.11.13"
+version = "0.11.14"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1076,6 +1077,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "omp-rpc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

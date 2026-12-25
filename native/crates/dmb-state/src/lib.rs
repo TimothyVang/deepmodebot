@@ -1,3 +1,4 @@
+pub mod lessons;
 pub mod memory;
 pub mod rules;
 pub mod setup;

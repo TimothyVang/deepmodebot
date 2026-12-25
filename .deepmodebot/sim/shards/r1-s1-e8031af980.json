@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-890080ff",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-state/src/lessons.rs",
+      "native/crates/omp-rpc/src/client.rs"
+    ],
+    "fixed": [
+      "zero-limit-returns-nothing",
+      "refused-registration-keeps-tools"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "anthropic",
+    "predicted": [
+      "zero-limit-returns-nothing",
+      "refused-registration-keeps-tools"
+    ],
+    "proposal_sha256": "e8031af980867f33336451b9943f02e9d7d29ac473edbc13b1f8dc79e9e7c71f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Honor a zero search limit, and keep the previous host tools when the server refuses new ones"
+  },
+  "name": "The red-team lesson store could only be read by hand, and dmb had no client for the omp RPC protocol; the first version also depended on one machine's paths and an installed omp",
+  "opened_round": 1,
+  "problem_id": "P-890080ff",
+  "proposal_id": "r1-s1-e8031af980",
+  "schema_version": 1
+}

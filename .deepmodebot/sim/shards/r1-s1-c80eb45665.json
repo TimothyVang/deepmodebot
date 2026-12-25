@@ -1,0 +1,44 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The red-team lesson store could only be read by hand, and dmb had no client for the omp RPC protocol; the first version also depended on one machine's paths and an installed omp",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-state/src/lessons.rs",
+      "native/crates/dmb-state/src/lib.rs",
+      "native/crates/omp-rpc/src/client.rs",
+      "native/crates/omp-rpc/src/frame.rs",
+      "native/crates/omp-rpc/src/host_tool.rs",
+      "native/crates/omp-rpc/src/host_uri.rs",
+      "native/crates/omp-rpc/src/launch.rs",
+      "native/crates/omp-rpc/src/lib.rs",
+      "native/crates/omp-rpc/src/turn.rs",
+      "native/crates/omp-rpc/src/wire.rs"
+    ],
+    "fixed": [
+      "lessons-search-works-anywhere",
+      "rpc-probe-reads-state"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "anthropic",
+    "predicted": [
+      "lessons-search-works-anywhere",
+      "rpc-probe-reads-state"
+    ],
+    "proposal_sha256": "c80eb45665f26fb86f83c940f69534da37b36a59d659dfd5f570c5779356ed3a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Add dmb lessons with a machine-independent store path, and the omp-rpc client crate copied from oh-my-pi with its license"
+  },
+  "name": "The red-team lesson store could only be read by hand, and dmb had no client for the omp RPC protocol; the first version also depended on one machine's paths and an installed omp",
+  "opened_round": 1,
+  "problem_id": "P-890080ff",
+  "proposal_id": "r1-s1-c80eb45665",
+  "schema_version": 1
+}

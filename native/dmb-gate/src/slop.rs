@@ -1815,6 +1815,27 @@ fn check_policy_file_budget(
     }
 }
 
+fn policy_xml(root: &Path, staged: bool) -> Option<String> {
+    let indexed = staged.then(|| git(root, &["show", ":.deepmodebot/policy.xml"])).flatten();
+    let raw = match indexed {
+        Some((true, text)) => text,
+        _ => fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()?,
+    };
+    Some(strip_xml_comments(&raw))
+}
+
+/// Files that may keep a lint suppression, such as generated code nobody may edit. Each is named by
+/// its exact path, with a reason. Editing the list is itself a `config-tamper` finding.
+fn allowed_suppressions(root: &Path, staged: bool) -> BTreeSet<String> {
+    let xml = policy_xml(root, staged).unwrap_or_default();
+    xml.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<allow-suppression "))
+        .filter(|line| parse_xml_attr(line, "reason").is_some_and(|reason| !reason.trim().is_empty()))
+        .filter_map(|line| parse_xml_attr(line, "path"))
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn check_policy_xml(root: &Path, changed: &[String], out: &mut Vec<Finding>) {
     check_policy_xml_with_staged(root, changed, false, out);
@@ -1826,18 +1847,9 @@ pub(crate) fn check_policy_xml_with_staged(
     staged: bool,
     out: &mut Vec<Finding>,
 ) {
-    let xml_opt = if staged {
-        git(root, &["show", ":.deepmodebot/policy.xml"])
-            .filter(|(ok, _)| *ok)
-            .map(|(_, text)| text)
-            .or_else(|| fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok())
-    } else {
-        fs::read_to_string(root.join(".deepmodebot/policy.xml")).ok()
-    };
-    let Some(raw_xml) = xml_opt else {
+    let Some(xml) = policy_xml(root, staged) else {
         return;
     };
-    let xml = strip_xml_comments(&raw_xml);
     let mut forbids: Vec<(String, String, String)> = Vec::new();
     let rust_only_no_python = xml_enables_no_python(&xml);
     for line in xml.lines() {
@@ -2747,6 +2759,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let changes = Changes::new(&root, staged, baseline);
     let scan_scratch = !staged && explicit_files.is_empty();
     let glossary = crate::structure::required_glossary(&root);
+    let may_suppress = allowed_suppressions(&root, staged);
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
     // Parallel diff & line scanning across all changed files
@@ -2782,6 +2795,9 @@ pub fn run(args: &[String]) -> ExitCode {
             Vec::new()
         };
         scan_added_lines_ctx(rel, Some(&text), &added, &rs_test_ranges, &mut local);
+        if may_suppress.contains(rel) {
+            local.retain(|finding| finding.rule != "suppression-comment");
+        }
         if let Some(glossary) = &glossary {
             glossary.check_types(rel, &added, &mut local);
         }
@@ -3231,6 +3247,34 @@ mod tests {
         let mut findings = Vec::new();
         scan_scratch_reward(root, &mut findings);
         assert!(findings.iter().any(|f| f.rule == "reward-hack-snapshot-overwrite" && f.file == ".scratch/score.ps1"));
+    }
+
+    #[test]
+    fn suppressions_are_allowed_only_for_a_file_the_policy_names_with_a_reason() {
+        let repo = crate::tests::TestRepo::new("slop-allow-suppression");
+        let root = &repo.0;
+        fs::create_dir_all(root.join(".deepmodebot")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        let suppressed = "#![allow(dead_code, clippy::all, rustdoc::all)]\npub fn a() {}\n";
+        fs::write(root.join("src/wire.rs"), suppressed).unwrap();
+        fs::write(root.join("src/lib.rs"), suppressed).unwrap();
+        let blocked = |file: &str, line: &str| {
+            fs::write(root.join(".deepmodebot/policy.xml"), format!("<policy>\n  {line}\n</policy>\n")).unwrap();
+            let args = ["--root", &root.to_string_lossy(), "--files", file, "--no-linters", "--allow-untested"].map(str::to_owned);
+            run(&args) != ExitCode::SUCCESS
+        };
+        let allow = "<allow-suppression path=\"src/wire.rs\" reason=\"generated\"/>";
+        assert!(!blocked("src/wire.rs", allow));
+        assert!(blocked("src/lib.rs", allow));
+        assert!(blocked("src/wire.rs", ""));
+        assert!(blocked("src/wire.rs", "<allow-suppression path=\"src/wire.rs\"/>"));
+        assert!(blocked("src/wire.rs", "<allow-suppression path=\"src/*.rs\" reason=\"generated\"/>"));
+        assert!(blocked("src/wire.rs", &format!("<!-- {allow} -->")));
+
+        for other_rule in [format!("{suppressed}const KEY: &str = \"{}1234567890ABCDEF\";\n", "AKIA"), "#![allow(warnings)]\n".into()] {
+            fs::write(root.join("src/wire.rs"), other_rule).unwrap();
+            assert!(blocked("src/wire.rs", allow));
+        }
     }
 
     #[test]
