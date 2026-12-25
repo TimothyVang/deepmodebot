@@ -8,6 +8,7 @@ Run `dmb verify-control doctor` from the root first. Use disposable projects, ex
 - [Repository discovery](repositories.md): dated reference choices, project-cache refresh, licensing cautions and startup-idea boundaries.
 - [Windows process ownership](processes.md): real process trees, bounded startup and deadline cleanup with held handles and drained pipes.
 - [Goals and updates](goals-and-updates.md): real ACP goal consensus, quantitative artifacts and fork-preserving local synchronization.
+- [Folder structure and names](structure.md): the folder map, stage contracts, note types and glossary words that `dmb gate structure` enforces.
 - [Visual E2E and design evidence](visual-e2e.md): actual recording/replay, pinned-tab boundaries, three image-review contexts and portable/Penpot workflow evidence.
 
 ## Routing and tournament bracket

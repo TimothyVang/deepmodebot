@@ -698,6 +698,23 @@ fn parse_init_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
     Some((target, pass))
 }
 
+fn seed_folder_structure(root: &str) -> ExitCode {
+    match dmb_gate::structure::seed_required(Path::new(root)) {
+        Ok(actions) if actions.is_empty() => ExitCode::SUCCESS,
+        Ok(actions) => {
+            eprintln!(
+                "folder structure: {}. Replace each {{one job}} in AGENTS.md; `dmb gate structure` shows what is left.",
+                actions.join(", ")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("folder structure: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_init(args: &[String]) -> ExitCode {
     let Some((target, pass)) = parse_init_args(args) else {
         println!(
@@ -712,9 +729,11 @@ fn cmd_init(args: &[String]) -> ExitCode {
             .to_string_lossy()
             .to_string()
     });
-    let mut final_args = vec!["--root".to_string(), root];
+    let writes = !pass.iter().any(|arg| matches!(arg.as_str(), "--check" | "--verify-bootstrap-tests"));
+    let mut final_args = vec!["--root".to_string(), root.clone()];
     final_args.extend(pass);
-    dmb_state::setup::run_project_setup_cli(&final_args)
+    let code = dmb_state::setup::run_project_setup_cli(&final_args);
+    if writes && code == ExitCode::SUCCESS { seed_folder_structure(&root) } else { code }
 }
 
 fn run_slop_secondary_rule_check(rest: &[String]) -> ExitCode {

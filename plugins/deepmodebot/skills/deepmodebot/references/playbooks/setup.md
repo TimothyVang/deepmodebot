@@ -49,7 +49,8 @@ Files it may write:
    `Triage external PRs` defaults to `no`. The user turns it on by editing the file. Done when the file exists with every section above filled.
 5. **Seed the domain docs.** No `GLOSSARY.md` → write the domain-model header (project name and one sentence on what it does) and an empty `## Terms`. Monorepo signals → one glossary per package that owns its own concepts, listed from the root file.
    No `docs/adr/` → create it with `0001-record-decisions-as-adrs.md`, an ADR in the domain-model format that records this setup choice.
-   Done when `GLOSSARY.md` and `docs/adr/` exist and no existing glossary or ADR changed except by merge.
+   Then run `dmb gate structure init` and write one job per folder (**folder-structure** technique, `references/techniques/folder-structure.md`).
+   Done when `dmb gate structure` exits 0, `GLOSSARY.md` and `docs/adr/` exist and no existing glossary or ADR changed except by merge.
 6. **Seed `CODING_STANDARDS.md`** when absent. Fill it only with rules you can point to: each rule one line, with a `file:line` that follows it.
    Sources, in order: `CONTRIBUTING.md`, `AGENTS.md` or `CLAUDE.md`, then patterns the code already follows consistently.
    Leave out anything a linter, formatter, or type checker already enforces; the **pr-review** technique reads this file as its standards source.

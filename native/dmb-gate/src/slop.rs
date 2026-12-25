@@ -1628,7 +1628,7 @@ fn scan_python_structural(
     }
 }
 
-fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
+pub(crate) fn parse_xml_attr(tag: &str, key: &str) -> Option<String> {
     for q in ['"', '\''] {
         let needle = format!("{key}={q}");
         if let Some(idx) = tag.find(&needle) {
@@ -2487,7 +2487,7 @@ fn read_source(path: &Path, max_bytes: u64) -> Option<String> {
     })
 }
 
-fn read_target_source(root: &Path, rel: &str, staged: bool, max_bytes: u64) -> Option<String> {
+pub(crate) fn read_target_source(root: &Path, rel: &str, staged: bool, max_bytes: u64) -> Option<String> {
     if staged {
         let (ok, text) = git(root, &["show", &format!(":{rel}")])?;
         return (ok && (text.len() as u64) <= max_bytes).then_some(text);
@@ -2746,6 +2746,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let baseline = baseline.as_deref();
     let changes = Changes::new(&root, staged, baseline);
     let scan_scratch = !staged && explicit_files.is_empty();
+    let glossary = crate::structure::required_glossary(&root);
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
     // Parallel diff & line scanning across all changed files
@@ -2781,6 +2782,9 @@ pub fn run(args: &[String]) -> ExitCode {
             Vec::new()
         };
         scan_added_lines_ctx(rel, Some(&text), &added, &rs_test_ranges, &mut local);
+        if let Some(glossary) = &glossary {
+            glossary.check_types(rel, &added, &mut local);
+        }
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
         let (_, r_hunks) = crate::reward::diff_file_hunks(&changes, rel);
@@ -2901,6 +2905,7 @@ pub fn run(args: &[String]) -> ExitCode {
     crate::reward::check_contract_locks(&root, &mut lock_findings);
     append_reward(&mut findings, lock_findings);
     check_policy_xml_with_staged(&root, &changed, staged, &mut findings);
+    findings.extend(crate::structure::check_required(&root, staged, &changed));
     let sim_changed = if explicit_files.is_empty() { None } else { Some(changed.as_slice()) };
     let sim_base = if staged || !explicit_files.is_empty() { None } else { baseline };
     findings.extend(crate::sim::check(&root, sim_changed, staged, sim_base).findings);

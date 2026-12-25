@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-de615859",
+    "domain": "harness",
+    "files": [
+      "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+      "plugins/deepmodebot/.claude-plugin/plugin.json",
+      "plugins/deepmodebot/.codex-plugin/plugin.json"
+    ],
+    "fixed": [
+      "unpublished-fixes"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic",
+    "predicted": [
+      "unpublished-fixes"
+    ],
+    "proposal_sha256": "28ba6322e65969f2de785b4920222095c30b4eab5644d25c0ffdd76269e3db8c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Align versions at 0.11.13 for release (part 2)"
+  },
+  "name": "Merged fixes stay unpublished until every manifest carries a new version",
+  "opened_round": 1,
+  "problem_id": "P-de615859",
+  "proposal_id": "r1-s1-28ba6322e6",
+  "schema_version": 1
+}

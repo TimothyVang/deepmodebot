@@ -64,6 +64,8 @@ Rejected: <alternative> because <reason>. (Only when the rejection is not obviou
 
 A changed decision gets a new ADR; the old one's Status becomes `superseded by <NNNN>`. Never rewrite history in an accepted ADR.
 
+`dmb gate structure` reads this format. It rejects every `Not:` word in new file, folder and type names, so list only synonyms that nobody should use.
+
 When terms must become machine-enforced agent rules, SHACL gates, operational action APIs, or post-generation output validators rather than prose definitions, escalate to **ontology-systems** (`references/techniques/ontology-systems.md`) and `skill://software-architecture/references/ontology-systems-blueprint.md`.
 
 ## Done when
