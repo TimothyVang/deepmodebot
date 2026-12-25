@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Generated code marked do-not-edit can carry a lint suppression that the gate rejects and nobody may remove",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/slop.rs",
+      ".deepmodebot/policy.xml",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md"
+    ],
+    "fixed": [
+      "named-generated-file-passes",
+      "other-files-still-blocked"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "anthropic",
+    "predicted": [
+      "named-generated-file-passes",
+      "other-files-still-blocked"
+    ],
+    "proposal_sha256": "007fc74392c04e4d4f39cdf7966a137356f4ddd826d2bb435b9a0aa1272e7cf3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Let the owner name one exact file with a reason in policy.xml; it lifts only the suppression-comment rule, and editing the list still trips config-tamper"
+  },
+  "name": "Generated code marked do-not-edit can carry a lint suppression that the gate rejects and nobody may remove",
+  "opened_round": 1,
+  "problem_id": "P-9ebc4ec2",
+  "proposal_id": "r1-s1-007fc74392",
+  "schema_version": 1
+}
