@@ -1,6 +1,6 @@
 use crate::cli::{
     discover_skill_dir, next_val, norm_posix, read_stdin_to_string, reject_unsafe_root,
-    run_cmd_limited,
+    run_cmd_limited, LimitedRunOutput,
 };
 use crate::prompt_tools::analyze_ambiguity;
 use crate::quota::{compute_quota_plan, detect_outer_harness};
@@ -1703,6 +1703,15 @@ fn agy_reply(stdout: &str) -> Result<String, String> {
     }
 }
 
+fn output_of(harness: &str, res: LimitedRunOutput) -> Result<String, String> {
+    if res.exit_code == Some(0) {
+        return Ok(res.stdout);
+    }
+    let shown = [&res.stderr, &res.stdout].into_iter().map(|text| text.trim()).find(|text| !text.is_empty());
+    let message: String = shown.unwrap_or_default().chars().take(300).collect();
+    Err(format!("{harness} exited {:?}: {message}", res.exit_code))
+}
+
 pub fn invoke_subscription_llm(
     prompt_text: &str,
     harness: &str,
@@ -1714,19 +1723,8 @@ pub fn invoke_subscription_llm(
     let stdin = if is_agy { agy_prompt(prompt_text) } else { prompt_text.to_owned() };
     let env = strip_subscription_api_keys(std::env::vars());
     let res = run_cmd_limited(&argv, timeout_sec, cwd, Some(&env), Some(stdin.as_bytes()))?;
-    if res.exit_code != Some(0) {
-        let msg = if !res.stderr.trim().is_empty() {
-            res.stderr.trim()
-        } else {
-            res.stdout.trim()
-        };
-        return Err(format!(
-            "{resolved_name} exited {:?}: {}",
-            res.exit_code,
-            msg.chars().take(300).collect::<String>()
-        ));
-    }
-    if is_agy { agy_reply(&res.stdout) } else { Ok(res.stdout) }
+    let output = output_of(&resolved_name, res)?;
+    if is_agy { agy_reply(&output) } else { Ok(output) }
 }
 
 #[cfg(test)]
@@ -1741,6 +1739,16 @@ mod agy_tests {
         assert_eq!(agy_reply(&format!("notice\n{step}\n{ok}\n")), Ok("final".into()));
         assert!(agy_reply(&result("ERROR", "partial")).unwrap_err().contains("ERROR"));
         assert!(agy_reply(step).unwrap_err().contains("without a result"));
+    }
+
+    #[test]
+    fn a_failed_harness_reports_stderr_before_stdout() {
+        let run = |exit_code, stdout: &str, stderr: &str| {
+            output_of("codex", LimitedRunOutput { exit_code, timed_out: false, stdout: stdout.into(), stderr: stderr.into() })
+        };
+        assert_eq!(run(Some(0), "plan", "notice"), Ok("plan".into()));
+        assert_eq!(run(Some(1), "log", "usage limit\n"), Err("codex exited Some(1): usage limit".into()));
+        assert_eq!(run(None, "log\n", " "), Err("codex exited None: log".into()));
     }
 }
 
