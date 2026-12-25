@@ -11,6 +11,7 @@ members = [
     "crates/dmb-net",
     "crates/dmb-studio",
     "crates/dmb-cli",
+    "crates/omp-rpc",
 ]
 
 [workspace.package]
@@ -28,6 +29,7 @@ dmb-orchestrate = { path = "crates/dmb-orchestrate" }
 dmb-tools = { path = "crates/dmb-tools" }
 dmb-net = { path = "crates/dmb-net" }
 dmb-studio = { path = "crates/dmb-studio" }
+omp-rpc = { path = "crates/omp-rpc" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }

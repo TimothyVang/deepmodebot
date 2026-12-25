@@ -1676,6 +1676,7 @@ fn main() -> ExitCode {
         }
         "map" | "workspace-map" => dmb_state::workspace_map::run_cli(rest),
         "memory" | "project-memory" => dmb_state::memory::run_cli(rest),
+        "lessons" | "red-lessons" => dmb_state::lessons::run_cli(rest),
         "project-setup" => dmb_state::setup::run_project_setup_cli(rest),
         "model-setup" => dmb_state::setup::run_model_setup_cli(rest),
         "hook" => dmb_hooks::run_cli(rest),
