@@ -51,6 +51,7 @@ const PAGE_STALE_ERROR: &str = "RPC message cursor is stale";
 /// How long teardown waits for the process group leader after each signal.
 const LEADER_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// After SIGKILL, killed members linger until reaped by their (new) parent.
+#[cfg(unix)]
 const KILL_SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long teardown waits for the reader thread once the process is gone.
 const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -100,7 +101,6 @@ impl std::error::Error for Error {}
 /// A server frame that is not a correlated response, a host tool frame, or a
 /// host URI frame (the client serves those itself).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)] // Mirrors the generated unions, which are unboxed.
 pub enum Event {
 	/// Unsolicited frame; unrecognized types arrive as
 	/// [`RpcNotification::Unknown`].
@@ -160,7 +160,6 @@ impl Closure {
 }
 
 /// What a prompt collector receives.
-#[allow(clippy::large_enum_variant)] // Events dominate the traffic; boxing would add an allocation each.
 enum PromptSignal {
 	Event(RpcAgentEvent),
 	Result(PromptResultEvent),

@@ -30,18 +30,12 @@ pub fn resolve_lessons_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    let home_lessons = deepmodebot_home()
-        .join("lessons")
-        .join("red_team_lessons.jsonl");
-    if home_lessons.is_file() {
-        return home_lessons;
-    }
-    PathBuf::from("C:/Users/newbi/orca/projects/red-omp/lessons/red_team_lessons.jsonl")
+    deepmodebot_home().join("lessons").join("red_team_lessons.jsonl")
 }
 
 pub fn load_lessons(path: &Path) -> Result<Vec<Lesson>, String> {
     let raw = fs::read_to_string(path)
-        .map_err(|e| format!("failed to read lessons from {}: {e}", path.display()))?;
+        .map_err(|e| format!("failed to read lessons from {}: {e}. Put the file there, or set DMB_LESSONS_PATH.", path.display()))?;
     let mut out = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -235,24 +229,48 @@ pub fn run_cli(args: &[String]) -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn loads_and_searches_1000_lessons() {
-        let path = resolve_lessons_path();
-        if !path.is_file() {
-            return;
+    fn lesson(id: &str, domain: &str, title: &str, tag: &str) -> Lesson {
+        Lesson {
+            id: id.into(),
+            domain: domain.into(),
+            tactic: "Discovery".into(),
+            title: title.into(),
+            technique: String::new(),
+            command_hint: String::new(),
+            verification: String::new(),
+            tags: vec![tag.into()],
         }
-        let lessons = load_lessons(&path).expect("load 1000 lessons");
-        assert_eq!(lessons.len(), 1000);
-        let hits = search_lessons(&lessons, "SSRF", Some("web"), 5);
-        assert_eq!(hits.len(), 5);
     }
 
     #[test]
-    fn live_omp_rpc_handshake_and_get_state() {
-        let Some(exe) = which("omp") else {
-            panic!("omp executable not found in PATH for live RPC test");
+    fn search_needs_every_word_and_respects_domain_and_limit() {
+        let lessons = [
+            lesson("1", "web", "SSRF in webhooks", "cloud"),
+            lesson("2", "Web", "Blind ssrf", "timing"),
+            lesson("3", "cloud", "SSRF to metadata", "web"),
+        ];
+        let ids = |query: &str, domain: Option<&str>, limit: usize| -> Vec<String> {
+            search_lessons(&lessons, query, domain, limit).into_iter().map(|l| l.id).collect()
         };
-        let state = probe_live_omp_rpc(Some(exe)).expect("live omp --mode rpc probe");
-        assert!(state.is_object(), "expected JSON object state, got {state}");
+        assert_eq!(ids("ssrf", None, 10), ["1", "2", "3"]);
+        assert_eq!(ids("ssrf", Some("web"), 10), ["1", "2"]);
+        assert_eq!(ids("SSRF Timing", None, 10), ["2"]);
+        assert_eq!(ids("ssrf", None, 1), ["1"]);
+        assert_eq!(lesson_stats(&lessons)["total"], 3);
+    }
+
+    #[test]
+    fn loading_skips_blank_lines_and_names_the_bad_one() {
+        let path = std::env::temp_dir().join(format!("dmb-lessons-{}.jsonl", std::process::id()));
+        let good = serde_json::to_string(&lesson("1", "web", "SSRF", "cloud")).unwrap();
+        fs::write(&path, format!("{good}\n\n{good}\n")).unwrap();
+        let loaded = load_lessons(&path);
+        fs::write(&path, format!("{good}\n\n{{}}\n")).unwrap();
+        let broken = load_lessons(&path);
+        fs::remove_file(&path).unwrap();
+        let missing = load_lessons(&path);
+        assert_eq!(loaded.unwrap().len(), 2);
+        assert!(broken.unwrap_err().contains("line 3"));
+        assert!(missing.unwrap_err().contains("DMB_LESSONS_PATH"));
     }
 }

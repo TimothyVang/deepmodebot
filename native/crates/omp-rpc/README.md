@@ -117,4 +117,8 @@ Once the server sends `host_uri_cancel`, nothing is sent for that request, even 
 
 `cargo test` runs the wire tests and the transport tests, which use a scripted server on in-memory pipes.
 
-`cargo test -- --ignored --nocapture` also runs two smoke tests against the repository's server (`bun packages/coding-agent/src/cli.ts --mode rpc`). The first never calls a model. The second uses the scripted model in `packages/coding-agent/test/rpc-wire/fake-openai-server.ts`.
+`dmb lessons rpc-probe` runs the client against the installed omp. It starts `omp --mode rpc`, registers a host tool, reads the session state and closes. It never calls a model.
+
+## Origin
+
+This crate is a copy of `sdk/rust/omp-rpc` from [oh-my-pi](https://github.com/can1357/oh-my-pi) (MIT, see `LICENSE`). Paths such as `packages/coding-agent/` and the `bun run gen:rpc` command refer to that repository. Its two smoke tests need omp's source tree, so they are not included here.

@@ -660,7 +660,7 @@ fn dropping_the_client_cancels_host_calls() {
 	server.send(&json!({"type": "host_tool_call", "id": "h1", "toolCallId": "c1", "toolName": "slow", "arguments": {}}));
 	started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 	drop(client);
-	cancelled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+	assert_eq!(cancelled_rx.recv_timeout(Duration::from_secs(5)), Ok(()));
 }
 
 // ---- get_messages ----
@@ -946,12 +946,15 @@ fn forward(input: BufReader<PipeReader>) -> Receiver<Value> {
 fn drop_does_not_wait_for_a_blocked_write() {
 	// The server never reads its stdin, so the writer blocks on the first frame.
 	let (client, _events, _server) = connect(ready_v2(), Vec::new());
-	within(Duration::from_secs(5), move || {
+	let took = within(Duration::from_secs(20), move || {
 		client.send(&big_ui_response()).unwrap();
 		client.send(&big_ui_response()).unwrap();
 		thread::sleep(Duration::from_millis(50));
+		let start = std::time::Instant::now();
 		drop(client);
+		start.elapsed()
 	});
+	assert!(took < Duration::from_secs(5), "drop took {took:?}");
 }
 
 #[test]
@@ -1098,15 +1101,14 @@ fn spawn_stubborn_group(name: &str) -> (Client, libc::pid_t, libc::pid_t) {
 	(client, leader, background)
 }
 
+/// The processes still alive after three seconds.
 #[cfg(unix)]
-fn assert_gone(pids: [libc::pid_t; 2]) {
+fn survivors(pids: [libc::pid_t; 2]) -> Vec<libc::pid_t> {
 	let deadline = std::time::Instant::now() + Duration::from_secs(3);
-	for pid in pids {
-		while process_alive(pid) {
-			assert!(std::time::Instant::now() < deadline, "process {pid} survived teardown");
-			thread::sleep(Duration::from_millis(20));
-		}
+	while pids.into_iter().any(process_alive) && std::time::Instant::now() < deadline {
+		thread::sleep(Duration::from_millis(20));
 	}
+	pids.into_iter().filter(|pid| process_alive(*pid)).collect()
 }
 
 #[cfg(unix)]
@@ -1114,7 +1116,7 @@ fn assert_gone(pids: [libc::pid_t; 2]) {
 fn close_kills_the_process_group() {
 	let (client, leader, background) = spawn_stubborn_group("close");
 	within(Duration::from_secs(5), move || client.close()).unwrap();
-	assert_gone([leader, background]);
+	assert_eq!(survivors([leader, background]), Vec::<libc::pid_t>::new());
 }
 
 #[cfg(unix)]
@@ -1122,5 +1124,5 @@ fn close_kills_the_process_group() {
 fn drop_kills_the_process_group() {
 	let (client, leader, background) = spawn_stubborn_group("drop");
 	within(Duration::from_secs(5), move || drop(client));
-	assert_gone([leader, background]);
+	assert_eq!(survivors([leader, background]), Vec::<libc::pid_t>::new());
 }
