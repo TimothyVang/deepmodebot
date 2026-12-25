@@ -1,0 +1,48 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Folder layout and domain vocabulary are only prose advice, so agents add undeclared folders, steps without contracts and synonyms for existing concepts, and no gate notices",
+    "domain": "harness",
+    "files": [
+      "native/dmb-gate/src/structure.rs",
+      "native/dmb-gate/src/structure/markdown.rs",
+      "native/dmb-gate/src/structure/stages.rs",
+      "native/dmb-gate/src/structure/ontology.rs",
+      "native/dmb-gate/src/lib.rs",
+      "native/dmb-gate/src/slop.rs",
+      "native/dmb-gate/src/agents.rs",
+      "native/crates/dmb-state/src/setup.rs",
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "undeclared-folder-blocked",
+      "stage-without-contract-blocked",
+      "failed-check-bypass-blocked",
+      "unknown-note-type-blocked",
+      "rejected-synonym-blocked"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "anthropic",
+    "predicted": [
+      "undeclared-folder-blocked",
+      "stage-without-contract-blocked",
+      "failed-check-bypass-blocked",
+      "unknown-note-type-blocked",
+      "rejected-synonym-blocked"
+    ],
+    "proposal_sha256": "bf181f5fb822041de1ee0f896e2bd5e7b119b01541baf4f13ef38ce4418150b4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Add dmb gate structure: a folder map in AGENTS.md checked against the tree, contracts and checks for numbered stages, closed note types from _meta/schema.md, and rejected GLOSSARY.md synonyms; run it inside dmb gate slop when policy.xml requires it and turn it on in new projects (ICM, arXiv:2603.16021)"
+  },
+  "name": "Folder layout and domain vocabulary are only prose advice, so agents add undeclared folders, steps without contracts and synonyms for existing concepts, and no gate notices",
+  "opened_round": 1,
+  "problem_id": "P-ea8fc57c",
+  "proposal_id": "r1-s1-bf181f5fb8",
+  "schema_version": 1
+}

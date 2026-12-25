@@ -488,6 +488,7 @@ pub fn synthesize_policy_xml(repo_name: &str) -> String {
          \x20   <instructions source=\"AGENTS.md\" claude=\"CLAUDE.md\"/>\n\
          \x20   <sim required=\"true\" file=\".deepmodebot/sim.json\" paper=\"{SIM_PAPER_URL}\"/>\n\
          \x20   <ui-gate viewports=\"1440x900,390x844\" rounds=\"2\"/>\n\
+         \x20   <structure required=\"true\" entry=\"AGENTS.md\" glossary=\"GLOSSARY.md\"/>\n\
          \x20 </enforcement>\n\
          \x20 <containment scratch=\".scratch\" temp=\".scratch/tmp\" worktrees=\".worktrees\" bytecode=\"off\"/>\n\
          \x20 <memory engine=\"sqlite-wal-fts5\" db=\".scratch/deepmode-memory.db\" max-records=\"500\" recall-budget-tokens=\"800\" format=\"xml\"/>\n\
@@ -732,6 +733,12 @@ fn repo_agents_block(report: &RepoAudit, root: &Path) -> String {
     if has_policy {
         lines.push(
             "- Governance policy: `.deepmodebot/policy.xml` (containment, CI gate, UI gate, hard stops)."
+                .to_string(),
+        );
+    }
+    if fs::read_to_string(root.join(".deepmodebot/policy.xml")).is_ok_and(|xml| xml.contains("<structure required=\"true\"")) {
+        lines.push(
+            "- Folder structure and names: one folder, one job. A new top-level folder needs a row in the `Folder` table of this file, a numbered stage needs a `CONTEXT.md`, and names use the words in `GLOSSARY.md`. Check with `dmb gate structure`."
                 .to_string(),
         );
     }
