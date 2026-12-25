@@ -332,7 +332,10 @@ fn capture_full_worktree_snapshot(
     index_tree: &str,
     label: &str,
 ) -> Result<String, String> {
-    let tmp_idx = std::env::temp_dir().join(format!(
+    let scratch_tmp = top_dir.join(".scratch").join("tmp");
+    std::fs::create_dir_all(&scratch_tmp)
+        .map_err(|e| format!("create .scratch/tmp for checkpoint index failed: {e}"))?;
+    let tmp_idx = scratch_tmp.join(format!(
         "dmb-cp-idx-{}-{}.idx",
         std::process::id(),
         Utc::now().timestamp_nanos_opt().unwrap_or(0)

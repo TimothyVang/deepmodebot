@@ -785,10 +785,14 @@ pub async fn handle_studio_scope(
     }
     let root = Path::new(&repo_root);
     match method {
-        Method::GET => {
-            let contract = load_scope_contract(root).unwrap_or_default();
-            json_ser(StatusCode::OK, &contract)
-        }
+        Method::GET => match dmb_state::scope_contract::load_scope_contract_checked(root) {
+            Ok(Some(contract)) => json_ser(StatusCode::OK, &contract),
+            Ok(None) => json_ser(StatusCode::OK, &ScopeContract::default()),
+            Err(e) => json_resp(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error": e, "malformed": true}),
+            ),
+        },
         Method::POST | Method::PUT => {
             let raw = match to_bytes(body, 1 << 20).await {
                 Ok(b) => b,

@@ -707,8 +707,13 @@ fn handle_tool_call(ev: &Value, ctx: &Value, payload: &Value) -> Value {
         if let Some(py_reason) = rust_only_no_python_deny_reason(root, &resolved, target) {
             return json!({ "block": true, "reason": py_reason });
         }
+        let scope_lines = if tool_name == "write" {
+            dmb_state::scope_contract::estimate_changed_lines_for_write(&resolved, text_sample)
+        } else {
+            lines
+        };
         if let Some(violation) =
-            dmb_state::scope_contract::check_write_against_repo_scope(root, &resolved, lines)
+            dmb_state::scope_contract::check_write_against_repo_scope(root, &resolved, scope_lines)
         {
             return json!({ "block": true, "reason": violation.reason });
         }

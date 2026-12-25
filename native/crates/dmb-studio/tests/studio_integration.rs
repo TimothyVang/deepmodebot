@@ -455,7 +455,7 @@ async fn test_langgraph_threads_fork_store_crons_and_mcp_http() {
         .await
         .unwrap();
     let tools = mcp_out["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 12);
     for expected in [
         "thread_create",
         "thread_run",
@@ -463,6 +463,12 @@ async fn test_langgraph_threads_fork_store_crons_and_mcp_http() {
         "trace_query",
         "providers_list",
         "sandbox_exec",
+        "translator_translate",
+        "canvas_inspect",
+        "canvas_pin_node",
+        "scope_contract",
+        "thread_nuke_context",
+        "git_checkpoint",
     ] {
         assert!(
             tools.iter().any(|x| x["name"].as_str() == Some(expected)),
@@ -521,7 +527,7 @@ async fn test_mcp_stdio_ndjson_content_length_and_lazy_boot() {
     let r1: Value = serde_json::from_str(lines[0]).unwrap();
     let r2: Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(r1["result"]["serverInfo"]["name"], json!("deepmodebot-studio"));
-    assert_eq!(r2["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(r2["result"]["tools"].as_array().unwrap().len(), 12);
 
     // 2. Content-Length framing + tools/call triggers lazy boot exactly once
     let boot_count2 = Arc::new(AtomicUsize::new(0));

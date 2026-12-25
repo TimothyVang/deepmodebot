@@ -208,6 +208,17 @@ fn count_non_empty_lines(text: &str) -> usize {
     }
 }
 
+fn scope_changed_line_count(tool_name: &str, tool_input: &Value, resolved_path: &Path) -> usize {
+    if tool_name == "Write" {
+        let content = tool_input
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return dmb_state::scope_contract::estimate_changed_lines_for_write(resolved_path, content);
+    }
+    written_line_count(tool_name, tool_input)
+}
+
 fn written_line_count(tool_name: &str, tool_input: &Value) -> usize {
     match tool_name {
         "Write" => count_non_empty_lines(
@@ -534,8 +545,8 @@ fn claude_write_deny_reason(
         }
         if let Some(violation) = dmb_state::scope_contract::check_write_against_repo_scope(
             root,
-            resolved_path,
-            written_line_count(tool_name, tool_input),
+            &resolved_path,
+            scope_changed_line_count(tool_name, tool_input, &resolved_path),
         ) {
             return Some(violation.reason);
         }
@@ -571,7 +582,7 @@ fn handle_claude_write_tool(
         if let Some(violation) = dmb_state::scope_contract::check_write_against_repo_scope(
             root,
             &resolved_path,
-            written_line_count(tool_name, tool_input),
+            scope_changed_line_count(tool_name, tool_input, &resolved_path),
         ) {
             return ClaudeOutput::deny(&violation.reason);
         }

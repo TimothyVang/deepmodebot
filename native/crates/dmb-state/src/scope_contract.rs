@@ -422,6 +422,28 @@ fn check_repo_budgets(
     None
 }
 
+pub fn estimate_changed_lines_for_write(path: &Path, new_content: &str) -> usize {
+    let new_lines: Vec<&str> = new_content.lines().collect();
+    let Ok(existing) = fs::read_to_string(path) else {
+        return new_lines.len();
+    };
+    let old_lines: Vec<&str> = existing.lines().collect();
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < min_len
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    old_mid.len().max(new_mid.len())
+}
+
 pub fn check_write_against_repo_scope(
     root: &Path,
     resolved_target: &Path,
