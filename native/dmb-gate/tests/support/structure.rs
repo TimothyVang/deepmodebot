@@ -223,6 +223,35 @@ fn names_use_the_glossarys_word_for_a_concept() {
 }
 
 #[test]
+fn a_policy_cannot_make_init_write_outside_the_project() {
+    let outer = repo("outside", &[("app/src/a.rs", ""), ("AGENTS.md", "mine\n")]);
+    let app = outer.0.join("app");
+    let absolute = outer.0.join("words.md").to_string_lossy().replace('\\', "/");
+    for attribute in ["entry=\"../AGENTS.md\"".to_owned(), "glossary=\"../words.md\"".into(), format!("glossary=\"{absolute}\"")] {
+        put(&outer, "app/.deepmodebot/policy.xml", &format!("<structure required=\"true\" {attribute}/>\n"));
+        let error = seed_required(&app).unwrap_err();
+        assert!(error.contains("outside the project"), "{attribute}: {error}");
+        assert_eq!(fs::read_to_string(outer.0.join("AGENTS.md")).unwrap(), "mine\n");
+        assert!(!outer.0.join("words.md").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_cannot_carry_a_write_outside_the_project() {
+    use std::os::unix::fs::symlink;
+    let outer = repo("links", &[("app/src/a.rs", ""), ("elsewhere/note.md", "# Note\n"), ("target.md", "mine\n")]);
+    let app = outer.0.join("app");
+    symlink(outer.0.join("elsewhere"), app.join("notes")).unwrap();
+    assert!(write_index(&app, "notes").unwrap_err().contains("outside the project"));
+    assert!(!outer.0.join("elsewhere/_index.md").exists());
+
+    symlink(outer.0.join("target.md"), app.join("AGENTS.md")).unwrap();
+    assert!(init(&app).unwrap_err().contains("link"));
+    assert_eq!(fs::read_to_string(outer.0.join("target.md")).unwrap(), "mine\n");
+}
+
+#[test]
 fn init_adds_the_map_once_and_leaves_the_jobs_to_a_person() {
     let repo = repo("init", &[
         (POLICY, "<deepmode-policy>\n  <enforcement>\n  </enforcement>\n</deepmode-policy>\n"),

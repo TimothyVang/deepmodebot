@@ -296,6 +296,20 @@ pub fn seed_required(root: &Path) -> Result<Vec<String>, String> {
     if owner_approved || !Policy::load(root).required { Ok(Vec::new()) } else { init(root) }
 }
 
+/// Writes inside the project only. The path can come from a policy file somebody else wrote, so links
+/// are followed before it is compared with the root.
+fn write_inside(root: &Path, path: &str, text: &str) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("cannot write {path}: {error}");
+    let root = fs::canonicalize(root).map_err(failed)?;
+    let target = root.join(path);
+    let folder = fs::canonicalize(target.parent().unwrap_or(&root)).map_err(failed)?;
+    let is_link = fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
+    if is_link || !folder.starts_with(&root) {
+        return Err(format!("refusing to write {path}: it is a link or lies outside the project"));
+    }
+    fs::write(&target, text).map_err(failed)
+}
+
 /// Writes what is missing: the policy line, the glossary header, and a map row per unlisted folder.
 /// Jobs stay `{placeholders}`, which the gate rejects until someone says what each folder is for.
 pub fn init(root: &Path) -> Result<Vec<String>, String> {
@@ -304,7 +318,7 @@ pub fn init(root: &Path) -> Result<Vec<String>, String> {
     }
     let mut actions = Vec::new();
     let mut write = |file: &str, text: String| -> Result<(), String> {
-        fs::write(root.join(file), text).map_err(|error| format!("cannot write {file}: {error}"))?;
+        write_inside(root, file, &text)?;
         actions.push(format!("updated {file}"));
         Ok(())
     };
@@ -359,8 +373,7 @@ fn write_index(root: &Path, folder: &str) -> Result<(), String> {
     if !root.join(&folder).is_dir() || folder.is_empty() {
         return Err(format!("no such folder: {folder}"));
     }
-    let file = root.join(&folder).join("_index.md");
-    fs::write(&file, ontology::render_index(&Tree::load(root, false), &folder)).map_err(|error| error.to_string())
+    write_inside(root, &format!("{folder}/_index.md"), &ontology::render_index(&Tree::load(root, false), &folder))
 }
 
 fn report(findings: &[Finding], required: bool, as_json: bool) -> ExitCode {
