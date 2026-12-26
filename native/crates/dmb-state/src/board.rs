@@ -65,6 +65,8 @@ pub(crate) struct Trunk {
 pub(crate) fn fetched_trunk(root: &Path) -> Result<Trunk, String> {
     let fetched = git(root, &["fetch", "-q", "--prune", "origin"]);
     if fetched.code != 0 { return Err(format!("cannot fetch origin: {}", fetched.stderr.trim())); }
+    // A fetch keeps the old answer when the default branch changes. A remote without one leaves it as it is.
+    git(root, &["remote", "set-head", "origin", "--auto"]);
     let head = git_stdout(root, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
         .and_then(|name| name.trim().strip_prefix("origin/").map(str::to_owned));
     let names = head.into_iter().chain(["main".to_string(), "master".to_string()]);
@@ -291,8 +293,8 @@ impl Board {
 
     /// Sends a job back whose merge of `head` was taken off the trunk again.
     pub fn undone(&mut self, id: &str, head: &str, why: &str) -> Result<(), String> {
-        self.send_back(id, why)?;
-        self.change(|jobs| { find(jobs, id)?.undone = head.into(); Ok(()) })
+        self.change(|jobs| { find(jobs, id)?.undone = head.into(); Ok(()) })?;
+        self.send_back(id, why)
     }
 
     pub fn landed(&mut self, id: &str) -> Result<(), String> {

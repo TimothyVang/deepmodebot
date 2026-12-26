@@ -165,7 +165,7 @@ impl Snapshot {
             let mut payload = self.digest.as_bytes().to_vec();
             if let Some(session) = shared.filter(|s| s.jobs.contains(id)) {
                 payload = self.portable.as_bytes().to_vec();
-                frame(&mut payload, session.head.as_bytes());
+                frame(&mut payload, session.tree.as_bytes());
             }
             frame(&mut payload, id.as_bytes());
             frame(&mut payload, tools.as_bytes());
