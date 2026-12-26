@@ -5136,7 +5136,7 @@ fn take_moved_functions(
     head: &mut HashMap<String, &FunctionMetrics>,
 ) -> HashSet<String> {
     let shape = |f: &FunctionMetrics| {
-        (f.name.clone(), [f.cognitive, f.cyclomatic, f.nesting, f.exits, f.lines, f.params, f.fan_out], f.npath)
+        (f.name.clone(), [f.cognitive, f.cyclomatic, f.nesting, f.exits, f.lines, f.params, f.fan_out], f.npath, f.trivial_wrapper)
     };
     let mut left: HashMap<_, Vec<String>> = HashMap::new();
     for (key, function) in base.iter().filter(|(key, _)| !head.contains_key(*key)) {
@@ -7729,6 +7729,10 @@ def fmt_msg(worse, status, pat):
         assert_eq!(twice.blocking_outliers.len(), 1);
         let grown = compare_function_sets(&at("old.rs", 8), &at("new.rs", 9));
         assert_eq!((grown.blocking_outliers.len(), grown.removed.len()), (1, 1));
+
+        let mut wrapper = at("new.rs", 1);
+        wrapper[0].trivial_wrapper = true;
+        assert_eq!(compare_function_sets(&at("old.rs", 1), &wrapper).new_trivial_wrappers.len(), 1);
     }
 
     #[test]
