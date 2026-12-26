@@ -108,31 +108,44 @@ impl<'a> Changes<'a> {
         Some(diffs.by_path.get(rel).map_or("", |range| &diffs.text[range.clone()]))
     }
 
-    /// Lines the change took out of a file more often than it put them back, trimmed, with how often.
-    pub fn removed_lines(&self) -> HashMap<&str, usize> {
-        let mut removed: HashMap<&str, usize> = HashMap::new();
-        if self.diff("").is_none() {
-            return removed;
-        }
-        let Some(diffs) = self.diffs.get().and_then(Option::as_ref) else { return removed };
-        for range in diffs.by_path.values() {
-            let mut net: HashMap<&str, isize> = HashMap::new();
-            let mut in_hunk = false;
-            for line in diffs.text[range.clone()].lines() {
-                match line.as_bytes().first() {
-                    Some(b'@') => in_hunk = true,
-                    Some(b'd') => in_hunk = false,
-                    Some(b'-') if in_hunk => *net.entry(line[1..].trim()).or_default() += 1,
-                    Some(b'+') if in_hunk => *net.entry(line[1..].trim()).or_default() -= 1,
-                    _ => {}
-                }
-            }
-            for (line, count) in net.into_iter().filter(|(line, count)| *count > 0 && !line.is_empty()) {
-                *removed.entry(line).or_default() += count.unsigned_abs();
-            }
-        }
-        removed
+    /// The text of a file before the change.
+    pub fn before(&self, rel: &str) -> Option<String> {
+        let base = self.base.filter(|_| !self.staged).unwrap_or("HEAD");
+        git_stdout(self.root, &["show", &format!("{base}:{rel}")])
     }
+
+    /// The changed files with what the change did to their lines.
+    pub fn edits(&self) -> Vec<(&str, Vec<Edit<'_>>)> {
+        if self.diff("").is_none() {
+            return Vec::new();
+        }
+        let Some(diffs) = self.diffs.get().and_then(Option::as_ref) else { return Vec::new() };
+        diffs.by_path.iter().map(|(rel, range)| (rel.as_str(), edits_of(&diffs.text[range.clone()]))).collect()
+    }
+}
+
+/// One changed line, trimmed.
+pub enum Edit<'a> {
+    /// With its line number before the change.
+    Removed(usize, &'a str),
+    Added(&'a str),
+}
+
+fn edits_of(section: &str) -> Vec<Edit<'_>> {
+    let mut old_line = None;
+    section.lines().filter_map(|line| {
+        match (line.as_bytes().first()?, old_line) {
+            (b'@', _) => old_line = line.strip_prefix("@@ -").and_then(|rest| rest.split([',', ' ']).next()?.parse::<usize>().ok()),
+            (b'd', _) => old_line = None,
+            (b'-', Some(number)) => {
+                old_line = Some(number + 1);
+                return Some(Edit::Removed(number, line[1..].trim()));
+            }
+            (b'+', Some(_)) => return Some(Edit::Added(line[1..].trim())),
+            _ => {}
+        }
+        None
+    }).collect()
 }
 
 #[cfg(test)]

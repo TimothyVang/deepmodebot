@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Lines taken out of tests excused new ones in product code, and switched-off tests counted as running",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/changes.rs",
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 224,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "462064d6f4ef6d2d40b3d2f23b6c224c442969d4c6f412089ebe7c19c96e8922",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 224,
+    "what": "Let only lines taken out of product code explain product findings, and skip tests behind a cfg that is off"
+  },
+  "name": "Lines taken out of tests excused new ones in product code, and switched-off tests counted as running",
+  "opened_round": 1,
+  "problem_id": "P-14599245",
+  "proposal_id": "r1-s1-462064d6f4",
+  "schema_version": 1
+}

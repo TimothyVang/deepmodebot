@@ -1,9 +1,9 @@
 //! Recognises code that a change only moved. A diff shows moved code as deleted in one place and new
 //! in another, so the diff checks ask here before they report either.
 
-use crate::changes::Changes;
+use crate::changes::{Changes, Edit};
 use crate::reward::{diff_file_hunks, is_real_assert_line};
-use crate::slop::{live_test_lines, read_target_source, statement_length, Finding};
+use crate::slop::{is_test_file, live_test_lines, read_target_source, rust_cfg_test_ranges, statement_length, Finding};
 use crate::util::parallel_map;
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +99,30 @@ fn credit_moved_assertions(changes: &Changes, files: &[String], all: &mut [FileC
     }
 }
 
+/// Which of the wanted lines the change took out of product code more often than it put them back in
+/// the same file. The rules that ask leave tests alone, so a line out of a test explains nothing.
+fn removed_from_product<'a>(changes: &'a Changes, wanted: &HashSet<&str>) -> HashMap<&'a str, usize> {
+    let mut removed: HashMap<&str, usize> = HashMap::new();
+    for (rel, edits) in changes.edits().into_iter().filter(|(rel, _)| !is_test_file(rel)) {
+        if !edits.iter().any(|edit| matches!(edit, Edit::Removed(_, line) if wanted.contains(line))) { continue; }
+        let tests = if !is_rust(rel) { Vec::new() } else {
+            changes.before(rel).map_or_else(|| vec![(0, usize::MAX)], |text| rust_cfg_test_ranges(&text))
+        };
+        let mut net: HashMap<&str, isize> = HashMap::new();
+        for edit in edits {
+            match edit {
+                Edit::Removed(number, line) if !tests.iter().any(|&(start, end)| (start..=end).contains(&number)) => *net.entry(line).or_default() += 1,
+                Edit::Added(line) => *net.entry(line).or_default() -= 1,
+                Edit::Removed(..) => {}
+            }
+        }
+        for (line, count) in net.into_iter().filter(|(_, count)| *count > 0) {
+            *removed.entry(line).or_default() += count.unsigned_abs();
+        }
+    }
+    removed
+}
+
 /// Drops findings about how a line is written when the change took the same line out of another
 /// file. Secrets and every other rule stay.
 pub fn drop_moved_lines(changes: &Changes, files: &[String], all: &[FileChange], findings: &mut Vec<Finding>) {
@@ -106,9 +130,11 @@ pub fn drop_moved_lines(changes: &Changes, files: &[String], all: &[FileChange],
     if !findings.iter().any(movable) {
         return;
     }
-    let mut removed = changes.removed_lines();
     let added: HashMap<(&str, usize), &str> = files.iter().zip(all)
         .flat_map(|(rel, change)| change.added.iter().map(move |(number, line)| ((rel.as_str(), *number), line.trim()))).collect();
+    let wanted: HashSet<&str> = findings.iter().filter(|finding| movable(finding))
+        .filter_map(|finding| added.get(&(finding.file.as_str(), finding.line)).copied()).collect();
+    let mut removed = removed_from_product(changes, &wanted);
     let mut moved: HashSet<(String, usize)> = HashSet::new();
     findings.retain(|finding| {
         if !movable(finding) {
@@ -202,6 +228,10 @@ mod tests {
             ("tests/new.rs", format!("#[ignore]\n{TESTS}"), 3),
             ("tests/new.rs", TESTS.replace("#[test]\n", "#[test]\n#[cfg_attr(windows, ignore = \"slow\")]\n"), 3),
             ("tests/new.rs", format!("#[test]\n#[ignore]\nfn other() {{ run(); }}\n{TESTS}"), 0),
+            ("tests/new.rs", format!("#[cfg(any())]\n{TESTS}"), 3),
+            ("tests/new.rs", format!("#[cfg(any())]\nmod off {{\n{TESTS}}}\n"), 3),
+            ("tests/new.rs", format!("#![cfg(feature = \"slow\")]\n{TESTS}"), 3),
+            ("tests/new.rs", format!("#[cfg(not(windows))]\nmod on {{\n{TESTS}}}\n"), 0),
             ("tests/new.rs", format!("/*\n{TESTS}*/\n"), 3),
             ("tests/new.rs", format!("const T: &str = r#\"\n{TESTS}\"#;\n"), 3),
             ("tests/new.rs", TESTS.replace("#[test]\n", ""), 3),
@@ -260,5 +290,21 @@ mod tests {
         let mut findings = vec![finding("rust-prod-unwrap", 2), finding("rust-prod-unwrap", 5), finding("secret-aws-key", 2)];
         drop_moved_lines(&changes, &files, &all, &mut findings);
         assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), [("rust-prod-unwrap", 5), ("secret-aws-key", 2)]);
+    }
+
+    #[test]
+    fn a_line_taken_out_of_a_test_does_not_excuse_product_code() {
+        let line = "    value.unwrap()";
+        let inline = format!("fn a() {{}}\n#[cfg(test)]\nmod tests {{\n{line}\n}}\n");
+        for (rel, before) in [("tests/a.rs", format!("fn a() {{\n{line}\n}}\n")), ("src/a.rs", inline)] {
+            let repo = repo("moved-from-test", &[(rel, &before)]);
+            write(&repo, &[(rel, "fn a() {}\n"), ("src/b.rs", &format!("fn b() {{\n{line}\n}}\n"))]);
+            let files = vec!["src/b.rs".to_string()];
+            let changes = Changes::new(&repo.0, false, Some("HEAD"));
+            let all = file_changes(&changes, &files);
+            let mut findings = vec![Finding { severity: "P1", rule: "rust-prod-unwrap", file: "src/b.rs".into(), line: 2, message: String::new(), fix: "" }];
+            drop_moved_lines(&changes, &files, &all, &mut findings);
+            assert_eq!(findings.len(), 1, "{rel}");
+        }
     }
 }

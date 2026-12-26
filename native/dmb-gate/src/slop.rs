@@ -1272,6 +1272,24 @@ fn unused_bindings(tokens: &[Token<'_>]) -> Vec<std::ops::Range<usize>> {
     }).collect()
 }
 
+/// Items behind a `cfg` that may never be on. Tests for one platform run there, so those stay.
+fn switched_off(tokens: &[Token<'_>]) -> Vec<std::ops::Range<usize>> {
+    const RUNS_SOMEWHERE: &[&str] = &["test", "unix", "windows", "target_os", "target_family", "all", "not", "<literal>", "=", ",", "(", ")"];
+    (0..tokens.len()).filter_map(|at| {
+        let inner = token_sequence(tokens, at, &["#", "!", "[", "cfg", "("]);
+        if !inner && !token_sequence(tokens, at, &["#", "[", "cfg", "("]) { return None; }
+        let open = at + 1 + usize::from(inner);
+        let close = tokens[open].pair?;
+        let condition = open + 2..close;
+        let runs = condition.clone().all(|word| RUNS_SOMEWHERE.contains(&tokens[word].value))
+            && !condition.clone().any(|word| token_sequence(tokens, word, &["not", "(", "test"]));
+        if runs { return None; }
+        if inner { return Some(0..tokens.len()); }
+        let body = next_top_level(tokens, rust_after_attributes(tokens, at), tokens.len(), &["{", ";"]);
+        Some(at..tokens.get(body).and_then(|start| start.pair).unwrap_or(body) + 1)
+    }).collect()
+}
+
 /// A call by name alone, without a receiver or a path.
 fn plain_call(tokens: &[Token<'_>], at: usize) -> bool {
     token_sequence(tokens, at + 1, &["("]) && at.checked_sub(1).is_none_or(|before| !matches!(tokens[before].value, "." | "::" | "fn"))
@@ -1294,7 +1312,8 @@ fn plain_helpers<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usiz
 /// function inside a test counts only when it is reached too.
 fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<usize> {
     let ranges: Vec<_> = rust_test_ranges(tokens).collect();
-    let mut live: Vec<std::ops::Range<usize>> = (0..tokens.len()).filter_map(|at| {
+    let off = switched_off(tokens);
+    let mut live: Vec<std::ops::Range<usize>> = (0..tokens.len()).filter(|at| !off.iter().any(|item| item.contains(at))).filter_map(|at| {
         let (start, end, _) = test_body(tokens, at, "rs")?;
         let first = rust_before_attributes(tokens, at);
         let header = &tokens[first..next_top_level(tokens, rust_after_attributes(tokens, at), start, &["fn"])];
