@@ -195,7 +195,7 @@ pub(super) fn resolve_tool(root: &Path, token: &str) -> Option<PathBuf> {
         let path = root.join(candidate);
         return (path.is_file() || app_alias(&path)).then_some(path);
     }
-    let path = std::env::var_os("PATH")?;
+    let path = program_folders()?;
     let extensions = if cfg!(windows) {
         std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
             .split(';').map(str::to_owned).collect::<Vec<_>>()

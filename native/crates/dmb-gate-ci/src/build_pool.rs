@@ -160,7 +160,7 @@ impl BuildPool {
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().to_ascii_uppercase().starts_with("SCCACHE_") { command.env_remove(key); }
         }
-        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let paths = program_folders().unwrap_or_default();
         let path = std::env::join_paths(std::iter::once(self.config.cargo.parent().expect("cargo parent").to_owned())
             .chain(std::env::split_paths(&paths))).map_err(|error| error.to_string())?;
         command.env("PATH", path).env("RUSTC", &self.config.rustc)
