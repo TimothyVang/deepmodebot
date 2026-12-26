@@ -26,7 +26,8 @@
   --dg-w: 1.25px;
   --dg-r: var(--r-sm, 8px);
   --dg-halo: 0.08;
-  --dg-ease: cubic-bezier(.2, .7, .2, 1);
+  --ease-dg: cubic-bezier(.2, .7, .2, 1);
+  --duration-dg-fade: 360ms;
   --dg-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 18px -12px rgb(0 0 0 / .22);
   position: relative; display: block; width: 100%; min-width: 0; height: auto;
   font: 500 13px/1.25 var(--font-text, system-ui, sans-serif); color: var(--dg-ink);
@@ -136,8 +137,8 @@
   background: var(--dg-node); color: var(--dg-ink);
   border: 1px solid var(--dg-border); border-radius: calc(var(--dg-r) + 2px);
   box-shadow: var(--dg-shadow);
-  /* a hover steps back at once (220ms); a light fades off a node slowly (900ms) */
-  transition-duration: 220ms, 900ms, 900ms, 900ms, 900ms; transition-timing-function: ease, var(--dg-ease), var(--dg-ease), var(--dg-ease), var(--dg-ease);
+  transition-duration: 220ms, var(--duration-dg-fade), var(--duration-dg-fade), var(--duration-dg-fade), var(--duration-dg-fade);
+  transition-timing-function: ease, var(--ease-dg), var(--ease-dg), var(--ease-dg), var(--ease-dg);
 }
 .dg-node.is-hit {
   border-color: color-mix(in oklab, var(--dg-accent) 55%, var(--dg-border));
@@ -161,14 +162,14 @@
   border-radius: 50%; box-shadow: inset 0 0 0 1.25px color-mix(in oklab, var(--dg-ink) 22%, transparent);
   color: var(--dg-accent-ink); transition: background-color 300ms ease, box-shadow 300ms ease;
 }
-.dg-st svg { width: 10px; height: 10px; opacity: 0; scale: .5; transition: opacity 200ms ease, scale 300ms var(--dg-ease); }
+.dg-st svg { width: 10px; height: 10px; opacity: 0; scale: .5; transition: opacity 200ms ease, scale 300ms var(--ease-dg); }
 .dg-node.is-done > .dg-st { background: var(--dg-accent); box-shadow: none; }
 .dg-node.is-done > .dg-st svg { opacity: 1; scale: 1; }
 /* the same check as a badge on the corner of an icon tile */
 .dg-check {
   position: absolute; top: -5px; right: -5px; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%;
   background: var(--dg-accent); color: var(--dg-accent-ink); box-shadow: 0 0 0 2px var(--dg-node);
-  opacity: 0; scale: .5; transition: opacity 240ms ease, scale 320ms var(--dg-ease);
+  opacity: 0; scale: .5; transition: opacity 240ms ease, scale 320ms var(--ease-dg);
 }
 .dg-check svg { width: 10px; height: 10px; }
 .dg-node.is-done > .dg-check { opacity: 1; scale: 1; }
@@ -238,16 +239,17 @@
 .dg-node:is(.dg-node--core, .dg-node--core-pill)::after { border-color: var(--dg-pulse); opacity: 0; }
 .dg-node:is(.dg-node--core, .dg-node--core-pill).is-hit { border-color: transparent; }
 .dg-node:is(.dg-node--core, .dg-node--core-pill).is-hit::before { border-color: color-mix(in oklab, var(--dg-pulse) 45%, transparent); transition: border-color 160ms ease; }
-.dg-node:is(.dg-node--core, .dg-node--core-pill).is-hit::after { animation: dg-ripple 1100ms cubic-bezier(.2, .6, .3, 1) both; }
+@media (prefers-reduced-motion: no-preference) {
+  .dg:not(.is-still) .dg-node:is(.dg-node--core, .dg-node--core-pill).is-hit::after { animation: dg-ripple 1100ms cubic-bezier(.2, .6, .3, 1) both; }
+}
 .dg-node:is(.dg-node--core, .dg-node--core-pill):not(.is-ink, .is-accent).is-hit { border-color: color-mix(in oklab, var(--dg-accent) 60%, var(--dg-border)); }
 @keyframes dg-ripple { from { opacity: .7; scale: 1; } to { opacity: 0; scale: 1.28; } }
-.dg.is-still .dg-node::after { animation: none !important; opacity: 0 !important; }
 
 /* step and dot: a point on a line */
 .dg-node--step, .dg-node--dot { justify-content: center; padding: 0; gap: 0; border-radius: 50%; box-shadow: none; }
 .dg-node--step { width: 18px; height: 18px; border: 1.5px solid color-mix(in oklab, var(--dg-ink) 24%, transparent); }
 .dg-node--step .dg-dot { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; color: var(--dg-accent-ink); }
-.dg-node--step .dg-dot svg { width: 11px; height: 11px; opacity: 0; scale: .5; transition: opacity 200ms ease, scale 300ms var(--dg-ease); }
+.dg-node--step .dg-dot svg { width: 11px; height: 11px; opacity: 0; scale: .5; transition: opacity 200ms ease, scale 300ms var(--ease-dg); }
 .dg-node--step.is-done { background: var(--dg-accent); border-color: var(--dg-accent); }
 .dg-node--step.is-done .dg-dot svg { opacity: 1; scale: 1; }
 .dg-node--step.is-hit { box-shadow: 0 0 0 5px color-mix(in oklab, var(--dg-accent) 16%, transparent); }
@@ -275,10 +277,10 @@
 .dg-sys__head .dg-meta { margin-left: auto; }
 .dg-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 30px; margin: 0 4px; padding: 0 8px;
-  border-radius: calc(var(--dg-r) - 2px); font-size: 12.5px; font-weight: 450; transition: background-color 900ms var(--dg-ease);
+  border-radius: calc(var(--dg-r) - 2px); font-size: 12.5px; font-weight: 450; transition: background-color var(--duration-dg-fade) var(--ease-dg);
 }
 .dg-row:first-of-type { margin-top: 4px; }
-.dg-row .dg-meta { transition: color 900ms var(--dg-ease); }
+.dg-row .dg-meta { transition: color var(--duration-dg-fade) var(--ease-dg); }
 .dg-row.is-hit { background: color-mix(in oklab, var(--dg-accent) 10%, transparent); transition-duration: 160ms; }
 .dg-row.is-hit .dg-meta { color: var(--dg-accent); transition-duration: 160ms; }
 
@@ -356,6 +358,7 @@
   background: var(--bg, #fff); color: var(--ink, #111);
   box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 4px 12px -4px rgb(0 0 0 / .28);
 }
+button.loop-pause.dg-pause:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 :where(button.loop-pause.dg-pause) svg { display: block; width: 14px; height: 14px; fill: currentColor; }
 :where(button.loop-pause.dg-pause.is-paused) svg { margin-left: 1px; }
 

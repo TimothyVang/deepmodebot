@@ -90,3 +90,8 @@
 @media (max-width: 639px) {
   .ui-win, .ui-win--compact { width: 100%; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-win :is(.ui-win__row, .ui-win__st) { transition: none; }
+  .ui-win .ui-win__st.is-work::before { animation: none; }
+}

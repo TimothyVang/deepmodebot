@@ -114,8 +114,13 @@ html:not([data-motion="off"]) .footer ul a:hover { color: var(--ink); }
     transform: translateY(-6px);
     transition: opacity var(--m-close) var(--m-ease), transform var(--m-close) var(--m-ease), visibility 0s linear var(--m-close);
   }
-  html:not([data-motion="off"]) .nav__item:is(:hover, :focus-within) > .nav__menu {
+  html:not([data-motion="off"]) .nav__item:focus-within > .nav__menu {
     transition: opacity var(--m-panel) var(--m-ease) 150ms, transform var(--m-panel) var(--m-ease) 150ms, visibility 0s linear 150ms;
+  }
+  @media (hover: hover) {
+    html:not([data-motion="off"]) .nav__item:hover > .nav__menu {
+      transition: opacity var(--m-panel) var(--m-ease) 150ms, transform var(--m-panel) var(--m-ease) 150ms, visibility 0s linear 150ms;
+    }
   }
   /* .m-menu-open comes on when the first panel starts to show (150ms): from then the next word swaps
      the panel at once. Duration and delay go to 0, the properties stay listed, so the panel that is
@@ -248,11 +253,14 @@ html:not([data-motion="off"]) .field :is(input, select, textarea):focus, .m-inpu
 [data-m-loop] > .stage:is(.stage--fade-b, .stage--fade-br) { bottom: var(--m-safe); }
 /* on a phone (as ui.js does) and under reduced motion a loop holds its finished picture: the frame at
    --m-still (0-1) of the cycle, set on the loop where the picture is complete */
-@media (max-width: 639px) {
-  [data-m-loop] * { animation-duration: var(--m-cycle) !important; animation-delay: calc(-1 * var(--m-still) * var(--m-cycle)) !important;
-                    animation-play-state: paused !important; }
+@media (max-width: 639px), (prefers-reduced-motion: reduce) {
+  [data-m-loop] * {
+    animation-duration: var(--m-cycle) !important;
+    animation-delay: calc(-1 * var(--m-still) * var(--m-cycle)) !important;
+    animation-play-state: paused !important;
+  }
 }
-[data-m-loop].is-m-off *, [data-m-loop].is-m-paused * { animation-play-state: paused !important; }
+[data-m-loop]:is(.is-m-off, .is-m-paused) * { animation-play-state: paused !important; }
 
 /* ---------------------------------------------------------------- the hero's entrance */
 /* Once on load the hero enters (motion.js enter(), motion.md): the h1 line by line out of word masks,
@@ -276,13 +284,13 @@ html:not([data-motion="off"]) .field :is(input, select, textarea):focus, .m-inpu
   html.m-enter:not([data-motion="off"]) .hero[data-enter]:not([data-enter="off"], .is-still)
     :is(:is([data-enter-media], .hero__bg, .hero__media, .hero__stage, .hero__art, .hero__window, .hero-visual, .ly-collage):is(img, picture, video),
         :is([data-enter-media], .hero__bg, .hero__media, .hero__stage, .hero__art, .hero__window, .hero-visual, .ly-collage) > :is(img, picture, video, .frame__img)) {
-    transition: scale 1100ms var(--m-ease-enter), clip-path 1100ms var(--m-ease-enter);
+    transition: scale 480ms var(--m-ease-enter), clip-path 480ms var(--m-ease-enter);
   }
   /* the clip's resting value, kept below the waiting rule's weight so that one wins while it applies */
   .hero[data-enter] :is([data-enter-media], .hero__bg, .hero__media, .hero__stage, .hero__art, .hero__window, .hero-visual, .ly-collage):is(img, picture, video) { clip-path: inset(0); }
   html.m-enter:not([data-motion="off"]) .hero[data-enter]:not([data-enter="off"], .is-still)
     :is([data-enter-media], .hero__bg, .hero__media, .hero__stage, .hero__art, .hero__window, .hero-visual, .ly-collage):not(img, picture, video, :has(> :is(img, picture, video, .frame__img))) {
-    transition: scale 900ms var(--m-ease-enter);
+    transition: scale 360ms var(--m-ease-enter);
   }
   html.m-enter:not(.m-enter-done, [data-motion="off"]) .hero[data-enter]:not([data-enter="off"], .is-entering, .is-entered)
     :is(:is([data-enter-media], .hero__bg, .hero__media, .hero__stage, .hero__art, .hero__window, .hero-visual, .ly-collage):is(img, picture, video),
@@ -299,12 +307,22 @@ html:not([data-motion="off"]) .field :is(input, select, textarea):focus, .m-inpu
 
 /* ---------------------------------------------------------------- reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-motion="off"]) .card:hover, html:not([data-motion="off"]) .card--open:hover > .panel,
-  html:not([data-motion="off"]) :is(a, .card:has(a), .m-zoom):hover :is(.frame__img, .tile__media > img, img, video),
-  html:not([data-motion="off"]) .btn:is(:hover, :active), html:not([data-motion="off"]) :is(.btn--arrow, .link):hover::after,
-  :is(a, button):hover > .m-arrow :is(.m-arrow__head, .m-arrow__stem) { transform: none !important; }
+  @media (hover: hover) {
+    html:not([data-motion="off"]) .card:hover,
+    html:not([data-motion="off"]) .card:not(.card--open, .card--plan, .m-nolift):hover,
+    html:not([data-motion="off"]) .card--open:hover > .panel,
+    html:not([data-motion="off"]) .card--open:not(.m-nolift):hover > .panel,
+    html:not([data-motion="off"]) :is(a, .card:has(a), .m-zoom):hover :is(.frame__img, .tile__media > img, img, video),
+    html:not([data-motion="off"]) :is(.btn, .btn--xl):hover,
+    html:not([data-motion="off"]) :is(.btn--arrow, .link):hover::after,
+    :is(a, button):hover > .m-arrow :is(.m-arrow__head, .m-arrow__stem) { transform: none; transition: none; }
+    html:not([data-motion="off"]) .nav__item:hover > .nav__menu { transform: none; }
+  }
+  html:not([data-motion="off"]) .btn:active,
+  html:not([data-motion="off"]):is([data-buttons="arrow"], [data-buttons="block"]) .btn--secondary:active { transform: none; transition: none; }
   .m-arrow__stem { opacity: 1; transform: none; }
-  html:not([data-motion="off"]) .nav__menu { transform: none !important; }
+  html:not([data-motion="off"]) .nav__menu,
+  html:not([data-motion="off"]) .nav__item:focus-within > .nav__menu { transform: none; }
   /* the controls keep their state and their colour change, without travel: the tab pill and the switch
      knob jump, the tick fades in at full size, the underline is drawn at once */
   .m-tab-ind { transition: none; }
@@ -316,6 +334,4 @@ html:not([data-motion="off"]) .field :is(input, select, textarea):focus, .m-inpu
   /* a press still shows, as a deeper tone instead of a move */
   html:not([data-motion="off"]) .btn--primary:active { background: color-mix(in oklab, var(--action) 74%, var(--bg)); }
   html:not([data-motion="off"]) .btn--secondary:active { background: color-mix(in oklab, var(--bg) 86%, var(--ink)); }
-  [data-m-loop] * { animation-duration: var(--m-cycle) !important; animation-iteration-count: infinite !important;
-                    animation-delay: calc(-1 * var(--m-still) * var(--m-cycle)) !important; animation-play-state: paused !important; }
 }

@@ -142,18 +142,26 @@ function reportMissing(spec, base) {
     }
   }, 600);
 }
+async function readIcon(url, source) {
+  if (/\.(png|jpe?g|webp|avif)(\?|$)/i.test(url)) return { img: url };
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const svg = await response.text();
+    return /<svg[\s>]/i.test(svg) ? { ...source, svg } : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadIcon(spec, base) {
   const key = base + '|' + spec;
   if (iconCache.has(key)) return iconCache.get(key);
   const src = iconSource(spec, base);
   const p = (async () => {
-    for (const url of src.urls) {
-      if (/\.(png|jpe?g|webp|avif)(\?|$)/i.test(url)) return { img: url };
-      try {
-        const r = await fetch(url);
-        if (r.ok) { const t = await r.text(); if (/<svg[\s>]/i.test(t)) return { ...src, svg: t }; }
-      } catch { /* next */ }
-    }
+    const [primary, fallback] = src.urls;
+    const icon = await readIcon(primary, src) ?? (fallback ? await readIcon(fallback, src) : null);
+    if (icon) return icon;
     // a page opened from file:// cannot fetch: an <img> still shows the colour mark
     if (location.protocol === 'file:' && src.set !== 'ui') return { img: src.urls[0] };
     reportMissing(spec, base);
@@ -1629,10 +1637,24 @@ class Diagram {
 
 /* ================================================================ public */
 const instances = new Set();
-let presetsP = null;
+const presetRequests = new Map();
+async function fetchPresetCatalog(source) {
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`Preset request failed (${response.status})`);
+  const data = await response.json();
+  return data.presets || data;
+}
+
 function presets(url) {
-  if (!presetsP || url) presetsP = fetch(url || new URL('presets.json', HERE)).then(r => r.json()).then(j => j.presets || j);
-  return presetsP;
+  const source = url ? new URL(url, globalThis.document?.baseURI ?? HERE) : new URL('presets.json', HERE);
+  const key = url ? source.href : null;
+  const pending = presetRequests.get(key);
+  if (pending) return pending;
+  const request = fetchPresetCatalog(source);
+  const release = () => presetRequests.delete(key);
+  request.then(url ? release : undefined, release);
+  presetRequests.set(key, request);
+  return request;
 }
 function mount(el, spec, opts) {
   const old = [...instances].find(d => d.el === el);
@@ -1651,28 +1673,59 @@ function fallbackList(el, text) {
   const ul = h('ul', 'dg-fallback', el);
   names.forEach(t => h('li', '', ul, t));
 }
+function diagramInput(el) {
+  return { el, value: (el.dataset.diagram || '').trim(),
+    inline: el.querySelector(':scope > script[type="application/json"]') };
+}
+
+function needsPreset({ value, inline }) {
+  return value && !inline && !value.startsWith('{');
+}
+
+function renderInput({ el, value: v, inline }, opts, catalog, presetError) {
+  let spec = null;
+  try {
+    if (inline) spec = JSON.parse(inline.textContent);
+    else if (v.startsWith('{')) spec = JSON.parse(v);
+    else if (v) {
+      if (presetError) throw presetError;
+      if (Object.hasOwn(catalog, v)) spec = structuredClone(catalog[v]);
+    }
+  } catch (err) {
+    console.error(`diagram.js: the spec on this element is not valid JSON (${err.message}). A label with ' or " in it: put the spec in a <script type="application/json"> inside the .dg instead of data-diagram='{...}'.`, el);
+  }
+  if (!spec) {
+    if (!(v.startsWith('{') || inline)) console.error(`diagram.js: no preset called "${v}" (presets.json)`, el);
+    fallbackList(el, inline ? inline.textContent : v);
+    return null;
+  }
+  if (el.dataset.diagramOpts) { try { Object.assign(spec, JSON.parse(el.dataset.diagramOpts)); } catch { /* ignore */ } }
+  return mount(el, spec, opts);
+}
+
 async function auto(root = document, opts = {}) {
-  const els = [...root.querySelectorAll('[data-diagram]')];
+  const elements = [...root.querySelectorAll('[data-diagram]')];
   const out = [];
-  for (const el of els) {
-    let spec = null;
-    const v = (el.dataset.diagram || '').trim();
-    const inline = el.querySelector(':scope > script[type="application/json"]');
-    try {
-      if (inline) spec = JSON.parse(inline.textContent);
-      else if (v.startsWith('{')) spec = JSON.parse(v);
-      else if (v) { const all = await presets(opts.presets); spec = all[v] && JSON.parse(JSON.stringify(all[v])); }
-    } catch (err) {
-      // usually a label with an apostrophe inside data-diagram='{...}', which ends the attribute there
-      console.error(`diagram.js: the spec on this element is not valid JSON (${err.message}). A label with ' or " in it: put the spec in a <script type="application/json"> inside the .dg instead of data-diagram='{...}'.`, el);
+  let index = 0;
+  let firstNamed;
+  for (; index < elements.length; index++) {
+    const input = diagramInput(elements[index]);
+    if (needsPreset(input)) {
+      firstNamed = input;
+      break;
     }
-    if (!spec) {
-      if (!(v.startsWith('{') || inline)) console.error(`diagram.js: no preset called "${v}" (presets.json)`, el);
-      fallbackList(el, inline ? inline.textContent : v);
-      continue;
-    }
-    if (el.dataset.diagramOpts) { try { Object.assign(spec, JSON.parse(el.dataset.diagramOpts)); } catch { /* ignore */ } }
-    out.push(mount(el, spec, opts));
+    const diagram = renderInput(input, opts);
+    if (diagram) out.push(diagram);
+  }
+  if (!firstNamed) return out;
+
+  let catalog, presetError;
+  try { catalog = await presets(opts.presets); } catch (error) { presetError = error; }
+  const first = renderInput(firstNamed, opts, catalog, presetError);
+  if (first) out.push(first);
+  for (index++; index < elements.length; index++) {
+    const diagram = renderInput(diagramInput(elements[index]), opts, catalog, presetError);
+    if (diagram) out.push(diagram);
   }
   return out;
 }

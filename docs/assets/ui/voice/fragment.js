@@ -5,7 +5,7 @@
 // - dark surface: a live orb-sphere from ../effects (a pale nebula with specks of light in a dark disc);
 // - light surface: the CSS pearl, no WebGL at all.
 // opts.lines: the captions; opts.orb: false keeps the CSS pearl on dark too; opts.orbParams tunes the live orb.
-import { loop, isStill, withLoop } from '../ui.js';
+import { loop, isStill, reduced, withLoop } from '../ui.js';
 
 
 // the surface the fragment actually paints (any CSS colour, relative colours too), read through a canvas
@@ -24,11 +24,15 @@ function isDarkSurface(el) {
   } catch { return false; }
 }
 
-export default function init(root, opts = {}) {
-  const cap = root.querySelector('[data-voice-cap]'), time = root.querySelector('[data-voice-time]');
-  const lines = opts.lines || [cap ? cap.textContent.trim() : ''];
+function ownOrb(root, opts) {
   const orb = root.querySelector('[data-voice-orb]');
   let fxCtl = null, fxMod = null, alive = true, want = 0;
+  const preference = matchMedia('(prefers-reduced-motion: reduce)');
+  const clearOrb = () => {
+    fxCtl?.destroy();
+    fxCtl = null;
+    orb?.classList.remove('has-fx');
+  };
   const orbPalette = () => {
     const pal = fxMod.default.readPalette(root);
     // a pale, nearly neutral light: the ink with a trace of the surface, so the orb never takes a hue
@@ -36,56 +40,89 @@ export default function init(root, opts = {}) {
   };
   async function sync() {
     const n = ++want;
-    const dark = opts.orb !== false && orb && isDarkSurface(root);
-    if (!dark) {
-      if (fxCtl) { fxCtl.destroy(); fxCtl = null; }
-      if (orb) orb.classList.remove('has-fx');
+    if (reduced() || opts.orb === false || !orb || !isDarkSurface(root)) {
+      clearOrb();
       return;
     }
     try {
       fxMod = fxMod || await import(new URL('../../effects/fx.js', import.meta.url).href);
       if (!alive || n !== want) return;
       if (fxCtl) { fxCtl.setPalette(orbPalette()); return; }
-      fxCtl = await fxMod.default.mount(orb, 'orb-sphere', {
+      const effect = await fxMod.default.load('orb-sphere');
+      if (!alive || n !== want || reduced()) return;
+      const mounted = await fxMod.default.mount(orb, effect, {
         palette: orbPalette(),
         params: { size: 0.5, rim: 0.7, glow: 0.12, stars: 46, innerContrast: 0.6, speed: 0.06, pulse: 0, calm: 0, orbX: 0.5, orbY: 0.5, ...(opts.orbParams || {}) },
         seed: 12,
       });
-      if (!alive || n !== want) { fxCtl.destroy(); fxCtl = null; return; }
+      if (!alive || n !== want || reduced()) { mounted.destroy(); return; }
+      fxCtl = mounted;
       orb.classList.add('has-fx');
       // held still (data-ui-still) or paused: the orb holds one frame too
       if (isStill(root) || root.classList.contains('is-ui-paused')) fxCtl.pause();
     } catch { /* no effects next to ui: the pearl stays */ }
   }
+  preference.addEventListener('change', sync);
   sync();
+  return {
+    repaint: sync,
+    destroy() {
+      alive = false;
+      preference.removeEventListener('change', sync);
+      clearOrb();
+    },
+  };
+}
+
+export default function init(root, opts = {}) {
+  const cap = root.querySelector('[data-voice-cap]'), time = root.querySelector('[data-voice-time]');
+  const lines = opts.lines || [cap ? cap.textContent.trim() : ''];
+  const orb = ownOrb(root, opts);
   // the timer counts on from the time as written (mm:ss); one it cannot read is left as it is
   const t0 = time ? time.textContent.trim().match(/^(\d+):(\d{2})$/) : null;
   const secs0 = t0 ? +t0[1] * 60 + +t0[2] : null;
   let secs = secs0;
   const clock = () => { if (secs == null) return; const m = Math.floor(secs / 60), s = secs % 60; time.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; };
-  const esc = w => w.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const wordsOf = line => line.split(/\s+/).filter(Boolean);
-  const say = (line, k) => {
-    if (!cap) return;
-    cap.innerHTML = wordsOf(line).map((w, i) => `<span${i < k ? '' : ' class="is-off"'}>${esc(w)}</span>`).join(' ');
+  const renderCaption = (line, dim) => {
+    const words = line.split(/\s+/).filter(Boolean);
+    if (!cap) return words.length;
+    const content = document.createDocumentFragment();
+    for (const word of words) {
+      if (content.hasChildNodes()) content.append(' ');
+      const span = document.createElement('span');
+      span.textContent = word;
+      span.classList.toggle('is-off', dim);
+      content.append(span);
+    }
+    cap.replaceChildren(content);
+    return words.length;
   };
   let k = 0;
   const ctl = loop(root, async api => {
     const line = lines[k++ % lines.length];
-    const n = wordsOf(line).length;
+    const n = renderCaption(line, true);
     const per = Math.max(40, Math.min(110, 720 / Math.max(1, n)));
-    say(line, 0);
     root.classList.add('is-talking');
     await api.wait(400);
-    for (let j = 1; j <= n; j++) { say(line, j); await api.wait(per); }
+    if (cap && n) {
+      let shown = 0;
+      await api.tween(per * n, progress => {
+        const target = Math.min(n, Math.floor(progress * n) + 1);
+        while (shown < target) cap.children[shown++].classList.remove('is-off');
+      }, progress => progress);
+    } else if (n) {
+      await api.wait(per * n);
+    }
     await api.wait(Math.max(1000, 1970 - per * n));
     root.classList.remove('is-talking');
     if (secs != null) { secs += 3; clock(); }
     await api.wait(380);
-  }, { still: () => { k = 0; secs = secs0; root.classList.remove('is-talking'); say(lines[0], 999); clock(); } });
+  }, { still: () => { k = 0; secs = secs0; root.classList.remove('is-talking'); renderCaption(lines[0], false); clock(); } });
   return {
-    ...withLoop(ctl, () => { alive = false; ctl.destroy(); if (fxCtl) fxCtl.destroy(); }),
-    // after a theme change: the live orb takes the new colours, or gives way to the pearl (and back)
-    repaint() { sync(); },
+    ...withLoop(ctl, () => {
+      ctl.destroy();
+      orb.destroy();
+    }),
+    repaint: orb.repaint,
   };
 }

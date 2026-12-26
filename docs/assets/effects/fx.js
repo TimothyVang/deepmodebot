@@ -14,6 +14,9 @@
 export const VERSION = '1.0.0';
 const HAS_DOM = typeof window !== 'undefined' && typeof document !== 'undefined';
 
+let mountDprCap;
+let mountDisablesAdaptive = false;
+
 export const config = {
   maxDpr: 1.75,        // device-pixel-ratio cap for shader canvases (crisp effects may pass their own)
   maxLive: 14,         // live WebGL contexts kept at once; idle off-screen ones are released
@@ -617,7 +620,10 @@ export function shader(el, spec) {
   let palette = normalizePalette(spec.palette);
   const seed = hashSeed(spec.seed ?? 1);
   const crisp = !!spec.crisp;
-  const maxDpr = spec.maxDpr ?? config.maxDpr;
+  const adaptiveDisabled = mountDisablesAdaptive;
+  const maxDpr = mountDprCap == null
+    ? spec.maxDpr ?? config.maxDpr
+    : Math.min(spec.maxDpr ?? mountDprCap, mountDprCap);
   // released: no WebGL context right now (before the element is first seen, or freed by the budget)
   let canvas = null, gl = null, gl2 = false, prog = null, buf = null, locs = {}, lost = false, released = true;
   let width = 0, height = 0, dpr = 1, scale = 1, dirty = true, shown = false, fallbackOn = false;
@@ -751,7 +757,7 @@ export function shader(el, spec) {
     setU('u_mouse', [mouse[0] * canvas.width, (1 - mouse[1]) * canvas.height, mouse[2]]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (!shown) { shown = true; canvas.style.opacity = '1'; }
-    if (config.adaptive && !crisp && dt > 0 && lc.running) adapt(dt);
+    if (config.adaptive && !adaptiveDisabled && !crisp && dt > 0 && lc.running) adapt(dt);
   }
 
   function adapt(dt) {
@@ -881,26 +887,43 @@ export function load(id) {
   Mount one effect on el. effect is an id or an effect object.
   Returns a controller: { id, el, seed, params, palette, destroy, pause, resume, set(params), setPalette(p), info }
 */
-export async function mount(el, effect, { palette, params, seed } = {}) {
+export async function mount(el, effect, { palette, params, seed, maxDpr, adaptive } = {}) {
   const e = typeof effect === 'string' ? await load(effect) : effect;
   if (el.__fx) el.__fx.destroy();
   const pal = normalizePalette(palette || readPalette(el));
   const s = seed == null || seed === '' ? Math.floor(Math.random() * 10000) : seed;
   const p = resolveParams(e.params, compose(e, params, s));
-  const c = e.mount(el, { palette: pal, params: p, seed: s });
+  const previousCap = mountDprCap;
+  const effectiveCap = maxDpr == null ? previousCap : Math.min(previousCap ?? Infinity, maxDpr);
+  const previousAdaptive = mountDisablesAdaptive;
+  const adaptiveDisabled = previousAdaptive || adaptive === false;
+  let c;
+  mountDprCap = effectiveCap;
+  mountDisablesAdaptive = adaptiveDisabled;
+  try {
+    c = e.mount(el, { palette: pal, params: p, seed: s });
+  } finally {
+    mountDprCap = previousCap;
+    mountDisablesAdaptive = previousAdaptive;
+  }
   const api = {
     id: e.id, effect: e, el, seed: s, params: p, palette: pal,
     pause: () => c.pause(),
     resume: () => c.resume(),
-    destroy() { c.destroy(); if (el.__fx === api) delete el.__fx; el.removeAttribute('data-fx-mounted'); },
+    destroy() {
+      if (el.__fx !== api) return;
+      c.destroy();
+      delete el.__fx;
+      el.removeAttribute('data-fx-mounted');
+    },
     set(next) {
       if (c.set) { api.params = c.set(resolveParams(e.params, { ...api.params, ...next })) || resolveParams(e.params, { ...api.params, ...next }); return api; }
-      return mount(el, e, { palette: api.palette, params: { ...api.params, ...next }, seed: s });
+      return mount(el, e, { palette: api.palette, params: { ...api.params, ...next }, seed: s, maxDpr: effectiveCap, adaptive: !adaptiveDisabled });
     },
     setPalette(next) {
       const np = normalizePalette({ ...api.palette, ...next });
       if (c.setPalette) { c.setPalette(np); api.palette = np; return api; }
-      return mount(el, e, { palette: np, params: api.params, seed: s });
+      return mount(el, e, { palette: np, params: api.params, seed: s, maxDpr: effectiveCap, adaptive: !adaptiveDisabled });
     },
     get info() { return c.info || null; },
   };

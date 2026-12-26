@@ -57,15 +57,16 @@
 .ui-diff.is-applied .ui-diff__stat .ui-diff__now { display: inline; }
 
 /* the lines: old number, new number, then the code with its sign */
+.ui-diff { --duration-diff-highlight: 240ms; }
 .ui-diff__lines { padding: 0 0 8px; }
 .ui-diff__ln {
   position: relative; display: grid; grid-template-columns: var(--d-gut) var(--d-gut) minmax(0, 1fr);
   font: 12px/20px var(--d-mono); color: color-mix(in oklab, var(--u-ink) 68%, var(--u-bg));
-  transition: background-color 240ms var(--u-ease);
+  transition: background-color var(--duration-diff-highlight) var(--u-ease);
 }
 .ui-diff__ln > i {
   font-style: normal; font-size: 11px; text-align: right; padding-right: 10px; color: var(--u-muted); background: var(--d-ctx-gut);
-  user-select: none; transition: background-color 240ms var(--u-ease), color 240ms var(--u-ease);
+  user-select: none; transition: background-color var(--duration-diff-highlight) var(--u-ease), color var(--duration-diff-highlight) var(--u-ease);
 }
 .ui-diff__code { position: relative; padding: 0 14px 0 20px; white-space: pre; overflow: hidden; }
 .ui-diff__code::before { content: ""; position: absolute; left: 6px; top: 0; width: 10px; text-align: center; text-indent: 0; user-select: none; }
@@ -77,7 +78,7 @@
 .ui-diff__ln.is-add { background: var(--d-add-bg); }
 .ui-diff__ln.is-add > i { background: var(--d-add-gut); color: var(--d-add-ink); }
 .ui-diff__ln.is-add .ui-diff__code::before { content: "+"; color: var(--d-add-ink); }
-.ui-diff mark.ui-diff__w { color: inherit; background: none; border-radius: 3px; padding: 1px 0; transition: background-color 240ms var(--u-ease); }
+.ui-diff mark.ui-diff__w { color: inherit; background: none; border-radius: 3px; padding: 1px 0; transition: background-color var(--duration-diff-highlight) var(--u-ease); }
 .ui-diff .is-del mark.ui-diff__w, .ui-diff.is-applied .is-target mark.ui-diff__w { background: var(--d-del-w); }
 .ui-diff .is-add mark.ui-diff__w { background: var(--d-add-w); }
 /* the suggestion: an added line under the reviewed one, folded away until it is applied */
@@ -197,4 +198,8 @@
 /* phone: the diff takes the panel's width (cards.css); the queries above lay it out */
 @media (max-width: 639px) {
   .ui-diff { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-diff *, .ui-diff *::before, .ui-diff *::after { transition: none !important; animation: none !important; }
 }

@@ -678,7 +678,10 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 /* the words take no pill or fill (ST-08, ST-11): a 2px line draws under the word from the left on hover and focus and leaves to the right */
 .nav__link::before { content: ""; position: absolute; left: var(--s-3); right: var(--s-3); bottom: -2px; height: 2px; border-radius: 2px; background: currentColor;
   transform: scaleX(0); transform-origin: right; transition: transform var(--dur) var(--ease); pointer-events: none; }
-.nav__link:hover::before, .nav__link:focus-visible::before, .nav__item:hover > .nav__link::before, .nav__item:focus-within > .nav__link::before { transform: scaleX(1); transform-origin: left; }
+.nav__link:focus-visible::before, .nav__item:focus-within > .nav__link::before { transform: scaleX(1); transform-origin: left; }
+@media (hover: hover) {
+  .nav__link:hover::before, .nav__item:hover > .nav__link::before { transform: scaleX(1); transform-origin: left; }
+}
 .nav__actions > .nav__link::before { left: var(--s-2); right: var(--s-2); }
 .nav__link .chev { width: 12px; height: 12px; opacity: .6; transition: transform var(--dur) var(--ease); }
 /* the page you are on: a 2px bar under its word (still, the same inset as the hover line) */
@@ -698,10 +701,16 @@ html:not([data-tone="dark"]) :is(.frame--cta, .frame--lit, .footer--statement) {
 }
 @media (min-width: 1024px) {
   /* hover opens the full-width panel after 150ms of intent; a click on the word goes to its page */
-  .nav__item:hover > .nav__menu, .nav__item:focus-within > .nav__menu {
+  .nav__item:focus-within > .nav__menu {
     opacity: 1; visibility: visible; transform: none; transition-duration: 200ms, 200ms, 0s; transition-delay: 150ms, 150ms, 150ms;
   }
-  .nav__item:hover > .nav__link .chev, .nav__item:focus-within > .nav__link .chev { transform: rotate(180deg); }
+  .nav__item:focus-within > .nav__link .chev { transform: rotate(180deg); }
+  @media (hover: hover) {
+    .nav__item:hover > .nav__menu {
+      opacity: 1; visibility: visible; transform: none; transition-duration: 200ms, 200ms, 0s; transition-delay: 150ms, 150ms, 150ms;
+    }
+    .nav__item:hover > .nav__link .chev { transform: rotate(180deg); }
+  }
 }
 .menu-col { display: grid; gap: var(--s-2); align-content: start; }
 .menu-col > .t-label { color: var(--muted); margin-bottom: var(--s-2); }
@@ -1307,9 +1316,16 @@ main > .photo-band--hero:first-child > .photo-band__text { padding-top: calc(var
 .enter { animation: none; }
 @keyframes fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  /* a card loop of motion.css ([data-m-loop]) holds its own finished frame */
-  :not([data-m-loop], [data-m-loop] *), ::before, ::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important;
-                           transition-duration: .001ms !important; scroll-behavior: auto !important; }
+  :not([data-m-loop], [data-m-loop] *), ::before, ::after {
+    animation-duration: .001ms !important;
+    transition-duration: .001ms !important;
+  }
+  [data-m-loop] * { --reduced-animation-iterations: infinite; }
+  ::before, ::after { --reduced-animation-iterations: 1; }
+  :not([data-m-loop]), [data-m-loop] *, ::before, ::after {
+    animation-iteration-count: var(--reduced-animation-iterations, 1) !important;
+  }
+  html, body { scroll-behavior: auto; }
 }
 
 /* ---------------------------------------------------------------- helpers */

@@ -51,3 +51,9 @@
   .ui-file__name { white-space: normal; overflow: visible; text-wrap: balance; }
 }
 .ui-file :is(.ui-file__name, .ui-file__kind).is-cut { visibility: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-files :is(.ui-file, .ui-file__bar, .ui-file__check),
+  .ui-files.is-reset .ui-file__check,
+  .ui-files .ui-file.is-reading .ui-file__bar i { transition: none; }
+}

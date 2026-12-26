@@ -41,17 +41,18 @@ export default function init(root, opts = {}) {
   const still = () => { k = 0; current(live[0]); place(live[0]); note.classList.add('is-on'); };
   // one cycle (2.74 s): two marks in turn. The note fades out, takes the next mark's words and place
   // while hidden, and fades in as the mark's sweep ends; the second is held 0.38 s
-  return loop(root, async api => {
+  function* annotations() {
     for (let n = 0; n < 2; n++) {
       const i = live[++k % live.length];
       note.classList.remove('is-on');
       marks[i].classList.remove('is-on');
-      await api.wait(240);
+      yield [240];
       current(i);
       place(i);
-      await api.wait(220);
+      yield [220];
       note.classList.add('is-on');
-      await api.wait(n < 1 ? 1440 : 380);
+      yield [n < 1 ? 1440 : 380];
     }
-  }, { still });
+  }
+  return loop(root, api => api.cues(annotations()), { still });
 }

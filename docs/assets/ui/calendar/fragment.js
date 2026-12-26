@@ -65,12 +65,19 @@ export default function init(root) {
     await api.wait(380);
     if (days) days.classList.remove('is-clearing');
     if (row(start)) now(start);
-    for (let d = start + 1; d <= end; d++) {
-      await api.wait(step);
-      show(start, d);
-      point(d);
-      const r = row(d);
-      if (r) { r.classList.remove('is-dim'); now(d); }
+    const span = Math.floor(end - start);
+    if (span > 0) {
+      let day = start;
+      await api.tween(step * span, progress => {
+        const target = start + Math.floor(progress * span);
+        if (target === day) return;
+        while (day < target) {
+          const r = row(++day);
+          if (r) { r.classList.remove('is-dim'); now(day); }
+        }
+        show(start, day);
+        point(day);
+      }, progress => progress);
     }
     await api.wait(380);
     if (mark) {

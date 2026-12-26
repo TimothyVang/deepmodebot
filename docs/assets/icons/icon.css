@@ -101,6 +101,7 @@
 :is(.ground-inverse, .ic-dark) :is(.ic-chip, .ic-file) > img.ic-paper { filter: invert(1); }
 .ic-chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
 a.ic-chip:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+a:is(.ic-chip, .ic-cell):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 /* ------------------------------------------------------------ list row: tile, text, a value at the end */
 .ic-list { display: grid; }

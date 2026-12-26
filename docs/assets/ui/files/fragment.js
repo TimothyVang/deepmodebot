@@ -5,6 +5,48 @@
 // its first number counts up to the number as written (a line with no number is left alone).
 import { loop, withLoop } from '../ui.js';
 
+function observeLabelClipping(root) {
+  const labels = root.querySelectorAll('.ui-file__name, .ui-file__kind');
+  const clipBox = () => {
+    for (let el = root.parentElement; el && el !== document.body; el = el.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(el);
+      if (overflowX !== 'visible' || overflowY !== 'visible') return el;
+    }
+    return null;
+  };
+  function trim() {
+    frame = null;
+    const box = clipBox();
+    if (!box) return;
+    const bounds = box.getBoundingClientRect();
+    labels.forEach(label => label.classList.remove('is-cut'));
+    for (const label of labels) {
+      const { width, right, left, bottom } = label.getBoundingClientRect();
+      if (width > 0 && (right > bounds.right - 1 || left < bounds.left + 1 || bottom > bounds.bottom - 1)) {
+        cut.push(label);
+      }
+    }
+    for (const label of cut) label.classList.add('is-cut');
+    cut.length = 0;
+  }
+  const cut = [];
+  let frame = null, stopped = false;
+  const schedule = () => {
+    if (!stopped) frame ??= requestAnimationFrame(trim);
+  };
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+  observer?.observe(root);
+  const box = clipBox();
+  if (box) observer?.observe(box);
+  document.fonts?.ready.then(schedule, () => {});
+  schedule();
+  return () => {
+    stopped = true;
+    observer?.disconnect();
+    if (frame !== null) cancelAnimationFrame(frame);
+  };
+}
+
 export default function init(root, opts = {}) {
   const tiles = [...root.querySelectorAll('.ui-file')];
   if (!tiles.length) return null;
@@ -24,38 +66,23 @@ export default function init(root, opts = {}) {
     }
     if (status.textContent !== s) status.textContent = s;
   };
-  // a tile the panel cuts keeps its icon but never shows half a word: a name or app line that does not
-  // fit inside the box that clips the grid (the panel) is hidden, measured again on every resize
-  const labels = [...root.querySelectorAll('.ui-file__name, .ui-file__kind')];
-  const clipBox = () => { for (let el = root.parentElement; el && el !== document.body; el = el.parentElement) { const cs = getComputedStyle(el); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') return el; } return null; };
-  const trim = () => {
-    const box = clipBox();
-    if (!box) return;
-    const b = box.getBoundingClientRect();
-    labels.forEach(l => l.classList.remove('is-cut'));
-    const cut = labels.filter(l => { const r = l.getBoundingClientRect(); return r.width > 0 && (r.right > b.right - 1 || r.left < b.left + 1 || r.bottom > b.bottom - 1); });
-    cut.forEach(l => l.classList.add('is-cut'));
-  };
-  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => requestAnimationFrame(trim)) : null;
-  if (ro) { ro.observe(root); const box = clipBox(); if (box) ro.observe(box); }
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(trim, () => {});
-  requestAnimationFrame(trim);
+  const stopObserving = observeLabelClipping(root);
   const step = Math.max(70, Math.min(260, 1500 / n)), lag = Math.max(1, Math.round(460 / step));
   const still = () => { root.classList.remove('is-reset'); tiles.forEach(t => { t.classList.remove('is-reading'); t.classList.add('is-done'); }); say(n); };
-  const ctl = loop(root, async api => {
+  function* readFiles() {
     root.classList.add('is-reset');
     tiles.forEach(t => t.classList.remove('is-done', 'is-reading'));
     say(0);
-    await api.wait(320);
-    root.classList.remove('is-reset');
+    yield [320, () => root.classList.remove('is-reset')];
     for (let i = 0; i < n + lag; i++) {
       if (i < n) { tiles[i].classList.add('is-reading'); say(i); }
       const j = i - lag;
       if (j >= 0) { tiles[j].classList.remove('is-reading'); tiles[j].classList.add('is-done'); }
-      await api.wait(step);
+      yield [step];
     }
     say(n);
-    await api.wait(460);
-  }, { still });
-  return { ...withLoop(ctl, () => { if (ro) ro.disconnect(); ctl.destroy(); }) };
+    yield [460];
+  }
+  const ctl = loop(root, api => api.cues(readFiles()), { still });
+  return withLoop(ctl, () => { stopObserving(); ctl.destroy(); });
 }

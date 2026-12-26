@@ -35,13 +35,13 @@ export default function init(root, opts = {}) {
   ro.observe(root);
   let k = 0;
   // one cycle (2.8 s): three apps take the ring in turn, the last held 0.38 s
-  const ctl = loop(root, async api => {
+  function* connect() {
     for (let n = 0; n < 3; n++) {
       show(-1);
-      await api.wait(200);
-      show(order[++k % order.length]);
-      await api.wait(n < 2 ? 900 : 380);
+      yield [200, () => show(order[++k % order.length])];
+      yield [n < 2 ? 900 : 380];
     }
-  }, { still: () => { k = 0; show(order[0]); } });
+  }
+  const ctl = loop(root, api => api.cues(connect()), { still: () => { k = 0; show(order[0]); } });
   return withLoop(ctl, () => { ro.disconnect(); ctl.destroy(); });
 }

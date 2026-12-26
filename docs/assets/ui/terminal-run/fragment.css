@@ -6,6 +6,7 @@
    mixed with the ink (as .ui-avatar mixes its tones), so it follows any palette, light or dark; the
    per-file ticks stay ink (never a row of green checks). */
 .ui-term {
+  --duration-term-feedback: 120ms;
   --t-ok: color-mix(in oklab, oklch(0.63 0.15 150) 84%, var(--u-ink));
   width: 440px; overflow: hidden;
   container: ui-term / inline-size;
@@ -27,10 +28,10 @@
   position: relative; padding: 12px 0;
   font: 13px/20px var(--ui-mono, ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace);
   color: var(--u-text-2); letter-spacing: 0; font-feature-settings: normal;
-  transition: transform 120ms var(--u-ease);
+  transition: transform var(--duration-term-feedback) var(--u-ease);
 }
 /* every line is one row: it ellipsizes on a narrow pane, never wraps */
-.ui-term__ln { display: flex; align-items: center; gap: 10px; height: 20px; padding: 0 16px; min-width: 0; white-space: pre; transition: opacity 120ms var(--u-ease); }
+.ui-term__ln { display: flex; align-items: center; gap: 10px; height: 20px; padding: 0 16px; min-width: 0; white-space: pre; transition: opacity var(--duration-term-feedback) var(--u-ease); }
 .ui-term__ln > * { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-term__ln.is-gone { opacity: 0; }
 
@@ -95,3 +96,8 @@
 }
 /* phone: the pane takes the panel's width (cards.css); the queries above lay it out */
 @media (max-width: 639px) { .ui-term { width: 100%; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-term :is(.ui-term__track, .ui-term__ln, .ui-term__bar i) { transition: none; }
+  .ui-term :is(.ui-term__caret, .ui-term__wait .ui-spin, .ui-term__ln.is-new, .ui-term__ln.is-new .ui-term__ok, .ui-term__tick.is-new) { animation: none; }
+}

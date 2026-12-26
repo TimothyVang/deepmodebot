@@ -66,3 +66,7 @@
 .ui-cal__evsub { font-size: 13px; line-height: 16px; color: var(--u-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ui-calendar .ui-pointer { transition: transform 380ms var(--u-ease), opacity 300ms var(--u-ease); }
 @media (max-width: 400px) { .ui-calendar { min-width: 0; } .ui-cal__d b { width: 30px; height: 30px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-calendar :is(.ui-cal__d b, .ui-cal__ev, .ui-pointer), .ui-calendar .ui-cal__d::before { transition: none; }
+}
