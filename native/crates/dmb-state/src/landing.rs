@@ -5,7 +5,7 @@ mod cli;
 mod github;
 
 use std::cell::OnceCell;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use dmb_core::git::{git, git_stdout};
@@ -31,6 +31,8 @@ pub enum Verdict {
     Pending(String),
     /// The worker has to change something first.
     Rejected(String),
+    /// Cannot be merged into the trunk as it is.
+    Conflicts,
     /// Merged already, as when the queue stopped before it could tell the board.
     Merged,
 }
@@ -65,12 +67,33 @@ struct Candidate {
     pull: Pull,
 }
 
+struct QueueLock(File);
+
+impl QueueLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        let path = ensure_scratch_dir(root).map_err(|e| e.to_string())?.join("landing.lock");
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| e.to_string())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(TryLockError::WouldBlock) => Err("another merge queue already runs for this repository".into()),
+            Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
+        }
+    }
+}
+
+impl Drop for QueueLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Queue<'a> {
     root: PathBuf,
     board: &'a mut Board,
     host: &'a dyn Host,
     check: Check<'a>,
-    _only: File,
+    _only: QueueLock,
 }
 
 fn stdout(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -173,9 +196,7 @@ fn sort_out(trial: &Trial<'_>, accepted: &[Candidate], jobs: Vec<Candidate>, out
 impl<'a> Queue<'a> {
     pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
         let root = board.root().to_path_buf();
-        let only = OpenOptions::new().create(true).truncate(false).write(true)
-            .open(ensure_scratch_dir(&root).map_err(|e| e.to_string())?.join("landing.lock")).map_err(|e| e.to_string())?;
-        only.try_lock().map_err(|_| "another merge queue already runs for this repository")?;
+        let only = QueueLock::acquire(&root)?;
         Ok(Self { root, board, host, check, _only: only })
     }
 
@@ -194,6 +215,7 @@ impl<'a> Queue<'a> {
                     Verdict::Ready => ready.push(Candidate { job, branch, pull }),
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
                     Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
+                    Verdict::Conflicts => self.merge_trunk_in(&job, &trunk, &mut report)?,
                     Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &mut report)?,
                 },
                 Err(error) => report.waiting.push((job.id, error)),
@@ -205,6 +227,23 @@ impl<'a> Queue<'a> {
             if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
         }
         Ok(report)
+    }
+
+    /// Merges the trunk into the job. Git follows moved files where the host does not, so many conflicts
+    /// need no worker. A real one goes back with its files.
+    fn merge_trunk_in(&mut self, job: &Job, trunk: &Trunk, report: &mut Report) -> Result<(), String> {
+        let dir = Path::new(&job.worktree);
+        if git_stdout(dir, &["status", "--porcelain"]).is_none_or(|changes| !changes.trim().is_empty()) {
+            return self.send_back(&job.id, &format!("conflicts with {}, and its worktree has uncommitted changes", trunk.name), report);
+        }
+        let merged = git(dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "merge", "--no-edit", "-q", &trunk.commit]);
+        if merged.code == 0 {
+            report.waiting.push((job.id.clone(), format!("{} was merged into it, so its checks start again", trunk.name)));
+            return Ok(());
+        }
+        let files = git_stdout(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().trim().replace('\n', ", ");
+        git(dir, &["merge", "--abort"]);
+        self.send_back(&job.id, &format!("conflicts with {} in {files}; merge {} into the branch and resolve it", trunk.name, trunk.name), report)
     }
 
     /// Tells the board about a merge it never heard of.
@@ -313,5 +352,24 @@ impl<'a> Queue<'a> {
         if clean { git(&self.root, &["-c", "core.longpaths=true", "worktree", "remove", &one.job.worktree]); }
         let same = stdout(&self.root, &["rev-parse", &one.branch]).is_ok_and(|head| head == one.pull.head);
         if clean && same { git(&self.root, &["branch", "-D", "-q", &one.branch]); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duplicate_handle_does_not_keep_a_finished_queue_in_charge() {
+        let root = std::env::temp_dir().join(format!("dmb-queue-{}", dmb_core::crypto::random_hex(6)));
+        let first = QueueLock::acquire(&root).unwrap();
+        let inherited = first.0.try_clone().unwrap();
+        assert_eq!(QueueLock::acquire(&root).err().as_deref(), Some("another merge queue already runs for this repository"));
+        drop(first);
+        let next = QueueLock::acquire(&root).unwrap();
+        drop(inherited);
+        assert!(QueueLock::acquire(&root).is_err());
+        drop(next);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -358,6 +358,7 @@ dependencies = [
  "dmb-core",
  "dmb-footage",
  "dmb-gate",
+ "dmb-gate-ci",
  "dmb-gate-quality",
  "dmb-gate-rules",
  "dmb-hooks",
@@ -367,6 +368,7 @@ dependencies = [
  "dmb-state",
  "dmb-studio",
  "dmb-tools",
+ "dmb-world",
  "serde",
  "serde_json",
  "winresource",
@@ -609,6 +611,17 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "dmb-world"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

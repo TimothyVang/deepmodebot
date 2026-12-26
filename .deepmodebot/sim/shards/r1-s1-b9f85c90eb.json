@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A merge makes a new commit of the same files, so every tested landing was tested again in the next worktree",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-gate-ci/src/shared.rs",
+      "native/crates/dmb-gate-ci/src/cache.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 31,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "b9f85c90eba5ad2482f95b1d1a51996f5b42f021b9aa93d7eecfe01c3d0f8cd9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 31,
+    "what": "Share test results between worktrees by the committed files instead of the commit"
+  },
+  "name": "A merge makes a new commit of the same files, so every tested landing was tested again in the next worktree",
+  "opened_round": 1,
+  "problem_id": "P-b64487a3",
+  "proposal_id": "r1-s1-b9f85c90eb",
+  "schema_version": 1
+}
