@@ -89,7 +89,18 @@ fn a_frozen_picture_and_a_black_one_are_told_apart() {
 fn sound(seconds: usize, sample: impl Fn(f64) -> f32) -> Vec<Fault> {
     let mut sound = Sound::default();
     sound.push((0..seconds * RATE).map(|at| sample(at as f64 / RATE as f64)));
-    sound.faults(1.0)
+    sound.faults(1.0, seconds as f64)
+}
+
+#[test]
+fn sound_that_ends_before_the_picture_is_silence_and_an_empty_track_is_empty() {
+    let mut sound = Sound::default();
+    assert!(sound.is_empty());
+    sound.push((0..2 * RATE).map(|at| tone(at as f64 / RATE as f64, 0.5)));
+    assert_eq!(sound.faults(1.0, 2.5), []);
+    let faults = sound.faults(1.0, 5.0);
+    assert_eq!(kinds(&faults), [Kind::Silence]);
+    assert!((faults[0].start - 2.0).abs() < 0.05 && (faults[0].end - 5.0).abs() < 0.05, "{faults:?}");
 }
 
 fn tone(time: f64, loud: f64) -> f32 { ((time * 440.0 * std::f64::consts::TAU).sin() * loud) as f32 }

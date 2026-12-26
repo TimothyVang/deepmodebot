@@ -34,13 +34,18 @@ impl Sound {
         self.step.clear();
     }
 
-    /// `silence` is how long it may be silent.
-    pub fn faults(&self, silence: f64) -> Vec<Fault> {
+    /// Whether the recording has a sound track without anything in it.
+    pub fn is_empty(&self) -> bool { self.level.is_empty() }
+
+    /// `silence` is how long it may be silent, and `length` how long the recording is. Sound that ends
+    /// before the picture is silent from there on.
+    pub fn faults(&self, silence: f64, length: f64) -> Vec<Fault> {
         const SILENT: f32 = 0.000_56;
         const FEWEST: usize = 5;
-        if self.level.is_empty() { return Vec::new(); }
         let seconds = |at: usize| at as f64 / 100.0;
-        let silent = stretches(self.level.iter().map(|level| *level <= SILENT), (silence * 100.0).ceil() as usize);
+        let missing = ((length * 100.0) as usize).saturating_sub(self.level.len());
+        let quiet = self.level.iter().map(|level| *level <= SILENT).chain(std::iter::repeat_n(true, missing));
+        let silent = stretches(quiet, (silence * 100.0).ceil() as usize);
         let mut found: Vec<Fault> = silent.into_iter()
             .map(|(start, end)| Fault { kind: Kind::Silence, start: seconds(start), end: seconds(end), detail: "no sound".into() }).collect();
         let cut: Vec<usize> = self.cut.iter().enumerate().filter(|(_, cut)| **cut).map(|(at, _)| at).collect();

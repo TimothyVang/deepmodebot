@@ -64,7 +64,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
 fn faults(recording: &Recording, options: &Options) -> Vec<Fault> {
     let mut found = recording.picture.faults(options.freeze);
     match &recording.sound {
-        Some(sound) => found.extend(sound.faults(options.silence)),
+        Some(sound) => found.extend(sound.faults(options.silence, recording.picture.seconds())),
         None => found.push(Fault { kind: Kind::Mute, start: 0.0, end: recording.picture.seconds(), detail: "the recording has no sound".into() }),
     }
     found.retain(|fault| !options.allow.contains(&fault.kind));

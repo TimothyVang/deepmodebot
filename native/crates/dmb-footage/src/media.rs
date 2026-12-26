@@ -69,7 +69,7 @@ pub fn read(file: &Path) -> Result<Recording, String> {
         let heard = scope.spawn(|| has_sound.then(|| sound(&file)).transpose());
         (picture(&file, rate), heard.join().unwrap_or_else(|_| Err("reading the sound failed".into())))
     });
-    Ok(Recording { picture: picture?, sound: sound? })
+    Ok(Recording { picture: picture?, sound: sound?.filter(|sound| !sound.is_empty()) })
 }
 
 /// Saves the frame at `seconds` as a picture, or eight frames in a row side by side.
