@@ -112,6 +112,18 @@ fn jobs_start_from_the_newer_of_local_and_remote_trunk() {
 }
 
 #[test]
+fn a_worktree_that_was_already_started_for_the_job_is_kept() {
+    let repo = Repo::new("started");
+    let started = repo.0.join(".worktrees").join("a");
+    assert_eq!(git(&repo.0, &["worktree", "add", "-q", "-b", "job/a", &started.to_string_lossy()]).code, 0);
+    fs::write(started.join("begun.rs"), "x").unwrap();
+    let mut board = Board::open(&repo.0).unwrap();
+    board.add(job("a", &[])).unwrap();
+    let worktree = board.claim("one", 1_000, 600).unwrap().unwrap().worktree;
+    assert!(Path::new(&worktree).join("begun.rs").is_file());
+}
+
+#[test]
 fn every_worktree_of_the_repository_sees_the_same_board() {
     let repo = Repo::new("shared");
     let mut board = Board::open(&repo.0).unwrap();

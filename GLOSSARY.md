@@ -24,6 +24,9 @@ Not: slot, throttle
 **Warm worktree**: A new worktree that starts with the finished builds of another worktree, so its first build compiles only what differs.
 Not: seeded worktree
 
+**Merge queue**: The loop that tests finished jobs together, merges those that pass and sends the others back with the reason.
+Not: landing train, bors
+
 **Clash**: Two unfinished jobs that change the same file, so one waits for the other to land.
 Not: collision
 
