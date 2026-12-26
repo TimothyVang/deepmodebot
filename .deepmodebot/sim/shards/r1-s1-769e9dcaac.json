@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "After the first merge of a batch GitHub reports the state of the others as unknown, so only one job of a batch could land.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 86,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "769e9dcaac52374de9859279b82287f7cf768cfba3ac5c3c189fe5c5da7d5cc9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 86,
+    "what": "The second look before a merge accepts a pull request whose mergeable state GitHub is still working out."
+  },
+  "name": "After the first merge of a batch GitHub reports the state of the others as unknown, so only one job of a batch could land.",
+  "opened_round": 1,
+  "problem_id": "P-b4505714",
+  "proposal_id": "r1-s1-769e9dcaac",
+  "schema_version": 1
+}
