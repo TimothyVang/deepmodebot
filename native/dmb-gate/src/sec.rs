@@ -1,5 +1,5 @@
-use crate::guardrails::strip_py_comments_and_strings;
-use crate::util::{normalize_rel, parallel_map, SKIP_DIRS};
+use dmb_gate_rules::guardrails::strip_py_comments_and_strings;
+use dmb_gate_base::util::{normalize_rel, parallel_map, SKIP_DIRS};
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
@@ -225,10 +225,10 @@ fn is_wrangler_secret_line(line: &str) -> bool {
 fn strip_c_like_comments(text: &str) -> Vec<(usize, String)> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
-    let mut state = crate::util::CScanState::Normal;
+    let mut state = dmb_gate_base::util::CScanState::Normal;
     let mut i = 0;
     while i < bytes.len() {
-        i = crate::util::advance_c_like_scanner(bytes, i, &mut state, true, true, &mut out);
+        i = dmb_gate_base::util::advance_c_like_scanner(bytes, i, &mut state, true, true, &mut out);
     }
     String::from_utf8_lossy(&out)
         .lines()
@@ -312,7 +312,7 @@ pub fn scan_code_text(rel: &str, ext: &str, text: &str) -> Vec<SecFinding> {
         strip_c_like_comments(text)
     };
     let raw_lines: Vec<&str> = text.lines().collect();
-    let rs_test_ranges = (ext == "rs").then(|| crate::slop::rust_cfg_test_ranges(text));
+    let rs_test_ranges = (ext == "rs").then(|| dmb_gate_rules::slop::rust_cfg_test_ranges(text));
 
     for (ln, line) in &lines {
         if line.trim().is_empty() {
@@ -523,7 +523,7 @@ pub fn scan_repo(root: &Path) -> SecReport {
 
     let mut skip = SKIP_DIRS.to_vec();
     skip.push("vendor");
-    let all_files = crate::util::walk_files(&resolved, None, &skip);
+    let all_files = dmb_gate_base::util::walk_files(&resolved, None, &skip);
     let pats = sec_patterns();
 
     let per_file: Vec<(usize, Vec<SecFinding>)> = parallel_map(&all_files, |p| {
@@ -615,7 +615,7 @@ pub fn scan_repo(root: &Path) -> SecReport {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("sec", args, "dmb gate sec [PATH] [--root DIR] [--strict] [--advisory] [--json]", &["--strict", "--advisory", "--json"], &["--root"], 1, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("sec", args, "dmb gate sec [PATH] [--root DIR] [--strict] [--advisory] [--json]", &["--strict", "--advisory", "--json"], &["--root"], 1, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut strict = false;
     let mut advisory = false;
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn detects_gha_sast_secrets_tls_xss_ssrf_and_wrangler() {
-        let repo = crate::tests::TestRepo::new("sec");
+        let repo = dmb_gate_base::testing::TestRepo::new("sec");
         fs::create_dir_all(repo.0.join(".github/workflows")).unwrap();
         fs::write(
             repo.0.join(".github/workflows/ci.yml"),

@@ -1,4 +1,4 @@
-use crate::util::{json_escape, normalize_rel, parallel_map};
+use dmb_gate_base::util::{json_escape, normalize_rel, parallel_map};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,7 +115,7 @@ fn find_bytecode_targets(root: &Path) -> Vec<Target> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("cleanup", args, "dmb gate cleanup [--root DIR] [--dry-run | --apply] [--json]", &["--dry-run", "--apply", "--json"], &["--root"], 0, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("cleanup", args, "dmb gate cleanup [--root DIR] [--dry-run | --apply] [--json]", &["--dry-run", "--apply", "--json"], &["--root"], 0, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut apply = false;
     let mut as_json = false;
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn skips_venv_and_worktrees_while_finding_repo_caches() {
-        let repo = crate::tests::TestRepo::new("cleanup-skip");
+        let repo = dmb_gate_base::testing::TestRepo::new("cleanup-skip");
         fs::create_dir_all(repo.0.join(".venv/lib/__pycache__")).unwrap();
         fs::create_dir_all(repo.0.join("venv/lib/__pycache__")).unwrap();
         fs::create_dir_all(repo.0.join(".worktrees/w1/__pycache__")).unwrap();

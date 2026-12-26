@@ -87,7 +87,7 @@ fn skill_dir_md_bytes(dir: &Path) -> u64 {
 }
 
 pub fn measure_repo_metrics(root: &Path) -> RatchetMetrics {
-    let report = dmb_gate::code_quality::analyze_root(root, &[], false);
+    let report = dmb_gate_quality::analyze_root(root, &[], false);
     let skill_bytes = ["plugins", ".omp", ".agents"]
         .iter()
         .map(|rel| skill_dir_md_bytes(&root.join(rel)))
@@ -574,7 +574,7 @@ pub fn revert_to_baseline(
 }
 
 fn collect_quality_hotspots(
-    report: &dmb_gate::code_quality::ScanReport,
+    report: &dmb_gate_quality::ScanReport,
     skip: &HashSet<String>,
 ) -> Vec<String> {
     let mut fns: Vec<_> = report
@@ -616,7 +616,7 @@ fn collect_quality_hotspots(
 
 fn collect_perf_hotspots(
     root: &Path,
-    files: &[dmb_gate::code_quality::FileSummary],
+    files: &[dmb_gate_quality::FileSummary],
     skip: &HashSet<String>,
     cap: usize,
 ) -> Vec<String> {
@@ -625,7 +625,7 @@ fn collect_perf_hotspots(
         let Ok(text) = fs::read_to_string(root.join(&s.file)) else { continue };
         let rem = cap.saturating_sub(out.len());
         out.extend(
-            dmb_gate::perf::scan_text(&s.file, &text)
+            dmb_gate_rules::perf::scan_text(&s.file, &text)
                 .into_iter()
                 .filter(|pf| pf.severity == "high")
                 .take(rem)
@@ -639,7 +639,7 @@ fn collect_perf_hotspots(
 }
 
 pub fn collect_deep_backlog(root: &Path, skip: &HashSet<String>) -> Vec<String> {
-    let report = dmb_gate::code_quality::analyze_root(root, &[], false);
+    let report = dmb_gate_quality::analyze_root(root, &[], false);
     let mut items = collect_quality_hotspots(&report, skip);
     let rem = 20usize.saturating_sub(items.len());
     if rem > 0 {
@@ -732,10 +732,10 @@ fn problem_touches_focus(prob: &Value, focus_files: &[String]) -> bool {
     }
     prob["attempts"].as_array().into_iter().flatten().any(|att| {
         att["files"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|pat| {
-            let p = dmb_gate::sim::norm_rel(pat);
+            let p = dmb_gate_rules::sim::norm_rel(pat);
             focus_files.iter().any(|f| {
-                let nf = dmb_gate::sim::norm_rel(f);
-                nf == p || dmb_gate::sim::fnmatch(&nf, &p)
+                let nf = dmb_gate_rules::sim::norm_rel(f);
+                nf == p || dmb_gate_rules::sim::fnmatch(&nf, &p)
             })
         })
     })
@@ -775,7 +775,7 @@ pub fn render_compact_sim_prompt(
     if problems.len() <= recent_limit {
         let mut clean = data.clone();
         sanitize_json_xml_angles(&mut clean);
-        return dmb_gate::sim::render_sim_prompt(&clean, role);
+        return dmb_gate_rules::sim::render_sim_prompt(&clean, role);
     }
     let cutoff = problems.len().saturating_sub(recent_limit);
     let mut detailed = Vec::new();
@@ -793,7 +793,7 @@ pub fn render_compact_sim_prompt(
     let mut slim = data.clone();
     slim["problems"] = json!(detailed);
     sanitize_json_xml_angles(&mut slim);
-    let mut rendered = dmb_gate::sim::render_sim_prompt(&slim, role);
+    let mut rendered = dmb_gate_rules::sim::render_sim_prompt(&slim, role);
     if !digest_lines.is_empty() {
         let summary_block = format!(
             "Earlier problems summary ({} archived; run `dmb sim read` for full history):\n{}\n</self-improvement-memory>",

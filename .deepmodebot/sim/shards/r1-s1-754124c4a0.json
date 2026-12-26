@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Any line in a test file counted as live, including ignored tests, comments and text",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 222,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "754124c4a00018dda3a847eabb7821c0690976d728395a4a3c454a113ef3622e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 222,
+    "what": "Credit moved assertions only on lines a test run reaches"
+  },
+  "name": "Any line in a test file counted as live, including ignored tests, comments and text",
+  "opened_round": 1,
+  "problem_id": "P-57f91417",
+  "proposal_id": "r1-s1-754124c4a0",
+  "schema_version": 1
+}

@@ -391,7 +391,7 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
         }
     }
 
-    // 3. Collect all SKILL.md directories and check frontmatter + body size + dmb_gate::skill_check
+    // 3. Collect all SKILL.md directories and check frontmatter + body size + dmb_gate_base::skill_check
     let mut skill_mds: Vec<PathBuf> = Vec::new();
     let all_files = walk_files(root, None, LOCAL_ONLY_DIRS);
     for f in &all_files {
@@ -454,7 +454,7 @@ pub fn run_repo_check(root: &Path, fix: bool) -> CheckReport {
                 ));
             }
             if let Some(sdir) = smd.parent() {
-                for issue in dmb_gate::skill_check::check_one_skill(sdir, &sibling_names) {
+                for issue in dmb_gate_base::skill_check::check_one_skill(sdir, &sibling_names) {
                     if !issue.contains("not installed here") {
                         problems.push(format!("skill-check: {issue}"));
                     }
