@@ -198,6 +198,8 @@ Put jobs on the work board, and workers and the merge queue carry them to the tr
    dmb land --watch --reviewer my-reviewer
    ```
 
+   Ready jobs are tested with the checks in `.deepmodebot/ci.yml`. A project without that file must name its checks with `--check COMMAND`, for example `dmb land --watch --no-review --check "npm test"`. Without it, the merge queue reports an error when a ready job reaches the checks.
+
 4. Look at it. `dmb board show` lists every job, what it waits for and which job holds up the most. `dmb load show` shows the traffic light: who uses how many cores, and who waits. Start your own builds with `dmb load run -- COMMAND` so they take their turn.
 
 Both commands run until every job has landed or is set aside, and neither asks anyone.
