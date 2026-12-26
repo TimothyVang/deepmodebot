@@ -157,6 +157,14 @@ impl Copy {
         Ok(process.is_some())
     }
 
+    /// Waits until the listener of a copy that was just ended is gone. Its group leader can vanish while
+    /// other members of the group still hold the port. Another program on the port stays and is reported
+    /// by the caller.
+    fn await_released(&self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.answers() && Instant::now() < end { thread::sleep(Duration::from_millis(50)); }
+    }
+
     fn record(&self, pid: u32, from: Option<String>) -> std::io::Result<()> {
         let owner = inspect(pid)?.ok_or_else(|| std::io::Error::other("app process is no longer running"))?;
         let started = Started { pid, identity: Some(owner.identity), from };
@@ -164,7 +172,7 @@ impl Copy {
     }
 
     fn start(&self, world: &str, from: Option<String>) -> Result<(), String> {
-        self.stop()?;
+        if self.stop()? { self.await_released(); }
         if self.answers() { return Err(format!("port {} is in use by another program", self.port)); }
         let log = fs::File::create(self.log()).map_err(|error| error.to_string())?;
         let errors = log.try_clone().map_err(|error| error.to_string())?;
