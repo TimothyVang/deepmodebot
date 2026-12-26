@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use dmb_core::leased::LeasedChild;
 use dmb_core::process::which;
-use dmb_core::windows_job::JobGuard;
 
 use crate::Pool;
 
@@ -43,11 +43,11 @@ fn run(pool: &Pool, args: &[String]) -> Result<ExitCode, String> {
     let lease = pool.lend(&world, || eprintln!("world: all copies are lent, waiting for one"))?;
     let port = lease.copy.port;
     let mut test = Command::new(which(program).unwrap_or_else(|| PathBuf::from(program)));
-    test.args(rest).env("DMB_WORLD_PORT", port.to_string()).env("DMB_WORLD_URL", format!("http://127.0.0.1:{port}"))
-        .env("DMB_WORLD_SLOT", lease.copy.slot.to_string()).env("DMB_WORLD_NAME", &world);
-    let tree = JobGuard::new_kill_on_close().map_err(|error| error.to_string())?;
-    let mut test = test.spawn().map_err(|error| format!("cannot start {program}: {error}"))?;
-    tree.assign_pid(test.id()).map_err(|error| error.to_string())?;
+    test.args(rest);
+    let test = LeasedChild::spawn(&lease._lock, test, |cmd| {
+        cmd.env("DMB_WORLD_PORT", port.to_string()).env("DMB_WORLD_URL", format!("http://127.0.0.1:{port}"))
+            .env("DMB_WORLD_SLOT", lease.copy.slot.to_string()).env("DMB_WORLD_NAME", &world);
+    }).map_err(|error| format!("cannot start {program}: {error}"))?;
     let status = test.wait().map_err(|error| error.to_string())?;
     if !status.success() { eprintln!("world: the log of the app is in {}", lease.copy.log().display()); }
     Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)))

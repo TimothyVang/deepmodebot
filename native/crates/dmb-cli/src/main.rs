@@ -1631,6 +1631,13 @@ fn main() -> ExitCode {
     // serves dmb, deepmode, deepmodebot, dmb-gate, dmb-net, and dmb-studio.
     let stem = invoked_stem();
     let args: Vec<String> = env::args().skip(1).collect();
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "__leased") {
+        return dmb_core::leased::supervise(&args[1..]).unwrap_or_else(|error| {
+            eprintln!("leased command: {error}");
+            ExitCode::from(2)
+        });
+    }
     if let Some(rc) = dispatch_multicall_stem(&stem, &args) {
         return rc;
     }

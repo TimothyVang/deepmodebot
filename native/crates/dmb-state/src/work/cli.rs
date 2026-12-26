@@ -6,10 +6,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dmb_core::git::git_status_porcelain;
+use dmb_core::leased::LeasedChild;
 use dmb_core::paths::ensure_scratch_dir;
-use dmb_core::process::{kill_process_tree, shell};
+use dmb_core::process::shell;
 use dmb_core::time::now_unix_secs;
-use dmb_core::windows_job::JobGuard;
 
 use super::{has_work, step, Failure, Step};
 use crate::board::plan::{Job, State};
@@ -72,16 +72,17 @@ fn last_line(log: &Path) -> String {
 }
 
 /// Runs the agent on one job and tells the board every minute that it is alive.
-fn run_agent(options: &Options, logs: &Path, owner: &str, job: &Job, brief: &str) -> Result<(), Failure> {
+fn run_agent(options: &Options, logs: &Path, lock: &File, owner: &str, job: &Job, brief: &str) -> Result<(), Failure> {
     let text = |error: std::io::Error| Failure::NoAgent(format!("cannot run the agent: {error}"));
     let log = logs.join(format!("{}-{}.log", job.id, now_unix_secs()));
     let out = File::create(&log).map_err(text)?;
     let mut board = Board::open(&options.root).map_err(Failure::NoAgent)?;
     let started = Instant::now();
-    let tree = JobGuard::new_kill_on_close().map_err(text)?;
-    let mut agent = shell(&options.agent).current_dir(&job.worktree).stdin(Stdio::piped()).stdout(out.try_clone().map_err(text)?).stderr(out).spawn().map_err(text)?;
-    tree.assign_pid(agent.id()).map_err(text)?;
-    if let Some(mut stdin) = agent.stdin.take() {
+    let errors = out.try_clone().map_err(text)?;
+    let mut agent = LeasedChild::spawn(lock, shell(&options.agent), |cmd| {
+        cmd.current_dir(&job.worktree).stdin(Stdio::piped()).stdout(out).stderr(errors);
+    }).map_err(text)?;
+    if let Some(mut stdin) = agent.take_stdin() {
         // An agent that ends at once closes its input. Its exit status says more than this error.
         let _ = stdin.write_all(brief.as_bytes());
     }
@@ -93,12 +94,11 @@ fn run_agent(options: &Options, logs: &Path, owner: &str, job: &Job, brief: &str
             else if beat.elapsed() > BEAT_EVERY { beat = Instant::now(); board.beat(&job.id, owner, now_unix_secs()).err() }
             else { None };
         if let Some(problem) = problem {
-            kill_process_tree(agent.id());
-            let _ = agent.wait();
             return Err(Failure::NotDone(problem));
         }
         thread::sleep(Duration::from_millis(250));
     };
+    drop(agent);
     if !status.success() {
         let why = format!("the agent failed ({status}): {}", last_line(&log));
         return Err(if started.elapsed() < TOO_SHORT_TO_WORK { Failure::NoAgent(why) } else { Failure::NotDone(why) });
@@ -120,12 +120,12 @@ fn tell(owner: &str, step: &Step) {
 }
 
 /// One worker. It ends when nothing is left to take. Trouble only makes it pause, longer each time.
-fn worker(options: &Options, logs: &Path, number: usize) -> Result<(), String> {
+fn worker(options: &Options, logs: &Path, lock: &File, number: usize) -> Result<(), String> {
     let owner = format!("worker-{number}");
     let mut board = Board::open(&options.root)?;
     let mut pause = FIRST_PAUSE;
     loop {
-        let done = step(&mut board, &owner, &|job, brief| run_agent(options, logs, &owner, job, brief), options.tries);
+        let done = step(&mut board, &owner, &|job, brief| run_agent(options, logs, lock, &owner, job, brief), options.tries);
         match &done { Ok(step) => tell(&owner, step), Err(error) => println!("{owner} pauses, {error}") }
         match done {
             Ok(Step::Finished) => return Ok(()),
@@ -147,9 +147,10 @@ fn work(options: &Options) -> Result<ExitCode, String> {
     let logs = scratch.join("work");
     fs::create_dir_all(&logs).map_err(|error| error.to_string())?;
     thread::scope(|scope| {
+        let lock = &only;
         let workers: Vec<_> = (1..=options.workers).map(|number| {
             let logs = &logs;
-            scope.spawn(move || worker(options, logs, number))
+            scope.spawn(move || worker(options, logs, lock, number))
         }).collect();
         workers.into_iter().try_for_each(|worker| worker.join().unwrap_or_else(|_| Err("a worker crashed".into())))
     })?;

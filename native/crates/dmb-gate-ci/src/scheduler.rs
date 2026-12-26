@@ -118,17 +118,30 @@ fn cargo_jobs_for(available_mb: Option<u64>, cpus: usize) -> usize {
     usize::try_from(affordable).map_or(cpus, |jobs| jobs.min(cpus))
 }
 
-/// The job count for cargo steps, or `None` when the environment or the repository sets its own.
-pub(super) fn cargo_jobs(root: &Path) -> Option<usize> {
-    let configured = |name: &str| {
-        fs::read_to_string(root.join(".cargo").join(name)).ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
-            .is_some_and(|config| config.get("build").and_then(|build| build.get("jobs")).is_some())
-    };
-    if std::env::var_os("CARGO_BUILD_JOBS").is_some() || configured("config.toml") || configured("config") {
-        return None;
+fn configured_jobs(root: &Path) -> Option<String> {
+    std::env::var("CARGO_BUILD_JOBS").ok().or_else(|| {
+        ["config", "config.toml"].iter().find_map(|name| {
+            let text = fs::read_to_string(root.join(".cargo").join(name)).ok()?;
+            let config = text.parse::<toml::Table>().ok()?;
+            Some(config.get("build")?.get("jobs")?.to_string())
+        })
+    })
+}
+
+fn capped_jobs(jobs: &str, cpus: usize, cap: usize) -> usize {
+    match jobs.parse::<isize>() {
+        Ok(n) if n < 0 => cpus.saturating_add_signed(n).clamp(1, cap),
+        Ok(n) if n > 0 => (n as usize).min(cap),
+        _ => cap,
     }
-    Some(cargo_jobs_for(available_memory_mb(), thread::available_parallelism().map_or(1, |n| n.get())))
+}
+
+pub(super) fn cargo_jobs(root: &Path, allocation: Option<usize>) -> Option<usize> {
+    let cpus = thread::available_parallelism().map_or(1, |n| n.get());
+    match configured_jobs(root) {
+        Some(jobs) => allocation.map(|cap| capped_jobs(&jobs, cpus, cap)),
+        None => Some(cargo_jobs_for(available_memory_mb(), allocation.unwrap_or(cpus))),
+    }
 }
 
 fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
@@ -246,7 +259,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("dmb-gate-cargo-jobs-{}", dmb_core::crypto::random_hex(6)));
         fs::create_dir_all(root.join(".cargo")).unwrap();
         fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 3\n").unwrap();
-        assert_eq!(cargo_jobs(&root), None);
+        assert_eq!(cargo_jobs(&root, None), None);
         let _ = fs::remove_dir_all(&root);
     }
 

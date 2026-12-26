@@ -854,12 +854,14 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -
         c.arg("-c").arg(cmd_str);
         c
     };
+    let limits = BEFORE_WORK.get().map_or(&[][..], |take| take());
+    let cores = limits.iter().find(|(key, _)| *key == "CARGO_BUILD_JOBS").and_then(|(_, value)| value.parse().ok());
     cmd.current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs([dmb_core::process::GIT_LEAN_ENV])
-        .envs(BEFORE_WORK.get().map_or(&[][..], |take| take()).iter().map(|(name, value)| (*name, value)))
+        .envs(limits.iter().map(|(name, value)| (*name, value)))
         .envs(program_folders().map(|folders| ("PATH", folders)))
-        .envs(scheduler::cargo_jobs(root).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
+        .envs(scheduler::cargo_jobs(root, cores).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
         if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }
     }

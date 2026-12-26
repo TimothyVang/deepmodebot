@@ -542,11 +542,10 @@ pub fn kill_process_tree(pid: u32) {
         let _ = run_cmd("taskkill", &["/T", "/F", "/PID", &pid_s]);
     }
     #[cfg(unix)]
-    {
-        let pgid = format!("-{pid}");
-        let _ = run_cmd("kill", &["-9", &pgid]);
-        let pid_s = pid.to_string();
-        let _ = run_cmd("kill", &["-9", &pid_s]);
+    if let Ok(pid @ 2..) = libc::pid_t::try_from(pid) {
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 {
+            unsafe { libc::kill(pid, libc::SIGKILL); }
+        }
     }
 }
 

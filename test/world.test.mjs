@@ -94,13 +94,19 @@ test("a changed source starts the copy anew, so no test meets old code", async (
 
 test("a killed test gives its copy back, and the exit code of a test comes through", async () => {
   settings(port, { slots: 1 });
-  writeFileSync(join(app, "hang.mjs"), "console.log('started'); setTimeout(() => {}, 60_000);\n");
+  writeFileSync(join(app, "hang.mjs"), `
+    import { spawn } from "node:child_process";
+    if (process.argv[2]) console.log(JSON.stringify([process.ppid, process.pid]));
+    else spawn(process.execPath, [process.argv[1], "child"], { stdio: "inherit" });
+    setTimeout(() => process.exit(1), 60_000);
+  `);
   const hanging = spawn(dmb, ["world", "run", "--", "node", "hang.mjs"], { cwd: app });
-  await new Promise((started) => hanging.stdout.once("data", started));
+  const pids = JSON.parse(await new Promise((started) => hanging.stdout.once("data", started)));
   assert.match((await world("show")).out, /lent to a test/);
   const waiting = visit("next");
-  hanging.kill();
+  hanging.kill("SIGKILL");
   assert.equal((await waiting).first, 1);
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   writeFileSync(join(app, "fails.mjs"), "process.exit(9);\n");
   assert.equal((await world("run", "--", "node", "fails.mjs")).code, 9);
 });

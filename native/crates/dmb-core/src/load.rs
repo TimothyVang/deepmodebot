@@ -126,7 +126,7 @@ pub fn hold_for_process(who: &str) -> &'static [(&'static str, String)] {
             .and_then(|held| held.outlive().map(|()| held));
         match held {
             Ok(held) => {
-                let mut told = vec![(INSIDE, held.entry.id.clone())];
+                let mut told = vec![(INSIDE, held.entry.id.clone()), ("CARGO_BUILD_JOBS", held.entry.cores.to_string())];
                 told.extend(["RUST_TEST_THREADS", "RAYON_NUM_THREADS"].into_iter()
                     .filter(|limit| std::env::var_os(limit).is_none()).map(|limit| (limit, held.entry.cores.to_string())));
                 (Some(held), told)
