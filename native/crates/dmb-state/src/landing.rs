@@ -93,6 +93,8 @@ pub struct Queue<'a> {
     board: &'a mut Board,
     host: &'a dyn Host,
     check: Check<'a>,
+    /// What is left to check when the host has already tested exactly the result of a merge.
+    rest: Option<Check<'a>>,
     _only: QueueLock,
 }
 
@@ -197,8 +199,12 @@ impl<'a> Queue<'a> {
     pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
         let root = board.root().to_path_buf();
         let only = QueueLock::acquire(&root)?;
-        Ok(Self { root, board, host, check, _only: only })
+        Ok(Self { root, board, host, check, rest: None, _only: only })
     }
+
+    /// Runs only `rest` for a job that is alone and holds the newest trunk, because the checks of its
+    /// pull request ran on the same files that the merge gives.
+    pub fn trusting_the_host(self, rest: Option<Check<'a>>) -> Self { Self { rest, ..self } }
 
     pub fn jobs(&self) -> Result<Vec<Job>, String> { self.board.jobs() }
 
@@ -266,6 +272,16 @@ impl<'a> Queue<'a> {
     /// The jobs that pass together, and the tree that passed.
     fn good_together(&mut self, trunk: &Trunk, ready: Vec<Candidate>, report: &mut Report) -> Result<(Vec<Candidate>, String), String> {
         let trial = self.trial(&trunk.commit)?;
+        if let (Some(rest), [alone]) = (self.rest, ready.as_slice()) {
+            let current = git(&self.root, &["merge-base", "--is-ancestor", &trunk.commit, &alone.pull.head]).code == 0;
+            if current {
+                trial.reset(&alone.pull.head)?;
+                if rest(&trial.dir).is_ok() {
+                    let tested = tree(&self.root, &alone.pull.head)?;
+                    return Ok((ready, tested));
+                }
+            }
+        }
         let mut outcome = Outcome::default();
         sort_out(&trial, &[], ready, &mut outcome)?;
         for (one, why) in outcome.bad { self.send_back(&one.job.id, &why, report)?; }
