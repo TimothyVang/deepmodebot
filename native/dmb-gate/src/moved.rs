@@ -29,14 +29,34 @@ fn is_rust(rel: &str) -> bool {
     rel.to_ascii_lowercase().ends_with(".rs")
 }
 
-/// The whole statement the lines start with, so that `assert_eq!(` alone never matches another.
-fn statement<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    let mut text = String::new();
-    for line in lines.take(20) {
-        text.push_str(line.trim());
-        if !text.ends_with(['(', '[', '{', ',']) && (text.ends_with(';') || !text.contains("!(")) {
-            break;
+/// How many more brackets a line opens than it closes, outside its string and character literals.
+fn open_brackets(line: &str) -> isize {
+    let mut chars = line.chars().peekable();
+    let (mut depth, mut quote) = (0, None);
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => { chars.next(); }
+            (Some(open), _) => if c == open { quote = None },
+            (None, '"') => quote = Some('"'),
+            (None, '\'') if chars.clone().nth(1) == Some('\'') => { chars.nth(1); }
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth -= 1,
+            _ => {}
         }
+    }
+    depth
+}
+
+/// The whole statement the lines start with, so that two different assertions never look the same.
+fn statement<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut lines = lines.take(200).map(str::trim).peekable();
+    let (mut text, mut depth) = (String::new(), 0);
+    while let Some(line) = lines.next() {
+        text.push_str(line);
+        text.push('\n');
+        depth += open_brackets(line);
+        let goes_on = depth > 0 || line.ends_with('\\') || lines.peek().is_some_and(|next| next.starts_with('.'));
+        if !goes_on { break; }
     }
     text
 }
@@ -206,7 +226,11 @@ mod tests {
             ("tests/new.rs", format!("#[test]\n#[ignore]\nfn other() {{ run(); }}\n{TESTS}"), 0),
             ("tests/new.rs", format!("/*\n{TESTS}*/\n"), 3),
             ("tests/new.rs", format!("const T: &str = r#\"\n{TESTS}\"#;\n"), 3),
+            ("tests/new.rs", TESTS.replace("#[test]\n", ""), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 0),
+            ("tests/new.rs", format!("{}#[test]\n#[ignore]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/test_new.py", python.to_string(), 0),
+            ("tests/test_new.py", python.replace("test_add", "helper"), 2),
             ("tests/test_new.py", format!("@pytest.mark.skip\n{python}"), 2),
             ("tests/test_new.py", format!("'''\n{python}'''\n"), 2),
         ];
@@ -215,6 +239,16 @@ mod tests {
             let old = if rel.ends_with(".py") { "tests/test_old.py" } else { "tests/old.rs" };
             assert_eq!(deleted_assertions(&repo, &[old, rel]), deleted, "{text}");
         }
+    }
+
+    #[test]
+    fn a_statement_reaches_its_closing_bracket_in_every_language() {
+        let first = |text: &'static str| statement(text.lines());
+        assert_eq!(first("assert (\n    actual ==\n    expected\n)\nnext()"), "assert (\nactual ==\nexpected\n)\n");
+        assert_eq!(first("assert a == \\\n    b\nnext()"), "assert a == \\\nb\n");
+        assert_eq!(first("expect(\n  a,\n)\n  .toBe(3);\nnext();"), "expect(\na,\n)\n.toBe(3);\n");
+        assert_eq!(first("assert!(text.contains(\"(\") && c != '(');\nnext();"), "assert!(text.contains(\"(\") && c != '(');\n");
+        assert_eq!(first("assert_eq!(\n    a,\n    8,\n);\nnext();"), "assert_eq!(\na,\n8,\n);\n");
     }
 
     #[test]

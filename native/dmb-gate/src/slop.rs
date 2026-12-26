@@ -1253,44 +1253,83 @@ pub fn rust_cfg_test_ranges(text: &str) -> Vec<(usize, usize)> {
     rust_test_ranges(&tokens).collect()
 }
 
-/// Lines of code that a test run reaches, so no comments, text or ignored Rust tests. A test file in
-/// another language has none once it mentions a skip, because those skips are not located.
+/// Rust functions with a body, as their name and the tokens of that body.
+fn rust_functions<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    tokens.iter().enumerate().filter(|(_, token)| token.value == "fn").filter_map(|(at, _)| {
+        let body = next_top_level(tokens, at + 2, tokens.len(), &["{", ";", "}"]);
+        let end = tokens.get(body).filter(|open| open.value == "{")?.pair?;
+        Some((tokens.get(at + 1)?.value, body + 1..end))
+    }).collect()
+}
+
+/// Bodies of the Rust tests that run, and of the functions in the same file that they reach.
+fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<std::ops::Range<usize>> {
+    let ranges: Vec<_> = rust_test_ranges(tokens).collect();
+    let mut live: Vec<std::ops::Range<usize>> = (0..tokens.len()).filter_map(|at| {
+        let (start, end, _) = test_body(tokens, at, "rs")?;
+        let first = rust_before_attributes(tokens, at);
+        let header = &tokens[first..next_top_level(tokens, rust_after_attributes(tokens, at), start, &["fn"])];
+        let compiled = test_file || ranges.iter().any(|&(from, to)| (from..=to).contains(&tokens[at].line));
+        (compiled && !header.iter().any(|word| word.value == "ignore")).then_some(start..end)
+    }).collect();
+    let mut others = rust_functions(tokens);
+    others.retain(|(_, body)| !(0..body.start).rev().take_while(|at| tokens[*at].value != "}" && tokens[*at].value != ";")
+        .any(|at| tokens[at].value == "#"));
+    let mut next = 0;
+    while let Some(caller) = live.get(next).cloned() {
+        next += 1;
+        others.retain(|(name, body)| {
+            let called = caller.clone().any(|at| tokens[at].value == *name && token_sequence(tokens, at + 1, &["("]));
+            if called { live.push(body.clone()); }
+            !called
+        });
+    }
+    live
+}
+
+/// Lines of the tests that a test run reaches: no comments, text, ignored tests or functions that no
+/// test calls. A file in another language has none once it mentions a skip.
 pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
     const SKIPS: &[&str] = &["skip", "xfail", "xit(", "xtest(", "xdescribe(", ".todo(", "@ignore", "@disabled"];
     let ext = extension(rel).to_ascii_lowercase();
-    if ext != "rs" {
-        let low = text.to_ascii_lowercase();
-        if !is_test_file(rel) || SKIPS.iter().any(|skip| low.contains(skip)) {
-            return BTreeSet::new();
-        }
+    let low = text.to_ascii_lowercase();
+    if ext != "rs" && (!is_test_file(rel) || SKIPS.iter().any(|skip| low.contains(skip))) {
+        return BTreeSet::new();
     }
     if ext == "py" {
-        let mut in_text = false;
-        return text.lines().enumerate().filter(|(_, line)| {
-            let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
-            let live = !in_text && quotes == 0;
-            in_text ^= quotes % 2 == 1;
-            live
-        }).map(|(at, _)| at + 1).collect();
+        return live_python_lines(text);
     }
     let tokens = source_tokens(text, &ext);
-    let mut live: BTreeSet<usize> = tokens.iter().filter(|token| token.value != "<literal>").map(|token| token.line).collect();
-    if ext != "rs" {
-        return live;
-    }
-    if !is_test_file(rel) {
-        let ranges: Vec<_> = rust_test_ranges(&tokens).collect();
-        live.retain(|line| ranges.iter().any(|&(start, end)| (start..=end).contains(line)));
-    }
-    for (at, token) in tokens.iter().enumerate().filter(|(at, _)| token_sequence(&tokens, *at, &["#", "["])) {
-        let Some(close) = tokens[at + 1].pair else { continue };
-        if tokens[at + 2..close].iter().any(|word| word.value == "ignore") {
-            let body = next_top_level(&tokens, rust_after_attributes(&tokens, at), tokens.len(), &["{", ";"]);
-            let end = tokens.get(body).map_or(usize::MAX, |open| open.pair.map_or(open.line, |pair| tokens[pair].line));
-            live.retain(|line| !(token.line..=end).contains(line));
+    let live = if ext == "rs" {
+        running_rust(&tokens, is_test_file(rel))
+    } else {
+        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).map(|(start, end, _)| start..end).collect()
+    };
+    live.into_iter().flat_map(|body| &tokens[body]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
+}
+
+/// Lines inside `def test…`, without the triple-quoted text.
+fn live_python_lines(text: &str) -> BTreeSet<usize> {
+    let (mut in_text, mut test) = (false, None);
+    text.lines().enumerate().filter(|(_, line)| {
+        let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+        let code = !in_text && quotes == 0;
+        in_text ^= quotes % 2 == 1;
+        let body = line.trim_start();
+        if !code || body.is_empty() || body.starts_with('#') {
+            return false;
         }
-    }
-    live
+        let depth = line.len() - body.len();
+        if test.is_some_and(|start| depth <= start) && !body.starts_with([')', ']', '}']) {
+            test = None;
+        }
+        let definition = body.strip_prefix("async ").unwrap_or(body).strip_prefix("def ");
+        if definition.is_some() && test.is_none() {
+            test = definition.filter(|name| name.starts_with("test")).map(|_| depth);
+            return false;
+        }
+        test.is_some()
+    }).map(|(at, _)| at + 1).collect()
 }
 
 fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize, bool)> {
