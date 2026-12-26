@@ -93,6 +93,8 @@ pub struct Queue<'a> {
     board: &'a mut Board,
     host: &'a dyn Host,
     check: Check<'a>,
+    /// What is left to check when the host has already tested exactly the result of a merge.
+    rest: Option<Check<'a>>,
     _only: QueueLock,
 }
 
@@ -227,8 +229,12 @@ impl<'a> Queue<'a> {
     pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
         let root = board.root().to_path_buf();
         let only = QueueLock::acquire(&root)?;
-        Ok(Self { root, board, host, check, _only: only })
+        Ok(Self { root, board, host, check, rest: None, _only: only })
     }
+
+    /// Runs only `rest` for a job that is alone and holds the newest trunk, because the checks of its
+    /// pull request ran on the same files that the merge gives.
+    pub fn trusting_the_host(self, rest: Option<Check<'a>>) -> Self { Self { rest, ..self } }
 
     pub fn jobs(&self) -> Result<Vec<Job>, String> { self.board.jobs() }
 
@@ -335,9 +341,19 @@ impl<'a> Queue<'a> {
         Ok(())
     }
 
+    /// The tree of a job that needs no full check, if the rest of the checks passes too.
+    fn tested_by_host(&self, trial: &Trial<'_>, ready: &[Candidate]) -> Result<Option<String>, String> {
+        let (Some(rest), [alone]) = (self.rest, ready) else { return Ok(None) };
+        let head = &alone.pull.head;
+        if git(&self.root, &["merge-base", "--is-ancestor", &trial.base, head]).code != 0 { return Ok(None); }
+        trial.reset(head)?;
+        if rest(&trial.dir).is_ok() { tree(&self.root, head).map(Some) } else { Ok(None) }
+    }
+
     /// The jobs that pass together, and the tree that passed.
     fn good_together(&mut self, trunk: &Trunk, ready: Vec<Candidate>, report: &mut Report) -> Result<(Vec<Candidate>, String), String> {
         let trial = self.trial(&trunk.commit)?;
+        if let Some(tested) = self.tested_by_host(&trial, &ready)? { return Ok((ready, tested)); }
         let mut outcome = Outcome::default();
         sort_out(&trial, &[], ready, &mut outcome)?;
         for (one, why) in outcome.bad { self.send_back(&one.job.id, &why, report)?; }

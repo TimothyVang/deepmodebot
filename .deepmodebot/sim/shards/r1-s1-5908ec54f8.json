@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "three functions had become harder to follow",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/work/cli.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "5908ec54f8c4b34533e4bda1e9cd09a5c33fbc7e7ec406ffeb81b10b8c602fef",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "split the checks of an already tested job and the watching of a worker into functions of their own"
+  },
+  "name": "three functions had become harder to follow",
+  "opened_round": 1,
+  "problem_id": "P-e7dbbb53",
+  "proposal_id": "r1-s1-5908ec54f8",
+  "schema_version": 1
+}

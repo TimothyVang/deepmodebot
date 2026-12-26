@@ -21,6 +21,9 @@ the trunk. Asks no one.
 
   --watch                 Keep going until every job has landed or is set aside
   --check COMMAND         What must pass before a merge (default: dmb gate ci run --cached)
+  --rest COMMAND          What to run instead of --check for a job that is alone and holds the newest
+                          trunk. The checks of its pull request already ran on the same files, so
+                          name only what they leave out. Without it everything is checked again
   --reviewer LOGIN[=ASK]  Wait for this account's review of the exact commit. ASK is a comment that
                           asks it to look again after a push. May be given more than once.
   --no-review             Merge on passing checks alone. One of these two must be given
@@ -32,12 +35,13 @@ struct Options {
     watch: bool,
     json: bool,
     check: Option<String>,
+    rest: Option<String>,
     reviewers: Vec<Reviewer>,
     no_review: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, reviewers: Vec::new(), no_review: false };
+    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, rest: None, reviewers: Vec::new(), no_review: false };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
@@ -47,6 +51,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--no-review" => options.no_review = true,
             "--root" => options.root = PathBuf::from(value()?),
             "--check" => options.check = Some(value()?.clone()),
+            "--rest" => options.rest = Some(value()?.clone()),
             "--reviewer" => {
                 let given = value()?;
                 let (login, ask) = given.split_once('=').map_or((given.as_str(), None), |(login, ask)| (login, Some(ask.to_string())));
@@ -99,7 +104,8 @@ fn land(options: &Options) -> Result<ExitCode, String> {
     let mut board = Board::open(&options.root)?;
     let host = GitHub::open(board.root(), options.reviewers.clone())?;
     let check = |dir: &Path| run_check(options.check.as_deref(), dir);
-    let mut queue = Queue::open(&mut board, &host, &check)?;
+    let rest = |dir: &Path| run_check(options.rest.as_deref(), dir);
+    let mut queue = Queue::open(&mut board, &host, &check)?.trusting_the_host(options.rest.is_some().then_some(&rest));
     let mut last = None;
     loop {
         let report = queue.pass()?;
