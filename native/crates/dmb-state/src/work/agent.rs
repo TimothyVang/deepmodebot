@@ -20,6 +20,11 @@ const PROMPT: &str = "You are a careful software engineer who works alone in a G
 const SETTINGS: &str = "compaction:\n  enabled: true\n  thresholdTokens: 60000\n";
 const SETTINGS_FILE: &str = "omp.yml";
 
+/// A path that the shell takes as it is.
+fn quoted(path: &Path) -> String {
+    if cfg!(windows) { format!("\"{}\"", path.display()) } else { format!("'{}'", path.display().to_string().replace('\'', r"'\''")) }
+}
+
 impl Worker {
     /// From the option that names it, `--model` or `--agent`.
     pub fn given(flag: &str, value: &str) -> Result<Self, String> {
@@ -40,7 +45,7 @@ impl Worker {
         fs::create_dir_all(sessions)?;
         let settings = logs.join(SETTINGS_FILE);
         fs::write(&settings, SETTINGS)?;
-        Ok(format!("omp -p {LEAN} --model {model} --config \"{}\" --session-dir \"{}\" --system-prompt \"{PROMPT}\"", settings.display(), sessions.display()))
+        Ok(format!("omp -p {LEAN} --model {model} --config {} --session-dir {} --system-prompt \"{PROMPT}\"", quoted(&settings), quoted(sessions)))
     }
 }
 
@@ -86,6 +91,13 @@ mod tests {
         for (failed, resting, chosen) in [(0, vec![], 0), (1, vec![], 1), (9, vec![], 2), (0, vec![0], 1), (1, vec![0], 2), (9, vec![2], 1), (4, vec![0, 1, 2], 0)] {
             assert_eq!(choose(3, failed, &resting), chosen, "{failed} {resting:?}");
         }
+    }
+
+    #[test]
+    fn the_shell_takes_a_path_as_it_is() {
+        let name = if cfg!(windows) { "a & b (c)" } else { "it's $(echo no) `echo no` $HOME" };
+        let output = dmb_core::process::shell(&format!("echo {}", quoted(Path::new(name)))).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim().trim_matches('"'), name);
     }
 
     #[test]
