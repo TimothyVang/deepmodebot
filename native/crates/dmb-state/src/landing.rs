@@ -31,6 +31,8 @@ pub enum Verdict {
     Pending(String),
     /// The worker has to change something first.
     Rejected(String),
+    /// Merged already, as when the queue stopped before it could tell the board.
+    Merged,
 }
 
 /// Where pull requests live. GitHub in use, a local repository in the tests.
@@ -192,6 +194,7 @@ impl<'a> Queue<'a> {
                     Verdict::Ready => ready.push(Candidate { job, branch, pull }),
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
                     Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
+                    Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &mut report)?,
                 },
                 Err(error) => report.waiting.push((job.id, error)),
             }
@@ -202,6 +205,17 @@ impl<'a> Queue<'a> {
             if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
         }
         Ok(report)
+    }
+
+    /// Tells the board about a merge it never heard of.
+    fn catch_up(&mut self, one: Candidate, report: &mut Report) -> Result<(), String> {
+        if one.job.undone == one.pull.head {
+            return self.send_back(&one.job.id, "this commit was merged and undone before; commit a fix first", report);
+        }
+        self.board.landed(&one.job.id)?;
+        self.clear_away(&one);
+        report.landed.push(one.job.id);
+        Ok(())
     }
 
     fn send_back(&mut self, id: &str, why: &str, report: &mut Report) -> Result<(), String> {
@@ -292,7 +306,8 @@ impl<'a> Queue<'a> {
         let why = format!("the checks fail on the trunk after merging it:\n{}", shortened(failure));
         self.host.undo(&branch, &format!("Undo {}", names.join(", ")), &why, &after.name)?;
         for (one, _) in &merged {
-            self.send_back(&one.job.id, &why, report)?;
+            self.board.undone(&one.job.id, &one.pull.head, &why)?;
+            report.sent_back.push((one.job.id.clone(), why.clone()));
             report.undone.push(one.job.id.clone());
         }
         Ok(())

@@ -40,6 +40,9 @@ pub struct Job {
     pub progress: i64,
     /// Times a clashing job started while this one was waiting.
     pub passed_over: u32,
+    /// The commit whose merge was undone, so that it does not count as landed again.
+    #[serde(default)]
+    pub undone: String,
 }
 
 impl Job {

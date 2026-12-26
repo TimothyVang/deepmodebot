@@ -289,6 +289,12 @@ impl Board {
         })
     }
 
+    /// Sends a job back whose merge of `head` was taken off the trunk again.
+    pub fn undone(&mut self, id: &str, head: &str, why: &str) -> Result<(), String> {
+        self.send_back(id, why)?;
+        self.change(|jobs| { find(jobs, id)?.undone = head.into(); Ok(()) })
+    }
+
     pub fn landed(&mut self, id: &str) -> Result<(), String> {
         self.change(|jobs| {
             let job = find(jobs, id)?;

@@ -16,7 +16,10 @@ number headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name
  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl}}}}}}}\
  reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
  comments(last:100){nodes{body author{login}}}\
- reviews(last:100){nodes{author{login} commit{oid}}}}}}}";
+ reviews(last:100){nodes{state body authorAssociation author{login __typename} commit{oid}}}}}}}";
+
+/// GitHub refuses a description above 65,536 characters.
+const LONGEST_TEXT: usize = 20_000;
 
 /// Someone whose review of the exact commit a merge waits for.
 #[derive(Clone, Debug)]
@@ -59,15 +62,30 @@ fn same_login(a: &str, b: &str) -> bool {
 
 fn asked(head: &str) -> String { format!("<!-- dmb-land {head} -->") }
 
-/// Open review comments by people of the project, by bots and by the named reviewers. Anyone can
-/// comment on a public pull request, and what a stranger writes must not steer a worker.
+/// Whether what this comment or review says may steer a worker: people of the project, bots and the
+/// named reviewers. Anyone can comment on a public pull request.
+fn trusted(entry: &Value, reviewers: &[Reviewer]) -> bool {
+    matches!(text(entry, "/authorAssociation"), "OWNER" | "MEMBER" | "COLLABORATOR")
+        || text(entry, "/author/__typename") == "Bot"
+        || reviewers.iter().any(|reviewer| same_login(&reviewer.login, text(entry, "/author/login")))
+}
+
+/// What reviewers asked to change in this commit and have not approved since.
+fn refusals(pull: &Value, head: &str, reviewers: &[Reviewer]) -> Vec<String> {
+    let mut last: std::collections::BTreeMap<&str, &Value> = Default::default();
+    for review in nodes(pull, "/reviews/nodes") {
+        let decides = matches!(text(review, "/state"), "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED");
+        if decides && text(review, "/commit/oid") == head && trusted(review, reviewers) { last.insert(text(review, "/author/login"), review); }
+    }
+    last.into_iter().filter(|(_, review)| text(review, "/state") == "CHANGES_REQUESTED")
+        .map(|(login, review)| format!("{login} asks for changes: {}", text(review, "/body"))).collect()
+}
+
+/// Open review comments that count.
 fn open_findings(pull: &Value, reviewers: &[Reviewer]) -> Vec<String> {
     nodes(pull, "/reviewThreads/nodes").iter().filter(|thread| thread["isResolved"] == false).filter_map(|thread| {
         let comment = nodes(thread, "/comments/nodes").first()?;
-        let trusted = matches!(text(comment, "/authorAssociation"), "OWNER" | "MEMBER" | "COLLABORATOR")
-            || text(comment, "/author/__typename") == "Bot"
-            || reviewers.iter().any(|reviewer| same_login(&reviewer.login, text(comment, "/author/login")));
-        trusted.then(|| format!("{}:{} {}", text(comment, "/path"), comment["line"], text(comment, "/body")))
+        trusted(comment, reviewers).then(|| format!("{}:{} {}", text(comment, "/path"), comment["line"], text(comment, "/body")))
     }).collect()
 }
 
@@ -118,7 +136,8 @@ fn reviewed(pull: &Value, head: &str, reviewer: &Reviewer) -> bool {
 fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_checks: bool) -> Finding {
     let pending = |what: &str| Finding::Decided(Verdict::Pending(what.into()));
     if let Some(verdict) = obstacle(pull, head, trunk) { return Finding::Decided(verdict); }
-    let findings = open_findings(pull, reviewers);
+    let mut findings = open_findings(pull, reviewers);
+    findings.extend(refusals(pull, head, reviewers));
     if !findings.is_empty() {
         return Finding::Decided(Verdict::Rejected(format!("open review comments; fix or answer each one and resolve it:\n{}", findings.join("\n\n"))));
     }
@@ -165,6 +184,13 @@ impl GitHub {
             "-F", &format!("name={}", self.name), "-f", &format!("branch={branch}")])?;
         let answer: Value = serde_json::from_str(&answer).map_err(|error| format!("unreadable answer from GitHub: {error}"))?;
         Ok(nodes(&answer, "/data/repository/pullRequests/nodes").first().cloned())
+    }
+
+    /// Whether a pull request of this branch at this commit was merged into the trunk.
+    fn was_merged(&self, branch: &str, head: &str, trunk: &str) -> Result<Option<u64>, String> {
+        let answer = self.gh(&["pr", "list", "--head", branch, "--base", trunk, "--state", "merged", "--limit", "20", "--json", "number,headRefOid"])?;
+        let merged: Vec<Value> = serde_json::from_str(&answer).map_err(|error| format!("unreadable answer from GitHub: {error}"))?;
+        Ok(merged.iter().find(|pull| text(pull, "/headRefOid") == head).and_then(|pull| pull["number"].as_u64()))
     }
 
     fn create(&self, branch: &str, trunk: &str, title: &str, body: &str) -> Result<(), String> {
@@ -218,7 +244,12 @@ impl Host for GitHub {
         let there = git_stdout(&self.root, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{branch}")]).unwrap_or_default();
         if there.trim() != head { self.push(head, branch)?; }
         let Some(pull) = self.open_pull(branch)? else {
-            let body = format!("Job `{}` from the work board.\n\n{}", job.id, asked(head));
+            if let Some(number) = self.was_merged(branch, head, trunk)? {
+                return Ok(Pull { number, head: head.into(), verdict: Verdict::Merged });
+            }
+            let commits = git_stdout(&self.root, &["log", "--reverse", "--no-merges", "--format=%B", &format!("refs/remotes/origin/{trunk}..{head}")]).unwrap_or_default();
+            let commits: String = commits.trim().chars().take(LONGEST_TEXT).collect();
+            let body = format!("{commits}\n\nJob `{}` of the work board.\n\n{}", job.id, asked(head));
             self.create(branch, trunk, &job.title, &body)?;
             return Ok(Pull { number: 0, head: head.into(), verdict: Verdict::Pending("its pull request was opened now".into()) });
         };
@@ -288,6 +319,21 @@ mod tests {
         assert_eq!(seen(&changed("/reviews/nodes/0/commit/oid", json!("older"))), Finding::Unreviewed(0));
         let failed = seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("CANCELLED")));
         assert_eq!(failed, Finding::Failed(vec![(1, 2, "the check test failed: u".into())]));
+    }
+
+    #[test]
+    fn a_reviewer_who_asks_for_changes_blocks_until_they_approve() {
+        let review = |state: &str, commit: &str, association: &str| json!({ "state": state, "body": "rename it", "authorAssociation": association, "author": { "login": "reviewer", "__typename": "User" }, "commit": { "oid": commit } });
+        let given = |reviews: Vec<Value>| judge(&changed("/reviews/nodes", json!(reviews)), HEAD, "main", &[], true);
+        let Finding::Decided(Verdict::Rejected(why)) = given(vec![review("CHANGES_REQUESTED", HEAD, "OWNER")]) else { panic!("not blocked") };
+        assert!(why.contains("reviewer asks for changes: rename it"), "{why}");
+        for reviews in [
+            vec![review("CHANGES_REQUESTED", HEAD, "OWNER"), review("APPROVED", HEAD, "OWNER")],
+            vec![review("CHANGES_REQUESTED", "older", "OWNER")],
+            vec![review("CHANGES_REQUESTED", HEAD, "NONE")],
+        ] {
+            assert_eq!(given(reviews), Finding::Decided(Verdict::Ready));
+        }
     }
 
     #[test]

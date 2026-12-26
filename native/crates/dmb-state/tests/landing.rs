@@ -230,6 +230,20 @@ fn a_merge_that_breaks_the_trunk_is_undone_without_touching_other_work() {
 }
 
 #[test]
+fn a_merge_the_board_never_heard_of_counts_as_landed_unless_it_was_undone() {
+    let mut world = World::new("merged");
+    for id in ["a", "b"] { world.built(id, id, "work"); }
+    let undone = run(Path::new(&world.job("b").worktree), &["rev-parse", "HEAD"]);
+    world.board.undone("b", &undone, "it broke the trunk").unwrap();
+    world.board.claim("b", 2_000, 600).unwrap();
+    world.board.built("b", "b").unwrap();
+    world.host.verdicts.borrow_mut().extend(["a", "b"].map(|id| (id.to_string(), Verdict::Merged)));
+    let report = world.pass();
+    assert_eq!((report.landed.as_slice(), ids(&report.sent_back)), (["a".to_string()].as_slice(), vec!["b"]), "{report:?}");
+    assert_eq!(world.host.merges.get(), 0);
+}
+
+#[test]
 fn a_harmless_change_by_someone_else_is_checked_and_kept() {
     let mut world = World::new("meanwhile");
     world.built("a", "a", "work");
