@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "world",
+    "cause_key": "Copy.source handles both copy reuse policy and obtaining the project source snapshot",
+    "domain": "delivery",
+    "files": [
+      "native/crates/dmb-world/src/copy.rs"
+    ],
+    "fixed": [
+      "quality",
+      "world-reuse"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "openai-codex/gpt-6.3-astra",
+    "predicted": [
+      "quality",
+      "world-reuse"
+    ],
+    "proposal_sha256": "6cca3d31000908aa41d65c37e8c36dc705ba12b22449b62bf1112837d76e5d14",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate snapshot selection and hashing from whether a running copy is reusable"
+  },
+  "name": "Copy.source handles both copy reuse policy and obtaining the project source snapshot",
+  "opened_round": 1,
+  "problem_id": "P-f781714c",
+  "proposal_id": "delivery-snapshot-239",
+  "schema_version": 1
+}

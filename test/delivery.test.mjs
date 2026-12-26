@@ -34,13 +34,15 @@ test("direct gate steps never give Cargo more than the gate holds", (t) => {
     const held = jobs.find(job => job.id === process.env.DMB_LOAD_JOB && job.running);
     writeFileSync("seen.json", JSON.stringify([held.cores, Number(process.env.CARGO_BUILD_JOBS)]));
   `);
-  for (const requested of [undefined, "99999", "1"]) {
-    if (requested) env.CARGO_BUILD_JOBS = requested;
-    else delete env.CARGO_BUILD_JOBS;
-    execFileSync(dmb, ["gate", "ci", "run"], { cwd, env });
-    const [cores, jobs] = JSON.parse(readFileSync(join(cwd, "seen.json")));
-    assert.ok(jobs >= 1 && jobs <= cores, `${jobs} compilers for ${cores} cores`);
-    if (requested) assert.equal(jobs, Math.min(cores, Number(requested)));
+  for (const [argv0, args] of [["dmb", ["gate", "ci", "run"]], ["dmb-gate", ["ci", "run"]]]) {
+    for (const requested of [undefined, "99999", "1"]) {
+      if (requested) env.CARGO_BUILD_JOBS = requested;
+      else delete env.CARGO_BUILD_JOBS;
+      execFileSync(dmb, args, { cwd, env, argv0 });
+      const [cores, jobs] = JSON.parse(readFileSync(join(cwd, "seen.json")));
+      assert.ok(jobs >= 1 && jobs <= cores, `${argv0}: ${jobs} compilers for ${cores} cores`);
+      if (requested) assert.equal(jobs, Math.min(cores, Number(requested)));
+    }
   }
 });
 

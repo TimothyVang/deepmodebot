@@ -43,7 +43,7 @@ function freePorts(count) {
   });
 }
 
-const settings = (port, change = {}) => writeFileSync(join(app, ".deepmodebot", "world.json"), JSON.stringify({
+const settings = (port, change = {}, root = app) => writeFileSync(join(root, ".deepmodebot", "world.json"), JSON.stringify({
   slots: 2, port, start: "node server.mjs {port}", ready: "http://127.0.0.1:{port}/", ready_seconds: 30, reset: "node reset.mjs {port} {world}", ...change,
 }));
 
@@ -88,6 +88,30 @@ test("a changed source starts the copy anew, so no test meets old code", async (
   const old = await visit("before");
   writeFileSync(join(app, "server.mjs"), SERVER.replace("ONE", "TWO"));
   const fresh = await visit("after");
+  assert.equal(fresh.version, "TWO");
+  assert.notEqual(fresh.pid, old.pid);
+});
+
+test("a non-Git world reuses unchanged sources and restarts after a nested file changes", async (t) => {
+  const cwd = mkdtempSync(join(scratch, "world-no-git-"));
+  const options = { cwd, env: { ...process.env, GIT_CEILING_DIRECTORIES: scratch } };
+  t.after(() => {
+    spawnSync(dmb, ["world", "stop"], options);
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  mkdirSync(join(cwd, ".deepmodebot"));
+  mkdirSync(join(cwd, "src"));
+  settings(await freePorts(1), { slots: 1, start: "node src/server.mjs {port}" }, cwd);
+  const server = join(cwd, "src", "server.mjs");
+  writeFileSync(server, SERVER);
+  writeFileSync(join(cwd, "reset.mjs"), RESET);
+  writeFileSync(join(cwd, "visitor.mjs"), VISITOR);
+  const run = () => JSON.parse(execFileSync(dmb, ["world", "run", "--", "node", "visitor.mjs"], options));
+  const old = run();
+  assert.equal(old.version, "ONE");
+  assert.equal(run().pid, old.pid);
+  writeFileSync(server, SERVER.replace("ONE", "TWO"));
+  const fresh = run();
   assert.equal(fresh.version, "TWO");
   assert.notEqual(fresh.pid, old.pid);
 });

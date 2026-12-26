@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dmb_core::crypto::sha256_hex;
+use dmb_core::crypto::{sha256_file, sha256_hex};
 use dmb_core::git::git_stdout;
 use dmb_core::process::{keep_own_output, kill_process_tree, shell};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ pub(crate) fn address(url: &str) -> Option<&str> {
 struct Started {
     pid: u32,
     /// The command and the state of the sources it was started with.
-    from: String,
+    from: Option<String>,
 }
 
 pub struct Copy {
@@ -46,6 +46,48 @@ fn command(line: &str, root: &Path) -> Command {
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.current_dir(root).stdin(Stdio::null());
     command
+}
+
+fn snapshot_dir(root: &Path, dir: &Path, state: &mut String) -> Option<()> {
+    let mut entries = fs::read_dir(dir).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+    entries.sort_by_cached_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let relative = path.strip_prefix(root).ok()?.to_str()?;
+        if matches!(relative, ".git" | ".scratch") { continue; }
+        let kind = entry.file_type().ok()?;
+        state.push_str(relative);
+        state.push('\0');
+        if kind.is_dir() {
+            state.push('d');
+            snapshot_dir(root, &path, state)?;
+        } else if kind.is_file() {
+            state.push('f');
+            state.push_str(&sha256_file(&path).ok()?);
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn snapshot(root: &Path, state: &mut String) -> Option<()> {
+    let head = root.join(".git").exists().then(|| git_stdout(root, &["rev-parse", "HEAD"])).flatten();
+    let Some(head) = head else {
+        state.push_str("\0files\0");
+        return snapshot_dir(root, root, state);
+    };
+    state.push_str("\0git\0");
+    state.push_str(&head);
+    state.push_str(&git_stdout(root, &["diff", "HEAD", "--binary", "--no-ext-diff"])?);
+    let others = git_stdout(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for file in others.split_terminator('\0') {
+        state.push('\0');
+        state.push_str(file);
+        state.push('\0');
+        state.push_str(&sha256_file(&root.join(file)).ok()?);
+    }
+    Some(())
 }
 
 impl Copy {
@@ -78,17 +120,11 @@ impl Copy {
     }
 
     /// What a running copy was started from. Another value means that it is out of date.
-    fn source(&self) -> String {
+    fn source(&self) -> Option<String> {
+        self.settings.reset.as_ref()?;
         let mut state = self.fill(&self.settings.start, "");
-        if !self.settings.live {
-            for args in [&["rev-parse", "HEAD"][..], &["diff", "HEAD", "--binary", "--no-ext-diff"], &["ls-files", "--others", "--exclude-standard"]] {
-                state.push_str(&git_stdout(&self.root, args).unwrap_or_default());
-            }
-            for file in git_stdout(&self.root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default().split_terminator('\0') {
-                state.push_str(&sha256_hex(&fs::read(self.root.join(file)).unwrap_or_default()));
-            }
-        }
-        sha256_hex(state.as_bytes())
+        if !self.settings.live { snapshot(&self.root, &mut state)?; }
+        Some(sha256_hex(state.as_bytes()))
     }
 
     fn started(&self) -> Option<Started> { serde_json::from_str(&fs::read_to_string(self.file("json")).ok()?).ok() }
@@ -107,7 +143,7 @@ impl Copy {
         Ok(ran)
     }
 
-    fn start(&self, world: &str) -> Result<(), String> {
+    fn start(&self, world: &str, from: Option<String>) -> Result<(), String> {
         self.stop()?;
         if self.answers() { return Err(format!("port {} is in use by another program", self.port)); }
         let log = fs::File::create(self.log()).map_err(|error| error.to_string())?;
@@ -115,7 +151,7 @@ impl Copy {
         keep_own_output().map_err(|error| error.to_string())?;
         let mut child = command(&self.fill(&self.settings.start, world), &self.root).stdout(log).stderr(errors).spawn()
             .map_err(|error| format!("cannot start the app: {error}"))?;
-        let started = Started { pid: child.id(), from: self.source() };
+        let started = Started { pid: child.id(), from };
         fs::write(self.file("json"), serde_json::to_string(&started).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
         let end = Instant::now() + Duration::from_secs(self.settings.ready_seconds);
         while !self.ready() {
@@ -142,9 +178,10 @@ impl Copy {
     /// Makes the copy run the current sources in the wanted world. A copy that cannot be reset is
     /// started anew once.
     pub(crate) fn prepare(&self, world: &str) -> Result<(), String> {
-        let current = self.settings.reset.is_some() && self.started().is_some_and(|started| started.from == self.source()) && self.ready();
+        let from = self.source();
+        let current = from.is_some() && self.started().is_some_and(|started| started.from == from) && self.ready();
         if current && self.reset(world).is_ok() { return Ok(()); }
-        self.start(world)?;
+        self.start(world, from)?;
         self.reset(world)
     }
 }
