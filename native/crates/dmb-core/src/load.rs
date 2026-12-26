@@ -111,6 +111,24 @@ pub struct Held {
     lock: Option<File>,
 }
 
+impl Held {
+    /// Limits `child` to these cores. The child also keeps them if this process is killed before it.
+    pub fn give_to(&self, child: &mut Command) -> io::Result<()> {
+        child.env(INSIDE, &self.entry.id);
+        for limit in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS"] {
+            if std::env::var_os(limit).is_none() { child.env(limit, self.entry.cores.to_string()); }
+        }
+        #[cfg(unix)]
+        if let Some(lock) = &self.lock {
+            use std::os::fd::AsRawFd;
+            // The lock belongs to the open file, so it lasts until every process that inherited it ends.
+            // On Windows the child ends with this process instead.
+            if unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_SETFD, 0) } != 0 { return Err(io::Error::last_os_error()); }
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         let _turn = Turn::take(&self.dir);
@@ -206,12 +224,7 @@ fn run(command: &[String], held: Option<&Held>) -> io::Result<ExitCode> {
     let program = crate::process::which(&command[0]).unwrap_or_else(|| PathBuf::from(&command[0]));
     let mut child = Command::new(program);
     child.args(&command[1..]);
-    if let Some(held) = held {
-        child.env(INSIDE, &held.entry.id);
-        for limit in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS"] {
-            if std::env::var_os(limit).is_none() { child.env(limit, held.entry.cores.to_string()); }
-        }
-    }
+    if let Some(held) = held { held.give_to(&mut child)?; }
     let tree = JobGuard::new_kill_on_close()?;
     let mut child = child.spawn()?;
     tree.assign_pid(child.id())?;
