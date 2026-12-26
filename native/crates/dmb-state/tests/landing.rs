@@ -28,6 +28,9 @@ struct Hosting {
     meanwhile: RefCell<Option<&'static str>>,
     merge_commits: Cell<bool>,
     merges: Cell<usize>,
+    undo_fails: Cell<bool>,
+    /// The trunk that the last pull request was opened against.
+    target: RefCell<String>,
 }
 
 impl Hosting {
@@ -44,7 +47,8 @@ impl Hosting {
 }
 
 impl Host for Hosting {
-    fn pull(&self, job: &Job, branch: &str, head: &str, _trunk: &str) -> Result<Pull, String> {
+    fn pull(&self, job: &Job, branch: &str, head: &str, trunk: &str) -> Result<Pull, String> {
+        *self.target.borrow_mut() = trunk.into();
         run(Path::new(&job.worktree), &["push", "-q", "origin", &format!("{head}:refs/heads/{branch}")]);
         let verdict = self.verdicts.borrow().get(&job.id).cloned().unwrap_or(Verdict::Ready);
         Ok(Pull { number: 1, head: head.into(), verdict })
@@ -63,6 +67,7 @@ impl Host for Hosting {
     }
 
     fn undo(&self, branch: &str, _title: &str, _why: &str, trunk: &str) -> Result<(), String> {
+        if self.undo_fails.get() { return Err("the host is gone".into()); }
         let main = self.clone.0.with_extension("main");
         run(&PathBuf::from(fs::read_to_string(main).unwrap()), &["push", "-q", "origin", &format!("{branch}:{trunk}")]);
         Ok(())
@@ -91,7 +96,7 @@ impl World {
         run(&main.0, &["clone", "-q", &origin.to_string_lossy(), &clone.0.to_string_lossy()]);
         fs::write(clone.0.with_extension("main"), main.0.to_string_lossy().as_bytes()).unwrap();
         let board = Board::open(&main.0).unwrap();
-        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0) };
+        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0), undo_fails: Cell::new(false), target: RefCell::default() };
         Self { origin, main, host, board, checks: Cell::new(0) }
     }
 
@@ -113,7 +118,9 @@ impl World {
     fn job(&self, id: &str) -> Job { self.board.jobs().unwrap().into_iter().find(|job| job.id == id).unwrap() }
 
     /// The project's checks: they fail on a file named `bad…`, and when both `x` and `y` are there.
-    fn pass(&mut self) -> Report {
+    fn pass(&mut self) -> Report { self.try_pass().unwrap() }
+
+    fn try_pass(&mut self) -> Result<Report, String> {
         let checks = &self.checks;
         let check = |dir: &Path| {
             checks.set(checks.get() + 1);
@@ -122,7 +129,7 @@ impl World {
             if names.iter().any(|name| name.starts_with("bad")) { return Err("a bad file".into()); }
             if has("x") && has("y") { Err("x and y do not work together".into()) } else { Ok(()) }
         };
-        Queue::open(&mut self.board, &self.host, &check).unwrap().pass().unwrap()
+        Queue::open(&mut self.board, &self.host, &check)?.pass()
     }
 
     fn trunk_files(&self) -> Vec<String> {
@@ -270,16 +277,45 @@ fn a_harmless_change_by_someone_else_is_checked_and_kept() {
     *world.host.meanwhile.borrow_mut() = Some("z");
     let report = world.pass();
     assert_eq!(report.landed, ["a"], "{report:?}");
-    assert_eq!(world.checks.get(), 1, "the new combination is checked");
+    assert_eq!(world.checks.get(), 2, "the new combination is checked");
     assert_eq!(world.trunk_files(), ["a", "z"]);
 }
 
 #[test]
-fn a_single_current_job_needs_no_second_check() {
+fn a_single_current_job_also_has_to_pass_the_checks_of_the_queue() {
     let mut world = World::new("single");
+    world.built("a", "bad", "work");
+    let report = world.pass();
+    assert_eq!((ids(&report.sent_back), report.trunk_broken), (vec!["a"], None), "the host alone said yes");
+    assert_eq!(world.host.merges.get(), 0);
+}
+
+#[test]
+fn a_new_default_branch_becomes_the_trunk() {
+    let mut world = World::new("renamed");
     world.built("a", "a", "work");
-    assert_eq!(world.pass().landed, ["a"]);
-    assert_eq!(world.checks.get(), 0, "its pull request already checked exactly this result");
+    world.host.verdicts.borrow_mut().insert("a".into(), Verdict::Pending("checks still run".into()));
+    world.pass();
+    assert_eq!(*world.host.target.borrow(), "main");
+    run(&world.origin, &["branch", "next", "main"]);
+    run(&world.origin, &["symbolic-ref", "HEAD", "refs/heads/next"]);
+    world.pass();
+    assert_eq!(*world.host.target.borrow(), "next");
+}
+
+#[test]
+fn an_undo_that_stops_halfway_never_counts_as_landed() {
+    let mut world = World::new("halfway");
+    world.built("x", "x", "work");
+    *world.host.meanwhile.borrow_mut() = Some("y");
+    world.host.undo_fails.set(true);
+    assert_eq!(world.try_pass().unwrap_err(), "the host is gone");
+    assert_eq!(world.job("x").state, State::Ready);
+    world.board.claim("x", 2_000, 600).unwrap();
+    world.board.built("x", "x").unwrap();
+    world.host.verdicts.borrow_mut().insert("x".into(), Verdict::Merged);
+    let report = world.pass();
+    assert_eq!((report.landed.len(), ids(&report.sent_back)), (0, vec!["x"]), "{report:?}");
 }
 
 #[test]

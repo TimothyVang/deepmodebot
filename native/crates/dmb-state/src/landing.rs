@@ -246,13 +246,6 @@ impl<'a> Queue<'a> {
 
     /// The jobs that pass together, and the tree that passed.
     fn good_together(&mut self, trunk: &Trunk, ready: Vec<Candidate>, report: &mut Report) -> Result<(Vec<Candidate>, String), String> {
-        // The host already checked exactly this result when a single job contains the whole trunk.
-        if let [one] = ready.as_slice() {
-            if git(&self.root, &["merge-base", "--is-ancestor", &trunk.commit, &one.pull.head]).code == 0 {
-                let tested = tree(&self.root, &one.pull.head)?;
-                return Ok((ready, tested));
-            }
-        }
         let trial = self.trial(&trunk.commit)?;
         let mut outcome = Outcome::default();
         sort_out(&trial, &[], ready, &mut outcome)?;
@@ -324,12 +317,13 @@ impl<'a> Queue<'a> {
         stdout(&trial.dir, &["branch", "-f", &branch, "HEAD"])?;
         let names: Vec<&str> = merged.iter().map(|(one, _)| one.job.id.as_str()).collect();
         let why = format!("the checks fail on the trunk after merging it:\n{}", shortened(failure));
-        self.host.undo(&branch, &format!("Undo {}", names.join(", ")), &why, &after.name)?;
+        // Written down first: a queue that stops halfway must not take these merges for landed jobs.
         for (one, _) in &merged {
             self.board.undone(&one.job.id, &one.pull.head, &why)?;
             report.sent_back.push((one.job.id.clone(), why.clone()));
-            report.undone.push(one.job.id.clone());
         }
+        self.host.undo(&branch, &format!("Undo {}", names.join(", ")), &why, &after.name)?;
+        report.undone.extend(merged.into_iter().map(|(one, _)| one.job.id));
         Ok(())
     }
 

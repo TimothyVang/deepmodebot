@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A single current job landed on the host's checks alone although the queue's check would have failed",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/landing.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 23,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "f1f1c9c40b38296d023086c4d735445dd686d596878048e7d3640e717586e754",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 23,
+    "what": "Always run the queue's own check, follow a changed default branch, and write an undo down before doing it"
+  },
+  "name": "A single current job landed on the host's checks alone although the queue's check would have failed",
+  "opened_round": 1,
+  "problem_id": "P-3940264b",
+  "proposal_id": "r1-s1-f1f1c9c40b",
+  "schema_version": 1
+}
