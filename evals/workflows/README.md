@@ -31,11 +31,14 @@ The mappings use the local [route table](../../plugins/deepmodebot/skills/deepmo
 No empirical results are pre-populated. Matrix rows are never promoted automatically after running a related scenario. To assert execution, attach a collected `result.json` as `{"path": "<repository-relative path>", "sha256": "<file SHA-256>"}`, name the matching scenario, and retain all transitive raw evidence. `validate` rejects missing or duplicate mappings, missing local routes, unknown scenarios, bad source bindings and missing/changed files for asserted execution. A fabricated positive assessment cannot override a nonzero exit, absent phase, missing artifact, changed input/output or failed check. Evidence hashes detect accidental changes; they are not signatures against a malicious operator.
 
 ```bash
-python evals/workflows/run.py validate
-python evals/workflows/run.py report
-python evals/workflows/sync_sources.py check-live --strict
-python -m unittest discover -s evals/workflows -p 'test_*.py'
+dmb verify-control run --id workflows-inventory workflows -- validate
+dmb verify-control workflows-report
+dmb verify-control workflows-check-live --strict
+dmb verify-control workflows-refresh --out .scratch/workflow-refresh
+DMB_BIN=/path/to/built/dmb python -m unittest discover -s evals/workflows -p 'test_*.py'
 ```
+
+Use a new directory for `--out`; refresh refuses an existing preview. Omit `--out` only to update the checked-in source snapshots and matrix in place. Review new and removed mappings before publishing the refresh.
 
 Tests use synthetic processes only to exercise the collector and validator. Their output must never enter a production evidence row. No agent journeys were run when this suite was authored.
 
@@ -56,16 +59,16 @@ The architecture journey is local source research, not a web-research benchmark.
 
 ### Prepare and capture
 
-Run from the repository root. Choose a new run ID for every attempt. Supply a committed skill revision; uncommitted skill edits are intentionally not included. `prepare` creates a fresh git root, snapshots the selected commit's skills into `.omp/skills/`, binds seed/scenario/skill/request digests, and prints project and request paths. It does not invoke a model or install packages.
+Run from the repository root. Choose a new run ID for every attempt. Supply a committed skill revision; uncommitted skill edits are intentionally not included. `prepare` creates a fresh git root, snapshots the selected commit's skills into `.omp/skills/`, binds seed/scenario/skill/request digests, and prints project and request paths. It does not invoke a model or install packages. Preparation rejects skill archives over 64 MiB expanded and refuses to overwrite files at colliding paths.
 
 ```bash
-python evals/workflows/run.py prepare planning --id planning-01 --ref <skill-commit>
-python evals/workflows/run.py prepare review --id review-01 --ref <skill-commit>
-python evals/workflows/run.py prepare architecture --id architecture-01 --ref <skill-commit>
-python evals/workflows/run.py prepare handoff --id handoff-01 --ref <skill-commit>
+dmb verify-control workflows-prepare planning --id planning-01 --ref <skill-commit>
+dmb verify-control workflows-prepare review --id review-01 --ref <skill-commit>
+dmb verify-control workflows-prepare architecture --id architecture-01 --ref <skill-commit>
+dmb verify-control workflows-prepare handoff --id handoff-01 --ref <skill-commit>
 ```
 
-`capture` starts the supplied command in the prepared project and sends the request on stdin.
+`capture` starts the supplied command in the prepared project and sends the request on stdin. Run foreground commands only. A phase receipt does not verify that detached subprocesses have stopped.
 It reuses the sealed reviewer's credential-environment scrubber and puts process temp directories inside the project.
 Candidate artifact probes use the same environment policy. This does not prevent access to credentials through other host capabilities.
 Supply an **explicit approved subscription model ID** both to the collector and as an argv element.
@@ -74,7 +77,7 @@ There is no default model or automatic fallback. On Windows, use a real executab
 An omp invocation using the existing outcome runner's isolation conventions is:
 
 ```bash
-python evals/workflows/run.py capture --id planning-01 --phase 1 --model <approved-model-id> -- omp -p --mode json --no-title --no-session --no-rules --no-context-files --no-extensions --no-skills --no-lsp --max-time 15m --max-cost 4 --model <approved-model-id>
+dmb verify-control workflows-capture --id planning-01 --phase 1 --model <approved-model-id> -- omp -p --mode json --no-title --no-session --no-rules --no-context-files --no-extensions --no-skills --no-lsp --max-time 15m --max-cost 4 --model <approved-model-id>
 ```
 
 Repeat for `review-01` and `architecture-01`. `--no-skills` prevents global discovery; the request explicitly points at the pinned project-local skill file. This measures explicit local-file loading, not slash-command discovery. If testing native skill discovery instead, record that distinct harness configuration and restrict discovery to the copied project skills. Keep configuration, model, reasoning settings and budgets fixed for comparisons.
@@ -82,8 +85,8 @@ Repeat for `review-01` and `architecture-01`. `--no-skills` prevents global disc
 For handoff, run phase 1, inspect its captured handoff without altering it, then run phase 2 as a **new process**, not `--resume` or `--continue`:
 
 ```bash
-python evals/workflows/run.py capture --id handoff-01 --phase 1 --model <approved-model-id> -- <isolated-agent-command-with-explicit-model>
-python evals/workflows/run.py capture --id handoff-01 --phase 2 --model <approved-model-id> -- <isolated-agent-command-with-explicit-model>
+dmb verify-control workflows-capture --id handoff-01 --phase 1 --model <approved-model-id> -- <isolated-agent-command-with-explicit-model>
+dmb verify-control workflows-capture --id handoff-01 --phase 2 --model <approved-model-id> -- <isolated-agent-command-with-explicit-model>
 ```
 
 The generic capture wrapper does not itself disable imported MCP servers, profiles, system prompts, global model roles or delegated-model defaults. The operator must use a reviewed, project-local `--config` overlay or an already isolated launcher to disable these where supported, and retain that config with the run. Never change user-wide settings to run this suite. No new login or model API key is needed. Use only existing subscription authorization. Do not put credentials in command arguments or captured configuration.
@@ -100,24 +103,28 @@ Collection and reporting verify the complete chain, not just the final tree.
 Run the supplied deterministic artifact checks before writing the assessment:
 
 ```bash
-python evals/workflows/check_artifacts.py --id planning-01
-python evals/workflows/check_artifacts.py --id review-01
-python evals/workflows/check_artifacts.py --id architecture-01
-python evals/workflows/check_artifacts.py --id handoff-01
+dmb verify-control workflows-probe --id planning-01
+dmb verify-control workflows-probe --id review-01
+dmb verify-control workflows-probe --id architecture-01
+dmb verify-control workflows-probe --id handoff-01
 ```
 
-These commands verify the captured snapshot and work on a copy under `artifact-checks/`. Planning checks resolve issue IDs, parent links, required headers and an acyclic blocker graph. Handoff checks independently exercise owner, non-owner, missing-ID and repeated cancellation, preserve the user's display prefix, and run the delivered regression suite. All journeys check required artifacts and immutable inputs. `artifact-checks/checks.json` and the raw subprocess records are evidence paths for the assessment. These checks do not assess prose quality or prove route adherence; the named semantic/transcript checks still require independent review. Inspect the local generated code before executing its behavior probes.
+These commands verify the captured snapshot and save their verdict under `artifact-checks/`. Planning checks resolve issue IDs, parent links, required headers and an acyclic blocker graph. All journeys check required artifacts and immutable inputs.
+
+Only handoff executes candidate code. Rust launches the Python interpreter on a disposable copy to exercise cancellation, check the display prefix, and run the delivered regression suite. Inspect the generated code before running it. A probe stream over 1 MiB fails the check and remains available as a raw log.
+
+Attach `artifact-checks/checks.json` and any raw subprocess records to the assessment. These checks do not assess prose quality or prove route adherence. The named semantic and transcript checks still require independent review.
 
 Handoff regression coverage requires a successful `unittest` suite with at least one non-skipped test. Empty discovery, unsupported pytest-only functions, entirely skipped suites and failing tests are rejected.
 
 Copy `assessment-template.json` to a new `assessment.json` inside the run folder. Fill `reviewer`, every check's boolean `passed`, a specific rationale and a list of repository-relative evidence paths. Check requirements are in `scenarios.json`. A semantic failure is `false`, never omitted. Missing/failed process attempts need no positive assessment and can still be collected as failures.
 
 ```bash
-python evals/workflows/run.py collect --id planning-01 --assessment .scratch/workflows/planning-01/assessment.json
-python evals/workflows/run.py collect --id review-01 --assessment .scratch/workflows/review-01/assessment.json
-python evals/workflows/run.py collect --id architecture-01 --assessment .scratch/workflows/architecture-01/assessment.json
-python evals/workflows/run.py collect --id handoff-01 --assessment .scratch/workflows/handoff-01/assessment.json
-python evals/workflows/run.py report
+dmb verify-control workflows-collect --id planning-01 --assessment .scratch/workflows/planning-01/assessment.json
+dmb verify-control workflows-collect --id review-01 --assessment .scratch/workflows/review-01/assessment.json
+dmb verify-control workflows-collect --id architecture-01 --assessment .scratch/workflows/architecture-01/assessment.json
+dmb verify-control workflows-collect --id handoff-01 --assessment .scratch/workflows/handoff-01/assessment.json
+dmb verify-control workflows-report
 ```
 
 Inspect `phase-1/artifacts/` for handoff's pre-resume state. Run independent behavior probes against a copy of the final project, not the captured project itself. Keep the copy and resulting logs under the same run folder; the collector refuses a project changed after capture. `collect` writes an immutable `result.json` and returns nonzero on failure. Repeated capture/collection never overwrites an attempt. A corrected run gets a new ID; retain the earlier failure. Pending, failed and blocked attempts stay in `report`'s denominator. Zero attempts reports a null pass rate, not success. Linked billsplit/kitty runs retain their own denominator and are not silently pooled with these four journeys.
@@ -132,9 +139,9 @@ After a scenario changes, an older pass no longer proves the current contract. `
 Use the current outcome runner rather than making duplicate tasks. For matched baseline/candidate work:
 
 ```bash
-python evals/outcome/run.py setup --task kitty --run-id delivery --compare-ref 37717c2cec9b4cc8c3750f0b34728506824b5698 --ref <new-skill-commit> --per-variant 1
-python evals/outcome/run.py run --task kitty --run-id delivery --model <approved-model-id> --max-cost 4
-python evals/outcome/run.py collect --task kitty --run-id delivery
+dmb verify-control outcome-setup --task kitty --run-id delivery --compare-ref 37717c2cec9b4cc8c3750f0b34728506824b5698 --ref <new-skill-commit> --per-variant 1
+dmb verify-control outcome-run --task kitty --run-id delivery --model <approved-model-id> --max-cost 4
+dmb verify-control outcome-collect --task kitty --run-id delivery
 ```
 
 Use `--task billsplit` and a fresh `--run-id` for bugfix. For optional model-assisted scoring, supply two explicit `--judge-model` arguments to the outcome runner's `judge` command. Preserve its variant key, raw event/session files, checked-out artifacts, measurement JSON and contamination review. A historical billsplit/kitty result does not establish current skills, a different model, or a matched baseline.

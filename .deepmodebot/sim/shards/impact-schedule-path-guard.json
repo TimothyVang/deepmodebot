@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Schedule control uses separate canonical path comparisons",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_schedule.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 5,
+    "policy": "compatibility",
+    "predicted": [],
+    "proposal_sha256": "38a3e5b5fac7ceeae133e3d6be8b2476a36483e4ef8d787cc7b8093c733e7954",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Share schedule and impact evidence path validation"
+  },
+  "name": "Schedule control uses separate canonical path comparisons",
+  "opened_round": 1,
+  "problem_id": "P-08ef7b2d",
+  "proposal_id": "impact-schedule-path-guard",
+  "schema_version": 1
+}

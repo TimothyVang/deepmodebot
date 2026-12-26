@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-report",
+    "cause_key": "Workflow feature guides list report as Python-only",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-report"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-report"
+    ],
+    "proposal_sha256": "40f3c03d4dc92ede68a9b72bb00009f916bf0dd046049eeacdb7a271e508b4a4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document native workflow reporting"
+  },
+  "name": "Workflow feature guides list report as Python-only",
+  "opened_round": 1,
+  "problem_id": "P-19b7b12a",
+  "proposal_id": "workflow-report-native",
+  "schema_version": 1
+}

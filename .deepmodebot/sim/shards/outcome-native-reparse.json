@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Saved judge reparse still sends transcript calls and verdict inputs through Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_audit.rs",
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "1f5a89684ac2e6f79adfa0631a17666bd67793287ce721f8dad130dc72119895",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Audit and reparse saved outcome judge attempts without launching Python"
+  },
+  "name": "Saved judge reparse still sends transcript calls and verdict inputs through Python",
+  "opened_round": 1,
+  "problem_id": "P-c0ba2e1d",
+  "proposal_id": "outcome-native-reparse",
+  "schema_version": 1
+}

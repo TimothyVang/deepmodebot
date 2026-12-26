@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The replay baseline overlay is written in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "0cbcad5ed02c9afaa0b67ee27aee40ac80bc5b9dae1fa46fcce9cf617f868ce5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Restore frozen replay specs in Rust"
+  },
+  "name": "The replay baseline overlay is written in Python",
+  "opened_round": 1,
+  "problem_id": "P-7cc765e8",
+  "proposal_id": "replay-native-overlay",
+  "schema_version": 1
+}

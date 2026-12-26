@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Lossy JSON number parsing and incompatible shortest float ties",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/review_score.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 32,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "d54df787fb0f438669acac58c240f6dac2f03cac6db27e04b44709cfb4a4a451",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 32,
+    "what": "Preserve integer precision and Python float spelling in impact plan pins"
+  },
+  "name": "Lossy JSON number parsing and incompatible shortest float ties",
+  "opened_round": 1,
+  "problem_id": "P-c7794cda",
+  "proposal_id": "impact-manifest-number-parity",
+  "schema_version": 1
+}

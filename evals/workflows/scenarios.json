@@ -98,14 +98,14 @@
       "runner": "outcome",
       "task": "billsplit",
       "manifest": "evals/outcome/tasks/billsplit/prompt.txt",
-      "instructions": "Use evals/outcome/run.py setup/run/collect with --task billsplit, an explicit --ref and approved --model. Retain key.json, raw events, measurements and checked-out artifacts. Existing historical output is not a current workflow execution."
+      "instructions": "Use dmb verify-control outcome-setup, outcome-run and outcome-collect with --task billsplit, an explicit --ref at setup and an approved --model at launch. Retain key.json, raw events, measurements and checked-out artifacts. Existing historical output is not a current workflow execution."
     },
     {
       "id": "feature",
       "runner": "outcome",
       "task": "kitty",
       "manifest": "evals/outcome/tasks/kitty/prompt.txt",
-      "instructions": "Use evals/outcome/run.py setup/run/collect with --task kitty, an explicit --ref and approved --model. Retain key.json, raw events, measurements and checked-out artifacts. Use matched settings for any candidate-versus-plain comparison."
+      "instructions": "Use dmb verify-control outcome-setup, outcome-run and outcome-collect with --task kitty, an explicit --ref at setup and an approved --model at launch. Retain key.json, raw events, measurements and checked-out artifacts. Use matched settings for any candidate-versus-plain comparison."
     }
   ]
 }

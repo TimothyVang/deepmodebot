@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Capture traversal combines decoding and verification in one nested loop",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "97bb852fd9ba200fff1476a43d18ddd021e0673f7d193235f7561cb17dea5bba",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Separate capture phase binding and artifact validation from traversal"
+  },
+  "name": "Capture traversal combines decoding and verification in one nested loop",
+  "opened_round": 1,
+  "problem_id": "P-a587a0d8",
+  "proposal_id": "workflow-phase-validation",
+  "schema_version": 1
+}

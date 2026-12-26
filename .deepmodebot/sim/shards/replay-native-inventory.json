@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay computes file inventories twice in different languages",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 15,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "f816a8b809856ff018121320fa9bc5c1239c1bd22e223e643f19297e327d894c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Use the same native inventory walker for receipts and staging"
+  },
+  "name": "Replay computes file inventories twice in different languages",
+  "opened_round": 1,
+  "problem_id": "P-20177752",
+  "proposal_id": "replay-native-inventory",
+  "schema_version": 1
+}

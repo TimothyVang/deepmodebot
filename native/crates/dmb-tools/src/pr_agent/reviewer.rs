@@ -3,7 +3,7 @@ use std::io::Read;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const SETTINGS: &[&str] = &["--no-tools", "--no-rules", "--no-context-files", "--no-skills", "--no-extensions", "--no-lsp"];
+pub(crate) const SETTINGS: &[&str] = &["--no-tools", "--no-rules", "--no-context-files", "--no-skills", "--no-extensions", "--no-lsp"];
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 
 struct Workspace(PathBuf);
@@ -71,7 +71,7 @@ fn catalog_contains(text: &str, model: &str) -> bool {
     })
 }
 
-fn agent_dir() -> Result<PathBuf, String> {
+pub(crate) fn agent_dir() -> Result<PathBuf, String> {
     std::env::var_os("OMP_AGENT_DIR").or_else(|| std::env::var_os("PI_CODING_AGENT_DIR"))
         .map(PathBuf::from).or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| PathBuf::from(h).join(".omp/agent")))

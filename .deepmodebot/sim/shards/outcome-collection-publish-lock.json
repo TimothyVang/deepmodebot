@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Concurrent publishers could interleave pack and measurements renames",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "52d729890b2c105a307ec76002219bc6122dc430a9b5ffc7b90abbb1f00b6573",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Serialize pack and measurements publication per outcome run using an owned file lock"
+  },
+  "name": "Concurrent publishers could interleave pack and measurements renames",
+  "opened_round": 1,
+  "problem_id": "P-f2f599dc",
+  "proposal_id": "outcome-collection-publish-lock",
+  "schema_version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Both functions now own distinct parsing or process responsibilities",
+    "domain": "verification",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs",
+      "evals/review/evidence.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 11,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "4ea62640955a788b60dfb794598bcbd6f1ae593f0fbdfab7c165eb3575ff7175",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Simplify native template scanning and legacy convergence dispatch without changing behavior"
+  },
+  "name": "Both functions now own distinct parsing or process responsibilities",
+  "opened_round": 1,
+  "problem_id": "P-5bdb00a1",
+  "proposal_id": "rust-cutover-quality",
+  "schema_version": 1
+}

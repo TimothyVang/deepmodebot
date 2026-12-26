@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay binds source paths but mounts a live oracle and does not compare staged candidate bytes",
+    "domain": "evals",
+    "files": [
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 15,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "13d028745a0aefe888ebbaa89ca4b86b0c4827278a97ce25d05c1cb1ae6f7cb2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Bind staged replay bytes to receipt inputs and use an isolated oracle copy"
+  },
+  "name": "Replay binds source paths but mounts a live oracle and does not compare staged candidate bytes",
+  "opened_round": 1,
+  "problem_id": "P-355d57fa",
+  "proposal_id": "replay-stage-binding",
+  "schema_version": 1
+}

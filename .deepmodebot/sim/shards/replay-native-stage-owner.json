@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python owns the lifetime of both snapshots and their test discovery",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "594f7d3f9718e0ac5fd10a1b0557501f57e92156d7654d8bf3020880b1ab166a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Move replay attempt staging ownership into the native command"
+  },
+  "name": "Python owns the lifetime of both snapshots and their test discovery",
+  "opened_round": 1,
+  "problem_id": "P-b56843dd",
+  "proposal_id": "replay-native-stage-owner",
+  "schema_version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Claim checks the plan snapshot but does not apply the schedule status job identity contract",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_schedule.rs",
+      "evals/impact/test_scheduler.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 7,
+    "policy": "containment",
+    "predicted": [],
+    "proposal_sha256": "50d057b320dbbbf94c86a8d8971177f0d412dd8a6323e133667e222cc490d8cf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Validate job IDs and supported modes at the native claim boundary"
+  },
+  "name": "Claim checks the plan snapshot but does not apply the schedule status job identity contract",
+  "opened_round": 1,
+  "problem_id": "P-89ce4dc2",
+  "proposal_id": "native-claim-job-admission",
+  "schema_version": 1
+}

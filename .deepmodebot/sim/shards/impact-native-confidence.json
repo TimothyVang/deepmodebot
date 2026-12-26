@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Confidence still requires separate Python parsing",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "evals/impact/run.py",
+      "evals/impact/strategy.py",
+      "evals/impact/portfolio.py",
+      "evals/impact/test_portfolio.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 25,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8641746351ea23eeec6d1617700f0d80b71cfbbd468146790ddbda84c32c6ab7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 25,
+    "what": "Extract final confidence annotation during native trace analysis"
+  },
+  "name": "Confidence still requires separate Python parsing",
+  "opened_round": 1,
+  "problem_id": "P-0b4d89bb",
+  "proposal_id": "impact-native-confidence",
+  "schema_version": 1
+}

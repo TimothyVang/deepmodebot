@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Delivery verification only described the preview, not native reading of saved judgments",
+    "domain": "evals",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8d9cfa0399d55569d6d45deb7d8de1f88480c3a54aab458274cc084664a6d0d0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document the native saved outcome judgment report and parity check"
+  },
+  "name": "Delivery verification only described the preview, not native reading of saved judgments",
+  "opened_round": 1,
+  "problem_id": "P-eb8f9647",
+  "proposal_id": "outcome-saved-report-docs",
+  "schema_version": 1
+}

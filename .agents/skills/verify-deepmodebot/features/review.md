@@ -22,7 +22,7 @@ A contributor opens a PR. The owner-installed bot builds a source packet and giv
 
 Preconditions: `dmb verify-control doctor` passes, the review corpus is prepared and an explicit subscription model is available.
 
-Run `dmb verify-control run --id review-help review --help`, then the prepare/run/adjudicate/score sequence in `evals/review/README.md`. Preserve raw responses and inspect each finding against its pinned case. Compare diff-only and enriched modes under identical settings.
+Use `dmb verify-control review-prepare`, `review-adjudicate`, and `review-score` for offline corpus validation, worksheets, and scoring. Use `dmb verify-control run --id ID review -- run --model MODEL ...` to capture the native sealed batch runner. Preserve raw responses and inspect each finding against its pinned case. Compare diff-only and enriched modes under identical settings.
 Inspect `prompt.txt` for the flattened user-message envelope and the run's CLI metadata for the system-prompt hash. Preserve pre-repair attempts separately; their transport is not equivalent.
 Run `cargo test --manifest-path native/Cargo.toml -p dmb-tools` boundary cases as regression evidence in addition to the live model review. They must read committed blobs despite dirty worktree files and must never execute the injected source.
 For mention migration, run `dmb github-app` config loading against a disposable root-local config.
@@ -32,7 +32,13 @@ For interrupted-review proof, retain a completed real response, interrupt before
 
 Use `dmb pr-agent preflight --model PROVIDER/MODEL --expected-sha256 HASH --json` to check the local sealed reviewer. An unknown model, untrusted auth override or stale binary must stop before dispatch. This does not prove remote service availability. `dmb github-app preflight --json` checks configured roles without posting a review. Only use `review-sealed` with explicit model authorization and bounded time and cost.
 
-Run `python -B -m unittest evals.review.test_evidence` and the sealed review CLI offline. Independently approve probe identity. Verify a changed dependency forces review, unrelated diagnostics are retained without head approval, and missing evidence, unresolved blockers and scope expansion cannot imply convergence.
+Run `dmb verify-control review-reproduce RUN --repo DIR --plan PLAN --approve-sha256 HASH`. Exercise a local fixture with pinned base and head and save the receipt. A separately approved external Python consumer can establish a stable transition; native static probes alone remain inconclusive. Verify pinned run bytes, immutable output, and rejection of stale approval. Run `python -B -m unittest evals.review.test_evidence` to exercise the native CLI from the regression harness.
+
+Run `dmb verify-control review-incremental --previous OLD.json --binding NEW.json --findings FINDINGS.json`. Verify a changed dependency forces review and unrelated diagnostics are retained without head approval. Independently approve probe identity and verify missing evidence, unresolved blockers and scope expansion cannot imply convergence.
+
+Run `dmb verify-control review-rereview --previous OLD.json --binding NEW.json --findings FINDINGS.json --scope PATH`. Repeat `--scope` for each permitted path. Verify exit 1 retains unresolved blockers and exit 0 requires a stable, clean review.
+
+Run `dmb verify-control review-reliability RUN ADJUDICATION --reproduction RECEIPT` to score saved reproduction evidence. Verify that editing the run bytes invalidates its adjudication and that static observations do not count as reproduced findings.
 
 ## Gotchas
 

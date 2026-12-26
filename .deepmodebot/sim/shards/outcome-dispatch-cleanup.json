@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Evaluator dispatcher mixes resolution and command execution with repetitive result mapping",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "582e1095ee0bd47e62674e85e32a3b130380459b8862975c7ab9278fc8b218ef",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Separate native evaluator routing from Python fallback and consolidate result handling"
+  },
+  "name": "Evaluator dispatcher mixes resolution and command execution with repetitive result mapping",
+  "opened_round": 1,
+  "problem_id": "P-49e7427f",
+  "proposal_id": "outcome-dispatch-cleanup",
+  "schema_version": 1
+}

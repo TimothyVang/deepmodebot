@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Operator schedule controls start Python unnecessarily",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_schedule.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/lib.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "2dfa583f9a77c2af265bfa5cb11ce26e3a2a5567a4a6583597e7b9af57109e18",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Move schedule status and cancellation to native Rust"
+  },
+  "name": "Operator schedule controls start Python unnecessarily",
+  "opened_round": 1,
+  "problem_id": "P-31dc2446",
+  "proposal_id": "impact-native-schedule-control",
+  "schema_version": 1
+}

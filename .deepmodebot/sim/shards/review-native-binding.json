@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Binding remains Python-backed",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/github_app/review_context.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 24,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "6afd76ca8fc322fc219459cb19a987c976bd7543b4027f29b63e37c400616d08",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 24,
+    "what": "Move immutable Git binding generation to native verify-control"
+  },
+  "name": "Binding remains Python-backed",
+  "opened_round": 1,
+  "problem_id": "P-4c7d3adc",
+  "proposal_id": "review-native-binding",
+  "schema_version": 1
+}

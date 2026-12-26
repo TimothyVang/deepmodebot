@@ -10,7 +10,7 @@ dmb-core = { workspace = true }
 dmb-gate = { workspace = true }
 dmb-net = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde_yaml = { workspace = true }
 rusqlite = { workspace = true }
 regex = { workspace = true }
@@ -22,3 +22,4 @@ url = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
+zip = { workspace = true }

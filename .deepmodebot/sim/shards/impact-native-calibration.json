@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Calibration still runs in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/impact_calibration.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/lib.rs",
+      "evals/impact/portfolio.py",
+      "evals/impact/test_portfolio.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 25,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "78344bba7e2daa81ce87c083fdbf7ab75953ee0db37ab65258a735eede6b3cd1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 25,
+    "what": "Compute calibration in the native evaluator"
+  },
+  "name": "Calibration still runs in Python",
+  "opened_round": 1,
+  "problem_id": "P-c583932d",
+  "proposal_id": "impact-native-calibration",
+  "schema_version": 1
+}

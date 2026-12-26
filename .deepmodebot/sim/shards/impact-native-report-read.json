@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Report assembly roundtrips saved evidence across processes",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 38,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "411a7b938d94b27abf5514033664ac6f021a153931920c35fdf81a070960a391",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 38,
+    "what": "Aggregate from disk without shipping decoded attempts back to Python"
+  },
+  "name": "Report assembly roundtrips saved evidence across processes",
+  "opened_round": 1,
+  "problem_id": "P-fa59927f",
+  "proposal_id": "impact-native-report-read",
+  "schema_version": 1
+}

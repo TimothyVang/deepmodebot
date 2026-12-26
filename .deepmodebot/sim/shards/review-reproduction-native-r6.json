@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Review still needs a repository-owned Python orchestrator for independently authorized typed assertions",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/review_reproduce.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/review/run.py",
+      "evals/review/evidence.py",
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "dd09edc7154f4f6a80323ab1e078833275d41ac0f3caa95cea5b6e625a014358",
+    "round": 6,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Execute typed reproduction plans and publish bound receipts in Rust"
+  },
+  "name": "Review still needs a repository-owned Python orchestrator for independently authorized typed assertions",
+  "opened_round": 6,
+  "problem_id": "P-408cb4cc",
+  "proposal_id": "review-reproduction-native-r6",
+  "schema_version": 1
+}

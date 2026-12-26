@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact still imports outcome compatibility helpers for model execution and tool-call auditing",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/outcome_live.rs",
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "eabf984e97d76e1710eff5a0d95e6ea82ed64d757a9a5018fbbf7ff866ce14a0",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Retire the outcome compatibility module by dispatching impact attempts through the same native process supervisor and transcript auditor"
+  },
+  "name": "Impact still imports outcome compatibility helpers for model execution and tool-call auditing",
+  "opened_round": 3,
+  "problem_id": "P-f306c1ff",
+  "proposal_id": "outcome-runtime-boundary-r3",
+  "schema_version": 1
+}

@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Handoff validation combines stream IO, deadline handling and behavior assertions",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "7089aefbb329f2b125f58e831a8faa90d12be0264a4de5270462318c0bd24933",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Extract bounded handoff probe stream capture from workflow assertions"
+  },
+  "name": "Handoff validation combines stream IO, deadline handling and behavior assertions",
+  "opened_round": 1,
+  "problem_id": "P-ab583090",
+  "proposal_id": "workflow-handoff-probe",
+  "schema_version": 1
+}

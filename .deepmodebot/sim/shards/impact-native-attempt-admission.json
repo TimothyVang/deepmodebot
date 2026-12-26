@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Attempt admission is still Python-backed",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/review_score.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 26,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "2c6a224533267e71ab287fa3defb7ef1ddad5ef44abd0f007cdfc74bcaf8f625",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 26,
+    "what": "Validate proof bindings before impact aggregation in native Rust"
+  },
+  "name": "Attempt admission is still Python-backed",
+  "opened_round": 1,
+  "problem_id": "P-ce5bc8a8",
+  "proposal_id": "impact-native-attempt-admission",
+  "schema_version": 1
+}

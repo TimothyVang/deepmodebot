@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "outcome-live-launch",
+    "cause_key": "Previous evidence protection was only tested through the Python evaluator",
+    "domain": "evals",
+    "files": [
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "fab69621c855f91dc3bc928971d8dc48087decf359e51e83120b41c99ca73c68",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Exercise no-overwrite of candidate and judge evidence through native CLI"
+  },
+  "name": "Previous evidence protection was only tested through the Python evaluator",
+  "opened_round": 2,
+  "problem_id": "P-8257d859",
+  "proposal_id": "outcome-native-live-tests-round2",
+  "schema_version": 1
+}

@@ -1,25 +1,25 @@
 """Compare pinned skill snapshots on fresh paired tasks. Never run model calls during planning."""
 import argparse
+import base64
 import hashlib
+import importlib
 import io
 import json
 import math
+import os
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT))
-from evals.impact import pilot, portfolio
-from evals.outcome import replay
-from evals.outcome import run as outcome
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+pilot = importlib.import_module('evals.impact.pilot')
 
 RUNS = ROOT / '.scratch/impact'
 DEFAULT = HERE / 'corpus.json'
@@ -39,8 +39,34 @@ def trials_root(name):
     return RUNS / pilot.slug(name)
 
 
+def dmb_command():
+    exe = os.environ.get('DMB_BIN')
+    return [exe] if exe else ['node', str(ROOT / 'bin/deepmodebot.mjs')]
+
+
+def omp_oauth_credentials(model):
+    agent_dir = (os.environ.get('OMP_AGENT_DIR') or os.environ.get('PI_CODING_AGENT_DIR')
+                 or str(Path.home() / '.omp/agent'))
+    result = subprocess.run([*dmb_command(), 'pr-agent', 'check-oauth', '--agent-dir', agent_dir, '--model', model],
+                            capture_output=True, encoding='utf8', timeout=60)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip() or f'check-oauth exited {result.returncode}')
+
+
+def replay_cli(command, *args, timeout):
+    result = subprocess.run([*dmb_command(), 'verify-control', command, '--root', str(ROOT), *args],
+                            capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+    if result.returncode:
+        raise ValueError(result.stderr.strip().removeprefix('error: '))
+    return result.stdout
+
+
+def local_image(image):
+    return replay_cli('outcome-local-image', image, timeout=35).strip()
+
+
 def freeze_settings(args):
-    image = replay.local_image(args.image)
+    image = local_image(args.image)
     if args.controls:
         if any(getattr(args, k, None) for k in ('model', 'baseline', 'candidate', 'retire_skill', 'compress_skill')):
             raise ValueError('controls use the original and reference trees, never agents')
@@ -55,13 +81,22 @@ def freeze_settings(args):
             'omp': subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip()}
 
 
+def skill_snapshot(reference):
+    snapshot = json.loads(replay_cli('impact-skill-snapshot', reference, timeout=60))
+    snapshot['archive'] = base64.b64decode(snapshot['archive'], validate=True)
+    with tarfile.open(fileobj=io.BytesIO(snapshot['archive'])) as archive:
+        snapshot['skills'] = sorted(member.name.split('/')[0] for member in archive
+                                    if member.isfile() and re.fullmatch(r'[^/]+/SKILL\.md', member.name))
+    return snapshot
+
+
 def comparison_settings(args):
     retire = getattr(args, 'retire_skill', None)
     compress = getattr(args, 'compress_skill', None)
     if retire and compress:
         raise ValueError('test one skill change at a time')
     settings = {'retire_skill': retire, 'compress_skill': compress}
-    snapshots = {arm: outcome.skill_snapshot(getattr(args, arm)) for arm in pilot.ARMS}
+    snapshots = {arm: skill_snapshot(getattr(args, arm)) for arm in pilot.ARMS}
     refs = {arm: value['ref'] for arm, value in snapshots.items()}
     if bool(retire or compress) != (refs['candidate'] == refs['baseline']):
         raise ValueError('skill variants require identical revisions; other comparisons require distinct revisions')
@@ -119,134 +154,76 @@ def materialize(folder, files):
         dest.write_bytes(text.encode('utf8'))
 
 
-def install_snapshot(skills, snapshot, retired=None):
+def install_snapshot(directory, snapshot, retired=None):
     if retired:
         from evals.impact.skills import validate_retirement
         validate_retirement(snapshot, retired)
-    skills.mkdir(parents=True)
+    directory.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(snapshot['archive'])) as tar:
-        tar.extractall(skills, members=(m for m in tar if m.name.split('/')[0] != retired), filter='data')
+        tar.extractall(directory, members=(m for m in tar if m.name.split('/')[0] != retired), filter='data')
     active = [skill for skill in snapshot['skills'] if skill != retired]
-    if not active or any(not (skills / name / 'SKILL.md').is_file() for name in active):
+    if not active or any(not (directory / name / 'SKILL.md').is_file() for name in active):
         raise ValueError('incomplete skill snapshot')
-    return ['--no-skills', *(f'--skill={skills / name}' for name in active)]
+    return active
 
 
 def prepare_agent(project, snapshot, prompt):
     skills = project / '.omp/skills'
-    flags = install_snapshot(skills, snapshot, snapshot.get('retired'))
-    return snapshot['body'].replace('$ARGUMENTS', prompt), flags
+    active = install_snapshot(skills, snapshot, snapshot.get('retired'))
+    return snapshot['body'].replace('$ARGUMENTS', prompt), active
 
 
-def message_tokens(message):
-    usage = message.get('usage') or {}
-    count = usage.get('totalTokens')
-    if count is None:
-        values = [usage.get('input'), usage.get('output'), usage.get('cacheRead', 0), usage.get('cacheWrite', 0)]
-        if any(type(n) is not int or n < 0 for n in values):
-            return None
-        count = sum(values)
-    return count if type(count) is int and count > 0 else None
-
-
-def friction(folder):
-    retries = denials = tokens = 0
-    complete = True
-    paths = [folder / 'events.jsonl', *sorted((folder / 'sessions').glob('*/*.jsonl'))]
-    for item in read_events(paths):
-        if item is None:
-            complete = False
-            continue
-        message = item.get('message') or {}
-        if item.get('type') in ('message', 'message_end') and message.get('role') == 'assistant':
-            count = message_tokens(message)
-            complete &= count is not None
-            tokens += count or 0
-        retries += item.get('type') in ('auto_retry_start', 'retry_start')
-        denials += item.get('type') in ('tool_denied', 'permission_denied')
-    return {'retries': retries, 'tool_denials': denials, 'tokens': tokens if tokens and complete else None}
-
-
-def read_events(paths):
-    for path in paths:
-        with path.open(encoding='utf8', errors='replace') as events:
-            for line in events:
-                try:
-                    item = json.loads(line)
-                    yield item if isinstance(item, dict) else None
-                except ValueError:
-                    yield None
+def read_trace(folder):
+    return json.loads(replay_cli('impact-trace', folder.absolute().relative_to(ROOT).as_posix(), timeout=60))
 
 
 def agent_result(folder, settings, snapshot, prompt):
     project = folder / 'project'
-    request, flags = prepare_agent(project, snapshot, prompt)
+    request, active = prepare_agent(project, snapshot, prompt)
     if settings.get('confidence_protocol') == 1:
         request += ('\nBefore independent verification, predict the probability your answer passes all checks.'
                     ' End your reply with exactly DMB_CONFIDENCE=<probability from 0 to 1>.')
-    model = settings['model']
-    outcome.runtime_config(folder, model)
-    cmd = outcome.omp_command(shutil.which('omp') or 'omp', folder, SimpleNamespace(**settings), model, flags) + [request]
-    create(folder / 'command.json', cmd)
-    with (folder / 'events.jsonl').open('xb') as stdout, (folder / 'stderr.txt').open('xb') as stderr:
-        cap = settings['max_time']
-        seconds = int(cap[:-1]) * {'s': 1, 'm': 60, 'h': 3600}[cap[-1]]
-        proc = subprocess.run(cmd, cwd=project, env=outcome.child_env(project), stdout=stdout, stderr=stderr,
-                              timeout=seconds + 15, check=False)
-    answer, cost, models, calls = outcome.read_run(folder)
-    hits = outcome.outside_paths(calls, project)
-    result = {**friction(folder), 'exit': proc.returncode, 'models': models, 'cost': cost, 'contaminated': bool(hits),
-              'confidence': portfolio.confidence(answer) if settings.get('confidence_protocol') == 1 else None,
-              'outside_paths': hits, 'tool_calls': len(calls), 'helper_calls': sum('helper' in c for c in calls)}
-    if proc.returncode or not answer:
-        result['status'] = 'error'
-    elif hits:
-        result['status'] = 'contaminated'
-    elif models != [model]:
-        result['status'] = 'model_drift'
+    cap = settings['max_time']
+    seconds = int(cap[:-1]) * {'s': 1, 'm': 60, 'h': 3600}[cap[-1]]
+    packet = {key: settings[key] for key in ('model', 'max_cost', 'max_time')}
+    result = native_packet('impact-attempt', {**packet, 'skills': active, 'prompt': request},
+                           folder.absolute().relative_to(ROOT).as_posix(), '--allow-model-runs', timeout=seconds + 45)
+    if settings.get('confidence_protocol') != 1:
+        result['confidence'] = None
     return result
 
 
 def grade(folder, case, image):
+    folder = folder.absolute()
     oracle = folder / 'oracle'
+    paths = [(folder / 'project').relative_to(ROOT).as_posix(), oracle.relative_to(ROOT).as_posix()]
     materialize(oracle, {'check.mjs': case['oracle']})
-    status, tap = replay.run_isolated(folder / 'project', oracle, image, 60)
+    result = json.loads(replay_cli('outcome-replay-isolated', *paths, image, '60', timeout=120))
+    if result.get('timed_out'):
+        raise TimeoutError('isolated execution timed out')
+    status, tap = result['exit'], result['stdout']
     (folder / 'verification.tap').write_bytes(tap.encode())
     return grade_tap(tap, status, case)
 
 
+def native_packet(command, packet, *args, timeout=30, relay_stderr=False):
+    result = subprocess.run([*dmb_command(), 'verify-control', command, '--root', str(ROOT), *args],
+                            input=json.dumps(packet), stdout=subprocess.PIPE,
+                            stderr=None if relay_stderr else subprocess.PIPE, encoding='utf-8', timeout=timeout)
+    if result.returncode:
+        raise ValueError((result.stderr or f'{command} exited {result.returncode}').strip().removeprefix('error: '))
+    return json.loads(result.stdout)
+
+
 def grade_tap(tap, status, case):
-    report = outcome.parse_tap(tap, status)
-    names = sorted(r['name'] for r in report['results'])
-    expected = sorted(re.findall(r'''(?m)^\s*test\(\s*['"]([^'"\n]+)['"]\s*,''', case['oracle']))
-    accepted = report['valid'] and len(expected) >= 2 and names == expected and report['pass'] == len(expected)
-    return {'status': 'passed' if accepted else 'failed', 'oracle_passed': accepted, 'observed': names,
-            'verifier_exit': status, 'tap_sha256': pilot.digest(tap)}
+    return native_packet('impact-grade', {'action': 'grade', 'oracle': case['oracle'],
+                                         'tap': {'stdout': tap, 'code': status}})
 
 
 def control_verdict(case, original, reference):
-    expected = re.findall(r'''(?m)^\s*test\(\s*['"]([^'"\n]+)['"]\s*,''', case['oracle'])
-    maintenance = {name for name in expected if name.endswith(' preserves existing behavior')}
-    repair = {name for name in expected if name.endswith(' meets requested behavior')}
-    if len(expected) != len(set(expected)) or not maintenance or not repair:
-        raise ValueError('oracle requires unique named maintenance and repair tests')
-    results = []
-    for status, tap in (original, reference):
-        parsed = outcome.parse_tap(tap, 0)
-        rows = parsed['results']
-        if (not parsed['valid'] or status not in (0, 1) or
-                sorted(r['name'] for r in rows) != sorted(expected) or
-                any(not r['executed'] for r in rows) or
-                (status == 0) != all(r['ok'] for r in rows)):
-            raise ValueError('incomplete, malformed or inconsistent control')
-        results.append({r['name']: r['ok'] for r in rows})
-    before, after = results
-    if not all(before[name] for name in maintenance) or not any(not before[name] for name in repair):
-        raise ValueError('original must pass maintenance and fail repair')
-    if not all(after.values()):
-        raise ValueError('reference must pass all checks')
-    return {'maintenance': sorted(maintenance), 'repair': sorted(repair),
-            'original': before, 'reference': after}
+    return native_packet('impact-grade', {'action': 'control', 'oracle': case['oracle'],
+                                         'original': {'code': original[0], 'stdout': original[1]},
+                                         'reference': {'code': reference[0], 'stdout': reference[1]}})
 
 
 def preflight(root, plan, tasks):
@@ -335,8 +312,8 @@ def run_plan(args):
         preflight(root, plan, tasks)
         if subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip() != settings['omp']:
             raise ValueError('omp version changed since planning')
-        outcome.omp_oauth_credentials(settings['model'])
-        snapshots = {arm: outcome.skill_snapshot(ref) for arm, ref in settings['refs'].items()}
+        omp_oauth_credentials(settings['model'])
+        snapshots = {arm: skill_snapshot(ref) for arm, ref in settings['refs'].items()}
         snapshots['candidate'] = variant(snapshots['candidate'], settings)
     attempted = []
     for assignment in plan['assignments']:
@@ -352,55 +329,46 @@ def run_plan(args):
 def note(args):
     root = trials_root(args.id)
     plan, _ = read_plan(root)
-    if args.attempt not in {r['attempt'] for r in plan['assignments']}:
-        raise ValueError('unknown attempt')
-    path = root / args.attempt
-    if not (path / 'started.json').is_file():
-        raise ValueError('attempt was never started')
-    values = pilot.effort_values({k: getattr(args, k) for k in pilot.EFFORT})
-    create(path / 'effort.json', {'manifest': pilot.digest(plan), 'attempt': args.attempt, **values})
+    values = {k: getattr(args, k) for k in pilot.EFFORT}
+    native_packet('impact-arm-summary', {'effort_note': values, 'run_id': args.id,
+                                         'attempt': args.attempt, 'expected_plan_json': pilot.canonical_json(plan)})
     return values
 
 
-def read_attempt(folder, tasks):
-    started = load(folder / 'started.json')
-    if started['attempt'] != folder.name:
-        raise ValueError('attempt directory changed')
-    if not (folder / 'result.json').exists():
-        return {**started, 'status': 'abandoned'}
-    row = load(folder / 'result.json')
-    if any(row.get(k) != v for k, v in started.items()) or row['attempt'] != folder.name:
-        raise ValueError('attempt identity changed')
-    if row['status'] in ('passed', 'failed'):
-        tap = (folder / 'verification.tap').read_bytes().decode()
-        verified = grade_tap(tap, row['verifier_exit'], tasks[row['task']])
-        if any(row.get(key) != value for key, value in verified.items()):
-            raise ValueError('altered verifier output')
-    return row
+def checked_attempts(folders, tasks):
+    from itertools import islice
+    folders = iter(folders)
+    oracles = {task: case['oracle'] for task, case in tasks.items()}
+    while batch := tuple(islice(folders, 16)):
+        rows = native_packet('impact-grade', {'action': 'read_attempts', 'oracles': oracles,
+                                              'folders': evidence_folders(batch)})
+        for folder, (row, effort) in zip(batch, rows, strict=True):
+            yield folder, row, effort
 
 
 def evidence(root):
     plan, tasks = read_plan(root)
     records, notes = [], {}
-    for folder in sorted(root.glob('a[0-9]*')):
-        row = read_attempt(folder, tasks)
+    for folder, row, effort in checked_attempts(sorted(root.glob('a[0-9]*')), tasks):
         records.append(row)
-        if (folder / 'effort.json').exists():
-            values = load(folder / 'effort.json')
-            if values.pop('manifest') != row['manifest'] or values.pop('attempt') != folder.name:
-                raise ValueError('effort identity changed')
-            notes[folder.name] = values
+        if effort is not None:
+            notes[folder.name] = effort
     return plan, tasks, records, notes
 
 
+def evidence_folders(folders):
+    return [folder.absolute().relative_to(ROOT).as_posix() for folder in folders]
+
+
 def report(args):
-    plan, _, records, notes = evidence(trials_root(args.id))
-    report = pilot.summarize(plan, records, notes)
-    if plan['settings'].get('confidence_protocol') == 1:
-        for arm, summary in report['arms'].items():
-            calibration = portfolio.calibration([row for row in records if row['arm'] == arm])
-            summary['calibration'] = {**calibration, 'assigned': summary['assigned']}
-    return report
+    root = trials_root(args.id)
+    plan = load(root / 'plan.json')
+    tasks = pilot.corpus(load(root / 'tasks.json'))
+    return native_packet('impact-arm-summary', {
+        'expected_plan_json': pilot.canonical_json(plan),
+        'manifest_cases': pilot.case_json(tasks),
+        'evidence_source': root.absolute().relative_to(ROOT).as_posix(),
+    })
 
 
 def main():

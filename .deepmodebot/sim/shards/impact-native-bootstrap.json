@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The last report calculation still relies on Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_bootstrap.rs",
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/lib.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "9e9fdb1e2be5343e19dbc54702a1161e37297b064704d342ac2e2adc16980c65",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Port deterministic paired bootstrap"
+  },
+  "name": "The last report calculation still relies on Python",
+  "opened_round": 1,
+  "problem_id": "P-f07d3fa7",
+  "proposal_id": "impact-native-bootstrap",
+  "schema_version": 1
+}

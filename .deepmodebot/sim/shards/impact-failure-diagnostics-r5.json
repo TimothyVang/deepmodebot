@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "impact-failure-diagnostics",
+    "cause_key": "Impact failure summary and task inspection still require Python for SQLite reads",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/impact_failures.rs"
+    ],
+    "fixed": [
+      "impact-failure-diagnostics"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [
+      "impact-failure-diagnostics"
+    ],
+    "proposal_sha256": "f746ccde047aabc0c4dcb3e2ce3b7e9d989c061a4c0ef0f7a05d3a4d3973f755",
+    "round": 5,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Read existing failure stores through the native evaluator without executing producers or writable SQL"
+  },
+  "name": "Impact failure summary and task inspection still require Python for SQLite reads",
+  "opened_round": 5,
+  "problem_id": "P-86647ce5",
+  "proposal_id": "impact-failure-diagnostics-r5",
+  "schema_version": 1
+}

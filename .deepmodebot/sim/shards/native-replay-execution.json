@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python owns replay child lifecycle and stream bounds",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 13,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "f667ecf3c8ad2e70bfec1d8e11d778ee382c37f39b79884e29643618d607dd7b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 13,
+    "what": "Move container execution and cleanup to Rust"
+  },
+  "name": "Python owns replay child lifecycle and stream bounds",
+  "opened_round": 1,
+  "problem_id": "P-12f1e101",
+  "proposal_id": "native-replay-execution",
+  "schema_version": 1
+}

@@ -11,6 +11,8 @@ Run `dmb verify-control doctor` from the root first. Use disposable projects, ex
 - [Folder structure and names](structure.md): the folder map, stage contracts, note types and glossary words that `dmb gate structure` enforces.
 - [Visual E2E and design evidence](visual-e2e.md): actual recording/replay, pinned-tab boundaries, three image-review contexts and portable/Penpot workflow evidence.
 
+For impact failure diagnostics, query an existing local store with `dmb verify-control impact-failures --store FILE summary` and `task --task ID`. Compare counts and task state against known events and verify unknown tasks and schema versions fail without modifying the store. `dmb verify-control run --id ID impact -- failures --store FILE summary` retains the native command receipt. These reads do not run a producer or prove a fix.
+
 ## Routing and tournament bracket
 
 For autoroute CLI changes, run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --prompt "<req>" --json` and `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` with explicit decisions.

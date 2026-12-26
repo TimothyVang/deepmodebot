@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still coordinates each staged Docker run and verdict generation",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "f3fdc8dfaab4d6c683776156793424356c23ae7b17da38afb492f5334dc33019",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Combine staged Docker replay runs and TAP grading in Rust"
+  },
+  "name": "Python still coordinates each staged Docker run and verdict generation",
+  "opened_round": 1,
+  "problem_id": "P-9377b954",
+  "proposal_id": "replay-native-attempt",
+  "schema_version": 1
+}

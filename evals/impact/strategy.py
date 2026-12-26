@@ -17,6 +17,19 @@ def paired_sign(values):
     return sum(math.comb(n, k) for k in range(wins, n + 1)) / (2 ** n)
 
 
+def token_savings(pairs):
+    groups = [list(pair[arm].values()) for pair in pairs.values() for arm in pilot.ARMS]
+    totals = iter(run.native_packet('impact-arm-summary', {'token_groups': groups}))
+    savings = []
+    for used, reduced in zip(totals, totals, strict=True):
+        if not used or not reduced:
+            raise ValueError('skill ablation requires complete token evidence')
+        savings.append(1 - reduced / used)
+    if len(savings) != len(pairs):
+        raise ValueError('incomplete paired token totals')
+    return savings
+
+
 def decision(tasks, records, retirement, alpha):
     if not 0 < alpha <= .05:
         raise ValueError('invalid promotion threshold')
@@ -29,17 +42,11 @@ def decision(tasks, records, retirement, alpha):
         arm[row['trial']] = row
     if len(tasks) != 30 or any(set(arm) != {1, 2, 3} for pair in pairs.values() for arm in pair.values()):
         raise ValueError('incomplete paired experiment')
-    quality, savings = {}, []
+    quality = {}
     for name, pair in pairs.items():
-        a, b = (list(pair[arm].values()) for arm in pilot.ARMS)
-        before, after = (sum(r['status'] == 'passed' for r in rows) for rows in (a, b))
+        before, after = (sum(row['status'] == 'passed' for row in pair[arm].values()) for arm in pilot.ARMS)
         quality[name] = (after - before) / pilot.TRIALS
-        if retirement:
-            used, reduced = (pilot.measured_total(rows, 'tokens', (int,)) for rows in (a, b))
-            if not used or not reduced:
-                raise ValueError('skill ablation requires complete token evidence')
-            savings.append(1 - reduced / used)
-    effect = savings if retirement else list(quality.values())
+    effect = token_savings(pairs) if retirement else list(quality.values())
     lanes = {lane: mean(delta for name, delta in quality.items() if tasks[name]['lane'] == lane)
              for lane in pilot.LANES}
     p = paired_sign(effect)
@@ -52,25 +59,28 @@ def decision(tasks, records, retirement, alpha):
 
 
 def leaderboard(trials, lane, arm):
-    ranks, cohort = {}, None
+    workloads, cohort = {}, None
     for plan, tasks, records, notes in trials:
         settings = plan['settings']
         if settings['mode'] != 'agent' or settings.get('public_controls') is not False:
             raise ValueError('model evidence requires private agent trials')
         model = settings['model']
         identity = pilot.digest({**plan, 'settings': {k: v for k, v in settings.items() if k != 'model'}})
-        if model in ranks or (cohort is not None and cohort != identity):
+        if model in workloads or (cohort is not None and cohort != identity):
             raise ValueError('models require distinct identities and the same paired workload and runtime')
         cohort = identity
         indexed = pilot.records_by_id(plan, records)
         rows = [indexed.get(a['attempt'], {**a, 'status': 'missing'}) for a in plan['assignments']
                 if a['arm'] == arm and (lane == 'all' or tasks[a['task']]['lane'] == lane)]
-        summary = pilot.arm_summary(rows, notes)
+        workloads[model] = (rows, notes)
+    summaries = pilot.arm_summaries(workloads.values())
+    ranks = []
+    for (model, (rows, _)), summary in zip(workloads.items(), summaries, strict=True):
         summary['routable'] = (summary['pass_rate'] > 0 and all(
             row['status'] in ('passed', 'failed') and row.get('models') == [model]
             and row.get('exit') == 0 and row.get('contaminated') is False for row in rows))
-        ranks[model] = {'model': model, **summary}
-    return sorted(ranks.values(), key=lambda row: (not row['routable'], -row['all_three'], -row['pass_rate'],
+        ranks.append({'model': model, **summary})
+    return sorted(ranks, key=lambda row: (not row['routable'], -row['all_three'], -row['pass_rate'],
                                                     row['tokens_per_verified'] or math.inf, row['model']))
 
 
@@ -108,15 +118,15 @@ def verify_controls(root, plan, tasks):
 
 def verify_record(root, settings, row, controls):
     folder = root / row['attempt']
-    answer, _, models, calls = run.outcome.read_run(folder)
-    if settings.get('confidence_protocol') == 1 and row.get('confidence') != portfolio.confidence(answer):
+    answer, _, models, calls, usage, confidence = run.read_trace(folder)
+    if settings.get('confidence_protocol') == 1 and row.get('confidence') != confidence:
         raise ValueError('confidence changed after verification')
     if (not answer or models != [settings['model']] or row.get('models') != models
-            or run.outcome.outside_paths(calls, folder / 'project')
-            or run.friction(folder)['tokens'] != row.get('tokens')):
+            or run.native_packet('outcome-audit', {'calls': calls, 'folder': str(folder / 'project')})
+            or usage['tokens'] != row.get('tokens')):
         raise ValueError('unverified or drifted execution record')
     tap = (folder / 'verification.tap').read_bytes().decode()
-    parsed = run.outcome.parse_tap(tap, 0)
+    parsed = run.native_packet('outcome-parse-tap', {'stdout': tap, 'code': 0})
     expected = controls[row['task']]['reference']
     if (not parsed['valid'] or sorted(row['observed']) != sorted(expected)
             or not all(r['executed'] for r in parsed['results'])
@@ -132,23 +142,15 @@ def dispatch(args):
     if subprocess.check_output(['omp', '--version'], text=True, timeout=20).strip() != settings['omp']:
         raise ValueError('omp version changed since comparison')
     if not args.dry_run:
-        run.outcome.omp_oauth_credentials(selected)
-    snapshot = run.outcome.skill_snapshot(settings['refs'][arm])
+        run.omp_oauth_credentials(selected)
+    snapshot = run.skill_snapshot(settings['refs'][arm])
     if arm == 'candidate':
         snapshot = run.variant(snapshot, settings)
     retired = snapshot.get('retired')
     lessons = transfer.recommend(args.lessons, args.lesson_lane, project=args.repo) if args.lessons else []
     work = run.RUNS / 'dispatch' / pilot.slug(args.id)
     work.mkdir(parents=True, exist_ok=False)
-    flags = run.install_snapshot(work / 'skills', snapshot, retired)
-    run.outcome.runtime_config(work, selected)
-    flags += [f'--config={work / "runtime.yml"}', f'--max-time={settings["max_time"]}',
-              f'--max-cost={settings["max_cost"]}']
-    command = ['dmb', 'run', '--sandbox', 'worktree', '--repo', str(args.repo.resolve(strict=True)),
-               '--harness', 'omp', '--model', selected, '--force-gates', '--max-attempts', '1', '--json',
-               *(f'--extra-arg={flag}' for flag in flags)]
-    if args.dry_run:
-        command.append('--dry-run')
+    active = run.install_snapshot(work / 'skills', snapshot, retired)
     selection.update(retired=retired, dry_run=args.dry_run, lesson_count=len(lessons),
                      delivery_profile='guarded-project', estimate_scope='isolated-impact-trials',
                      max_attempts=1, accounting_cap=settings['max_cost'])
@@ -158,7 +160,13 @@ def dispatch(args):
     request = snapshot['body'].replace('$ARGUMENTS', args.prompt)
     if lessons:
         request += '\nValidated engineering lessons:\n' + '\n'.join(lessons)
-    return portfolio.capture_delivery([*command, '--', request], run.outcome.child_env(work), work, selection)
+    packet = {'repo': str(args.repo.resolve(strict=True)), 'skills': active, 'prompt': request,
+              'max_time': settings['max_time'], 'max_cost': settings['max_cost'],
+              'selection_digest': pilot.digest(selection), 'dry_run': args.dry_run, 'model': selected}
+    consent = [] if args.dry_run else ['--allow-model-runs']
+    status = run.native_packet('impact-delivery', packet, args.id, *consent, timeout=1545, relay_stderr=True)
+    sys.stdout.buffer.write((work / 'delivery.json').read_bytes())
+    return status
 
 
 def main():

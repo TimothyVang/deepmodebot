@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The report bridge sends the same cohorts to a second process",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/impact_calibration.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 33,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "4d35ce4e0f1e9f861d6a024793999b061c0a26e55ca296681099c36aafed29bd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Reuse native report rows to compute calibration"
+  },
+  "name": "The report bridge sends the same cohorts to a second process",
+  "opened_round": 1,
+  "problem_id": "P-7a839e13",
+  "proposal_id": "impact-native-report-calibration",
+  "schema_version": 1
+}

@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 *.json.tmp
 out*.json
+!.deepmodebot/sim/shards/*.json
 plugins/deepmodebot/skills/deepmodebot/assets/github-app/brand.local.json
 .scratch/
 .worktrees/

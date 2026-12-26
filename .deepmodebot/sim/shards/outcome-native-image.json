@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python owns local replay image identity inspection",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "43632ad5d239b9d4593191815b5836fbb2a0387eb0f26ac7d56478c9f965725d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Move replay and impact Docker image inspection to the native CLI"
+  },
+  "name": "Python owns local replay image identity inspection",
+  "opened_round": 1,
+  "problem_id": "P-d1dcb7a6",
+  "proposal_id": "outcome-native-image",
+  "schema_version": 1
+}

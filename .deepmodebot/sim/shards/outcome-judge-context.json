@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python and Rust independently define rubric and candidate discovery",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "c8e809e8721b6bba922cca50408a7fc66750e91c78878d50489c9b01944d67ab",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Derive saved judgment scoring context from the native preview inputs"
+  },
+  "name": "Python and Rust independently define rubric and candidate discovery",
+  "opened_round": 1,
+  "problem_id": "P-3af55733",
+  "proposal_id": "outcome-judge-context",
+  "schema_version": 1
+}

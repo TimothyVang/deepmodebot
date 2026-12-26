@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Review validation combines per-case and cross-case invariants in a single function",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "83af9ca7726bd2bbd0560a447264fdc9bf6e790b98d872159ae96b3b40fdfda4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Separate corpus case, split, and pair validation without changing the corpus format"
+  },
+  "name": "Review validation combines per-case and cross-case invariants in a single function",
+  "opened_round": 1,
+  "problem_id": "P-209ff964",
+  "proposal_id": "review-corpus-validation",
+  "schema_version": 1
+}

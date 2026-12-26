@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact owns a second transcript reader",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/impact/run.py",
+      "evals/impact/test_pilot.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "ff0bba1a3d7ff7926266139a94d2c3c0cfbb18cac73a6098742c74235dbda7fc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Collect impact counters in the native event module"
+  },
+  "name": "Impact owns a second transcript reader",
+  "opened_round": 1,
+  "problem_id": "P-b10ed908",
+  "proposal_id": "impact-native-friction",
+  "schema_version": 1
+}

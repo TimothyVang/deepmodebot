@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay output receipt digest still computes in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "95d7fa1c24538e902bd6b53d6b47e1ad28614022c082143f3efc459bb07d3ace",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port replay output normalization and hashing to Rust"
+  },
+  "name": "Replay output receipt digest still computes in Python",
+  "opened_round": 1,
+  "problem_id": "P-c09740ad",
+  "proposal_id": "replay-native-output-digest",
+  "schema_version": 1
+}

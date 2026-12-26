@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "impact-failure-diagnostic-guide",
+    "cause_key": "The feature map did not expose or distinguish native diagnostic proof from regression execution",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "impact-failure-diagnostic-guide"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "impact-failure-diagnostic-guide"
+    ],
+    "proposal_sha256": "1cc3bc1e77ca77fab075e2e7b224a9cef5525f8c840f5bcf5c382459917476b4",
+    "round": 5,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document the real native SQLite diagnostics and command receipt proof"
+  },
+  "name": "The feature map did not expose or distinguish native diagnostic proof from regression execution",
+  "opened_round": 5,
+  "problem_id": "P-ed1a0698",
+  "proposal_id": "impact-failure-diagnostic-guide-r5",
+  "schema_version": 1
+}

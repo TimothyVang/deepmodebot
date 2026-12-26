@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "outcome-offline-cli",
+    "cause_key": "Native live evaluator evidence refusal and non-model CLI behavior need coverage independent of model availability",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_live.rs",
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/lib.rs",
+      "native/crates/dmb-tools/src/outcome_freeze.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/README.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8ebe3244adf72763904b216e527d1c2ef1eaa885454b3833e6d82035a8e7bb2c",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use native routes, preserve launch evidence, and fail closed on missing model admission"
+  },
+  "name": "Native live evaluator evidence refusal and non-model CLI behavior need coverage independent of model availability",
+  "opened_round": 2,
+  "problem_id": "P-a3156c14",
+  "proposal_id": "outcome-native-routes-round2",
+  "schema_version": 1
+}

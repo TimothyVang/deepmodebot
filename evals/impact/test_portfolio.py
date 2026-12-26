@@ -46,9 +46,20 @@ class Portfolio(unittest.TestCase):
             portfolio.history_rank([first, last], 'review', 'baseline')
 
     def test_confidence_is_explicit_and_calibrated_against_failures(self):
-        self.assertEqual(portfolio.confidence('Finished.\nDMB_CONFIDENCE=0.25'), .25)
-        for value in ('1.1', '-0.1', 'nan', '0.3\nDMB_CONFIDENCE=1', '0.4\nunrelated'):
-            self.assertIsNone(portfolio.confidence('DMB_CONFIDENCE=' + value))
+        scratch = run.ROOT / '.scratch/tmp'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as path:
+            folder = Path(path)
+            for value, expected in [('0.25', .25), ('0.٢𝟝', .25), ('1.00', 1), ('1.٠', None),
+                                    ('1.1', None), ('-0.1', None), ('nan', None),
+                                    ('0.3\nDMB_CONFIDENCE=1', None), ('0.4\nunrelated', None),
+                                    ('0.𑽙  ', .9), ('0.٢x', None), ('0.²', None), ('0.5\x1f', .5)]:
+                event = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [
+                    {'type': 'text', 'text': 'Finished.\u2028DMB_CONFIDENCE=' + value}]}}
+                blank = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [
+                    {'type': 'text', 'text': '\x1c\x1f'}]}}
+                (folder / 'events.jsonl').write_text(json.dumps(event) + '\n' + json.dumps(blank), encoding='utf8')
+                self.assertEqual(run.read_trace(folder)[5], expected, value)
         rows = [{'status': 'failed', 'confidence': .9}, {'status': 'passed', 'confidence': .8},
                 {'status': 'blocked', 'confidence': 1}, {'status': 'passed'}]
         result = portfolio.calibration(rows)
@@ -59,6 +70,28 @@ class Portfolio(unittest.TestCase):
         self.assertIsNone(portfolio.calibration(rows[2:])['brier'])
         with self.assertRaises(ValueError):
             portfolio.calibration([{'status': 'failed', 'confidence': True}])
+
+    def test_calibration_preserves_adjacent_bins_and_ignores_unmeasured_rows(self):
+        result = portfolio.calibration([
+            {'status': 'passed', 'confidence': 0.09999999999999999},
+            {'status': 'failed', 'confidence': 0.1},
+            {'status': 'blocked', 'confidence': float('nan')},
+        ])
+        self.assertEqual(result['assigned'], 3)
+        self.assertEqual(result['covered'], 2)
+        self.assertEqual([b['lower'] for b in result['bins']], [0.0, 0.1])
+        self.assertAlmostEqual(result['expected_calibration_error'], 0.5)
+        repeated = portfolio.calibration([{'status': 'failed', 'confidence': 0.1}] * 10)
+        self.assertEqual(repeated['bins'][0]['predicted'], 0.1)
+        self.assertEqual(portfolio.calibrate_cohorts([
+            [{'status': 'failed', 'confidence': 0.1}] * 10,
+            [],
+        ]), [repeated, {'assigned': 0, 'covered': 0, 'bins': [], 'brier': None,
+                        'expected_calibration_error': None}])
+        with self.assertRaisesRegex(ValueError, r'cohort 2: confidence must be a probability'):
+            portfolio.calibrate_cohorts([[], [{'status': 'failed', 'confidence': 2}], [{'confidence': .4}]])
+        with self.assertRaisesRegex(ValueError, r'cohort 2: missing calibration status'):
+            portfolio.calibrate_cohorts([[], [{'confidence': .4}]])
 
     def test_shadow_compares_without_claiming_counterfactual_success(self):
         delivered = dict(lane='review', model='org/one', ref='one', profile='same', arm='baseline', confidence=.8)
@@ -77,6 +110,15 @@ class Portfolio(unittest.TestCase):
         self.assertEqual(portfolio.compare_shadow(delivered, proposal, result, 1)['production_status'], 'failed')
         gate['run_id'] = 'another'
         self.assertIsNone(portfolio.compare_shadow(delivered, proposal, result, 0)['production_status'])
+        result.update(provider='org', model='one', gate_verdicts=[
+            {'run_id': 'x', 'attempt': 2, 'ok': True, 'exit_code': 0},
+            {'run_id': 'x', 'attempt': 1, 'ok': False},
+            {'run_id': 'other', 'attempt': 3, 'ok': False},
+            {'run_id': 'x', 'attempt': 2.5, 'ok': False},
+        ])
+        self.assertEqual(portfolio.compare_shadow(delivered, proposal, result, 0)['production_status'], 'passed')
+        result['gate_verdicts'].append({'run_id': 'x', 'attempt': 2, 'ok': False})
+        self.assertEqual(portfolio.compare_shadow(delivered, proposal, result, 0)['production_status'], 'failed')
 
     def test_dry_runs_and_altered_delivery_cannot_supply_shadow_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -112,7 +154,7 @@ class Portfolio(unittest.TestCase):
     def test_two_snapshot_reads_replay_a_planned_compact_variant(self):
         options = SimpleNamespace(baseline='HEAD', candidate='HEAD', compress_skill='app-automation-relay')
         settings = run.comparison_settings(options)
-        snapshot = run.outcome.skill_snapshot(settings['refs']['candidate'])
+        snapshot = run.skill_snapshot(settings['refs']['candidate'])
         compact = run.variant(snapshot, settings)
         self.assertGreater(compact['compression']['bytes_saved'], 0)
         self.assertEqual(compact['compression']['archive_sha256'], settings['candidate_sha256'])

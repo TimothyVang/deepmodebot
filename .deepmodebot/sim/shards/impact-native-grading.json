@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact still grades in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "native/crates/dmb-tools/src/lib.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/impact/run.py",
+      "evals/impact/test_pilot.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 12,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "cc7546922db3bd2266a4ecccdaba4e1684dc4dfc325527c40c2e3092c921a3dd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Port impact grading and paired control checks"
+  },
+  "name": "Impact still grades in Python",
+  "opened_round": 1,
+  "problem_id": "P-cd1e01b5",
+  "proposal_id": "impact-native-grading",
+  "schema_version": 1
+}

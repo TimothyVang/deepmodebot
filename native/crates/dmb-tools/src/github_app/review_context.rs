@@ -46,7 +46,7 @@ fn cpats() -> &'static CtxPatterns {
     })
 }
 
-fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let mut env: BTreeMap<String, String> = std::env::vars()
         .filter(|(k, _)| !k.to_ascii_uppercase().starts_with("GIT_"))
         .collect();
@@ -55,6 +55,7 @@ fn git_bounded(repo: &Path, args: &[&str], limit: usize, timeout_secs: u64) -> R
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     env.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
     env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+    env.insert("GIT_ATTR_NOSYSTEM".into(), "1".into());
     env.insert(
         "GIT_CONFIG_GLOBAL".into(),
         if cfg!(windows) { "NUL" } else { "/dev/null" }.into(),

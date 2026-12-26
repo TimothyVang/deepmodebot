@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "One event loop mixes I/O, JSON selection, cost, reply, and tool records",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "a76cf4d6df2c0f31ff73e91c49b682a26e5f95ef9fc74ec0d3df8991dffa5a42",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate event decoding and trace aggregation to remove the verified complexity outlier"
+  },
+  "name": "One event loop mixes I/O, JSON selection, cost, reply, and tool records",
+  "opened_round": 1,
+  "problem_id": "P-fe7c788f",
+  "proposal_id": "outcome-event-parser",
+  "schema_version": 1
+}

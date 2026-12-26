@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Separate snapshot transport becomes obsolete when native grading computes its own diff",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_freeze.rs",
+      "native/crates/dmb-tools/src/outcome_setup.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8a5f166448815f1c94ec6acc4a4a6d02c19ccb3e707793c9242c8cd47e2279b6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Read comparison snapshots inside native grading rather than transporting file contents through Python"
+  },
+  "name": "Separate snapshot transport becomes obsolete when native grading computes its own diff",
+  "opened_round": 1,
+  "problem_id": "P-4bdb7316",
+  "proposal_id": "outcome-native-diff-integrate",
+  "schema_version": 1
+}

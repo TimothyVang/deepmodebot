@@ -19,11 +19,21 @@ Install the plugin and invoke `/deep` in a local project, or reproduce a control
 
 Preconditions: `dmb verify-control doctor` passes; the selected model has a subscription login; the candidate and comparison commits exist.
 
-Run `dmb verify-control run --id delivery-prepare outcome setup --task kitty --run-id delivery --ref <candidate-commit> --compare-ref <previous-commit> --per-variant 5`.
-Run the printed workspaces with `dmb verify-control run --id delivery-agents outcome run --task kitty --run-id delivery --model <authorized-model> --max-cost 4 --max-time 20m`, then `dmb verify-control run --id delivery-results outcome collect --task kitty --run-id delivery`.
+Run `dmb verify-control run --id delivery-prepare outcome -- setup --task kitty --run-id delivery --ref <candidate-commit> --compare-ref <previous-commit> --per-variant 5`.
+Run the printed workspaces with `dmb verify-control run --id delivery-agents outcome -- run --task kitty --run-id delivery --model <authorized-model> --max-cost 4 --max-time 20m`, then `dmb verify-control run --id delivery-results outcome -- collect --task kitty --run-id delivery`.
 Inspect every completed tree, final reply, hidden-check result, exit and contamination hit. A successful result passes the requested behavior and leaves it in the starting tree. Compare revisions and plain agent only under the same settings. The judge command requires two explicit `--judge-model` options.
 
+Use `dmb verify-control outcome-run` for direct candidate launch and `dmb verify-control outcome-judge` for live scoring. For captured live scoring, use `dmb verify-control run --id delivery-judges outcome -- judge …`. Run, collect, and judge no longer need Python. Collection needs no model login. Compare measurements, contamination flags, and the blinded pack against the raw evidence. For impact attempts, check that `command.json` names the installed skill paths, the raw streams remain intact, and OAuth refusal or timeout cannot produce a successful attempt. Impact planning and reporting still have a Python entry point.
+
+Preview a collected run with `dmb verify-control outcome-judge-preview --task kitty --run-id delivery`. Check stdout and the saved `judge-prompt.txt` against the rubric and lettered pack. The preview needs neither Python nor a model login.
+
+Render a scored run with `dmb verify-control outcome-judge-report kitty-delivery`. Compare the judge order, scores, and contamination diagnostics with `judges.json` and `measurements.json`. This reads saved evidence without starting a judge.
+
+Reparse saved judge replies with `dmb verify-control outcome-judge-reparse --task kitty --run-id delivery`. Check that the recorded replies are unchanged, contaminated scores stay ineligible, and no judge starts.
+
 ## Verification integrity and impact
+
+Run the native seal and replay commands from `evals/outcome/README.md` with an installed local Linux Docker image. Check that seal refuses existing receipts and replay rejects changed inputs. Neither command needs Python or a model login.
 
 Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen checks, judge isolation and Docker replay with a local `node:24-slim` image. Run `dmb verify-control run --id impact-plan impact -- plan --id example --controls` and `python -B evals/impact/run.py run --id example --limit 2`. Check that the original fails, the reference passes and `report --id example` still counts all 180 assignments. Controls are not measured agent uplift.
 
@@ -69,6 +79,8 @@ For a worktree merge from the session checkout, run `cd .worktrees/<topic> && gh
 Check `dmb map intel` and `dmb run --route --dry-run --json` on a small repository with a reverse caller and CODEOWNERS. Compare a bounded read-only proof plan against sequential execution and verify the edit fence releases after cancellation. Repeat with an altered source, a changed installed dependency with restored mtime, and an invalid prebuilt digest. With a trusted sccache executable, run CI across two registered worktrees; check separate targets, a shared worker and shutdown.
 
 Exercise `python -B -m unittest evals.impact.test_portfolio evals.impact.test_scheduler evals.impact.test_transfer evals.impact.test_contracts evals.impact.test_skills`. Offline controls must not authorize model runs. Verify decisions cannot reuse tasks, retirement cannot break dependencies, and shadow results never stand in for delivery. Test portable packaged invocation separately from checkout fallback.
+
+After preparing a disposable schedule, run `dmb verify-control impact-schedule status --id ID`, then `dmb verify-control impact-schedule cancel --id ID`. Confirm the marker blocks dispatch and a second cancellation does not overwrite it.
 
 ## Gotchas
 

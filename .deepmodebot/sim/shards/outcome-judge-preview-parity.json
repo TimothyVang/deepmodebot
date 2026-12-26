@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Judge prompts accepted unrelated folders and counted headings before trimming the rubric",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "2f2c42943adb651436a7b463f37c42a9943a657800d174cc19d80b3dbdb61e02",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Align the Rust preview and outcome judge on candidate folders and displayed rubric"
+  },
+  "name": "Judge prompts accepted unrelated folders and counted headings before trimming the rubric",
+  "opened_round": 1,
+  "problem_id": "P-b3509684",
+  "proposal_id": "outcome-judge-preview-parity",
+  "schema_version": 1
+}

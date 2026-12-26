@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Review totals combine provenance validation and scoring transitions",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "4ea93b44395f62d3dc682e819eea1fc8cc359d2d8bce29258c9089c76252882b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate review receipt validation from per-finding score aggregation"
+  },
+  "name": "Review totals combine provenance validation and scoring transitions",
+  "opened_round": 1,
+  "problem_id": "P-33e279da",
+  "proposal_id": "review-score-transitions",
+  "schema_version": 1
+}

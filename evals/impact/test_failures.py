@@ -11,7 +11,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
-from evals.impact import failures
+from evals.impact import failures, run
 
 
 class FailureLifecycle(unittest.TestCase):
@@ -54,6 +54,69 @@ class FailureLifecycle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different evidence'):
             failures.ingest(self.store, self.project, dict(self.event(), message='changed'), authorized=True)
         self.assertEqual(failures.summary(self.store)['events'], 2)
+
+    def test_native_diagnostics_preserve_existing_store_and_public_fields(self):
+        task = self.ingest()
+        peer = self.ingest(self.event('two'), self.other)
+        failures.confirm(self.store, task, self.oracle, authorized=True)
+        before = self.store.read_bytes()
+        command = [*run.dmb_command(), 'verify-control', 'impact-failures', '--store', str(self.store)]
+        report = subprocess.run([*command, 'summary'], cwd=ROOT, capture_output=True, timeout=15)
+        expected = {'escaped_defects': 0, 'recurring': 1, 'cross_project': 1, 'counterexamples': 1,
+                    'events': 2, 'confirmed': 1, 'regressions': 0}
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual(report.stdout, failures.canonical(expected).encode() + b'\n')
+        self.assertEqual(report.stderr, b'')
+        result = subprocess.run([*command, 'task', '--task', peer], cwd=ROOT, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b'')
+        detail = json.loads(result.stdout)
+        self.assertEqual(detail, {'task': peer, 'fingerprint': failures.fingerprint(self.event()), 'occurrences': 2,
+                                  'projects': 2, 'recurring': True, 'cross_project': True, 'status': 'triage',
+                                  'counterexamples': [task], 'coverage': 'artifact-contract'})
+        unknown = subprocess.run([*command, 'task', '--task', 'private-input'], cwd=ROOT, capture_output=True, timeout=15)
+        self.assertEqual(unknown.returncode, 2)
+        self.assertEqual(unknown.stdout, b'')
+        self.assertEqual(json.loads(unknown.stderr), {'error': 'ValueError', 'operation': 'task'})
+        self.assertEqual(before, self.store.read_bytes())
+
+        missing = self.root / 'missing.db'
+        empty = subprocess.run([*command[:-1], str(missing), 'summary'], cwd=ROOT, capture_output=True, timeout=15)
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout), dict.fromkeys(expected, 0))
+        self.assertFalse(missing.exists())
+
+    def test_native_diagnostics_see_committed_wal_rows_but_not_the_running_write(self):
+        self.ingest()
+        with closing(sqlite3.connect(self.store, isolation_level=None)) as writer:
+            self.assertEqual(writer.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+            writer.execute('PRAGMA user_version=0')
+            self.assertEqual(writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone(), (0, 0, 0))
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute('BEGIN IMMEDIATE')
+            writer.execute('PRAGMA user_version=1')
+            writer.execute("UPDATE tasks SET red='committed'")
+            writer.commit()
+            writer.execute('BEGIN IMMEDIATE')
+            writer.execute('UPDATE tasks SET green=\'uncommitted\'')
+            cmd = [*run.dmb_command(), 'verify-control', 'impact-failures', '--store', str(self.store), 'summary']
+            result = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            counts = json.loads(result.stdout)
+            self.assertEqual((counts['confirmed'], counts['regressions']), (1, 0))
+            self.assertTrue(writer.in_transaction)
+            writer.rollback()
+
+    def test_legacy_diagnostics_do_not_echo_unavailable_executable_path(self):
+        self.ingest()
+        command = [sys.executable, '-B', str(HERE / 'failures.py'), '--store', str(self.store), 'summary']
+        missing_bin = str(self.root / 'private-path.exe')
+        result = subprocess.run(command, env={**os.environ, 'DMB_BIN': missing_bin},
+                                cwd=ROOT, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b'')
+        self.assertEqual(json.loads(result.stderr), {'error': 'OSError', 'operation': 'summary'})
+        self.assertNotIn(b'private-path', result.stderr)
 
     def test_message_fingerprints_remove_project_paths_and_volatile_addresses(self):
         event = dict(self.event(), error_code=None, message='Crash at C:\\alpha\\app.py:88 pointer 0xdeadbeef')

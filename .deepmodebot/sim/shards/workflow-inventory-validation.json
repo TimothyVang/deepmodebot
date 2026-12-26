@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workflow inventory validation combines three independently checkable stages",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "c35dad55a55ff9388414609640b902588eab938c3178ada9e7203a2b65753c13",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate workflow source inventory from row and scenario validation"
+  },
+  "name": "Workflow inventory validation combines three independently checkable stages",
+  "opened_round": 1,
+  "problem_id": "P-f76c6915",
+  "proposal_id": "workflow-inventory-validation",
+  "schema_version": 1
+}

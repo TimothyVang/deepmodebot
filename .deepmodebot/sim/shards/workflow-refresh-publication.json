@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A preview could replace files in an existing output or leave a partly written bundle",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs",
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "4fd506f1b4d3e4b6710460fcd2b1604095b188350ea4f82ec3632c816073d9c3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Publish workflow refresh previews as complete staged directories"
+  },
+  "name": "A preview could replace files in an existing output or leave a partly written bundle",
+  "opened_round": 1,
+  "problem_id": "P-d3f928b2",
+  "proposal_id": "workflow-refresh-publication",
+  "schema_version": 1
+}

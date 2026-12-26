@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-inventory",
+    "cause_key": "Verification guidance does not distinguish the migrated validator from Python evaluation operations",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-inventory"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-inventory"
+    ],
+    "proposal_sha256": "7ff58681baedf6c9bf1caef4dc329f70773d96729f2e9a04fd499c561f5c828d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Describe the native workflow inventory validation and its parity check"
+  },
+  "name": "Verification guidance does not distinguish the migrated validator from Python evaluation operations",
+  "opened_round": 1,
+  "problem_id": "P-6a4a31e6",
+  "proposal_id": "workflow-inventory-native",
+  "schema_version": 1
+}

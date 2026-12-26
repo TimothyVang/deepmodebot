@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Collection still formats and blinds parsed transcripts in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "a5de8721222cbbc79deeefda6b9ee8122414c224e63292927698cb144a9d0302",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Render blinded judge-facing transcripts alongside native event parsing"
+  },
+  "name": "Collection still formats and blinds parsed transcripts in Python",
+  "opened_round": 1,
+  "problem_id": "P-b0a4460b",
+  "proposal_id": "outcome-transcript-native",
+  "schema_version": 1
+}

@@ -66,9 +66,16 @@ Use a JSON request such as `{"mode":"controls","limit":2}` for offline execution
 ```sh
 scheduler prepare --id nightly --request controls.json --count 2 --interval 30 --max-attempts 4 --budget 0 --wall-seconds 300
 scheduler run --id nightly --approve <printed-digest>
-scheduler status --id nightly
-scheduler cancel --id nightly
 ```
+
+Inspect or request cancellation without Python:
+
+```sh
+dmb verify-control impact-schedule status --id nightly
+dmb verify-control impact-schedule cancel --id nightly
+```
+
+Cancellation records a request; it does not guarantee that a run finishing at the same time will stop. Check `status` for the final state. The schedule directory must be on a filesystem that supports hard links, so the cancellation receipt is published without replacing an existing request.
 
 Model requests use keys `model` (array of exact provider/model names), `baseline`, `candidate`, `pool`, `history`, `max_cost` and `max_time`. Each scheduled experiment reserves 180 attempts per model and the sum of their accounting caps up front. Run requires both the plan digest and `--allow-model-runs`. Keep the scheduler process running. It executes one experiment at a time, stops on errors, low disk, cancellation or expiry, and refuses an already claimed ID. No daemon, new subscription or billing guarantee is implied.
 
@@ -81,6 +88,8 @@ Model requests use keys `model` (array of exact provider/model names), `baseline
 - `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output. `export` writes a runnable regression. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
 - `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Install the pinned browser dependency locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`; fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
 - `recovery approve --help` describes the local file deployment adapter. The approval binds target, replacement, known-good rollback bytes, trusted Python health probe, expiry and monitoring window. Higher measurements are worse. Run once via `recovery run --approval <file> --digest <approved-hash>`. Inspect the receipt before any recovery action after interruption. No remote deployment credentials or services are implied.
+
+Inspect an existing failure store without Python using `dmb verify-control impact-failures --store FILE summary` or `dmb verify-control impact-failures --store FILE task --task ID`. These commands return counts and identities, not feedback text or producer data. They do not create a missing database or migrate its schema. A live SQLite database in WAL mode still uses SQLite's normal sidecar coordination. To retain a command receipt, use `dmb verify-control run --id ID impact -- failures --store FILE summary`.
 
 ## Read the results
 

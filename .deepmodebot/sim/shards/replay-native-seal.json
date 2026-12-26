@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay receipt validation still relies on Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "5a1762a24fd92f879cd9359836f10897ec5d61c74f0a799cc04e0084fc68e076",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Seal and validate replay record digests in Rust"
+  },
+  "name": "Replay receipt validation still relies on Python",
+  "opened_round": 1,
+  "problem_id": "P-d676a5b9",
+  "proposal_id": "replay-native-seal",
+  "schema_version": 1
+}

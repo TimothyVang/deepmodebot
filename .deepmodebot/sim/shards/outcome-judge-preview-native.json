@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Offline judge preview starts a Python runtime for prompt rendering",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "20387e43576cf7330bab19b2bad57fedc9612fad4d9c2b1b7faff67489ae4360",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Dispatch offline outcome judge preview and render its prompt in native Rust"
+  },
+  "name": "Offline judge preview starts a Python runtime for prompt rendering",
+  "opened_round": 1,
+  "problem_id": "P-f39088db",
+  "proposal_id": "outcome-judge-preview-native",
+  "schema_version": 1
+}

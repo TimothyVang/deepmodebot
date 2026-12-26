@@ -26,7 +26,7 @@ This eval follows the Eval playbook (`plugins/deepmodebot/skills/deepmodebot/ref
   So one judge's trial runs never reach the other, and no run data sits beside a judge's folder.
   `judge` reports both judges separately and how far they agree.
   It always writes each raw reply and `judges.json`, with a `parse_error` for a reply it could not read.
-  `judge --reparse` reads the saved replies again without calling a model, for example after fixing a malformed one by hand.
+  `dmb verify-control outcome-judge-reparse --task TASK --run-id ID` reads saved replies again without Python or a model, for example after fixing a malformed one by hand. Omit `--run-id` for a run created without one.
 
 ## Tasks
 
@@ -65,8 +65,8 @@ Two tasks exist.
 Use a local Linux Docker image with Node. The verifier pins the image ID, runs without network or host credentials, mounts original inputs and checks read-only, and uses a fresh work directory. `seal` independently executes the candidate and compares its verdict with the saved measurement before writing the receipt. `replay` executes it again, not just a regrade of old text. Preserve the source, candidate, checks and run evidence. Changing an input or output invalidates the comparison. Local collection is not equivalent to isolated verification.
 
 ```sh
-python -B evals/outcome/replay.py seal --task kitty --run-id delivery --candidate 1 --receipt .scratch/kitty-replay.json
-python -B evals/outcome/replay.py replay --receipt .scratch/kitty-replay.json
+dmb verify-control outcome-replay-seal evals/outcome/tasks/kitty <candidate-directory> .scratch/kitty-delivery-runs/measurements.json 1 node:24-slim 60 .scratch/kitty-replay.json
+dmb verify-control outcome-replay .scratch/kitty-replay.json
 ```
 
 ## Gates
@@ -102,18 +102,18 @@ The Eval playbook's blinding gates hold here.
 ## Rerun
 
 ```bash
-python evals/outcome/run.py selftest --task kitty
-python evals/outcome/run.py setup --task kitty --run-id delivery --ref HEAD --compare-ref <previous-commit> --per-variant 5
-python evals/outcome/run.py run --task kitty --run-id delivery --max-cost 4 --model openai-codex/gpt-6-astra
-python evals/outcome/run.py collect --task kitty --run-id delivery
-python evals/outcome/run.py judge --task kitty --run-id delivery --judge-model openai-codex/gpt-6.1-terra:high --judge-model openai-codex/gpt-6-luna:high
+dmb verify-control outcome-selftest --task kitty
+dmb verify-control outcome-setup --task kitty --run-id delivery --ref HEAD --compare-ref <previous-commit> --per-variant 5
+dmb verify-control outcome-run --task kitty --run-id delivery --max-cost 4 --model <approved-model-id>
+dmb verify-control outcome-collect --task kitty --run-id delivery
+dmb verify-control outcome-judge --task kitty --run-id delivery --judge-model <first-approved-model-id> --judge-model <second-approved-model-id>
 ```
 
 `--task` defaults to `billsplit`. Model selection is now explicit; older commands need `--model` or `--judge-model` arguments.
 
 Choose a fresh project-shaped `--run-id` for each repetition; omit `--compare-ref` for a two-arm run. Replace the model IDs with subscription models you are authorized to use, identically across candidate arms. `process_finished` records successful process exit with a reply, not feature correctness. Claim completed delivery only after the checked-out files pass the hidden behavior checks and the reply/transcript confirms the task finished.
 Parallel runs share host and provider load. Report concurrency and failures, and do not promote timing differences as a speedup without an alternating, repeated measurement. These small fixtures are development evaluations, not a production review-quality or competitor benchmark.
-`judge --dry-run` writes the judge prompt to `.scratch/<task>-runs/judge-prompt.txt` without calling a model.
+`dmb verify-control outcome-judge-preview --task kitty --run-id delivery` writes and prints the judge prompt from the collected pack without Python or a model call. The file is `.scratch/kitty-delivery-runs/judge-prompt.txt`.
 
 `collect` prints one line per candidate and writes `.scratch/<task>-runs/measurements.json`.
 It holds cost, tool calls, wall time, files changed, diff lines, and the hidden checks passed with the names of those that failed.

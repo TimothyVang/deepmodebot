@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Windows reports a file held by another process as error 32, which has no error kind, so the save helper never retried it",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-core/src/paths.rs",
+      "native/crates/dmb-tools/src/review_live.rs"
+    ],
+    "fixed": [
+      "held-file-save",
+      "old-rule-fails"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "file-durability",
+    "predicted": [
+      "held-file-save",
+      "old-rule-fails"
+    ],
+    "proposal_sha256": "04246877a95685f4e322c47d1a0b4fcbf1842f7d147ae5106a4e59b21938ef8f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Retry Windows sharing and lock violations when replacing a file, with extra rounds for paid review checkpoints"
+  },
+  "name": "Windows reports a file held by another process as error 32, which has no error kind, so the save helper never retried it",
+  "opened_round": 1,
+  "problem_id": "P-340717b9",
+  "proposal_id": "atomic-save-sharing-violation",
+  "schema_version": 1
+}

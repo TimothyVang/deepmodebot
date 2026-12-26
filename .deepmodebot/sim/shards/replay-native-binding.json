@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay still builds its input binding in Python with multiple subprocesses",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "d1a11d79b3cec8a20345b988f2acd0c46398d279f6338fa30e311c9a7f4147f4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Capture the replay receipt binding in one native command"
+  },
+  "name": "Replay still builds its input binding in Python with multiple subprocesses",
+  "opened_round": 1,
+  "problem_id": "P-e9fe94b6",
+  "proposal_id": "replay-native-binding",
+  "schema_version": 1
+}

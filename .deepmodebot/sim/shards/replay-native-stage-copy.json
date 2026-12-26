@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay staging still walks and copies source in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 15,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "a01320d0b8cfeb75bd391f1d089b4606993fa8ee8c831d4de314306015cdb8ea",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Stage and verify replay copies in native Rust"
+  },
+  "name": "Replay staging still walks and copies source in Python",
+  "opened_round": 1,
+  "problem_id": "P-690c984a",
+  "proposal_id": "replay-native-stage-copy",
+  "schema_version": 1
+}

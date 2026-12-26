@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Only legacy replay entrypoints are documented",
+    "domain": "evals",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "cbcde1cec7cb72b0e3c63c7edcb229a451feb61f8cfc2941d23610274a246f02",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document the Python-free replay CLI verification"
+  },
+  "name": "Only legacy replay entrypoints are documented",
+  "opened_round": 1,
+  "problem_id": "P-9d1e0bf5",
+  "proposal_id": "replay-native-guide",
+  "schema_version": 1
+}

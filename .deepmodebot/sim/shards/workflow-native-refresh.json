@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Pin refresh still requires the Python workflow sync script",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "44481dde3a36ed4eedcf8f09efa74a29a16da3d3bcf54e18ec77191491e9c26a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Port Python workflow source refresh to the native workflow evaluator"
+  },
+  "name": "Pin refresh still requires the Python workflow sync script",
+  "opened_round": 1,
+  "problem_id": "P-f6a49d6b",
+  "proposal_id": "workflow-native-refresh",
+  "schema_version": 1
+}

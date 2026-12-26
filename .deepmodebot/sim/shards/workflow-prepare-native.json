@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-prepare",
+    "cause_key": "Prepare no longer needs the Python evaluator",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-prepare"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-prepare"
+    ],
+    "proposal_sha256": "3e56c0db70647b434c0bbbfb4ed92a97493b91ae98a6c89225b886ee9babd146",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Route workflow preparation through Rust"
+  },
+  "name": "Prepare no longer needs the Python evaluator",
+  "opened_round": 1,
+  "problem_id": "P-d453f01c",
+  "proposal_id": "workflow-prepare-native",
+  "schema_version": 1
+}

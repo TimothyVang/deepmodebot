@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Batch review process and checkpoint tests still run against the Python implementation",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/pr_agent.rs",
+      "native/crates/dmb-tools/src/pr_agent/reviewer.rs",
+      "native/crates/dmb-tools/src/review_live.rs",
+      "native/crates/dmb-tools/src/review_live/tests.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "1b0c899dabd6814631c31968c328e4a5fe9ad3d0a0320f21ff5cbde50fac2913",
+    "round": 4,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use sealed native review settings with native regression coverage"
+  },
+  "name": "Batch review process and checkpoint tests still run against the Python implementation",
+  "opened_round": 4,
+  "problem_id": "P-bfa24b59",
+  "proposal_id": "native-batch-review-r4",
+  "schema_version": 1
+}

@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "One validator owns both mapping metadata and verification of captured artifacts",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "aa1b11d36dccd698988ca2e134cdf11488d9316aa94cd20bb70daef13f563872",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate mapping evidence verification from inventory row metadata validation"
+  },
+  "name": "One validator owns both mapping metadata and verification of captured artifacts",
+  "opened_round": 1,
+  "problem_id": "P-9ad4a143",
+  "proposal_id": "workflow-mapping-evidence",
+  "schema_version": 1
+}

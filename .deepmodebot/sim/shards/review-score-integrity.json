@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Scoring trusts malformed corpus and repeated result rows",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs",
+      "evals/review/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "7014ddd70072ea2b59eb82d7d6bd606e60fd6bf29209fa0fad028d6ddb8857e2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Validate scoring denominators on both stdin and file inputs"
+  },
+  "name": "Scoring trusts malformed corpus and repeated result rows",
+  "opened_round": 1,
+  "problem_id": "P-b6fd2eb8",
+  "proposal_id": "review-score-integrity",
+  "schema_version": 1
+}

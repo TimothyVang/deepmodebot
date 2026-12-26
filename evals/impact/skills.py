@@ -6,7 +6,9 @@ import io
 import json
 import posixpath
 import re
+import sys
 import tarfile
+from pathlib import Path
 
 
 _URI = re.compile(r'(?<![\w-])skill://([a-zA-Z0-9](?:[\w.-]*[\w-])?)')
@@ -181,7 +183,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == 'preview' and not args.skill:
         parser.error('preview requires --skill')
-    from evals.outcome.run import skill_snapshot
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from evals.impact.run import skill_snapshot
     snapshot = skill_snapshot(args.ref)
     if args.action == 'preview':
         result = compress(snapshot, args.skill)['compression']

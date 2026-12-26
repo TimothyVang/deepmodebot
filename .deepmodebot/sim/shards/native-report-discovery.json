@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still enumerates report evidence folders",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 12,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "6951f98d070f6fc27fa4f9584bfda360510332fef60d2de90b6f0cf531951679",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Discover attempts from a single contained run directory"
+  },
+  "name": "Python still enumerates report evidence folders",
+  "opened_round": 1,
+  "problem_id": "P-66c9dd43",
+  "proposal_id": "native-report-discovery",
+  "schema_version": 1
+}
