@@ -18,6 +18,9 @@ Not: attestation
 **Work board**: The shared list of a repository's jobs. It shows who does each job, what it waits for and which jobs change the same files.
 Not: kanban, task list
 
+**Traffic light**: The one list of a machine's heavy commands. It gives each one processor cores, and lets the rest wait until cores are free.
+Not: slot, throttle
+
 **Warm worktree**: A new worktree that starts with the finished builds of another worktree, so its first build compiles only what differs.
 Not: seeded worktree
 
