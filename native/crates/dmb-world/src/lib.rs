@@ -4,6 +4,7 @@
 
 mod cli;
 mod copy;
+mod process;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;

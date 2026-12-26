@@ -13,6 +13,7 @@ use dmb_core::git::git_stdout;
 use dmb_core::process::{keep_own_output, kill_process_tree, shell};
 use serde::{Deserialize, Serialize};
 
+use crate::process::{inspect, Process};
 use crate::Settings;
 
 const ANSWER_WITHIN: Duration = Duration::from_millis(500);
@@ -27,8 +28,18 @@ pub(crate) fn address(url: &str) -> Option<&str> {
 #[derive(Serialize, Deserialize)]
 struct Started {
     pid: u32,
+    identity: Option<String>,
     /// The command and the state of the sources it was started with.
     from: Option<String>,
+}
+
+impl Started {
+    fn process(&self) -> Result<Option<Process>, String> {
+        let Some(identity) = &self.identity else { return Ok(None) };
+        if !(2..=i32::MAX as u32).contains(&self.pid) { return Ok(None); }
+        let process = inspect(self.pid).map_err(|error| format!("cannot verify process {}: {error}", self.pid))?;
+        Ok(process.filter(|process| process.identity == *identity))
+    }
 }
 
 pub struct Copy {
@@ -132,15 +143,23 @@ impl Copy {
     /// Ends the copy if this pool started it. Returns whether one ran.
     pub(crate) fn stop(&self) -> Result<bool, String> {
         let Some(started) = self.started() else { return Ok(false) };
-        let ran = self.answers();
-        if ran { kill_process_tree(started.pid); }
-        let end = Instant::now() + Duration::from_secs(10);
-        while self.answers() {
-            if Instant::now() > end { return Err(format!("the copy on port {} does not end", self.port)); }
-            thread::sleep(Duration::from_millis(50));
+        let process = started.process()?;
+        if let Some(owner) = &process {
+            owner.terminate(started.pid).map_err(|error| format!("cannot stop process {}: {error}", started.pid))?;
+            let end = Instant::now() + Duration::from_secs(10);
+            while started.process()?.is_some() {
+                if Instant::now() > end { return Err(format!("process {} does not end", started.pid)); }
+                thread::sleep(Duration::from_millis(50));
+            }
         }
         fs::remove_file(self.file("json")).map_err(|error| error.to_string())?;
-        Ok(ran)
+        Ok(process.is_some())
+    }
+
+    fn record(&self, pid: u32, from: Option<String>) -> std::io::Result<()> {
+        let owner = inspect(pid)?.ok_or_else(|| std::io::Error::other("app process is no longer running"))?;
+        let started = Started { pid, identity: Some(owner.identity), from };
+        dmb_core::paths::atomic_write_bytes(&self.file("json"), &serde_json::to_vec(&started)?)
     }
 
     fn start(&self, world: &str, from: Option<String>) -> Result<(), String> {
@@ -151,21 +170,30 @@ impl Copy {
         keep_own_output().map_err(|error| error.to_string())?;
         let mut child = command(&self.fill(&self.settings.start, world), &self.root).stdout(log).stderr(errors).spawn()
             .map_err(|error| format!("cannot start the app: {error}"))?;
-        let started = Started { pid: child.id(), from };
-        fs::write(self.file("json"), serde_json::to_string(&started).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+        let recorded = self.record(child.id(), from);
         let end = Instant::now() + Duration::from_secs(self.settings.ready_seconds);
-        while !self.ready() {
-            let ended = child.try_wait().map_err(|error| error.to_string())?;
-            if ended.is_some() || Instant::now() > end {
+        loop {
+            let ready = recorded.is_ok() && self.ready();
+            let what = if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                format!("ended at once ({status})")
+            } else if let Err(error) = recorded {
                 kill_process_tree(child.id());
-                let what = ended.map_or_else(|| format!("is not ready after {} s", self.settings.ready_seconds), |status| format!("ended at once ({status})"));
-                let log = fs::read_to_string(self.log()).unwrap_or_default();
-                let last: Vec<&str> = log.lines().rev().take(15).collect();
-                return Err(format!("the app on port {} {what}\n{}", self.port, last.into_iter().rev().collect::<Vec<_>>().join("\n")));
-            }
-            thread::sleep(Duration::from_millis(50));
+                let _ = child.wait();
+                return Err(format!("cannot record the app process: {error}"));
+            } else if ready {
+                return Ok(());
+            } else if Instant::now() > end {
+                kill_process_tree(child.id());
+                let _ = child.wait();
+                format!("is not ready after {} s", self.settings.ready_seconds)
+            } else {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let log = fs::read_to_string(self.log()).unwrap_or_default();
+            let last: Vec<&str> = log.lines().rev().take(15).collect();
+            return Err(format!("the app on port {} {what}\n{}", self.port, last.into_iter().rev().collect::<Vec<_>>().join("\n")));
         }
-        Ok(())
     }
 
     fn reset(&self, world: &str) -> Result<(), String> {
@@ -179,8 +207,9 @@ impl Copy {
     /// started anew once.
     pub(crate) fn prepare(&self, world: &str) -> Result<(), String> {
         let from = self.source();
-        let current = from.is_some() && self.started().is_some_and(|started| started.from == from) && self.ready();
-        if current && self.reset(world).is_ok() { return Ok(()); }
+        if let Some(started) = self.started().filter(|started| from.is_some() && started.from == from) {
+            if started.process()?.is_some() && self.ready() && self.reset(world).is_ok() { return Ok(()); }
+        }
         self.start(world, from)?;
         self.reset(world)
     }

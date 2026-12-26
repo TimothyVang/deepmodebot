@@ -9,3 +9,9 @@ description = "Lends running copies of an app to tests, one test per copy, reset
 dmb-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

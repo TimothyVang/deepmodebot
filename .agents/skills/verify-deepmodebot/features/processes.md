@@ -11,3 +11,7 @@ Argument/stdin and unsigned-exit propagation checks use a separate bounded 15-se
 The supervisor assigns child trees to a kill-on-close Win32 Job Object without silent launcher breakaway. Verify process death and pipe drain directly; process ownership does not establish OS credential isolation or provider-side generation/billing cancellation.
 
 Retain any readiness/cleanup failure and controller diagnostics. Fresh verification follows any ownership/coordination repair; do not erase or reclassify prior failures.
+
+## Test world copies
+
+Run `node --test test/world.test.mjs` against the checkout's `dmb`. In a disposable project, pair an old slot record with a replacement copy's PID. `world stop` must report zero ended and leave the replacement serving the same world. `world run` must refuse the occupied port without resetting it. Repeat shutdown with a legacy PID-only record. Then close a verified copy's listener without exiting. `world stop` must report one ended, the app process must be gone and the slot record removed.
