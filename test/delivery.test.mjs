@@ -44,6 +44,59 @@ test("direct gate steps never give Cargo more than the gate holds", (t) => {
   }
 });
 
+test("concurrent direct gate jobs share the held Cargo budget", (t) => {
+  const cwd = project(t);
+  const env = { ...process.env, DEEPMODEBOT_HOME: join(cwd, ".scratch", "home"), CLI: dmb, CARGO_BUILD_JOBS: "99999" };
+  delete env.DMB_LOAD_JOB;
+  writeFileSync(join(cwd, ".deepmodebot", "ci.yml"), `jobs:
+  primer:
+    steps:
+      - run: node observe.mjs primer
+  left:
+    needs: primer
+    steps:
+      - run: node observe.mjs left right
+  right:
+    needs: primer
+    steps:
+      - run: node observe.mjs right left
+  last:
+    needs: [left, right]
+    steps:
+      - run: node observe.mjs last
+`);
+  writeFileSync(join(cwd, "observe.mjs"), `
+    import { execFileSync } from "node:child_process";
+    import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+    import { setTimeout as delay } from "node:timers/promises";
+    const [name, peer] = process.argv.slice(2);
+    const { jobs } = JSON.parse(execFileSync(process.env.CLI, ["load", "show", "--json"]));
+    const { cores } = jobs.find(job => job.id === process.env.DMB_LOAD_JOB && job.running);
+    const count = Number(process.env.CARGO_BUILD_JOBS);
+    const record = delta => appendFileSync("events", JSON.stringify({ name, cores, delta }) + "\\n");
+    record(count);
+    writeFileSync(name + ".ready", "");
+    if (peer && cores > 1) {
+      const deadline = Date.now() + 10000;
+      while (!existsSync(peer + ".ready")) {
+        if (Date.now() >= deadline) throw new Error("independent jobs did not overlap");
+        await delay(10);
+      }
+    }
+    record(-count);
+  `);
+  execFileSync(dmb, ["gate", "ci", "run", "--parallelism", "2", "--job-memory-mb", "1"], { cwd, env });
+  let active = 0;
+  for (const line of readFileSync(join(cwd, "events"), "utf8").trim().split("\n")) {
+    const { name, cores, delta } = JSON.parse(line);
+    assert.ok(Number.isInteger(delta) && delta !== 0);
+    active += delta;
+    assert.ok(active >= 0 && active <= cores, `${name}: ${active} concurrent compilers for ${cores} cores`);
+    if (name === "last") assert.equal(Math.abs(delta), cores);
+  }
+  assert.equal(active, 0);
+});
+
 if (process.platform !== "win32") test("a killed worker cannot leave an agent or its descendant in the next worker's tree", async (t) => {
   const cwd = project(t);
   execFileSync(dmb, ["board", "add", "one", "--title", "Write one"], { cwd });

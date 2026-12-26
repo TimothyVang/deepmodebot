@@ -840,7 +840,21 @@ fn program_folders() -> Option<std::ffi::OsString> {
     std::env::join_paths(own.into_iter().chain(std::env::split_paths(&path))).ok()
 }
 
-fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -> (bool, String) {
+#[derive(Clone, Copy)]
+struct WorkLimits {
+    env: &'static [(&'static str, String)],
+    cores: Option<usize>,
+}
+
+impl WorkLimits {
+    fn acquire() -> Self {
+        let env = BEFORE_WORK.get().map_or(&[][..], |take| take());
+        let cores = env.iter().find(|(key, _)| *key == "CARGO_BUILD_JOBS").and_then(|(_, value)| value.parse().ok());
+        Self { env, cores }
+    }
+}
+
+fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>, limits: WorkLimits) -> (bool, String) {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -854,14 +868,12 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -
         c.arg("-c").arg(cmd_str);
         c
     };
-    let limits = BEFORE_WORK.get().map_or(&[][..], |take| take());
-    let cores = limits.iter().find(|(key, _)| *key == "CARGO_BUILD_JOBS").and_then(|(_, value)| value.parse().ok());
     cmd.current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs([dmb_core::process::GIT_LEAN_ENV])
-        .envs(limits.iter().map(|(name, value)| (*name, value)))
+        .envs(limits.env.iter().map(|(name, value)| (*name, value)))
         .envs(program_folders().map(|folders| ("PATH", folders)))
-        .envs(scheduler::cargo_jobs(root, cores).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
+        .envs(scheduler::cargo_jobs(root, limits.cores).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
         if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }
     }

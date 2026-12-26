@@ -78,6 +78,8 @@ For a worktree merge from the session checkout, run `cd .worktrees/<topic> && gh
 
 Run `node --test --test-concurrency=1 test/world.test.mjs test/work.test.mjs test/delivery.test.mjs` against the freshly built `dmb`. On Unix, kill only the wrapper after the test or worker has started a descendant. Both processes must be gone before a new test or worker takes over. In a direct `dmb gate ci run`, compare the step's Cargo jobs to its running entry in `dmb load show --json`. Check automatic, oversized and smaller explicit job counts.
 
+Run two independent builds after a short first job. While they overlap, their combined `CARGO_BUILD_JOBS` must not exceed the cores shown for the gate. With one core they must run in sequence. A final build that depends on both can use the full allocation again.
+
 Check `dmb map intel` and `dmb run --route --dry-run --json` on a small repository with a reverse caller and CODEOWNERS. Compare a bounded read-only proof plan against sequential execution and verify the edit fence releases after cancellation. Repeat with an altered source, a changed installed dependency with restored mtime, and an invalid prebuilt digest. With a trusted sccache executable, run CI across two registered worktrees; check separate targets, a shared worker and shutdown.
 
 Exercise `python -B -m unittest evals.impact.test_portfolio evals.impact.test_scheduler evals.impact.test_transfer evals.impact.test_contracts evals.impact.test_skills`. Offline controls must not authorize model runs. Verify decisions cannot reuse tasks, retirement cannot break dependencies, and shadow results never stand in for delivery. Test portable packaged invocation separately from checkout fallback.

@@ -144,10 +144,12 @@ pub(super) fn cargo_jobs(root: &Path, allocation: Option<usize>) -> Option<usize
     }
 }
 
-fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
+fn execute(root: &Path, id: &str, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>,
+    limits: WorkLimits) -> JobResult
+{
     let started = Instant::now();
     for step in &job.steps {
-        let (ok, output) = run_shell(root, &step.run, pool);
+        let (ok, output) = run_shell(root, &step.run, pool, limits);
         let failure = if ok && !step.allow_zero_tests { test_count_failure(&step.run, &output) } else { None };
         if failure.is_some() || !ok && !step.continue_on_error {
             let report = failure_report(root, id, &output);
@@ -172,8 +174,10 @@ fn settled_without_dispatch(id: &str, job: &Job, hashes: &BTreeMap<String, Strin
     Some(JobResult { id: id.into(), status: "cached", seconds: 0.0, hash: Some(hash.clone()), tail: String::new() })
 }
 
-fn execute_guarded(root: &Path, id: String, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>) -> JobResult {
-    std::panic::catch_unwind(|| execute(root, &id, job, hash, pool))
+fn execute_guarded(root: &Path, id: String, job: &Job, hash: Option<String>, pool: Option<&build_pool::BuildPool>,
+    limits: WorkLimits) -> JobResult
+{
+    std::panic::catch_unwind(|| execute(root, &id, job, hash, pool, limits))
         .unwrap_or_else(|_| JobResult { id, status: "failed", seconds: 0.0, hash: None,
             tail: "worker thread panicked".into() })
 }
@@ -182,6 +186,42 @@ fn refuse_pending(pending: &mut HashSet<String>, done: &mut BTreeMap<String, Job
     for id in pending.drain() {
         done.insert(id.clone(), JobResult { id, status: "failed", seconds: 0.0, hash: None,
             tail: "insufficient available memory for job reservation".into() });
+    }
+}
+
+fn ready_jobs<'a>(wf: &'a Workflow, hashes: &BTreeMap<String, String>, cache: &BTreeMap<String, String>,
+    pending: &mut HashSet<String>, done: &mut BTreeMap<String, JobResult>) -> Vec<(&'a String, &'a Job)>
+{
+    let mut ready = Vec::new();
+    for (id, job) in &wf.jobs {
+        if !pending.contains(id) || !job.needs.iter().all(|dep| done.contains_key(dep)) { continue; }
+        if let Some(result) = settled_without_dispatch(id, job, hashes, cache, done) {
+            pending.remove(id);
+            done.insert(id.clone(), result);
+        } else {
+            ready.push((id, job));
+        }
+    }
+    ready
+}
+
+#[derive(Default)]
+struct CoreBudget {
+    allocation: Option<WorkLimits>,
+    reserved: usize,
+}
+
+impl CoreBudget {
+    fn reserve(&mut self, waiting: usize) -> Option<WorkLimits> {
+        let mut limits = *self.allocation.get_or_insert_with(WorkLimits::acquire);
+        if let Some(total) = limits.cores {
+            let free = total - self.reserved;
+            if free == 0 { return None; }
+            let share = free.div_ceil(waiting);
+            self.reserved += share;
+            limits.cores = Some(share);
+        }
+        Some(limits)
     }
 }
 
@@ -204,26 +244,24 @@ pub(super) fn dispatch_with_pool(root: &Path, wf: &Workflow, hashes: &BTreeMap<S
     let (sender, receiver) = mpsc::channel();
     thread::scope(|scope| {
         let mut active = 0;
+        let mut budget = CoreBudget::default();
         let mut last_completion = Instant::now();
         while !pending.is_empty() || active > 0 {
-            let limit = adaptive.limit.min(memory_cap(options.memory_mb, available_memory_mb(), options.job_memory_mb, active));
-            let ready = wf.jobs.iter().filter(|(id, job)| pending.contains(*id)
-                && job.needs.iter().all(|dep| done.contains_key(dep)))
-                .map(|(id, _)| id.clone()).collect::<Vec<_>>();
-            for id in ready {
-                let job = &wf.jobs[&id];
-                if let Some(result) = settled_without_dispatch(&id, job, hashes, cache, &done) {
-                    pending.remove(&id);
-                    done.insert(id, result);
-                    continue;
-                }
-                if active >= limit { continue; }
-                pending.remove(&id);
+            let mut limit = adaptive.limit.min(memory_cap(options.memory_mb, available_memory_mb(), options.job_memory_mb, active));
+            let ready = ready_jobs(wf, hashes, cache, &mut pending, &mut done);
+            let count = ready.len().min(limit.saturating_sub(active));
+            for (index, (id, job)) in ready.into_iter().take(count).enumerate() {
+                let Some(limits) = budget.reserve(count - index) else {
+                    limit = active;
+                    break;
+                };
+                pending.remove(id);
                 active += 1;
-                let hash = hashes.get(&id).cloned();
+                let hash = hashes.get(id).cloned();
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let _ = sender.send(execute_guarded(root, id, job, hash, pool));
+                    let result = execute_guarded(root, id.clone(), job, hash, pool, limits);
+                    let _ = sender.send((result, limits.cores.unwrap_or(0)));
                 });
             }
             let ready_exists = pending.iter().any(|id|
@@ -233,7 +271,8 @@ pub(super) fn dispatch_with_pool(root: &Path, wf: &Workflow, hashes: &BTreeMap<S
                 break;
             }
             if active < limit && ready_exists { continue; }
-            let result = receiver.recv().expect("active job always sends a completion");
+            let (result, cores) = receiver.recv().expect("active job always sends a completion");
+            budget.reserved -= cores;
             let elapsed = last_completion.elapsed().as_secs_f64();
             last_completion = Instant::now();
             adaptive.observe(elapsed, active >= adaptive.limit && !pending.is_empty());

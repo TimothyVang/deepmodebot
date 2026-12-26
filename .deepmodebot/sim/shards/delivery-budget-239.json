@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "gate-ci",
+    "cause_key": "Each concurrent CI job can give Cargo the full gate allocation because the scheduler does not budget cores across active jobs",
+    "domain": "delivery",
+    "files": [
+      "native/crates/dmb-gate-ci/src/lib.rs",
+      "native/crates/dmb-gate-ci/src/scheduler.rs",
+      "test/delivery.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "concurrent-cargo",
+      "single-job-cargo",
+      "scheduler"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "openai-codex/gpt-6.3-astra",
+    "predicted": [
+      "concurrent-cargo",
+      "single-job-cargo",
+      "scheduler"
+    ],
+    "proposal_sha256": "769a17cd99604fbd57cd444e125bbdd0ddbb7c74c8620db17087c4ac7d1dfef1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Reserve disjoint shares of the gate CPU lease as CI jobs start and reclaim them on completion"
+  },
+  "name": "Each concurrent CI job can give Cargo the full gate allocation because the scheduler does not budget cores across active jobs",
+  "opened_round": 1,
+  "problem_id": "P-9ae3d3e4",
+  "proposal_id": "delivery-budget-239",
+  "schema_version": 1
+}
