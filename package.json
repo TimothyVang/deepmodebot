@@ -40,7 +40,6 @@
     "native/Cargo.lock",
     "native/dmb-gate/Cargo.toml",
     "native/dmb-gate/src",
-    "native/dmb-gate/data",
     "native/crates",
     "!**/target",
     "!**/__pycache__",

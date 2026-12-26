@@ -358,6 +358,8 @@ dependencies = [
  "dmb-core",
  "dmb-footage",
  "dmb-gate",
+ "dmb-gate-quality",
+ "dmb-gate-rules",
  "dmb-hooks",
  "dmb-mcp",
  "dmb-net",
@@ -401,7 +403,67 @@ version = "0.11.14"
 dependencies = [
  "chrono",
  "dmb-core",
- "flate2",
+ "dmb-gate-base",
+ "dmb-gate-ci",
+ "dmb-gate-gap",
+ "dmb-gate-quality",
+ "dmb-gate-rules",
+ "regex",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
+name = "dmb-gate-base"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dmb-gate-ci"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "dmb-gate-base",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "dmb-gate-gap"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "dmb-gate-base",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dmb-gate-quality"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "dmb-gate-base",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dmb-gate-rules"
+version = "0.11.14"
+dependencies = [
+ "dmb-core",
+ "dmb-gate-base",
+ "dmb-gate-quality",
  "hex",
  "regex",
  "rusqlite",
@@ -413,7 +475,6 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-typescript",
- "zip",
 ]
 
 [[package]]
@@ -422,7 +483,9 @@ version = "0.11.14"
 dependencies = [
  "chrono",
  "dmb-core",
- "dmb-gate",
+ "dmb-gate-base",
+ "dmb-gate-ci",
+ "dmb-gate-quality",
  "dmb-state",
  "hex",
  "regex",
@@ -465,7 +528,10 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dmb-core",
- "dmb-gate",
+ "dmb-gate-base",
+ "dmb-gate-gap",
+ "dmb-gate-quality",
+ "dmb-gate-rules",
  "dmb-state",
  "hex",
  "hmac",
@@ -529,7 +595,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dmb-core",
- "dmb-gate",
+ "dmb-gate-base",
+ "dmb-gate-rules",
  "dmb-net",
  "hex",
  "regex",

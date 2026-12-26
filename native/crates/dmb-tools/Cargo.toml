@@ -7,7 +7,7 @@ description = "Native Rust PR agent/thread tools, GitHub App bot, YouTube scrape
 
 [dependencies]
 dmb-core = { workspace = true }
-dmb-gate = { workspace = true }
+dmb-gate-base = { workspace = true }
 dmb-net = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
@@ -23,3 +23,6 @@ reqwest = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 zip = { workspace = true }
+
+[dev-dependencies]
+dmb-gate-rules = { workspace = true }

@@ -1,4 +1,4 @@
-use crate::util::{normalize_rel, SKIP_DIRS};
+use dmb_gate_base::util::{normalize_rel, SKIP_DIRS};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -709,7 +709,7 @@ pub fn audit_target(target: &Path) -> Result<SeoReport, String> {
             SiteFilesMeta::default(),
         )
     } else {
-        let candidates = crate::util::walk_files(&resolved, Some(&["html", "htm", "astro", "tsx", "jsx"]), SKIP_DIRS);
+        let candidates = dmb_gate_base::util::walk_files(&resolved, Some(&["html", "htm", "astro", "tsx", "jsx"]), SKIP_DIRS);
         let mut docs = Vec::new();
         for p in candidates {
             let name = p
@@ -764,7 +764,7 @@ pub fn audit_target(target: &Path) -> Result<SeoReport, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("seo", args, "dmb gate seo [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("seo", args, "dmb gate seo [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
     let mut target = PathBuf::from(".");
     let mut strict = false;
     let mut as_json = false;
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn validates_clean_and_broken_html_json_ld_robots_and_llms() {
-        let repo = crate::tests::TestRepo::new("seo");
+        let repo = dmb_gate_base::testing::TestRepo::new("seo");
         fs::write(
             repo.0.join("index.html"),
             r#"<!doctype html>

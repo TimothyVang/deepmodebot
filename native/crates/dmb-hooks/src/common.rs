@@ -662,7 +662,7 @@ pub fn anti_tamper_write_deny_reason(
     None
 }
 
-pub use dmb_gate::code_quality::code_quality_enabled;
+pub use dmb_gate_quality::code_quality_enabled;
 
 pub fn check_pre_ship_verdict(
     root: &Path,
@@ -683,7 +683,7 @@ pub fn check_pre_ship_verdict(
         }
     }
     if code_quality_enabled(root) {
-        let cq = dmb_gate::code_quality::hook_check(root, "pre-ship", None, false, true);
+        let cq = dmb_gate_quality::hook_check(root, "pre-ship", None, false, true);
         if cq.block {
             return Some(cq.reason);
         }
@@ -745,7 +745,7 @@ fn check_publish(root: &Path, board_gated: bool, raw_cmd: &str) -> Option<String
     }
     let joined = raw_cmd.replace("\\\r\n", " ").replace("\\\n", " ");
     if rx().pr_merge.is_match(&strip_posix_unquoted_escapes_line(&joined)) {
-        return dmb_gate::ci::require_full_for_merge(root).err();
+        return dmb_gate_ci::require_full_for_merge(root).err();
     }
     None
 }
@@ -801,8 +801,8 @@ pub fn check_stop_verdict(
     }
     if code_quality_enabled(root) && (active || edited_repo || spec_enforced) {
         let cq = match recovery_deadline {
-            Some(deadline) => dmb_gate::code_quality::check_omp_stop(root, deadline),
-            None => dmb_gate::code_quality::hook_check(root, "stop", None, false, true),
+            Some(deadline) => dmb_gate_quality::check_omp_stop(root, deadline),
+            None => dmb_gate_quality::hook_check(root, "stop", None, false, true),
         };
         if cq.block {
             return Some(cq.reason);
@@ -825,8 +825,8 @@ fn stop_spec_check(root: &Path, sid: &str, edited: bool, enforced: bool, recover
     match dmb_state::spec_rubric::refresh_stale_stop_proofs(root, sid, recovery.deadline) {
         Ok(Some(passed)) => {
             if passed && code_quality_enabled(root) {
-                let quality = dmb_gate::code_quality::diff_repo(root, None, false, &[], false);
-                let _ = dmb_gate::code_quality::record_receipt(root, &quality, "diff", false);
+                let quality = dmb_gate_quality::diff_repo(root, None, false, &[], false);
+                let _ = dmb_gate_quality::record_receipt(root, &quality, "diff", false);
             }
             check()
         }
@@ -1233,7 +1233,7 @@ pub fn slice_deny_reason(root: &Path, target: &str) -> Option<String> {
     if !manifest.exists() {
         return None;
     }
-    match dmb_gate::worker_gate::check_write_issue(&resolved_root, &worker, target) {
+    match dmb_gate_base::worker_gate::check_write_issue(&resolved_root, &worker, target) {
         Ok(None) => None,
         Ok(Some(issue)) => Some(format!("deepmodebot: {issue}")),
         Err(err) => Some(format!(
