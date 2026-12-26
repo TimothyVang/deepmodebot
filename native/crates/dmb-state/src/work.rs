@@ -67,6 +67,12 @@ pub fn step(board: &mut Board, owner: &str, agent: Agent<'_>, tries: u32) -> Res
     let Some(job) = board.claim(owner, now_unix_secs(), STALL_AFTER_SECS)? else {
         return Ok(if settled(&board.jobs()?) { Step::Finished } else { Step::Idle });
     };
+    // Landing sends a job back without a failed agent pass, so the limit has to hold here as well.
+    if job.fix && job.failed >= tries {
+        let note = format!("failed {} times, last because: {}", job.failed, job.note);
+        board.park(&job.id, &note)?;
+        return Ok(Step::SetAside(job.id, note));
+    }
     let done = agent(&job, &brief(&job)).and_then(|()| {
         if !has_work(board, &job) { return Err(Failure::NotDone("the worker ended without a commit".into())); }
         board.built(&job.id, owner).map_err(Failure::NotDone)

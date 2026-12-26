@@ -62,6 +62,21 @@ fn a_job_that_keeps_failing_is_set_aside_and_holds_up_nobody_else() {
 }
 
 #[test]
+fn a_job_that_landing_keeps_sending_back_is_set_aside_after_its_tries() {
+    let repo = Repo::new("work-sent-back");
+    let mut board = Board::open(&repo.0).unwrap();
+    board.add(job("door", &["door"])).unwrap();
+    let agent = |job: &Job, _: &str| { if !Path::new(&job.worktree).join(&job.id).exists() { commit_in(&repo, job); } Ok(()) };
+    assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()));
+    board.send_back("door", "conflict").unwrap();
+    assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()));
+    board.send_back("door", "conflict again").unwrap();
+    let done = step(&mut board, "w", &agent, 2).unwrap();
+    assert!(matches!(&done, Step::SetAside(id, why) if id == "door" && why.contains("failed 2 times") && why.contains("conflict again")), "{done:?}");
+    assert_eq!(find(&board, "door").state, State::Parked);
+}
+
+#[test]
 fn an_agent_that_cannot_work_never_costs_a_job_a_try() {
     let repo = Repo::new("work-limit");
     let mut board = Board::open(&repo.0).unwrap();
