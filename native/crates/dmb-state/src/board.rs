@@ -16,6 +16,7 @@ use dmb_core::walk::parallel_map;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::json;
 
+use crate::warm::warm;
 use plan::{count_passed_over, held_back, next_job, plan, Job, State};
 
 pub const STALL_AFTER_SECS: i64 = 20 * 60;
@@ -227,7 +228,12 @@ impl Board {
             let start = trunk(&self.root).ok_or("the repository has no commit yet")?;
             git(&self.root, &["worktree", "add", "-b", &branch, &path, &start])
         };
-        if result.code == 0 { Ok(path) } else { Err(format!("cannot create the worktree for {id}: {}", result.stderr.trim())) }
+        if result.code != 0 { return Err(format!("cannot create the worktree for {id}: {}", result.stderr.trim())); }
+        drop(lock);
+        if let Err(error) = warm(Path::new(&path)) {
+            eprintln!("board: the first build of {id} starts from nothing: {error}");
+        }
+        Ok(path)
     }
 
     /// Tells the board that a worker is alive while nothing changes in its files, as in a long test.
