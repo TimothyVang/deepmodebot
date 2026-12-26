@@ -107,6 +107,32 @@ impl<'a> Changes<'a> {
         let diffs = self.diffs.get_or_init(|| FileDiffs::read(self.root, against)).as_ref()?;
         Some(diffs.by_path.get(rel).map_or("", |range| &diffs.text[range.clone()]))
     }
+
+    /// Lines the change took out of a file more often than it put them back, trimmed, with how often.
+    pub fn removed_lines(&self) -> HashMap<&str, usize> {
+        let mut removed: HashMap<&str, usize> = HashMap::new();
+        if self.diff("").is_none() {
+            return removed;
+        }
+        let Some(diffs) = self.diffs.get().and_then(Option::as_ref) else { return removed };
+        for range in diffs.by_path.values() {
+            let mut net: HashMap<&str, isize> = HashMap::new();
+            let mut in_hunk = false;
+            for line in diffs.text[range.clone()].lines() {
+                match line.as_bytes().first() {
+                    Some(b'@') => in_hunk = true,
+                    Some(b'd') => in_hunk = false,
+                    Some(b'-') if in_hunk => *net.entry(line[1..].trim()).or_default() += 1,
+                    Some(b'+') if in_hunk => *net.entry(line[1..].trim()).or_default() -= 1,
+                    _ => {}
+                }
+            }
+            for (line, count) in net.into_iter().filter(|(line, count)| *count > 0 && !line.is_empty()) {
+                *removed.entry(line).or_default() += count.unsigned_abs();
+            }
+        }
+        removed
+    }
 }
 
 #[cfg(test)]

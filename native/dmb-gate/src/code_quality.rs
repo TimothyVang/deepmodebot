@@ -5040,7 +5040,7 @@ fn changed_files(
     }
     let mut rels = BTreeSet::new();
     if staged {
-        collect_git_nul_paths(root, &["diff", "--cached", "--name-only", "-z"], &mut rels);
+        collect_git_nul_paths(root, &["diff", "--cached", "--no-renames", "--name-only", "-z"], &mut rels);
     } else {
         let mut untracked = BTreeSet::new();
         std::thread::scope(|scope| {
@@ -5052,7 +5052,7 @@ fn changed_files(
                 )
             });
             if let Some(b) = base {
-                collect_git_nul_paths(root, &["diff", "--name-only", "-z", b], &mut rels);
+                collect_git_nul_paths(root, &["diff", "--no-renames", "--name-only", "-z", b], &mut rels);
             }
         });
         rels.append(&mut untracked);
@@ -5095,10 +5095,10 @@ fn build_diff_headline(
     better: usize,
     added: usize,
     removed: usize,
-    base_lines: usize,
-    head_lines: usize,
+    moved: usize,
+    (base_lines, head_lines): (usize, usize),
 ) -> String {
-    if worse == 0 && better == 0 && added == 0 && removed == 0 {
+    if [worse, better, added, removed, moved] == [0; 5] {
         return "No function changed complexity.".to_string();
     }
     let w_part = if worse == 0 {
@@ -5114,13 +5114,8 @@ fn build_diff_headline(
     } else {
         format!("{w_part}.")
     }];
-    let mut arrivals = Vec::new();
-    if added > 0 {
-        arrivals.push(format!("{added} new"));
-    }
-    if removed > 0 {
-        arrivals.push(format!("{removed} removed"));
-    }
+    let arrivals: Vec<String> = [(added, "new"), (removed, "removed"), (moved, "moved")].into_iter()
+        .filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
     if !arrivals.is_empty() {
         parts.push(format!("{}.", arrivals.join(", ")));
     }
@@ -5134,14 +5129,41 @@ fn build_diff_headline(
     parts.join(" ")
 }
 
+/// Takes out the functions that left one place and arrived in another with the same name and metrics,
+/// and returns their new keys. Each one that left explains one arrival, so a copy still counts as new.
+fn take_moved_functions(
+    base: &mut HashMap<String, &FunctionMetrics>,
+    head: &mut HashMap<String, &FunctionMetrics>,
+) -> HashSet<String> {
+    let shape = |f: &FunctionMetrics| {
+        (f.name.clone(), [f.cognitive, f.cyclomatic, f.nesting, f.exits, f.lines, f.params, f.fan_out], f.npath)
+    };
+    let mut left: HashMap<_, Vec<String>> = HashMap::new();
+    for (key, function) in base.iter().filter(|(key, _)| !head.contains_key(*key)) {
+        left.entry(shape(function)).or_default().push(key.clone());
+    }
+    let mut arrived: Vec<String> = head.keys().filter(|key| !base.contains_key(*key)).cloned().collect();
+    arrived.sort();
+    arrived.retain(|key| {
+        let old = left.get_mut(&shape(head[key])).and_then(Vec::pop);
+        if let Some(old) = &old {
+            base.remove(old);
+            head.remove(key);
+        }
+        old.is_some()
+    });
+    arrived.into_iter().collect()
+}
+
 pub fn compare_function_sets(
     base_fns: &[FunctionMetrics],
     head_fns: &[FunctionMetrics],
 ) -> DiffReport {
-    let base_map: HashMap<String, &FunctionMetrics> =
+    let mut base_map: HashMap<String, &FunctionMetrics> =
         base_fns.iter().map(|f| (f.key(), f)).collect();
-    let head_map: HashMap<String, &FunctionMetrics> =
+    let mut head_map: HashMap<String, &FunctionMetrics> =
         head_fns.iter().map(|f| (f.key(), f)).collect();
+    let moved = take_moved_functions(&mut base_map, &mut head_map);
 
     let mut changes: Vec<FunctionChange> = Vec::new();
     for (key, after) in &head_map {
@@ -5208,14 +5230,16 @@ pub fn compare_function_sets(
         .cloned()
         .collect();
 
-    let base_wrapper_keys: HashSet<String> = base_fns
+    let moved_count = moved.len();
+    let known_wrapper_keys: HashSet<String> = base_fns
         .iter()
         .filter(|f| f.trivial_wrapper)
         .map(FunctionMetrics::key)
+        .chain(moved)
         .collect();
     let new_trivial_wrappers: Vec<FunctionMetrics> = head_fns
         .iter()
-        .filter(|f| f.trivial_wrapper && !base_wrapper_keys.contains(&f.key()))
+        .filter(|f| f.trivial_wrapper && !known_wrapper_keys.contains(&f.key()))
         .cloned()
         .collect();
 
@@ -5227,14 +5251,15 @@ pub fn compare_function_sets(
         || !better.is_empty()
         || !added.is_empty()
         || !removed.is_empty()
+        || moved_count > 0
         || !new_trivial_wrappers.is_empty();
     let headline = build_diff_headline(
         worse.len(),
         better.len(),
         added.len(),
         removed.len(),
-        base_lines,
-        head_lines,
+        moved_count,
+        (base_lines, head_lines),
     );
 
     DiffReport {
@@ -7686,6 +7711,24 @@ def fmt_msg(worse, status, pat):
         diff_with_file.files_compared = vec!["math.cxx".to_string()];
         let brief = format_brief_summary(&diff_with_file, &[]);
         assert!(brief.contains("Code Quality Delta"));
+    }
+
+    #[test]
+    fn a_moved_function_is_not_new_but_a_copy_or_a_grown_one_is() {
+        let nested = |depth: usize| format!(
+            "pub fn deep(x: i32) -> i32 {{\n{}x\n{}}}\n", "if x > 0 {\n".repeat(depth), "} else { 0 }\n".repeat(depth)
+        );
+        let at = |file: &str, depth: usize| analyze_source(file, &nested(depth));
+        let moved = compare_function_sets(&at("old.rs", 9), &at("new.rs", 9));
+        assert!(moved.blocking_outliers.is_empty() && moved.added.is_empty() && moved.removed.is_empty());
+        assert!(moved.headline.contains("1 moved"), "{}", moved.headline);
+
+        let copied = compare_function_sets(&at("old.rs", 9), &[at("old.rs", 9), at("new.rs", 9)].concat());
+        assert_eq!(copied.blocking_outliers.len(), 1);
+        let twice = compare_function_sets(&at("old.rs", 9), &[at("new.rs", 9), at("newer.rs", 9)].concat());
+        assert_eq!(twice.blocking_outliers.len(), 1);
+        let grown = compare_function_sets(&at("old.rs", 8), &at("new.rs", 9));
+        assert_eq!((grown.blocking_outliers.len(), grown.removed.len()), (1, 1));
     }
 
     #[test]

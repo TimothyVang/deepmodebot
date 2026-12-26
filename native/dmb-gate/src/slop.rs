@@ -160,7 +160,7 @@ fn added_lines_for_file(changes: &Changes, rel: &str, baseline: Option<&str>, te
     out
 }
 
-fn is_test_file(rel: &str) -> bool {
+pub(crate) fn is_test_file(rel: &str) -> bool {
     let low = rel.to_ascii_lowercase();
     let (dirs, file) = low.rsplit_once('/').unwrap_or(("", &low));
     dirs.split('/').any(|dir| matches!(dir, "test" | "tests" | "spec" | "__tests__"))
@@ -2762,8 +2762,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let may_suppress = allowed_suppressions(&root, staged);
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
-    // Parallel diff & line scanning across all changed files
-    let per_file_findings = parallel_map(&changed, |rel| {
+    let file_changes = crate::moved::file_changes(&changes, &changed);
+    let scanned: Vec<_> = changed.iter().zip(&file_changes).collect();
+    let per_file_findings = parallel_map(&scanned, |(rel, change)| {
+        let rel = *rel;
         let mut local = Vec::new();
         if !allow_config && (GUARDRAIL_CONFIGS.contains(&rel.as_str()) || rel.starts_with(".deepmodebot/guardrails/")) {
             local.push(Finding {
@@ -2803,12 +2805,12 @@ pub fn run(args: &[String]) -> ExitCode {
         }
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
-        let (_, r_hunks) = crate::reward::diff_file_hunks(&changes, rel);
+        let r_hunks = &change.hunks;
         if !added.is_empty() || !r_hunks.is_empty() {
             let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
             crate::reward::scan_file_reward_hacks_full(
-                rel, &added, &r_hunks, true, false, None, mypy_lines.as_ref(), Some(&text), &mut r_findings,
+                rel, &added, r_hunks, true, false, None, mypy_lines.as_ref(), Some(&text), &mut r_findings,
             );
             append_reward(&mut local, r_findings);
         }
@@ -2907,6 +2909,7 @@ pub fn run(args: &[String]) -> ExitCode {
             largest = (file.as_str(), production);
         }
     }
+    crate::moved::drop_moved_lines(&changes, &changed, &file_changes, &mut findings);
     if total >= 30 && !test_touched && git_paths(&root, &["ls-files", "-z"]).any(|f| is_test_file(&f)) {
         findings.push(Finding {
             severity: "P1", rule: "untested-code-diff", file: largest.0.to_owned(), line: 1,
