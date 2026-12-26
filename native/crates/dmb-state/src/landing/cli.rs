@@ -110,6 +110,8 @@ fn tell(report: &Report, as_json: bool) -> Result<(), String> {
 
 fn land(options: &Options) -> Result<ExitCode, String> {
     let mut board = Board::open(&options.root)?;
+    // Later this would look like a trunk that fails its own checks.
+    check_command(options.check.as_deref(), board.root())?;
     let host = GitHub::open(board.root(), options.reviewers.clone())?;
     let check = |dir: &Path| run_check(options.check.as_deref(), dir);
     let rest = |dir: &Path| run_check(options.rest.as_deref(), dir);
@@ -145,6 +147,17 @@ mod tests {
     use super::*;
 
     fn given(args: &[&str]) -> Result<Options, String> { parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()) }
+
+    #[test]
+    fn a_project_that_names_no_checks_is_told_at_once() {
+        let root = std::env::temp_dir().join(format!("dmb-land-{}", dmb_core::crypto::random_hex(6)));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(dmb_core::git::git(&root, &["init", "-q"]).code == 0);
+        let mut options = given(&["--no-review"]).unwrap_or_else(|error| panic!("{error}"));
+        options.root = root.clone();
+        assert!(land(&options).unwrap_err().contains("--check"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn merging_without_a_review_has_to_be_said() {
