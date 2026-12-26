@@ -7,6 +7,8 @@ use std::sync::Barrier;
 use std::thread;
 
 use board_repo::{job, Repo};
+use dmb_core::crypto::random_hex;
+use dmb_core::git::git;
 use dmb_state::board::plan::{shared_files, Job};
 use dmb_state::board::Board;
 
@@ -72,6 +74,41 @@ fn committed_uncommitted_and_oddly_named_files_are_all_seen() {
     fs::write(worktree.join("caf\u{e9} menu.rs"), "x").unwrap();
     board.refresh().unwrap();
     assert_eq!(board.jobs().unwrap()[0].touched, ["caf\u{e9} menu.rs", "committed.rs", "seed.txt"]);
+}
+
+#[test]
+fn jobs_start_from_trunk_when_the_main_checkout_is_on_another_branch() {
+    let repo = Repo::new("trunk");
+    assert_eq!(git(&repo.0, &["checkout", "-qb", "someone-elses-work"]).code, 0);
+    fs::write(repo.0.join("unfinished.rs"), "x").unwrap();
+    repo.commit(&repo.0);
+    let mut board = Board::open(&repo.0).unwrap();
+    board.add(job("a", &[])).unwrap();
+    let worktree = board.claim("one", 1_000, 600).unwrap().unwrap().worktree;
+    assert!(!Path::new(&worktree).join("unfinished.rs").exists());
+    board.refresh().unwrap();
+    assert!(board.jobs().unwrap()[0].touched.is_empty());
+}
+
+#[test]
+fn jobs_start_from_the_newer_of_local_and_remote_trunk() {
+    let remote = Repo::new("remote");
+    let clone = Repo(std::env::temp_dir().join(format!("dmb-board-clone-{}", random_hex(6))));
+    assert_eq!(git(&remote.0, &["clone", "-q", ".", &clone.0.to_string_lossy()]).code, 0);
+    let mut board = Board::open(&clone.0).unwrap();
+    for id in ["behind", "ahead"] { board.add(job(id, &[id])).unwrap(); }
+
+    fs::write(remote.0.join("landed.rs"), "x").unwrap();
+    remote.commit(&remote.0);
+    assert_eq!(git(&clone.0, &["fetch", "-q"]).code, 0);
+    let first = board.claim("one", 1_000, 600).unwrap().unwrap().worktree;
+    assert!(Path::new(&first).join("landed.rs").is_file(), "the remote trunk is newer");
+
+    assert_eq!(git(&clone.0, &["merge", "-q", "--ff-only", "origin/main"]).code, 0);
+    fs::write(clone.0.join("local.rs"), "x").unwrap();
+    clone.commit(&clone.0);
+    let second = board.claim("two", 1_000, 600).unwrap().unwrap().worktree;
+    assert!(Path::new(&second).join("local.rs").is_file(), "the local trunk is newer");
 }
 
 #[test]

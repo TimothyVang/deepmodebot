@@ -54,6 +54,26 @@ fn held_by<'a>(jobs: &'a mut [Job], id: &str, owner: &str) -> Result<&'a mut Job
     Ok(job)
 }
 
+/// The newest commit of the default branch. The main checkout may be on any other branch.
+fn trunk(root: &Path) -> Option<String> {
+    let listed = git_stdout(root, &["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/heads", "refs/remotes/origin"])?;
+    let refs: HashMap<&str, (&str, &str)> = listed.lines().filter_map(|line| {
+        let mut parts = line.trim_end().splitn(3, ' ');
+        Some((parts.next()?, (parts.next()?, parts.next().unwrap_or(""))))
+    }).collect();
+    let commit = |name: String| refs.get(name.as_str()).map(|(commit, _)| (*commit).to_string());
+    let default = refs.get("refs/remotes/origin/HEAD").and_then(|(_, target)| target.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| ["main", "master"].into_iter().find(|name| commit(format!("refs/heads/{name}")).is_some()));
+    let Some(default) = default else { return git_head_sha(root) };
+    match (commit(format!("refs/heads/{default}")), commit(format!("refs/remotes/origin/{default}"))) {
+        (Some(local), Some(remote)) => {
+            let local_is_newer = local == remote || git(root, &["merge-base", "--is-ancestor", &remote, &local]).code == 0;
+            Some(if local_is_newer { local } else { remote })
+        }
+        (local, remote) => local.or(remote).or_else(|| git_head_sha(root)),
+    }
+}
+
 /// The commit a worktree is on and its uncommitted files, from one Git call.
 fn head_and_uncommitted(worktree: &Path) -> Option<(String, Vec<String>)> {
     let status = git_stdout(worktree, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "-uall", "--no-renames"])?;
@@ -140,7 +160,7 @@ impl Board {
         let started: Vec<Job> = self.jobs()?.into_iter()
             .filter(|job| matches!(job.state, State::Working | State::Built) && !job.worktree.is_empty()).collect();
         if started.is_empty() { return Ok(()); }
-        let trunk = git_head_sha(&self.root).ok_or("the main checkout has no commit yet")?;
+        let trunk = trunk(&self.root).ok_or("the repository has no commit yet")?;
         let seen: HashMap<String, (Vec<String>, i64)> = started.iter()
             .zip(parallel_map(&started, |job| observed(&trunk, Path::new(&job.worktree))))
             .filter_map(|(job, observed)| Some((job.id.clone(), observed?))).collect();
@@ -204,7 +224,8 @@ impl Board {
         let result = if git_cat_file_exists(&self.root, &format!("refs/heads/{branch}")) {
             git(&self.root, &["worktree", "add", &path, &branch])
         } else {
-            git(&self.root, &["worktree", "add", "-b", &branch, &path, "HEAD"])
+            let start = trunk(&self.root).ok_or("the repository has no commit yet")?;
+            git(&self.root, &["worktree", "add", "-b", &branch, &path, &start])
         };
         if result.code == 0 { Ok(path) } else { Err(format!("cannot create the worktree for {id}: {}", result.stderr.trim())) }
     }
