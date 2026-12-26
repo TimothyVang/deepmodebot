@@ -21,6 +21,9 @@ Not: kanban, task list
 **Traffic light**: The one list of a machine's heavy commands. It gives each one processor cores, and lets the rest wait until cores are free.
 Not: slot, throttle
 
+**Warm worktree**: A new worktree that starts with the finished builds of another worktree, so its first build compiles only what differs.
+Not: seeded worktree
+
 **Clash**: Two unfinished jobs that change the same file, so one waits for the other to land.
 Not: collision
 
