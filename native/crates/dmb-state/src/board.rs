@@ -291,14 +291,25 @@ impl Board {
         })
     }
 
-    /// Frees a job that its worker could not finish. The next one starts where it stopped.
-    pub fn give_back(&mut self, id: &str, owner: &str, why: &str) -> Result<(), String> {
+    /// Takes back a job that its worker could not finish. The next one starts where it stopped, unless
+    /// this was the last of `tries` attempts: then the job is set aside in the same step, so no other
+    /// worker can claim it in between. Returns the reason it was set aside with, if it was.
+    pub fn give_back(&mut self, id: &str, owner: &str, why: &str, tries: u32) -> Result<Option<String>, String> {
+        let mut parked = None;
         self.change(|jobs| {
             let job = held_by(jobs, id, owner)?;
-            (job.state, job.owner, job.note) = (State::Ready, String::new(), why.into());
             job.failed += 1;
+            job.owner = String::new();
+            if job.failed < tries {
+                (job.state, job.note) = (State::Ready, why.into());
+            } else {
+                let note = format!("failed {} times, last because: {why}", job.failed);
+                (job.state, job.note) = (State::Parked, note.clone());
+                parked = Some(note);
+            }
             Ok(())
-        })
+        })?;
+        Ok(parked)
     }
 
     /// The newest commit of the default branch.

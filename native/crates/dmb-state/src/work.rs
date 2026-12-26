@@ -84,9 +84,8 @@ pub fn step(board: &mut Board, owner: &str, agent: Agent<'_>, tries: u32) -> Res
         board.release(&job.id, owner)?;
         return Ok(Step::NoAgent(job.id, why));
     }
-    board.give_back(&job.id, owner, &why)?;
-    if job.failed + 1 < tries { return Ok(Step::GaveBack(job.id, why)); }
-    let why = format!("failed {} times, last because: {why}", job.failed + 1);
-    board.park(&job.id, &why)?;
-    Ok(Step::SetAside(job.id, why))
+    Ok(match board.give_back(&job.id, owner, &why, tries)? {
+        Some(parked) => Step::SetAside(job.id, parked),
+        None => Step::GaveBack(job.id, why),
+    })
 }
