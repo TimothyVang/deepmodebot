@@ -172,6 +172,13 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     missing.map_or(Finding::Decided(Verdict::Ready), Finding::Unreviewed)
 }
 
+/// GitHub works out again whether the rest of a batch can be merged each time one of it was merged. The
+/// batch was combined and checked as a whole, and GitHub refuses a merge that does conflict.
+fn ready_to_merge(mut pull: Value) -> Value {
+    if text(&pull, "/mergeable") == "UNKNOWN" { pull["mergeable"] = "MERGEABLE".into(); }
+    pull
+}
+
 fn still_ready(finding: Finding) -> Result<(), String> {
     Err(match finding {
         Finding::Decided(Verdict::Ready) => return Ok(()),
@@ -258,7 +265,7 @@ impl GitHub {
         let number = pull.number.to_string();
         let branch = self.gh(&["pr", "view", &number, "--json", "headRefName", "--jq", ".headRefName"])?;
         let now = self.open_pull(branch.trim())?.ok_or("its pull request is no longer open")?;
-        still_ready(judge(&now, &pull.head, trunk, &self.reviewers, self.expects_checks))
+        still_ready(judge(&ready_to_merge(now), &pull.head, trunk, &self.reviewers, self.expects_checks))
     }
 
     fn merge_now(&self, number: u64, head: &str) -> Result<String, String> {
@@ -383,6 +390,8 @@ mod tests {
     #[test]
     fn what_comes_up_during_the_checks_stops_the_merge() {
         assert_eq!(still_ready(seen(&pull())), Ok(()));
+        assert_eq!(still_ready(seen(&ready_to_merge(changed("/mergeable", json!("UNKNOWN"))))), Ok(()));
+        assert!(still_ready(seen(&ready_to_merge(changed("/mergeable", json!("CONFLICTING"))))).is_err());
         let late = still_ready(seen(&changed("/reviewThreads/nodes", thread(false, "NONE", "Bot", "reviewer")))).unwrap_err();
         assert!(late.contains("a.rs:3 broken"), "{late}");
         assert!(still_ready(seen(&changed("/labels/nodes", json!([{ "name": "Hold" }])))).is_err());
