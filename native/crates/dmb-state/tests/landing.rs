@@ -12,7 +12,7 @@ use dmb_core::crypto::random_hex;
 use dmb_core::git::git;
 use dmb_state::board::plan::{Job, State};
 use dmb_state::board::Board;
-use dmb_state::landing::{Host, Pull, Queue, Report, Verdict};
+use dmb_state::landing::{Decision, Host, Pull, Queue, Report, Verdict};
 
 fn run(dir: &Path, args: &[&str]) -> String {
     let result = git(dir, &[&["-c", "user.name=t", "-c", "user.email=t@example.com"], args].concat());
@@ -31,6 +31,7 @@ struct Hosting {
     undo_fails: Cell<bool>,
     /// The trunk that the last pull request was opened against.
     target: RefCell<String>,
+    comments: RefCell<Vec<String>>,
 }
 
 impl Hosting {
@@ -67,6 +68,11 @@ impl Host for Hosting {
         Ok(self.push("landed"))
     }
 
+    fn comment(&self, _: &Pull, text: &str) -> Result<(), String> {
+        self.comments.borrow_mut().push(text.into());
+        Ok(())
+    }
+
     fn undo(&self, branch: &str, _title: &str, _why: &str, trunk: &str) -> Result<(), String> {
         if self.undo_fails.get() { return Err("the host is gone".into()); }
         let main = self.clone.0.with_extension("main");
@@ -81,6 +87,8 @@ struct World {
     host: Hosting,
     board: Board,
     checks: Cell<usize>,
+    /// What the reviewer says about a job. It accepts every other one.
+    findings: HashMap<String, Result<String, String>>,
 }
 
 impl World {
@@ -97,8 +105,8 @@ impl World {
         run(&main.0, &["clone", "-q", &origin.to_string_lossy(), &clone.0.to_string_lossy()]);
         fs::write(clone.0.with_extension("main"), main.0.to_string_lossy().as_bytes()).unwrap();
         let board = Board::open(&main.0).unwrap();
-        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0), undo_fails: Cell::new(false), target: RefCell::default() };
-        Self { origin, main, host, board, checks: Cell::new(0) }
+        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0), undo_fails: Cell::new(false), target: RefCell::default(), comments: RefCell::default() };
+        Self { origin, main, host, board, checks: Cell::new(0), findings: HashMap::new() }
     }
 
     /// A job whose work is one file with this text, committed and marked as built.
@@ -130,7 +138,13 @@ impl World {
             if names.iter().any(|name| name.starts_with("bad")) { return Err("a bad file".into()); }
             if has("x") && has("y") { Err("x and y do not work together".into()) } else { Ok(()) }
         };
-        Queue::open(&mut self.board, &self.host, &check)?.pass()
+        let findings = &self.findings;
+        let review = |job: &Job, _: &str, _: &str| match findings.get(&job.id) {
+            Some(Err(nobody)) => Err(nobody.clone()),
+            Some(Ok(found)) => Ok(Decision { result: Err(found.clone()), news: Some(format!("{}: {found}", job.id)) }),
+            None => Ok(Decision { result: Ok(()), news: None }),
+        };
+        Queue::open(&mut self.board, &self.host, &check)?.reviewed_by(Some(&review)).pass()
     }
 
     fn trunk_files(&self) -> Vec<String> {
@@ -159,6 +173,19 @@ fn good_jobs_land_together_after_one_check() {
     assert_eq!(world.job("a").state, State::Landed);
     assert!(!world.main.0.join(".worktrees/a").exists(), "a landed worktree is cleared away");
     assert_eq!(world.pass(), Report::default());
+}
+
+#[test]
+fn only_what_the_reviewer_accepts_lands() {
+    let mut world = World::new("reviewed");
+    for id in ["a", "b", "c"] { world.built(id, id, "work"); }
+    world.findings = HashMap::from([("b".into(), Ok("b:1 is wrong".into())), ("c".into(), Err("no model can review now".into()))]);
+    let report = world.pass();
+    assert_eq!(report.landed, ["a"], "{report:?}");
+    assert_eq!(report.sent_back, [("b".into(), "b:1 is wrong".into())]);
+    assert_eq!(report.waiting, [("c".into(), "no model can review now".into())]);
+    assert_eq!(world.host.comments.borrow().as_slice(), ["b: b:1 is wrong"]);
+    assert_eq!(world.job("c").state, State::Built);
 }
 
 #[test]

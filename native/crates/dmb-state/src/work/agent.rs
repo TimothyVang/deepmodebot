@@ -13,9 +13,14 @@ pub enum Worker {
     Model(String),
 }
 
+/// What a model is started for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role { Build, Review }
+
 /// Every step sends the whole conversation again, so what a worker starts with is paid for at each one.
-const LEAN: &str = "--no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools read,bash,edit,write,grep";
+const LEAN: &str = "--no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools";
 const PROMPT: &str = "You are a careful software engineer who works alone in a Git worktree. Every step sends the whole conversation again: do several things in one step, read only the lines you need and keep the output of commands short.";
+const REVIEW: &str = "You review one change before it is merged without any person looking at it. Look for what is really wrong: wrong results, lost data, security holes, races, broken callers, weakened tests, and parts of the job that are missing. Check a suspicion in the code before you report it, several places in one step. Leave out style, taste and what might matter one day. Write one line per finding: path:line, what goes wrong, and when. End with a line that says only VERDICT: PASS or, if there is a finding, VERDICT: CHANGES";
 /// Makes omp sum up its conversation early.
 const SETTINGS: &str = "compaction:\n  enabled: true\n  thresholdTokens: 60000\n";
 const SETTINGS_FILE: &str = "omp.yml";
@@ -25,6 +30,11 @@ fn quoted(path: &Path) -> String {
     if cfg!(windows) { format!("\"{}\"", path.display()) } else { format!("'{}'", path.display().to_string().replace('\'', r"'\''")) }
 }
 
+impl Role {
+    fn tools(self) -> &'static str { match self { Self::Build => "read,bash,edit,write,grep", Self::Review => "read,grep" } }
+    fn prompt(self) -> &'static str { match self { Self::Build => PROMPT, Self::Review => REVIEW } }
+}
+
 impl Worker {
     /// From the option that names it, `--model` or `--agent`.
     pub fn given(flag: &str, value: &str) -> Result<Self, String> {
@@ -32,7 +42,7 @@ impl Worker {
         if value.trim().is_empty() { Err("--agent needs a command".into()) } else { Ok(Self::Command(value.into())) }
     }
 
-    fn model(name: &str) -> Result<Self, String> {
+    pub fn model(name: &str) -> Result<Self, String> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "/:._-@".contains(c);
         if !name.starts_with('-') && name.contains('/') && name.chars().all(plain) { Ok(Self::Model(name.into())) } else { Err(format!("{name} is not a PROVIDER/MODEL")) }
     }
@@ -40,12 +50,12 @@ impl Worker {
     pub fn name(&self) -> &str { match self { Self::Command(name) | Self::Model(name) => name } }
 
     /// The command line. `sessions` is where omp writes down what this try uses.
-    pub fn command(&self, logs: &Path, sessions: &Path) -> std::io::Result<String> {
+    pub fn command(&self, role: Role, logs: &Path, sessions: &Path) -> std::io::Result<String> {
         let model = match self { Self::Command(command) => return Ok(command.clone()), Self::Model(model) => model };
         fs::create_dir_all(sessions)?;
         let settings = logs.join(SETTINGS_FILE);
         fs::write(&settings, SETTINGS)?;
-        Ok(format!("omp -p {LEAN} --model {model} --config {} --session-dir {} --system-prompt \"{PROMPT}\"", quoted(&settings), quoted(sessions)))
+        Ok(format!("omp -p {LEAN} {} --model {model} --config {} --session-dir {} --system-prompt \"{}\"", role.tools(), quoted(&settings), quoted(sessions), role.prompt()))
     }
 }
 

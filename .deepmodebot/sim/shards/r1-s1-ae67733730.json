@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Every merge waited for one outside review account. When its usage limit was reached, three finished jobs were stuck and only a person could go on.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/cli.rs",
+      "native/crates/dmb-state/src/landing/github.rs",
+      "native/crates/dmb-state/src/landing/review.rs",
+      "native/crates/dmb-state/src/work.rs",
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/work/cli.rs",
+      "native/crates/dmb-state/tests/landing.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 102,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "ae677337308e9ae05811d67278e91ea7cf171fe91a4d239ac15c9cb458ef4f6e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 102,
+    "what": "The merge queue lets a named model review each change through omp, once per change, and sends the job back with its findings. The next named model takes over when one cannot answer."
+  },
+  "name": "Every merge waited for one outside review account. When its usage limit was reached, three finished jobs were stuck and only a person could go on.",
+  "opened_round": 1,
+  "problem_id": "P-5e1ced38",
+  "proposal_id": "r1-s1-ae67733730",
+  "schema_version": 1
+}

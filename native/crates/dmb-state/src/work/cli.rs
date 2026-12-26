@@ -13,7 +13,7 @@ use dmb_core::paths::ensure_scratch_dir;
 use dmb_core::process::shell;
 use dmb_core::time::now_unix_secs;
 
-use super::agent::{choose, used, Worker};
+use super::agent::{choose, used, Role, Worker};
 use super::{has_work, step, Failure, Step};
 use crate::board::plan::{Job, State};
 use crate::board::Board;
@@ -113,7 +113,7 @@ fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner
     let text = |error: std::io::Error| Failure::NoAgent(format!("cannot run the agent: {error}"));
     let log = logs.join(format!("{}-{}.log", job.id, now_unix_secs()));
     let sessions = log.with_extension("sessions");
-    let command = worker.command(logs, &sessions).map_err(text)?;
+    let command = worker.command(Role::Build, logs, &sessions).map_err(text)?;
     let out = File::create(&log).map_err(text)?;
     let mut board = Board::open(&options.root).map_err(Failure::NoAgent)?;
     let started = Instant::now();

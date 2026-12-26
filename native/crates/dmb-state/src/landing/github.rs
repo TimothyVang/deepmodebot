@@ -299,6 +299,11 @@ impl Host for GitHub {
         self.merge_now(pull.number, &pull.head)
     }
 
+    fn comment(&self, pull: &Pull, words: &str) -> Result<(), String> {
+        let words: String = words.chars().take(LONGEST_TEXT).collect();
+        self.gh(&["pr", "comment", &pull.number.to_string(), "--body", &words]).map(|_| ())
+    }
+
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String> {
         let head = git_stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).ok_or("the undo branch is missing")?;
         let head = head.trim();
