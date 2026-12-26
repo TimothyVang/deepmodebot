@@ -1,0 +1,11 @@
+[package]
+name = "dmb-footage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Finds faults over time in recorded play: freezes, black, flicker, flashes, silence and clipping."
+
+[dependencies]
+dmb-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
