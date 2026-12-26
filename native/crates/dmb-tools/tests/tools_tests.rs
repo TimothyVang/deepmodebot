@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
-use dmb_gate::{motion_craft::MOTION_CRAFT_RULES, ui_craft::{UI_CRAFT_RULES, UI_PROJECT_RULES}};
+use dmb_gate_rules::{motion_craft::MOTION_CRAFT_RULES, ui_craft::{UI_CRAFT_RULES, UI_PROJECT_RULES}};
 use dmb_tools::repo_ops::{self, Catalog, REPO_REFERENCES_JSON};
 use serde_json::Value;
 

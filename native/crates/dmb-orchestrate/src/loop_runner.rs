@@ -7,7 +7,7 @@
 //! - Private holdout registry (`holdout add`, `holdout run`) with disjoint-directory isolation and
 //!   Windows `JobGuard` child process-tree termination
 //! - 3-stage improvement loop (`improve-loop` / `loop improve`: `audit_and_build` ->
-//!   `critique_and_harden` -> `simplify_and_prove`) with native `dmb_gate::{guardrails, slop, reward, sim, gap}`
+//!   `critique_and_harden` -> `simplify_and_prove`) with native `dmb_gate_rules::{guardrails, slop, reward, sim, gap}`
 //! - Goal planning & 3-lens adversarial consensus (`plan`: `validate_contract`, `validate_candidate`,
 //!   `consensus`, `compile_goal`, `run_plan`)
 
@@ -21,11 +21,11 @@ use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{home_dir, real_path};
 use dmb_core::time::now_iso8601 as now_iso_utc;
 use dmb_core::walk::parallel_map;
-use dmb_gate::gap::scan_repo_gaps;
-use dmb_gate::guardrails::{compile_guardrail_prompt, scan_guardrails};
-use dmb_gate::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
-use dmb_gate::sim;
-use dmb_gate::slop::scan_added_lines_with_source;
+use dmb_gate_gap::scan_repo_gaps;
+use dmb_gate_rules::guardrails::{compile_guardrail_prompt, scan_guardrails};
+use dmb_gate_rules::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
+use dmb_gate_rules::sim;
+use dmb_gate_rules::slop::scan_added_lines_with_source;
 use dmb_state::spec_rubric;
 use dmb_state::workspace_map;
 use regex::Regex;
@@ -3507,14 +3507,14 @@ fn harness_command(
 }
 
 fn build_code_quality_block(root: &Path) -> String {
-    if !dmb_gate::code_quality::code_quality_enabled(root) {
+    if !dmb_gate_quality::code_quality_enabled(root) {
         return String::new();
     }
     let mut cq_lines = vec![
         "Code Quality Backpressure (directional, non-blocking): check as you go with `dmb gate quality --functions <paths>` (never hill-climb or add trivial wrappers).".to_string(),
     ];
-    let diff = dmb_gate::code_quality::diff_repo(root, None, false, &[], false);
-    let brief = dmb_gate::code_quality::format_brief_summary(&diff, &[]);
+    let diff = dmb_gate_quality::diff_repo(root, None, false, &[], false);
+    let brief = dmb_gate_quality::format_brief_summary(&diff, &[]);
     if !brief.is_empty() {
         cq_lines.push(brief);
     }

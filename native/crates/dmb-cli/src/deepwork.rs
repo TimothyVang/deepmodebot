@@ -109,12 +109,12 @@ fn code_quality_snapshot(
     staged: bool,
     write_receipt: bool,
 ) -> Value {
-    let diff = dmb_gate::code_quality::diff_repo(root, base, staged, &[], false);
-    let (acks_map, _) = dmb_gate::code_quality::load_acks(root);
+    let diff = dmb_gate_quality::diff_repo(root, base, staged, &[], false);
+    let (acks_map, _) = dmb_gate_quality::load_acks(root);
     let acks_vec: Vec<_> = acks_map.into_values().collect();
-    let summary = dmb_gate::code_quality::format_brief_summary(&diff, &acks_vec);
+    let summary = dmb_gate_quality::format_brief_summary(&diff, &acks_vec);
     let (receipt_recorded, receipt_val, receipt_err) = if write_receipt {
-        match dmb_gate::code_quality::record_receipt(root, &diff, "diff", staged) {
+        match dmb_gate_quality::record_receipt(root, &diff, "diff", staged) {
             Ok(Some(r)) => (true, serde_json::to_value(r).unwrap_or(Value::Null), Value::Null),
             Ok(None) => (false, Value::Null, Value::Null),
             Err(e) => (false, Value::Null, json!(e)),

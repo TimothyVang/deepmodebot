@@ -6,18 +6,14 @@ license.workspace = true
 description = "Parallel multi-threaded Rust gate, local CI, perf, UI, SEO, docs, sec, reward, SIM, guardrails & Rust-only enforcement engine for deepmodebot."
 
 [dependencies]
-dmb-core = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true, features = ["raw_value"] }
-tree-sitter = { workspace = true }
-tree-sitter-javascript = { workspace = true }
-tree-sitter-typescript = { workspace = true }
-serde_yaml = { workspace = true }
-toml = { workspace = true }
-rusqlite = { workspace = true }
-regex = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
 chrono = { workspace = true }
+dmb-core = { workspace = true }
+dmb-gate-base = { workspace = true }
+dmb-gate-ci = { workspace = true }
+dmb-gate-gap = { workspace = true }
+dmb-gate-quality = { workspace = true }
+dmb-gate-rules = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 zip = { workspace = true }
-flate2 = { workspace = true }

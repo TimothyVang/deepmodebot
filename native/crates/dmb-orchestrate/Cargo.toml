@@ -8,7 +8,10 @@ description = "Native Rust orchestration, routing, self-grill, prompt-tools, quo
 [dependencies]
 dmb-core = { workspace = true }
 dmb-state = { workspace = true }
-dmb-gate = { workspace = true }
+dmb-gate-base = { workspace = true }
+dmb-gate-quality = { workspace = true }
+dmb-gate-gap = { workspace = true }
+dmb-gate-rules = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }

@@ -1,4 +1,4 @@
-use crate::util::{normalize_rel, SKIP_DIRS};
+use dmb_gate_base::util::{normalize_rel, SKIP_DIRS};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -807,7 +807,7 @@ pub fn audit_path(target: &Path) -> Result<DocReport, String> {
         )
     } else {
         (
-            crate::util::walk_files(&resolved, Some(SUPPORTED_EXTS), SKIP_DIRS),
+            dmb_gate_base::util::walk_files(&resolved, Some(SUPPORTED_EXTS), SKIP_DIRS),
             resolved.clone(),
         )
     };
@@ -867,7 +867,7 @@ pub fn audit_path(target: &Path) -> Result<DocReport, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("docs", args, "dmb gate docs [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("docs", args, "dmb gate docs [PATH] [--root DIR] [--strict] [--json]", &["--strict", "--json"], &["--root"], 1, false, false) { return code; }
     let mut target: Option<PathBuf> = None;
     let mut strict = false;
     let mut as_json = false;
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn audits_xlsx_pptx_docx_and_pdf_deterministically() {
-        let repo = crate::tests::TestRepo::new("docs");
+        let repo = dmb_gate_base::testing::TestRepo::new("docs");
 
         let xlsx = repo.0.join("model.xlsx");
         make_zip(
@@ -1014,7 +1014,7 @@ mod tests {
 
     #[test]
     fn enforces_zip_bomb_bounds_and_xml_nesting_depth() {
-        let repo = crate::tests::TestRepo::new("docs-bounds");
+        let repo = dmb_gate_base::testing::TestRepo::new("docs-bounds");
 
         // 1. XML nesting depth > 256 rejected; depth == 256 accepted.
         let ok_xml = format!("{}<leaf/>{}", "<a>".repeat(255), "</a>".repeat(255));
@@ -1086,7 +1086,7 @@ mod tests {
 
     #[test]
     fn xlsx_skips_shared_string_cells_on_summary_rows_but_flags_hardcoded_numbers() {
-        let repo = crate::tests::TestRepo::new("docs-xlsx-ctype");
+        let repo = dmb_gate_base::testing::TestRepo::new("docs-xlsx-ctype");
         let xlsx = repo.0.join("report.xlsx");
         {
             let f = File::create(&xlsx).unwrap();

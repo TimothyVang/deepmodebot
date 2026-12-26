@@ -2,6 +2,11 @@
 resolver = "2"
 members = [
     "dmb-gate",
+    "crates/dmb-gate-base",
+    "crates/dmb-gate-quality",
+    "crates/dmb-gate-ci",
+    "crates/dmb-gate-gap",
+    "crates/dmb-gate-rules",
     "crates/dmb-core",
     "crates/dmb-state",
     "crates/dmb-hooks",
@@ -22,6 +27,11 @@ license = "MIT"
 [workspace.dependencies]
 dmb-core = { path = "crates/dmb-core" }
 dmb-gate = { path = "dmb-gate" }
+dmb-gate-base = { path = "crates/dmb-gate-base" }
+dmb-gate-quality = { path = "crates/dmb-gate-quality" }
+dmb-gate-ci = { path = "crates/dmb-gate-ci" }
+dmb-gate-gap = { path = "crates/dmb-gate-gap" }
+dmb-gate-rules = { path = "crates/dmb-gate-rules" }
 dmb-state = { path = "crates/dmb-state" }
 dmb-hooks = { path = "crates/dmb-hooks" }
 dmb-mcp = { path = "crates/dmb-mcp" }
