@@ -1,12 +1,15 @@
+import hashlib
+import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
 import uuid
 
-from evals.impact import run, scheduler
+from evals.impact import pilot, run, scheduler
 
 
 class Schedule(unittest.TestCase):
@@ -30,6 +33,13 @@ class Schedule(unittest.TestCase):
     def prepare(self):
         run.create(self.request, {'mode': 'controls', 'limit': 2})
         self.args.approve = scheduler.prepare(self.args)['approve']
+
+    def schedule_control(self, action):
+        proc = subprocess.run([*run.dmb_command(), 'verify-control', 'impact-schedule',
+                               action, '--id', self.name], cwd=run.ROOT,
+                              capture_output=True, encoding='utf-8', timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
 
     def test_schedule_reserves_all_attempts_and_rejects_unapproved_fields(self):
         run.create(self.request, {'mode': 'controls', 'limit': 3})
@@ -59,11 +69,40 @@ class Schedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'approval'):
             scheduler.launch(self.args)
         self.args.approve = digest
-        self.args.action = 'cancel'
-        self.assertEqual(scheduler.status(self.args)['started'], 0)
+        self.assertEqual(self.schedule_control('cancel')['started'], 0)
         with self.assertRaisesRegex(ValueError, 'cancelled'):
             scheduler.launch(self.args)
         self.assertFalse((self.root / 'claimed.json').exists())
+
+    def test_native_claim_rejects_changed_plan_snapshot(self):
+        self.prepare()
+        plan = self.root / 'plan.json'
+        snapshot = hashlib.sha256(plan.read_bytes()).hexdigest()
+        plan.write_bytes(plan.read_bytes() + b'\n')
+        with self.assertRaisesRegex(ValueError, 'changed before claim'):
+            run.native_packet('impact-schedule', {
+                'id': self.name, 'approval': self.args.approve, 'snapshot': snapshot,
+                'allow_model_runs': False,
+            }, 'claim')
+        self.assertFalse((self.root / 'claimed.json').exists())
+
+    def test_native_claim_rejects_unrunnable_schedule_before_publication(self):
+        self.prepare()
+        path = self.root / 'plan.json'
+        good = run.load(path)
+        for plan, message in [
+            ({**good, 'jobs': [{'id': 'foreign-job-1'}]}, 'invalid job ID'),
+            ({**good, 'request': {**good['request'], 'mode': 'unknown'}}, 'invalid schedule mode'),
+        ]:
+            with self.subTest(message=message):
+                source = json.dumps(plan).encode('utf8')
+                path.write_bytes(source)
+                with self.assertRaisesRegex(ValueError, message):
+                    run.native_packet('impact-schedule', {
+                        'id': self.name, 'approval': pilot.digest(plan),
+                        'snapshot': hashlib.sha256(source).hexdigest(), 'allow_model_runs': False,
+                    }, 'claim')
+                self.assertFalse((self.root / 'claimed.json').exists())
 
     def test_resource_and_time_caps_stop_dispatch(self):
         with self.assertRaisesRegex(ValueError, 'deadline'):
@@ -79,7 +118,10 @@ class Schedule(unittest.TestCase):
             report = run.report(SimpleNamespace(id=record['id']))
             self.assertEqual(report['arms']['candidate']['statuses']['passed'], 1)
             self.assertEqual(report['arms']['baseline']['statuses']['failed'], 1)
-        with self.assertRaises(FileExistsError):
+        claim = self.root / 'claimed.json'
+        first_claim = claim.read_bytes()
+        self.assertEqual(json.loads(first_claim)['snapshot'], hashlib.sha256((self.root / 'plan.json').read_bytes()).hexdigest())
+        with self.assertRaisesRegex(ValueError, 'already claimed'):
             scheduler.launch(self.args)
-        self.args.action = 'status'
-        self.assertEqual(scheduler.status(self.args)['results'], 2)
+        self.assertEqual(claim.read_bytes(), first_claim)
+        self.assertEqual(self.schedule_control('status')['results'], 2)

@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,7 +24,10 @@ class OperatorDashboard(unittest.TestCase):
         self.root.mkdir()
         cases = run.load(HERE / 'corpus.json')
         cases[0]['prompt'] = 'PRIVATE_PROMPT_SENTINEL'
-        self.plan = pilot.manifest(pilot.corpus(cases), 7, {'mode': 'controls', 'private': 'SECRET_SETTING'})
+        self.plan = pilot.manifest(pilot.corpus(cases), 7, {
+            'mode': 'controls', 'private': 'SECRET_SETTING', 'precise': 1000000000000000.25,
+            'large': 2**1024,
+        })
         run.create(self.root / 'tasks.json', cases)
         run.create(self.root / 'plan.json', self.plan)
         run.create(self.root / 'digest.json', pilot.digest(self.plan))
@@ -76,6 +81,47 @@ class OperatorDashboard(unittest.TestCase):
         self.assertIsNone(arm['verification_seconds'])
         self.assertIsNone(arm['tokens'])
         self.assertEqual(arm['pass_rate'], 0)
+
+    def test_report_distinguishes_directory_casing_from_redirects(self):
+        if os.name == 'nt':
+            moved = self.root.with_name('renamed-run')
+            self.root.rename(moved)
+            moved.rename(self.root.with_name(self.root.name.upper()))
+            self.assertEqual(json.loads(self.request('/api/state')[2])['runs'][0]['status'], 'partial')
+        referent = self.root.with_name('referent')
+        self.root.rename(referent)
+        if os.name == 'nt':
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(self.root), str(referent)],
+                           check=True, capture_output=True)
+        else:
+            self.root.symlink_to(referent, target_is_directory=True)
+        try:
+            state = json.loads(self.request('/api/state')[2])['runs'][0]
+            self.assertEqual(state['status'], 'invalid')
+            self.assertNotIn('report', state)
+        finally:
+            if os.name == 'nt':
+                self.root.rmdir()
+            else:
+                self.root.unlink()
+
+    def test_report_rejects_discovered_foreign_attempt(self):
+        names = ['a999']
+        if os.name == 'nt':
+            names.append('A999')
+        for name in names:
+            with self.subTest(name=name):
+                folder = self.root / name
+                folder.mkdir()
+                started = folder / 'started.json'
+                run.create(started, {'attempt': name, 'manifest': pilot.digest(self.plan)})
+                try:
+                    state = json.loads(self.request('/api/state')[2])['runs'][0]
+                    self.assertEqual(state['status'], 'invalid')
+                    self.assertNotIn('report', state)
+                finally:
+                    started.unlink()
+                    folder.rmdir()
 
     def test_tampering_replaces_previous_successful_snapshot_with_invalid(self):
         self.assertEqual(json.loads(self.request('/api/state')[2])['runs'][0]['status'], 'partial')

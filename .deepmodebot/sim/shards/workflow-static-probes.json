@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-static-probes",
+    "cause_key": "Static artifact checks previously launched Python even when they did not execute candidate code",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-static-probes"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-static-probes"
+    ],
+    "proposal_sha256": "e7e95f5ae060999b4cc7b02db64b2a9629bd87f41ee14ab05b9b50a1354c6d35",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document native static probes and Python handoff candidate boundary"
+  },
+  "name": "Static artifact checks previously launched Python even when they did not execute candidate code",
+  "opened_round": 1,
+  "problem_id": "P-e4299a36",
+  "proposal_id": "workflow-static-probes",
+  "schema_version": 1
+}

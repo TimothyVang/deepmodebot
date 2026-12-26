@@ -84,7 +84,7 @@ def run_campaign(args):
         raise ValueError('interval must be 0..86400 seconds')
     if args.allow_model_runs:
         for model in args.model:
-            run.outcome.omp_oauth_credentials(model)
+            run.omp_oauth_credentials(model)
     root = directory(args.id)
     root.mkdir(parents=True, exist_ok=False)
     config = SimpleNamespace(**vars(args))

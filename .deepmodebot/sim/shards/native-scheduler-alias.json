@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Scheduler alias only recognizes status and cancel",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "8a910821ecfbac8a281f37ee964090fd91f86f9863b59c9f9f64d40b70fc38ae",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Route native scheduler packet actions through evidence capture"
+  },
+  "name": "Scheduler alias only recognizes status and cancel",
+  "opened_round": 1,
+  "problem_id": "P-c355155b",
+  "proposal_id": "native-scheduler-alias",
+  "schema_version": 1
+}

@@ -1,5 +1,6 @@
 """Prepare and run finite impact schedules locally. No background installation or implicit provider calls."""
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing
@@ -19,15 +20,13 @@ def directory(name):
     return run.RUNS / 'schedules' / pilot.slug(name)
 
 
+def schedule_limits(args):
+    fields = ('count', 'wall_seconds', 'max_attempts', 'min_free_mib', 'interval', 'delay', 'budget')
+    return {field: getattr(args, field) for field in fields}
+
+
 def validate_limits(args):
-    for field in ('count', 'wall_seconds', 'max_attempts', 'min_free_mib', 'interval', 'delay'):
-        value = getattr(args, field)
-        if type(value) is not int or value < (0 if field in ('interval', 'delay') else 1):
-            raise ValueError(f'invalid {field}')
-    if args.count > 100 or args.wall_seconds > 7 * 86400 or not math.isfinite(args.budget) or args.budget < 0:
-        raise ValueError('require finite nonnegative budget, at most 100 runs and a seven-day deadline')
-    if args.delay + (args.count - 1) * args.interval >= args.wall_seconds:
-        raise ValueError('schedule cannot fit inside wall deadline')
+    run.native_packet('impact-schedule', schedule_limits(args), 'validate-limits')
 
 
 def freeze_request(request):
@@ -70,15 +69,14 @@ def prepare(args):
     image = request.get('image', 'node:24-slim')
     if not isinstance(image, str) or image.startswith('-'):
         raise ValueError('invalid verifier image')
-    request['image'] = run.replay.local_image(image)
+    request['image'] = run.local_image(image)
     request['family_size'] = args.count
     if request['mode'] == 'campaign':
         run.freeze_settings(SimpleNamespace(**{**request, 'model': request['model'][0], 'controls': False}))
     root = directory(args.id)
-    start = int(time.time()) + args.delay
-    jobs = [{'id': pilot.slug(f'{args.id}-job-{i+1}'), 'due': start + i * args.interval,
-             'seed': request.get('seed', 7) + i} for i in range(args.count)]
-    plan = {'id': args.id, 'request': request, 'jobs': jobs, 'deadline': start - args.delay + args.wall_seconds,
+    timing = run.native_packet('impact-schedule', {'id': args.id, 'seed': request.get('seed', 7),
+                                                   'limits': schedule_limits(args)}, 'plan-jobs')
+    plan = {'id': args.id, 'request': request, **timing,
             'min_free_mib': args.min_free_mib, 'reserved_attempts': attempts * args.count,
             'reserved_cost': str(reservation * args.count), 'max_attempts': args.max_attempts,
             'budget': args.budget, 'version': 1}
@@ -156,14 +154,17 @@ def execute(root, plan, job, deadline):
 
 def launch(args):
     root = directory(args.id)
-    plan = run.load(root / 'plan.json')
+    source = (root / 'plan.json').read_bytes()
+    plan = json.loads(source.decode('utf8'))
     if plan['id'] != args.id or pilot.digest(plan) != args.approve:
         raise ValueError('approval is not bound to this schedule')
     if plan['request']['mode'] == 'campaign' and not args.allow_model_runs:
         raise ValueError('model schedule requires explicit --allow-model-runs')
     deadline = time.monotonic() + (plan['deadline'] - time.time())
     check_window(root, deadline, plan['min_free_mib'])
-    run.create(root / 'claimed.json', {'approval': args.approve, 'started': time.time()})
+    run.native_packet('impact-schedule', {'id': args.id, 'approval': args.approve,
+                                         'snapshot': hashlib.sha256(source).hexdigest(),
+                                         'allow_model_runs': args.allow_model_runs}, 'claim')
     completed = []
     try:
         for job in plan['jobs']:
@@ -175,23 +176,10 @@ def launch(args):
     return {'id': args.id, 'completed': completed}
 
 
-def status(args):
-    root = directory(args.id)
-    plan = run.load(root / 'plan.json')
-    if args.action == 'cancel':
-        if (root / 'completed.json').exists():
-            raise ValueError('schedule already completed')
-        run.create(root / 'cancel', {'requested': time.time()})
-    state = next((label for file, label in [('completed.json', 'completed'), ('stopped.json', 'stopped'),
-                  ('cancel', 'cancel_requested'), ('claimed.json', 'claimed')] if (root / file).exists()), 'prepared')
-    return {'id': args.id, 'state': state, 'scheduled': len(plan['jobs']),
-            'started': len(list(root.glob('*.started.json'))), 'results': len(list(root.glob('*.result.json')))}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='action', required=True)
-    for name, func in [('prepare', prepare), ('run', launch), ('cancel', status), ('status', status)]:
+    for name, func in [('prepare', prepare), ('run', launch)]:
         cmd = sub.add_parser(name, allow_abbrev=False)
         cmd.set_defaults(func=func)
         cmd.add_argument('--id', required=True)

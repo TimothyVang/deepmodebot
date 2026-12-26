@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact planning still shuffles trial assignments in Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_bootstrap.rs",
+      "native/crates/dmb-tools/src/impact_summary.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 26,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "0064d765d80ad1d3c30c549cb168614dd9608cc6cbde64ab11d1028feb204026",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 26,
+    "what": "Reuse the native seeded stream for impact assignment generation"
+  },
+  "name": "Impact planning still shuffles trial assignments in Python",
+  "opened_round": 1,
+  "problem_id": "P-e5b4dbca",
+  "proposal_id": "impact-native-assignments",
+  "schema_version": 1
+}

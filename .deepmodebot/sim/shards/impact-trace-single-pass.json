@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact scans the same events separately for trace and friction",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/impact/run.py",
+      "evals/impact/strategy.py",
+      "evals/impact/test_pilot.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 13,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "1c7617d88637c1807416150e04330a4d8bf80dcc80fa1560ffca0cef0f146472",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 13,
+    "what": "Parse impact trace and accounting in one native pass"
+  },
+  "name": "Impact scans the same events separately for trace and friction",
+  "opened_round": 1,
+  "problem_id": "P-6c61a779",
+  "proposal_id": "impact-trace-single-pass",
+  "schema_version": 1
+}

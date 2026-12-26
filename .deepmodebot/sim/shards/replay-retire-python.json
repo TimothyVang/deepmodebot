@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact still uses the Python adapter for sandbox execution",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py",
+      "evals/impact/run.py",
+      "evals/impact/scheduler.py",
+      "evals/impact/test_pilot.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 17,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "31af6e2fc848d661757f3700db0c27862e5632fa67b8664ac80b438e08a01948",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 17,
+    "what": "Cut over impact replay calls and retire the Python replay entrypoint"
+  },
+  "name": "Impact still uses the Python adapter for sandbox execution",
+  "opened_round": 1,
+  "problem_id": "P-f9f789b7",
+  "proposal_id": "replay-retire-python",
+  "schema_version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "review-run",
+    "cause_key": "Sealed review batch execution still starts a Deepmode-owned Python process",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [
+      "review-run"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-validation",
+    "predicted": [
+      "review-run"
+    ],
+    "proposal_sha256": "fa74cf94134350a95e0e68c8bd909e0fb2a364bc53d0ed171bab2de6fb969d25",
+    "round": 4,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Point review evaluation at the native sealed runner without changing its admission rules"
+  },
+  "name": "Sealed review batch execution still starts a Deepmode-owned Python process",
+  "opened_round": 4,
+  "problem_id": "P-f246e845",
+  "proposal_id": "review-native-live-r4",
+  "schema_version": 1
+}

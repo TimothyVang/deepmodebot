@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Collection separately launches native grader and artifact writer",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_freeze.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "e1e31d50f7592444053167a13339480296e5b6ac6de3c1909238b2d56d5c8e97",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Grade and stage candidate artifacts in one native invocation"
+  },
+  "name": "Collection separately launches native grader and artifact writer",
+  "opened_round": 1,
+  "problem_id": "P-294d5899",
+  "proposal_id": "outcome-grade-stage",
+  "schema_version": 1
+}

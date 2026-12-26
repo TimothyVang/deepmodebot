@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Read-only workflow inventory freshness checks still use a Python script",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "ecf191e9a396b419347f4221b3a67b7ffb37a4e0dadf262c94b5c39d0fb054c5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Port the read-only workflow inventory drift command to Rust"
+  },
+  "name": "Read-only workflow inventory freshness checks still use a Python script",
+  "opened_round": 1,
+  "problem_id": "P-2c3a3d08",
+  "proposal_id": "workflow-native-drift",
+  "schema_version": 1
+}

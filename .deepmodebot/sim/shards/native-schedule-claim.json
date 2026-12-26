@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Launch still writes the dispatch claim from Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_schedule.rs",
+      "evals/impact/scheduler.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "703bc992a7c5f419d403a303ac7261dbd89578ade19b1fad6e9a283a792dbcb6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Move approval bind and exclusive claim to the native process"
+  },
+  "name": "Launch still writes the dispatch claim from Python",
+  "opened_round": 1,
+  "problem_id": "P-e65fd094",
+  "proposal_id": "native-schedule-claim",
+  "schema_version": 1
+}

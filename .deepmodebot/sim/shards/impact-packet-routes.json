@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Native packet handlers omitted from evidence capture routes",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "85a17597c8d4707a2be7ae0f5b0a9a97865462b60ef70f6c06b264b6c3e9ddc6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Route native impact packet actions without Python fallback"
+  },
+  "name": "Native packet handlers omitted from evidence capture routes",
+  "opened_round": 1,
+  "problem_id": "P-29d9b405",
+  "proposal_id": "impact-packet-routes",
+  "schema_version": 1
+}

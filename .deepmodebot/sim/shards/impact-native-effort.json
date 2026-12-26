@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Effort input validation is duplicated and can diverge before reporting",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 32,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "227633d2f2070e984612d75a2dd8604778fa09c05d94131ef89676b880ee79af",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 32,
+    "what": "Use one native effort validator for notes and reports"
+  },
+  "name": "Effort input validation is duplicated and can diverge before reporting",
+  "opened_round": 1,
+  "problem_id": "P-9d8a3757",
+  "proposal_id": "impact-native-effort",
+  "schema_version": 1
+}

@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python invokes score parsing and eligibility separately per judge",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "339a8db57af85b89233e1fcfbd4b3884da801b5bf125a731ce27d816b67adb38",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Batch outcome judge reply parsing and qualification into the finalizer"
+  },
+  "name": "Python invokes score parsing and eligibility separately per judge",
+  "opened_round": 1,
+  "problem_id": "P-755e542f",
+  "proposal_id": "outcome-score-batch",
+  "schema_version": 1
+}

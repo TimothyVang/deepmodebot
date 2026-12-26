@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still constructs the schedule jobs consumed by native controls",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_schedule.rs",
+      "evals/impact/scheduler.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "c86f8da20324543afa9c17338262df048de531aa3541c3eacce7f468941c443e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Generate finite schedule job times and IDs natively"
+  },
+  "name": "Python still constructs the schedule jobs consumed by native controls",
+  "opened_round": 1,
+  "problem_id": "P-4d553e49",
+  "proposal_id": "native-schedule-jobs",
+  "schema_version": 1
+}

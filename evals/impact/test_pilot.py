@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,21 @@ class ImpactPilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             pilot.validate_plan(self.plan, self.tasks, self.digest)
 
+    def test_manifest_binds_exact_numbers_in_cases_and_settings(self):
+        cases = {'one': {'float': 1000000000000000.25, 'integer': 2**64}}
+        settings = {'float': 1000000000000000.25, 'integer': 2**1024}
+        plan = pilot.manifest(cases, 7, settings)
+        self.assertEqual(plan['cases'], {'one': pilot.digest(cases['one'])})
+        self.assertEqual(plan['settings'], settings)
+        pin = pilot.digest(plan)
+        pilot.validate_plan(plan, cases, pin)
+        cases['one']['integer'] += 1
+        with self.assertRaisesRegex(ValueError, 'changed corpus'):
+            pilot.validate_plan(plan, cases, pin)
+        cases['one']['integer'] -= 1
+        with self.assertRaisesRegex(ValueError, 'changed corpus'):
+            pilot.validate_plan({**plan, 'settings': {**settings, 'integer': 2**1024 + 1}}, cases, pin)
+
     def test_rejects_overlap_traversal_and_unbalanced_lanes(self):
         for case in [dict(self.cases[0], id='renamed'), dict(self.cases[0], prompt='different')]:
             with self.assertRaisesRegex(ValueError, 'overlap'):
@@ -55,6 +71,17 @@ class ImpactPilot(unittest.TestCase):
         self.assertEqual(arm['pass_rate'], 88/90)
         self.assertIsNone(arm['accepted_per_worker_hour'])
         self.assertIsNone(arm['effort']['accepted_per_operator_hour'])
+
+    def test_calibration_retains_assigned_denominators_when_attempts_are_missing(self):
+        plan = {**self.plan, 'settings': {**self.plan['settings'], 'confidence_protocol': 1}}
+        pin = pilot.digest(plan)
+        source = next(row for row in self.rows if row['arm'] == 'baseline')
+        report = pilot.summarize(plan, [{**source, 'manifest': pin, 'confidence': 0.5}], {})
+        baseline = report['arms']['baseline']['calibration']
+        self.assertEqual((baseline['covered'], baseline['assigned'], baseline['brier']), (1, 90, 0.25))
+        candidate = report['arms']['candidate']['calibration']
+        self.assertEqual((candidate['covered'], candidate['assigned'], candidate['brier']), (0, 90, None))
+        self.assertNotIn('calibration', pilot.summarize(self.plan, [], {})['arms']['baseline'])
 
     def test_task_level_reliability_and_measured_operator_work(self):
         notes = {}
@@ -95,12 +122,43 @@ class ImpactPilot(unittest.TestCase):
             folder = Path(tmp) / row['attempt']
             folder.mkdir()
             run.create(folder / 'started.json', {'attempt': row['attempt']})
-            self.assertEqual(run.read_attempt(folder, self.tasks)['status'], 'abandoned')
-            tap = 'TAP version 13\n1..0\n'
-            (folder / 'verification.tap').write_text(tap, encoding='utf8')
-            run.create(folder / 'result.json', {**row, 'tap_sha256': pilot.digest(tap), 'verifier_exit': 0})
+            def checked(*folders):
+                return [row for _, row, _ in run.checked_attempts(folders, self.tasks)]
+
+            self.assertEqual(checked(folder)[0]['status'], 'abandoned')
+            keep = row['task'] + ' preserves existing behavior'
+            fix = row['task'] + ' meets requested behavior'
+            tap = f'TAP version 13\nok 1 - {keep}\nok 2 - {fix}\n1..2\n'
+            tap_path = folder / 'verification.tap'
+            tap_path.write_bytes(tap.encode())
+            grade = run.grade_tap(tap, 0, self.tasks[row['task']])
+            self.assertTrue(grade['oracle_passed'])
+            run.create(folder / 'result.json', {**row, **grade})
+            self.assertEqual(checked(folder)[0]['tap_sha256'], pilot.digest(tap))
+            effort_path = folder / 'effort.json'
+            effort = dict.fromkeys(pilot.EFFORT, 0)
+            run.create(effort_path, {**effort, 'manifest': row['manifest'], 'attempt': folder.name})
+            self.assertEqual(next(run.checked_attempts([folder], self.tasks))[2], effort)
+            effort_path.write_text(json.dumps({**effort, 'manifest': row['manifest'], 'attempt': 'a000'}), encoding='utf8')
+            with self.assertRaisesRegex(ValueError, 'effort identity changed'):
+                checked(folder)
+            effort_path.unlink()
+            tap_path.write_bytes(tap.replace(f'ok 2 - {fix}', f'not ok 2 - {fix}').encode())
             with self.assertRaisesRegex(ValueError, 'altered verifier'):
-                run.read_attempt(folder, self.tasks)
+                checked(folder)
+            good = Path(tmp) / 'a999'
+            good.mkdir()
+            run.create(good / 'started.json', {'attempt': good.name})
+            run.create(good / 'result.json', {**row, **grade, 'attempt': good.name})
+            (good / 'verification.tap').write_bytes(tap.encode())
+            tap_path.write_bytes((tap + '\n').encode())
+            self.assertTrue(run.grade_tap(tap + '\n', 0, self.tasks[row['task']])['oracle_passed'])
+            batch = run.checked_attempts([good, folder], self.tasks)
+            with self.assertRaisesRegex(ValueError, 'altered verifier'):
+                next(batch)
+            (folder / 'result.json').write_text(json.dumps({**row, **grade, 'status': None}), encoding='utf8')
+            with self.assertRaisesRegex(ValueError, 'invalid stored attempt status'):
+                checked(folder)
 
     def test_real_tap_identity_and_skip_handling(self):
         case = {'oracle': "test('keep', fn);\ntest('fix', fn);"}
@@ -109,6 +167,9 @@ class ImpactPilot(unittest.TestCase):
         for value in ['other', 'keep', 'fix # SKIP', 'fix # TODO']:
             self.assertFalse(run.grade_tap(tap.replace('fix', value), 0, case)['oracle_passed'])
         self.assertFalse(run.grade_tap(tap, 1, case)['oracle_passed'])
+        unicode_case = {'oracle': case['oracle'].replace('keep', 'café 😀')}
+        unicode_tap = tap.replace('keep', 'café 😀').replace('\n', '\r\n')
+        self.assertEqual(run.grade_tap(unicode_tap, 0, unicode_case)['tap_sha256'], pilot.digest(unicode_tap))
 
     def test_preflight_rejects_bad_controls_before_agent_dispatch(self):
         case = self.cases[0]
@@ -158,10 +219,11 @@ class ImpactPilot(unittest.TestCase):
         root = run.ROOT / '.scratch/tmp'
         root.mkdir(parents=True, exist_ok=True)
         case = self.cases[0]
-        image = run.replay.local_image('node:24-slim')
+        image = run.local_image('node:24-slim')
         plan = {'assignments': [{'task': case['id']}], 'settings': {'image': image}}
         with tempfile.TemporaryDirectory(dir=root) as tmp:
-            evidence = run.preflight(Path(tmp), plan, {case['id']: case})
+            trial = Path(os.path.relpath(tmp))
+            evidence = run.preflight(trial, plan, {case['id']: case})
             summary = run.load(Path(evidence['evidence']) / 'summary.json')
             self.assertEqual(summary['tasks'][case['id']]['status'], 'passed')
             self.assertGreaterEqual(summary['wall_seconds'], 0)
@@ -178,15 +240,18 @@ class ImpactPilot(unittest.TestCase):
             helper.mkdir(parents=True)
             (folder / 'events.jsonl').write_text(json.dumps({'type': 'tool_denied'}), encoding='utf8')
             (helper / 'log.jsonl').write_text(json.dumps({'type': 'auto_retry_start'}), encoding='utf8')
-            self.assertEqual(run.friction(folder), {'retries': 1, 'tool_denials': 1, 'tokens': None})
+            self.assertEqual(run.read_trace(folder)[4], {'retries': 1, 'tool_denials': 1, 'tokens': None})
             event = {'type': 'message_end', 'message': {'role': 'assistant', 'usage': {'totalTokens': 70}}}
             (folder / 'events.jsonl').write_text(json.dumps(event), encoding='utf8')
             event['message']['usage'] = {'input': 10, 'output': 5, 'cacheRead': 20}
             (helper / 'log.jsonl').write_text(json.dumps(event), encoding='utf8')
-            self.assertEqual(run.friction(folder)['tokens'], 105)
+            self.assertEqual(run.read_trace(folder)[4]['tokens'], 105)
+            with (helper / 'log.jsonl').open('a', encoding='utf8') as stream:
+                stream.write('\nnot json\n{"type":"retry_start"}\n{"type":"permission_denied"}\n')
+            self.assertEqual(run.read_trace(folder)[4], {'retries': 1, 'tool_denials': 1, 'tokens': None})
             event['message']['usage'] = {}
             (helper / 'log.jsonl').write_text(json.dumps(event), encoding='utf8')
-            self.assertIsNone(run.friction(folder)['tokens'])
+            self.assertIsNone(run.read_trace(folder)[4]['tokens'])
 
     def test_failures_cost_tokens_and_corrections_missing_is_not_zero(self):
         rows = [row for row in self.rows if row['arm'] == 'baseline']

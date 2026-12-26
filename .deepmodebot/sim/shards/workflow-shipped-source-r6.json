@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workflow source validation repeats the upstream identifier instead of using the shared source registry",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "28943006d4ae94d3ad5798f521ffc774fe115a590a717d095ec145702a9af8a2",
+    "round": 6,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Bind shipped-workflow validation and refresh to the single upstream source identity"
+  },
+  "name": "Workflow source validation repeats the upstream identifier instead of using the shared source registry",
+  "opened_round": 6,
+  "problem_id": "P-de5bb289",
+  "proposal_id": "workflow-shipped-source-r6",
+  "schema_version": 1
+}

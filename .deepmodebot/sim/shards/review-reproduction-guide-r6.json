@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "review-reproduce",
+    "cause_key": "Offline review reproduction guidance starts the obsolete Python evaluator",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [
+      "review-reproduce"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-validation",
+    "predicted": [
+      "review-reproduce"
+    ],
+    "proposal_sha256": "79a9b9104e478dfd7bd6715f5a8e80f301899d4e4a633941cc990bc21624db28",
+    "round": 6,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document the native review reproduction command and external verifier prerequisites"
+  },
+  "name": "Offline review reproduction guidance starts the obsolete Python evaluator",
+  "opened_round": 6,
+  "problem_id": "P-ca6b7204",
+  "proposal_id": "review-reproduction-guide-r6",
+  "schema_version": 1
+}

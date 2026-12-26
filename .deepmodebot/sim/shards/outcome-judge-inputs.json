@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Judge reparse reads each attempt in Python and spawns a native reader per judge",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "fa68a0b007713e15ea51c3f11c0d03d98c5a9e869c012a4f1767712360175f9e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Batch judge artifact reads and reply persistence in Rust before call audit"
+  },
+  "name": "Judge reparse reads each attempt in Python and spawns a native reader per judge",
+  "opened_round": 1,
+  "problem_id": "P-6d6cfcfe",
+  "proposal_id": "outcome-judge-inputs",
+  "schema_version": 1
+}

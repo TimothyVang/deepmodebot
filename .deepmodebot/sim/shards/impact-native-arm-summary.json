@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact summaries are still computed in Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/lib.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 20,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "e7b4afd7973926e6650feb8a64f7ebd0f25c76f47b8ab65c1ccb906ae7eaa2e4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 20,
+    "what": "Port shared impact arm aggregation"
+  },
+  "name": "Impact summaries are still computed in Python",
+  "opened_round": 1,
+  "problem_id": "P-4d7d2e6c",
+  "proposal_id": "impact-native-arm-summary",
+  "schema_version": 1
+}

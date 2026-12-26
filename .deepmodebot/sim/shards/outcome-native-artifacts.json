@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still writes the candidate pack artifacts after native deliverable copying",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_freeze.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "792c545c1cdf9553e9dbb8a8af9e9bf92d696a27313355da88d046273afa47d0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Stage blinded candidate artifacts with the native deliverable copy"
+  },
+  "name": "Python still writes the candidate pack artifacts after native deliverable copying",
+  "opened_round": 1,
+  "problem_id": "P-84b9f1e1",
+  "proposal_id": "outcome-native-artifacts",
+  "schema_version": 1
+}

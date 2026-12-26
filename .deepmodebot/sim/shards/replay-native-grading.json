@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Replay marshals intermediate TAP grading through Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "6519522ed8295f9ec67dfc0ac11918828beef49184a4ba80add1446bbcf347b4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Batch replay grading in Rust"
+  },
+  "name": "Replay marshals intermediate TAP grading through Python",
+  "opened_round": 1,
+  "problem_id": "P-f77b8939",
+  "proposal_id": "replay-native-grading",
+  "schema_version": 1
+}

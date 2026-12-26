@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 mod reviewer;
 
-pub(crate) use reviewer::preflight_model;
+pub(crate) use reviewer::{agent_dir, preflight_model, SETTINGS as SEALED_SETTINGS};
 
 // ============================================================================
 // Constants & regexes (parity with diff_coverage.py & pr_agent_local.py)

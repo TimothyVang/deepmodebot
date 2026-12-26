@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-collect",
+    "cause_key": "Collector still dispatches to Python for all workflow attempts",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-collect"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-collect"
+    ],
+    "proposal_sha256": "3a2fe81cc6eae2d0754d9e36051524bbc884b3179e46d35e8a49c342d4aa754c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document native workflow collection and candidate Python boundary"
+  },
+  "name": "Collector still dispatches to Python for all workflow attempts",
+  "opened_round": 1,
+  "problem_id": "P-5a200018",
+  "proposal_id": "workflow-collect-native",
+  "schema_version": 1
+}

@@ -45,6 +45,7 @@ const WHITE_LABEL_EXEMPT: &[&str] = &[
     "plugins/deepmodebot/skills/deepmodebot/assets/repo-references.json",
     "docs/research/youtube-learning/history-recovery.md",
     "native/crates/dmb-tools/src/dev_tools.rs",
+    "native/crates/dmb-tools/src/workflow_inventory.rs",
     "native/crates/dmb-tools/data/repo-references.json",
 ];
 
@@ -3050,7 +3051,59 @@ fn execute_verify_target(
             ],
         );
     }
-    let script = root.join("evals").join(target).join("run.py");
+    if let Some((sub, rest)) = native_route(target, extra) {
+        let (code, stdout, stderr) = native_evaluator(root, sub, rest);
+        let mut command = vec!["dmb".into(), "verify-control".into(), sub.into(), "--root".into(), root.to_string_lossy().into_owned()];
+        command.extend_from_slice(rest);
+        return (i32::from(code), stdout, stderr, command);
+    }
+    let actions = match target {
+        "workflows" => "validate|check-live|refresh|report|prepare|capture|probe|collect",
+        "outcome" => "setup|run|collect|judge|selftest|replay-seal|replay|replay-isolated",
+        "review" => {
+            "prepare|run|adjudicate|score|reproduce|bind-change|incremental|rereview|reliability"
+        }
+        "impact" => return execute_legacy_impact(root, temp, extra),
+        _ => return (2, String::new(), format!("verify-control: unknown evaluator {target}\n"), Vec::new()),
+    };
+    let usage = format!("Usage: dmb verify-control run --id ID {target} -- <{actions}> [args...]\n");
+    let command = vec!["dmb".into(), "verify-control".into(), "help".into()];
+    if matches!(extra, [flag] if matches!(flag.as_str(), "--help" | "-h" | "help")) {
+        (0, usage, String::new(), command)
+    } else {
+        (2, String::new(), usage, command)
+    }
+}
+
+fn native_route<'a>(target: &str, extra: &'a [String]) -> Option<(&'static str, &'a [String])> {
+    let [action, rest @ ..] = extra else { return None };
+    if target == "impact" && action == "failures" && crate::impact_failures::read_route(rest) {
+        return Some(("impact-failures", rest));
+    }
+    if target == "impact" && action == "scheduler"
+        && matches!(rest.first().map(String::as_str), Some("status" | "cancel" | "validate-limits" | "plan-jobs" | "claim"))
+    {
+        return Some(("impact-schedule", rest));
+    }
+    if target == "outcome" && action == "judge"
+        && !rest.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        if rest.iter().any(|arg| arg == "--reparse") {
+            return Some(("outcome-judge-reparse", rest));
+        }
+        if rest.iter().any(|arg| arg == "--dry-run") {
+            return Some(("outcome-judge-preview", rest));
+        }
+    }
+    Some((native_subcommand(target, action)?, rest))
+}
+
+fn execute_legacy_impact(
+    root: &Path,
+    temp: &Path,
+    extra: &[String],
+) -> (i32, String, String, Vec<String>) {
+    let script = root.join("evals/impact/run.py");
     if !script.is_file() {
         return (
             2,
@@ -3068,6 +3121,9 @@ fn execute_verify_target(
     env_map.insert("TEMP".into(), t_s.clone());
     env_map.insert("TMPDIR".into(), t_s);
 
+    if let Ok(executable) = std::env::current_exe() {
+        env_map.insert("DMB_BIN".into(), executable.to_string_lossy().into_owned());
+    }
     let script_s = script.to_string_lossy().into_owned();
     let (py_bin, mut py_args): (String, Vec<String>) = if let Some(p) = which("python3") {
         (p.to_string_lossy().into_owned(), vec![script_s.clone()])
@@ -3095,11 +3151,326 @@ fn execute_verify_target(
     (res.code, res.stdout, res.stderr, cmd_v)
 }
 
+fn workflow_read(root: &Path, sub: &str) -> (u8, String, String) {
+    use crate::workflow_inventory;
+    let result = if sub == "workflows-report" {
+        workflow_inventory::report(root).map(|report| dmb_core::json::to_pretty(&report) + "\n")
+    } else {
+        workflow_inventory::validate(root).map(|count| format!("{count} upstream items accounted for; evidence references valid\n"))
+    };
+    match result {
+        Ok(stdout) => (0, stdout, String::new()),
+        Err(error) => (2, String::new(), format!("error: {error}\n")),
+    }
+}
+
+fn workflow_prepare(root: &Path, args: &[String]) -> (u8, String, String) {
+    let parsed = match args {
+        [scenario, a, first, b, second] if a == "--id" && b == "--ref" => Some((scenario, first, second)),
+        [scenario, a, first, b, second] if a == "--ref" && b == "--id" => Some((scenario, second, first)),
+        _ => None,
+    };
+    let result = parsed.ok_or_else(|| "expected SCENARIO --id ID --ref REF".into())
+        .and_then(|(scenario, id, reference)| crate::workflow_inventory::prepare(root, scenario, id, reference));
+    match result {
+        Ok(value) => (0, dmb_core::json::to_pretty(&value) + "\n", String::new()),
+        Err(error) => (2, String::new(), format!("error: {error}\n")),
+    }
+}
+
+fn workflow_capture(root: &Path, args: &[String]) -> Result<(bool, Value), String> {
+    use crate::workflow_inventory::{capture, PhaseRequest};
+    let mut id = None;
+    let mut phase = None;
+    let mut model = None;
+    let mut timeout = None;
+    let mut rest = args;
+    while let [flag, value, tail @ ..] = rest {
+        if flag == "--" { break; }
+        match flag.as_str() {
+            "--id" if id.is_none() => id = Some(value.as_str()),
+            "--model" if model.is_none() => model = Some(value.as_str()),
+            "--phase" if phase.is_none() => phase = Some(value.parse::<usize>().map_err(|_| "invalid phase")?),
+            "--timeout" if timeout.is_none() => timeout = Some(value.parse::<u64>().ok().filter(|n| (1..=86400).contains(n)).ok_or("timeout must be 1..=86400 seconds")?),
+            _ => return Err(format!("unexpected capture option {flag}")),
+        }
+        rest = tail;
+    }
+    let [separator, argv @ ..] = rest else { return Err("expected -- COMMAND ...".into()); };
+    if separator != "--" || argv.is_empty() { return Err("expected -- COMMAND ...".into()); }
+    capture(root, &PhaseRequest {
+        id: id.ok_or("missing --id")?, phase: phase.unwrap_or(1), model: model.ok_or("missing --model")?,
+        timeout: std::time::Duration::from_secs(timeout.unwrap_or(1200)), argv,
+    })
+}
+
+fn workflow_action(root: &Path, sub: &str, args: &[String]) -> (u8, String, String) {
+    if sub == "workflows-prepare" { return workflow_prepare(root, args); }
+    let result = if sub == "workflows-probe" {
+        match args {
+            [flag, id] if flag == "--id" => crate::workflow_inventory::probe(root, id, "artifact-checks"),
+            [flag, id, option, name] if flag == "--id" && option == "--output-name" => crate::workflow_inventory::probe(root, id, name),
+            _ => Err("expected --id ID [--output-name NAME]".into()),
+        }
+    } else if sub == "workflows-collect" {
+        match args {
+            [flag, id] if flag == "--id" => crate::workflow_inventory::collect(root, id, None),
+            [flag, id, option, file] if flag == "--id" && option == "--assessment" => {
+                crate::workflow_inventory::collect(root, id, Some(file))
+            }
+            _ => Err("expected --id ID [--assessment FILE]".into()),
+        }
+    } else {
+        workflow_capture(root, args)
+    };
+    match result {
+        Ok((success, value)) => (u8::from(!success), dmb_core::json::to_pretty(&value) + "\n", String::new()),
+        Err(error) => (2, String::new(), format!("error: {error}\n")),
+    }
+}
+
+fn review_output(root: &Path, sub: &str, args: &[String]) -> (u8, String, String) {
+    if sub == "review-prepare" {
+        let corpus = match args {
+            [] => "evals/review/cases-v2.json",
+            [flag, corpus] if flag == "--corpus" => corpus,
+            _ => return (2, String::new(), "error: expected [--corpus FILE]\n".into()),
+        };
+        return match crate::review_score::prepare(root, corpus) {
+            Ok(stdout) => (0, stdout, String::new()),
+            Err(error) => (2, String::new(), format!("error: {error}\n")),
+        };
+    }
+    if sub == "review-adjudicate" {
+        return match args {
+            [run, flag, output] if flag == "--out" => match crate::review_score::adjudicate(root, run, output) {
+                Ok(path) => (0, format!("{}\n", path.display()), String::new()),
+                Err(error) => (2, String::new(), format!("error: {error}\n")),
+            },
+            _ => (2, String::new(), "error: expected RUN --out OUTPUT\n".into()),
+        };
+    }
+    let result = match args {
+        [mode] if mode == "--stdin" => crate::review_score::from_stdin(),
+        [run, adjudication] => crate::review_score::from_files(root, run, adjudication),
+        _ => Err("expected RUN ADJUDICATION or --stdin".into()),
+    };
+    match result {
+        Ok(value) => (0, dmb_core::json::to_pretty(&value) + "\n", String::new()),
+        Err(error) => (2, String::new(), format!("error: {error}\n")),
+    }
+}
+
+const NATIVE_EVALUATORS: &[(&str, &str, &str)] = &[
+    ("workflows", "validate", "workflows-validate"),
+    ("workflows", "check-live", "workflows-check-live"),
+    ("workflows", "refresh", "workflows-refresh"),
+    ("workflows", "report", "workflows-report"),
+    ("workflows", "prepare", "workflows-prepare"),
+    ("workflows", "capture", "workflows-capture"),
+    ("workflows", "collect", "workflows-collect"),
+    ("workflows", "probe", "workflows-probe"),
+    ("review", "prepare", "review-prepare"),
+    ("review", "run", "review-run"),
+    ("review", "reproduce", "review-reproduce"),
+    ("review", "score", "review-score"),
+    ("review", "adjudicate", "review-adjudicate"),
+    ("review", "incremental", "review-incremental"),
+    ("review", "bind-change", "review-bind-change"),
+    ("review", "rereview", "review-rereview"),
+    ("review", "reliability", "review-reliability"),
+    ("impact", "schedule", "impact-schedule"),
+    ("impact", "arm-summary", "impact-arm-summary"),
+    ("impact", "grade", "impact-grade"),
+    ("impact", "trace", "impact-trace"),
+    ("impact", "attempt", "impact-attempt"),
+    ("impact", "delivery", "impact-delivery"),
+    ("impact", "skill-snapshot", "impact-skill-snapshot"),
+    ("outcome", "audit", "outcome-audit"),
+    ("impact", "calibration", "impact-calibration"),
+    ("impact", "shadow", "impact-shadow"),
+    ("outcome", "parse-tap", "outcome-parse-tap"),
+    ("outcome", "verdict", "outcome-verdict"),
+    ("outcome", "oracle-digest", "outcome-oracle-digest"),
+    ("outcome", "freeze", "outcome-freeze"),
+    ("outcome", "setup", "outcome-setup"),
+    ("outcome", "collect", "outcome-collect"),
+    ("outcome", "run", "outcome-run"),
+    ("outcome", "judge", "outcome-judge"),
+    ("outcome", "selftest", "outcome-selftest"),
+    ("outcome", "node-tests", "outcome-node-tests"),
+    ("outcome", "grade-tree", "outcome-grade-tree"),
+    ("outcome", "read-run", "outcome-read-run"),
+    ("outcome", "git-state", "outcome-git-state"),
+    ("outcome", "copy-deliverable", "outcome-copy-deliverable"),
+    ("outcome", "blind", "outcome-blind"),
+    ("outcome", "judge-scores", "outcome-judge-scores"),
+    ("outcome", "judge-report", "outcome-judge-report"),
+    ("outcome", "judge-score-attempts", "outcome-judge-score-attempts"),
+    ("outcome", "judge-preview", "outcome-judge-preview"),
+    ("outcome", "judge-reparse", "outcome-judge-reparse"),
+    ("outcome", "replay-seal", "outcome-replay-seal"),
+    ("outcome", "replay", "outcome-replay"),
+    ("outcome", "replay-isolated", "outcome-replay-isolated"),
+];
+
+fn native_subcommand(target: &str, action: &str) -> Option<&'static str> {
+    NATIVE_EVALUATORS.iter().find_map(|&(t, a, sub)| (t == target && a == action).then_some(sub))
+}
+
+fn evaluator_text(result: Result<String, String>) -> (u8, String, String) {
+    match result {
+        Ok(stdout) => (0, stdout, String::new()),
+        Err(error) => (2, String::new(), format!("error: {error}\n")),
+    }
+}
+
+fn evaluator_json(result: Result<Value, String>) -> (u8, String, String) {
+    evaluator_text(result.map(|value| dmb_core::json::to_pretty(&value) + "\n"))
+}
+
+fn native_evaluator(root: &Path, sub: &str, args: &[String]) -> (u8, String, String) {
+    match sub {
+        "workflows-refresh" => evaluator_text(crate::workflow_inventory::refresh_sources(root, args)),
+        "workflows-check-live" => match crate::workflow_inventory::check_live(root, args) {
+            Ok((success, stdout)) => (u8::from(!success), stdout, String::new()),
+            Err(error) => evaluator_text(Err(error)),
+        },
+        "workflows-validate" | "workflows-report" if args.is_empty() => workflow_read(root, sub),
+        "workflows-validate" | "workflows-report" => (2, String::new(), format!("verify-control {sub}: unexpected arguments\n")),
+        "review-prepare" | "review-score" | "review-adjudicate" => review_output(root, sub, args),
+        "review-run" => crate::review_live::command(root, args),
+        "review-reproduce" => crate::review_reproduce::command(root, args),
+        "review-incremental" => evaluator_json(crate::review_score::incremental_command(root, args)),
+        "review-bind-change" => evaluator_json(crate::review_score::bind_change_command(root, args)),
+        "review-reliability" => evaluator_json(crate::review_score::reliability_command(root, args)),
+        "review-rereview" => match crate::review_score::convergence_command(root, args) {
+            Ok(value) => (u8::from(value["converged"] != true), dmb_core::json::to_pretty(&value) + "\n", String::new()),
+            Err(error) => evaluator_json(Err(error)),
+        },
+        "outcome-selftest" => {
+            let task = match args {
+                [] => "billsplit",
+                [flag, task] if flag == "--task" => task,
+                _ => return (2, String::new(), "error: expected [--task TASK]\n".into()),
+            };
+            match crate::outcome_freeze::selftest(root, task) {
+                Ok(stdout) => (0, stdout, String::new()),
+                Err(error) => (1, String::new(), format!("error: {error}\n")),
+            }
+        }
+        "outcome-setup" => evaluator_text(crate::outcome_setup::command(root, args)),
+        "outcome-collect" => match crate::outcome_setup::collect_command(root, args) {
+            Ok((stdout, stderr)) => (0, stdout, stderr),
+            Err(error) => evaluator_text(Err(error)),
+        },
+        "outcome-run" | "outcome-judge" => crate::outcome_live::command(root, sub, args),
+        "outcome-judge-preview" => evaluator_text(crate::outcome_judge_scores::preview_command(root, args)),
+        "outcome-judge-reparse" => evaluator_text(crate::outcome_judge_scores::reparse_judges(root, args)),
+        "outcome-finalize-judges" => evaluator_text(crate::outcome_judge_scores::finalize_judges(root, args)),
+        "outcome-judge-report" => evaluator_text(crate::outcome_judge_scores::report_command(root, args)),
+        "outcome-judge-score-attempts" => evaluator_text(crate::outcome_judge_scores::score_live_judges(root, args)),
+        "outcome-judge-scores" => evaluator_json(crate::outcome_judge_scores::command(args)),
+        "outcome-finalize-collection" => evaluator_text(crate::outcome_setup::finalize_collection(root, args)),
+        "outcome-publish-collection" => match crate::outcome_setup::publish_collection(root, args) {
+            Ok(warning) => (0, String::new(), warning),
+            Err(error) => evaluator_text(Err(error)),
+        },
+        "outcome-prepare-collection" => evaluator_text(crate::outcome_setup::prepare_collection(root, args).map(|value| value.to_string() + "\n")),
+        "outcome-blind" if args.is_empty() => evaluator_json(crate::outcome_setup::blind_from_stdin()),
+        "outcome-blind" => evaluator_text(Err("expected a blinding packet on stdin".into())),
+        "outcome-copy-deliverable" => evaluator_text(crate::outcome_freeze::copy_deliverable_command(root, args).map(|()| String::new())),
+        "outcome-git-state" => evaluator_json(crate::outcome_freeze::git_state_command(root, args)),
+        "outcome-read-run" => evaluator_json(crate::outcome_events::command(root, args)),
+        "outcome-judge-inputs" => evaluator_text(crate::outcome_events::judge_inputs(root, args).map(|value| value.to_string() + "\n")),
+        "outcome-runtime-config" => evaluator_text(crate::outcome_setup::runtime_config(root, args)),
+        "outcome-local-image" => evaluator_text(crate::outcome_setup::local_image(root, args)),
+        "outcome-replay-container" => evaluator_json(crate::outcome_replay::command(root, args)),
+        "outcome-replay-stage" => evaluator_json(crate::outcome_replay::stage_command(root, args)),
+        "outcome-replay-output-digest" if args.is_empty() => evaluator_text(crate::outcome_replay::output_digest()),
+        "outcome-replay-output-digest" => evaluator_text(Err("expected a JSON string on stdin".into())),
+        "outcome-replay-inventory" => evaluator_json(crate::outcome_replay::inventory_command(root, args)),
+        "outcome-replay-receipt" => evaluator_json(crate::outcome_replay::receipt_command(root, args)),
+        "outcome-replay-seal" => evaluator_json(crate::outcome_replay::seal_command(root, args)),
+        "outcome-replay" => evaluator_json(crate::outcome_replay::replay_command(root, args)),
+        "outcome-replay-isolated" => evaluator_json(crate::outcome_replay::isolated_command(root, args)),
+        "outcome-replay-binding" => evaluator_json(crate::outcome_replay::binding_command(root, args)),
+        "outcome-replay-attempt" if args.is_empty() => evaluator_json(crate::outcome_replay::attempt_from_stdin(root)),
+        "outcome-replay-attempt" => evaluator_text(Err("expected a replay attempt packet on stdin".into())),
+        "impact-trace" => evaluator_json(crate::outcome_events::impact_trace(root, args)),
+        "impact-attempt" => evaluator_json(crate::outcome_live::impact_attempt(root, args)),
+        "impact-delivery" => evaluator_json(crate::outcome_live::impact_delivery(root, args)),
+        "impact-skill-snapshot" => evaluator_json(crate::outcome_setup::impact_skill_snapshot(root, args)),
+        "outcome-audit" => evaluator_json(crate::outcome_audit::audit_packet(args)),
+        "impact-schedule" => evaluator_json(crate::impact_schedule::command(root, args)),
+        "impact-failures" => crate::impact_failures::command(root, args),
+        "impact-shadow" if args.is_empty() => evaluator_json(crate::impact_shadow::from_stdin()),
+        "impact-shadow" => evaluator_text(Err("expected a shadow comparison on stdin".into())),
+        "impact-calibration" if args.is_empty() => evaluator_json(crate::impact_calibration::from_stdin()),
+        "impact-calibration" => evaluator_text(Err("expected calibration rows on stdin".into())),
+        "impact-arm-summary" if args.is_empty() => evaluator_json(crate::impact_summary::from_stdin(root)),
+        "impact-arm-summary" => evaluator_text(Err("expected impact rows and notes on stdin".into())),
+        "impact-grade" if args.is_empty() => evaluator_json(crate::impact_grade::from_stdin(root)),
+        "impact-grade" => evaluator_text(Err("expected an impact grading packet on stdin".into())),
+        "outcome-replay-grade" if args.is_empty() => evaluator_json(crate::outcome_replay::grade_from_stdin()),
+        "outcome-replay-grade" => evaluator_text(Err("expected a replay grading packet on stdin".into())),
+        "outcome-snapshot-tree" => evaluator_text(crate::outcome_freeze::snapshot_command(root, args).map(|mut stdout| { stdout.push('\n'); stdout })),
+        "outcome-grade-and-stage" => evaluator_text(crate::outcome_freeze::grade_and_stage_command(root, args).map(|value| value.to_string() + "\n")),
+        "outcome-grade-tree" => evaluator_json(crate::outcome_freeze::grade_command(root, args)),
+        "outcome-node-tests" => evaluator_json(crate::outcome_freeze::node_tests_command(root, args)),
+        "outcome-freeze" => {
+            let result = match args {
+                [task] => crate::outcome_freeze::freeze(root, &root.join(task)),
+                _ => Err("expected TASK_DIRECTORY".into()),
+            };
+            evaluator_json(result)
+        }
+        "outcome-parse-tap" | "outcome-verdict" | "outcome-oracle-digest" => {
+            if !args.is_empty() {
+                return (2, String::new(), "error: expected an outcome JSON packet on stdin\n".into());
+            }
+            let result = match sub {
+                "outcome-verdict" => crate::outcome_tap::verdict_from_stdin(),
+                "outcome-oracle-digest" => crate::outcome_tap::digest_from_stdin(),
+                _ => crate::outcome_tap::from_stdin(),
+            };
+            evaluator_json(result)
+        }
+        _ => workflow_action(root, sub, args),
+    }
+}
+
 pub fn run_verify_control(args: &[String]) -> ExitCode {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         println!(
             "Usage:\n\
   dmb verify-control doctor [--root DIR]\n\
+  dmb verify-control outcome-collect [--root DIR] [--task TASK] [--run-id ID]\n\
+  dmb verify-control outcome-run [--root DIR] --model MODEL [--task TASK] [--run-id ID]\n\
+  dmb verify-control outcome-judge [--root DIR] --judge-model MODEL --judge-model MODEL [--task TASK] [--run-id ID]\n\
+  dmb verify-control outcome-judge-reparse [--root DIR] [--task TASK] [--run-id ID]\n\
+  dmb verify-control review-prepare [--root DIR] [--corpus FILE]\n\
+  dmb verify-control review-run [--root DIR] --model MODEL [--mode diff-only|enriched] [--split calibration|holdout]\n\
+  dmb verify-control review-score [--root DIR] RUN ADJUDICATION\n\
+  dmb verify-control review-reproduce [--root DIR] RUN --repo DIR --plan FILE --approve-sha256 HASH\n\
+  dmb verify-control review-adjudicate [--root DIR] RUN --out OUTPUT\n\
+  dmb verify-control review-incremental [--root DIR] --previous FILE --binding FILE [--findings FILE] [--out FILE]\n\
+  dmb verify-control review-reliability [--root DIR] RUN ADJUDICATION [--reproduction FILE] [--out FILE]\n\
+  dmb verify-control impact-schedule [--root DIR] <status|cancel> --id ID\n\
+  dmb verify-control impact-failures [--root DIR] --store FILE <summary|task --task ID>\n\
+  dmb verify-control impact-attempt [--root DIR] RUN_DIRECTORY --allow-model-runs < packet.json\n\
+  dmb verify-control impact-delivery [--root DIR] DISPATCH_ID [--allow-model-runs] < packet.json\n\
+  dmb verify-control review-rereview --stdin\n\
+  dmb verify-control review-rereview [--root DIR] --previous FILE --binding FILE --findings FILE --scope PATH [--resolution FILE] [--max-rounds N] [--out FILE]\n\
+  dmb verify-control review-bind-change [--root DIR] --repo DIR --base OID --head OID --dependencies FILE [--context PATH] [--file-dependencies FILE] [--out FILE]\n\
+  dmb verify-control workflows-validate [--root DIR]\n\
+  dmb verify-control workflows-check-live [--root DIR] [--json] [--strict] [--out FILE]\n\
+  dmb verify-control workflows-refresh [--root DIR] [--out DIRECTORY]\n\
+  dmb verify-control workflows-report [--root DIR]\n\
+  dmb verify-control workflows-prepare [--root DIR] SCENARIO --id ID --ref REF\n\
+  dmb verify-control workflows-capture [--root DIR] --id ID --model MODEL [--phase N] [--timeout SECONDS] -- COMMAND ...\n\
+  dmb verify-control workflows-probe [--root DIR] --id ID [--output-name NAME]\n\
+  dmb verify-control workflows-collect [--root DIR] --id ID [--assessment FILE]\n\
   dmb verify-control run --id <slug> [check|outcome|review|workflows|impact] [--root DIR] [-- args...]"
         );
         return ExitCode::SUCCESS;
@@ -3108,6 +3479,20 @@ pub fn run_verify_control(args: &[String]) -> ExitCode {
     let sub = args[0].as_str();
     let rest = &args[1..];
     match sub {
+        _ if matches!(sub, "impact-failures" | "outcome-prepare-collection" | "outcome-finalize-collection" | "outcome-publish-collection" | "outcome-snapshot-tree" | "outcome-grade-and-stage" | "outcome-finalize-judges" | "outcome-judge-inputs" | "outcome-runtime-config" | "outcome-local-image" | "outcome-replay-container" | "outcome-replay-stage" | "outcome-replay-inventory" | "outcome-replay-output-digest" | "outcome-replay-receipt" | "outcome-replay-grade" | "outcome-replay-binding" | "outcome-replay-attempt") || NATIVE_EVALUATORS.iter().any(|&(_, _, name)| name == sub) => {
+            let (root_arg, inputs) = match rest {
+                [flag, dir, inputs @ ..] if flag == "--root" && !dir.is_empty() && !dir.starts_with('-') => (Some(dir.as_str()), inputs),
+                [flag, ..] if flag == "--root" => {
+                    eprintln!("verify-control {sub}: expected --root DIR");
+                    return ExitCode::from(2);
+                }
+                _ => (None, rest),
+            };
+            let (code, stdout, stderr) = native_evaluator(&find_repo_root(root_arg), sub, inputs);
+            print!("{stdout}");
+            eprint!("{stderr}");
+            ExitCode::from(code)
+        }
         "doctor" => {
             let mut root_arg: Option<String> = None;
             let mut i = 0;

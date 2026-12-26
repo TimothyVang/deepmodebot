@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Evaluator launch setup formats config using Python only",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "cb6d34149b52b596eceb28f1523c4f2c3006d6233d5f0eadd3e625d0acde54f5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Generate pinned evaluator runtime config in Rust for outcome and impact"
+  },
+  "name": "Evaluator launch setup formats config using Python only",
+  "opened_round": 1,
+  "problem_id": "P-26faa821",
+  "proposal_id": "outcome-native-runtime-config",
+  "schema_version": 1
+}

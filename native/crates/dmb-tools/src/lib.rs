@@ -6,6 +6,26 @@ pub mod repo_ops;
 pub mod scrape;
 pub mod seed_expand;
 pub mod skill_utils;
+mod impact_bootstrap;
+mod impact_calibration;
+mod impact_failures;
+mod impact_grade;
+mod impact_schedule;
+mod impact_shadow;
+mod impact_summary;
+mod outcome_audit;
+mod outcome_diff;
+mod outcome_events;
+mod outcome_freeze;
+mod outcome_judge_scores;
+mod outcome_live;
+mod outcome_replay;
+mod outcome_setup;
+mod outcome_tap;
+mod review_live;
+mod review_reproduce;
+mod review_score;
+mod workflow_inventory;
 
 use std::process::ExitCode;
 

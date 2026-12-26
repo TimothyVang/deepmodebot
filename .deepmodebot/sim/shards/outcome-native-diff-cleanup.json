@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Event reading no longer transports comparison trees to Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "44658b480be8fc95153ef45b33db3ac7d31909ba9d8f5694679f2c95206e2979",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Remove the obsolete event snapshot payload after native diff cutover"
+  },
+  "name": "Event reading no longer transports comparison trees to Python",
+  "opened_round": 1,
+  "problem_id": "P-2dbd5fa0",
+  "proposal_id": "outcome-native-diff-cleanup",
+  "schema_version": 1
+}

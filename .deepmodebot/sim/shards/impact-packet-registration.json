@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Native routes now register the same handlers in two lists",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "0258fcaed13fe662da6d4677822538247648504f56c3ec1302779a10a35bd432",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Remove redundant impact handler registration"
+  },
+  "name": "Native routes now register the same handlers in two lists",
+  "opened_round": 1,
+  "problem_id": "P-f01f7cf2",
+  "proposal_id": "impact-packet-registration",
+  "schema_version": 1
+}

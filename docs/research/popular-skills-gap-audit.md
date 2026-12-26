@@ -16,7 +16,7 @@ Observed on 2026-11-25 via GitHub REST APIs across the top-starred open agent-sk
 | `vercel-labs/agent-skills` | 34.9k | Unspecified | React/Next.js composition, View Transitions, and Core Web Vitals → covered by `skill://frontend-ui` + `skill://seo-and-geo`. |
 | `AgriciDaniel/claude-seo` | 32.5k | MIT | 40 SEO/GEO/schema/agentic-browsing skills → closed via clean-room `skill://seo-and-geo` + `seo_audit.py` (`deepmodebot gate seo`). |
 | `openai/skills` | 29.1k | Mixed | 44 `.curated`/`.system` skills (`cli-creator`, `security-threat-model`, `security-ownership-map`, `security-best-practices`, `playwright`, `pdf`) → covered by `devex-review`, `security-audit`, `variant-analysis`, `visual-e2e`, and `office-documents`. |
-| `cursor/plugins` (`pstack`) | — | MIT | 84 shipped workflows (`v0.15.48`, `b1fbf4b60a`) → **100% mapped** and structurally enforced in `evals/workflows/run.py` and `scripts/check.py`. |
+| `cursor/plugins` (`pstack`) | — | MIT | 84 shipped workflows (`v0.15.48`, `b1fbf4b60a`) → **100% mapped** and structurally checked by `dmb verify-control workflows-validate`. |
 | `google/elephant-goldfish-model` | 23.0k | Apache-2.0 | Drift reporting and review loops → covered by `self-grill`, `modernize-pr`, `maintain-verification-skill`, and `maintain-formal-verification-skill`. |
 | `trailofbits/skills` | 8.4k | CC-BY-SA-4.0 | **Reference-only (ShareAlike license — zero prose or code copied).** High-level public security concepts (variant analysis, mutation/property testing, GitHub Actions workflow hardening, constant-time MAC comparisons) informed clean-room MIT `variant-analysis.md`, `mutation-testing.md`, and `static_sec_audit.py`. |
 

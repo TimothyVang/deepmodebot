@@ -2,42 +2,32 @@
 import hashlib
 import json
 import math
-import re
 from collections import defaultdict
-from statistics import mean
 
 from evals.impact import pilot
 
 
-def confidence(answer):
-    lines = [line for line in answer.splitlines() if line.startswith('DMB_CONFIDENCE=')]
-    if len(lines) != 1 or not answer.rstrip().endswith(lines[0]):
-        return None
-    match = re.fullmatch(r'DMB_CONFIDENCE=(0(?:\.\d+)?|1(?:\.0+)?)', lines[0])
-    return float(match[1]) if match else None
+def calibration_packet(rows):
+    packet = []
+    for row in rows:
+        value = row.get('confidence')
+        if value is None or ('status' in row and row['status'] not in ('passed', 'failed')):
+            packet.append({})
+        elif 'status' not in row:
+            packet.append({'confidence': value})
+        else:
+            packet.append({'status': row['status'], 'confidence': value})
+    return packet
 
 
 def calibration(rows):
-    pairs = []
-    for row in rows:
-        value = row.get('confidence')
-        if value is None or row['status'] not in ('passed', 'failed'):
-            continue
-        if type(value) not in (float, int) or not 0 <= value <= 1:
-            raise ValueError('confidence must be a probability')
-        pairs.append((value, int(row['status'] == 'passed')))
-    buckets = defaultdict(list)
-    for predicted, outcome in pairs:
-        buckets[min(9, int(predicted * 10))].append((predicted, outcome))
-    bins = []
-    for key, values in sorted(buckets.items()):
-        predictions, outcomes = zip(*values)
-        bins.append({'lower': key / 10, 'count': len(values), 'predicted': mean(predictions),
-                     'observed': mean(outcomes)})
-    return {'covered': len(pairs), 'assigned': len(rows), 'bins': bins,
-            'brier': mean((p - y) ** 2 for p, y in pairs) if pairs else None,
-            'expected_calibration_error': (sum(b['count'] * abs(b['predicted'] - b['observed'])
-                                               for b in bins) / len(pairs)) if pairs else None}
+    from evals.impact import run
+    return run.native_packet('impact-calibration', calibration_packet(rows))
+
+
+def calibrate_cohorts(cohorts):
+    from evals.impact import run
+    return run.native_packet('impact-calibration', {'cohorts': [calibration_packet(rows) for rows in cohorts]})
 
 
 def identity(plan):
@@ -71,19 +61,21 @@ def history_rank(groups, lane, arm):
                     continue
                 row = indexed.get(assignment['attempt'], {**assignment, 'status': 'missing'})
                 outcomes[plan['settings']['model']].append(row)
-    scores = [model_score(model, rows, len(groups)) for model, rows in outcomes.items()]
+    calibrations = calibrate_cohorts(outcomes.values())
+    summaries = pilot.arm_summaries((rows, {}) for rows in outcomes.values())
+    scores = [model_score(model, rows, len(groups), metrics, summary)
+              for (model, rows), metrics, summary in zip(outcomes.items(), calibrations, summaries, strict=True)]
     return sorted(scores, key=lambda s: (not s['routable'], -s['all_three'], -s['pass_rate'],
                                          s['tokens_per_verified'] or math.inf, s['model']))
 
 
-def model_score(model, rows, cycles):
-    summary = pilot.arm_summary(rows, {})
+def model_score(model, rows, cycles, metrics, summary):
     safe = all(r['status'] in ('passed', 'failed') and r.get('models') == [model]
                and r.get('exit') == 0 and r.get('contaminated') is False for r in rows)
     return {'model': model, 'cycles': cycles, 'routable': safe and summary['pass_rate'] > 0,
             'pass_rate': summary['pass_rate'], 'all_three': summary['all_three'],
             'tokens_per_verified': summary['tokens_per_verified'], 'assigned': summary['assigned'],
-            'calibration': calibration(rows)}
+            'calibration': metrics}
 
 
 def select(primary, histories, lane, allow):
@@ -107,38 +99,9 @@ def select(primary, histories, lane, allow):
 
 
 def compare_shadow(delivered, proposal, result, exit_code):
-    if delivered['lane'] != proposal['lane']:
-        raise ValueError('shadow must cover the same lane')
-    outcome = None
-    if (isinstance(result, dict) and result.get('run_id') and delivered['model'] in
-            (result.get('model'), f"{result.get('provider')}/{result.get('model')}")):
-        gates = [gate for gate in result.get('gate_verdicts', [])
-                 if gate.get('run_id') == result['run_id'] and type(gate.get('attempt')) is int]
-        if gates:
-            last = max(gate['attempt'] for gate in gates)
-            final = [gate for gate in gates if gate['attempt'] == last]
-            if any(gate.get('ok') is False for gate in final):
-                outcome = 'failed'
-            elif (exit_code == 0 and result.get('ok') is True and result.get('status') == 'success'
-                  and all(gate.get('ok') is True and gate.get('exit_code') == 0 for gate in final)):
-                outcome = 'passed'
-    equivalent = all(delivered[k] == proposal[k] for k in ('model', 'ref', 'profile', 'arm'))
-    return {'production': delivered, 'shadow': proposal, 'same_decision': equivalent,
-            'historical_probability_delta': proposal['confidence'] - delivered['confidence'],
-            'production_status': outcome, 'shadow_executed': False, 'shadow_status': None}
-
-
-def capture_delivery(command, env, work, selection):
-    import subprocess
-    import sys
     from evals.impact import run
-    with (work / 'delivery.json').open('xb') as stdout:
-        completed = subprocess.run(command, env=env, stdout=stdout, timeout=1500, check=False)
-    raw = (work / 'delivery.json').read_bytes()
-    sys.stdout.buffer.write(raw)
-    run.create(work / 'outcome.json', {'exit': completed.returncode, 'selection': pilot.digest(selection),
-                                       'output': hashlib.sha256(raw).hexdigest()})
-    return completed.returncode
+    return run.native_packet('impact-shadow', {'delivered': delivered, 'proposal': proposal,
+                                              'result': result, 'exit_code': exit_code})
 
 
 def replay_dispatch(work, proposal_name, allow):

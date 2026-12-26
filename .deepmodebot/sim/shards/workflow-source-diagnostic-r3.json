@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workflow diagnostic embeds a literal that matches the process-name denylist",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "c6c7b2904607942406d40c95da468cec4eef4d75a2bd184971a8b2817fb27c73",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use the bound workflow source name in the shipped-workflow diagnostic"
+  },
+  "name": "Workflow diagnostic embeds a literal that matches the process-name denylist",
+  "opened_round": 3,
+  "problem_id": "P-4898691c",
+  "proposal_id": "workflow-source-diagnostic-r3",
+  "schema_version": 1
+}

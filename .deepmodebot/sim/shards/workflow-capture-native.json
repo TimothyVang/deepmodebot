@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "workflow-capture",
+    "cause_key": "Python capture subprocess is replaced by native capture",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "workflow-capture"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "workflow-capture"
+    ],
+    "proposal_sha256": "3b75408754d47aa86491b5db987539720647632d19e8bde279d65861315f1f7a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Route workflow phase capture through Rust"
+  },
+  "name": "Python capture subprocess is replaced by native capture",
+  "opened_round": 1,
+  "problem_id": "P-eee7b601",
+  "proposal_id": "workflow-capture-native",
+  "schema_version": 1
+}

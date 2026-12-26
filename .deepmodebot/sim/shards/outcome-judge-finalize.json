@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python assembles report metadata with separate Rust subprocesses",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8b6d7697ddf3613e71838067961fb2ed761abb36083a1dbf6a1eb98ddb4a548e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Finalize and write scored outcome judges in the native evaluator"
+  },
+  "name": "Python assembles report metadata with separate Rust subprocesses",
+  "opened_round": 1,
+  "problem_id": "P-177775a8",
+  "proposal_id": "outcome-judge-finalize",
+  "schema_version": 1
+}

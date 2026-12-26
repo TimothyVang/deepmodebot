@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Native TAP parse combines event classification, state transition and verdict generation",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_tap.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "8d9b61be91ba1bf69380514b1c4cc8d09975ce47568d488fac69f342647c74a9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate TAP parsing transitions and name constant regex construction invariants"
+  },
+  "name": "Native TAP parse combines event classification, state transition and verdict generation",
+  "opened_round": 1,
+  "problem_id": "P-dec387bb",
+  "proposal_id": "outcome-tap-state",
+  "schema_version": 1
+}

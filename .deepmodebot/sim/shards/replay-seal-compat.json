@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Serde and Python exponent spelling differs",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/workflow_inventory.rs",
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "evals/outcome/test_replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 7,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "de44f86da4f0a8b6c47402b67979e107342668b92d22db63b1b9394b220c3316",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Preserve legacy replay canonical numeric spelling and test cross-version seals"
+  },
+  "name": "Serde and Python exponent spelling differs",
+  "opened_round": 1,
+  "problem_id": "P-d49eba6c",
+  "proposal_id": "replay-seal-compat",
+  "schema_version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Reliability dispatch still requires Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 26,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "c05c5627e6a4ba31e0602fa6c5eb2e8419094af38ae5d99fe18d669c94f95cef",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 26,
+    "what": "Score saved review reliability evidence without Python"
+  },
+  "name": "Reliability dispatch still requires Python",
+  "opened_round": 1,
+  "problem_id": "P-7cc1b735",
+  "proposal_id": "review-native-reliability",
+  "schema_version": 1
+}

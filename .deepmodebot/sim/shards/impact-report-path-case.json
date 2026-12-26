@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Canonical path spelling compared case-sensitively on Windows",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "native/crates/dmb-tools/src/impact_summary.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 27,
+    "policy": "compatibility",
+    "predicted": [],
+    "proposal_sha256": "c24ad9f3b4716ea5986339168de9e06cf787de14ff98caef371438ea03daa425",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 27,
+    "what": "Check Windows evidence components for reparse points instead of rejecting case differences"
+  },
+  "name": "Canonical path spelling compared case-sensitively on Windows",
+  "opened_round": 1,
+  "problem_id": "P-ccb236f6",
+  "proposal_id": "impact-report-path-case",
+  "schema_version": 1
+}

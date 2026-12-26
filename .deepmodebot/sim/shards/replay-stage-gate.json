@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python owns replay snapshot verification and temporary lifetime in one function",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/workflow_inventory.rs",
+      "evals/outcome/replay.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 15,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "a18bbff7080c48cbffd6bbc19fff899486a16f5f0c2bc2dc6e3fb88c8468f2b5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Validate the expected replay digest in Rust before creating the snapshot"
+  },
+  "name": "Python owns replay snapshot verification and temporary lifetime in one function",
+  "opened_round": 1,
+  "problem_id": "P-3b918951",
+  "proposal_id": "replay-stage-gate",
+  "schema_version": 1
+}

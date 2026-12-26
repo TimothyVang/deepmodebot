@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python reopens and forwards report artifacts after scoring",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "fe452592e709b254d3fbc124fd4a78d9f3b917dc04944d345bc607b3e41c6347",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Read saved judge evidence directly in the Rust report renderer"
+  },
+  "name": "Python reopens and forwards report artifacts after scoring",
+  "opened_round": 1,
+  "problem_id": "P-bb5a4352",
+  "proposal_id": "outcome-saved-report",
+  "schema_version": 1
+}

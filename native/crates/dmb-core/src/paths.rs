@@ -462,6 +462,20 @@ pub fn ensure_scratch_dir(root: &Path) -> io::Result<PathBuf> {
     Ok(scratch)
 }
 
+/// Another process, such as a virus scanner, holds the file for a moment.
+pub fn is_transient_file_lock(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    cfg!(windows)
+        && (matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+        ) || matches!(
+            error.raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        ))
+}
+
 pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -480,7 +494,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
         file.sync_all()?;
     }
     let mut last_err = None;
-    let max_attempts = if cfg!(windows) { 6 } else { 1 };
+    let max_attempts = if cfg!(windows) { 8 } else { 1 };
     for attempt in 0..max_attempts {
         match fs::rename(&tmp, path) {
             Ok(()) => {
@@ -495,11 +509,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
                 return Ok(());
             }
             Err(e) => {
-                let retryable = cfg!(windows)
-                    && matches!(
-                        e.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
-                    );
+                let retryable = is_transient_file_lock(&e);
                 last_err = Some(e);
                 if !retryable || attempt + 1 >= max_attempts {
                     break;
@@ -662,6 +672,40 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_outlasts_a_scanner_holding_either_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_ONLY: u32 = 1;
+        let hold = |path: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_READ_ONLY)
+                .open(path)
+                .unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("dmb-atomic-held-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let (source, target) = (dir.join("source"), dir.join("report.json"));
+        fs::write(&source, "new").unwrap();
+        fs::write(&target, "old").unwrap();
+
+        let scanner = hold(&source);
+        let error = fs::rename(&source, &target).unwrap_err();
+        assert!(is_transient_file_lock(&error), "{error:?}");
+        drop(scanner);
+
+        let scanner = hold(&target);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            drop(scanner);
+        });
+        atomic_write_text(&target, "updated").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "updated");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

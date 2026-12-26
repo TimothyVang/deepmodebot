@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A former Python runtime entrypoint now only supplies test fixture setup",
+    "domain": "evals",
+    "files": [
+      "evals/workflows/run.py",
+      "evals/workflows/test_run.py",
+      "docs/research/popular-skills-gap-audit.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "269759c128b8ee5b1c645225f300d4d1d60c9935958e8f5a91c5f5b04ac33eaa",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Consolidate test-only workflow helpers into the protocol tests after native cutover"
+  },
+  "name": "A former Python runtime entrypoint now only supplies test fixture setup",
+  "opened_round": 1,
+  "problem_id": "P-5c6c3fd1",
+  "proposal_id": "workflow-native-cutover",
+  "schema_version": 1
+}

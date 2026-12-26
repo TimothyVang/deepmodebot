@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "One long report renderer combines independent operations and uses unchecked formatting",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "402e34bbec948870cbedb149e064632bdfdab505495f09bae66764a93c019419",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Split judge diagnostics and candidate rows and propagate formatting results"
+  },
+  "name": "One long report renderer combines independent operations and uses unchecked formatting",
+  "opened_round": 1,
+  "problem_id": "P-aa1b90fb",
+  "proposal_id": "outcome-report-render",
+  "schema_version": 1
+}

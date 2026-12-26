@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Diff and old-code checks use distinct snapshots",
+    "domain": "evals",
+    "files": [
+      "evals/outcome/run.py",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "c383b1162837176573a1036543e9e8b944583b9cb3699cb2abaf44df636dec69",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use staged judge base for old-code grading rather than rereading a mutable source tree"
+  },
+  "name": "Diff and old-code checks use distinct snapshots",
+  "opened_round": 1,
+  "problem_id": "P-6502abb8",
+  "proposal_id": "outcome-staged-baseline",
+  "schema_version": 1
+}

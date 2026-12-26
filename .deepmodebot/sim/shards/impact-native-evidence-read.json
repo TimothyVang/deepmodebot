@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still reads and copies TAP and verdict evidence to the native grader",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 33,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "eddf0d5fdc5ed10c30bfadbe73228e6ecf60f624da6fcf6ca59ad5b9ab3870c7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Read and recheck experiment artifacts in a single native process per batch"
+  },
+  "name": "Python still reads and copies TAP and verdict evidence to the native grader",
+  "opened_round": 1,
+  "problem_id": "P-39df70e3",
+  "proposal_id": "impact-native-evidence-read",
+  "schema_version": 1
+}

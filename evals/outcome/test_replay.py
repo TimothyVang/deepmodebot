@@ -1,21 +1,140 @@
+from contextlib import contextmanager
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import replay
+from evals.outcome.test_run import run as outcome_run
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def rel(path):
+    return path.absolute().relative_to(ROOT).as_posix()
+
+
+def invoke(action, *args, payload=None, timeout=60):
+    command = [*outcome_run._dmb_cmd(), 'verify-control', action, '--root', str(ROOT), *map(str, args)]
+    data = None if payload is None else json.dumps(payload)
+    return subprocess.run(command, input=data, capture_output=True, encoding='utf-8', timeout=timeout)
+
+
+def native(action, *args, payload=None, timeout=60):
+    result = invoke(action, *args, payload=payload, timeout=timeout)
+    if result.returncode:
+        raise ValueError(result.stderr.strip().removeprefix('error: '))
+    return json.loads(result.stdout)
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def native_receipt(action, path, record=None):
+    return native('outcome-replay-receipt', action, rel(path), payload=record)
+
+
+def output_digest(stdout):
+    result = invoke('outcome-replay-output-digest', payload=stdout)
+    result.check_returncode()
+    return result.stdout.strip()
+
+
+def files_in(folder):
+    return native('outcome-replay-inventory', rel(folder), 'oracle')[0]
+
+
+def oracle_tests(folder):
+    return [f'.acceptance/{name}' for name in sorted(files_in(folder)) if name.endswith('.mjs')]
+
+
+@contextmanager
+def staged_project(folder, *, mode='candidate', expected=None):
+    with tempfile.TemporaryDirectory(dir=ROOT / '.scratch/tmp', prefix='replay-') as work:
+        staged = Path(work) / 'candidate'
+        suffix = [] if expected is None else [expected]
+        native('outcome-replay-stage', rel(folder), rel(staged), mode, *suffix)
+        yield staged
+
+
+def native_container(project, oracle, image, timeout, tests):
+    return native('outcome-replay-container', payload={
+        'project': rel(project), 'oracle': rel(oracle), 'image': image, 'timeout': timeout, 'tests': tests,
+    })
+
+
+def run_isolated(project, oracle, image, timeout):
+    return unpack_tap(native('outcome-replay-isolated', rel(project), rel(oracle), image, timeout))
+
+
+def unpack_tap(result):
+    if result.get('timed_out'):
+        raise TimeoutError('isolated execution timed out')
+    return result['exit'], result['stdout']
+
+
+def outcome(stdout, code):
+    return native('outcome-replay-grade', payload={'result': {'stdout': stdout, 'code': code}})
+
+
+def replay_attempt(receipt):
+    return native('outcome-replay', rel(receipt))
+
+
 class ReplayInputs(unittest.TestCase):
+    def test_reads_legacy_receipt_and_refuses_to_overwrite_it(self):
+        scratch = ROOT / '.scratch/tmp'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+            path = Path(temporary) / 'receipt.json'
+            record = {'schema': 1, 'stdout': 'café 😀\r\n',
+                      'verdict': {'elapsed': 1e-7, 'samples': [1e20, -0.0, {'elapsed': 1e-8}]}}
+            record['output'] = digest(record['stdout'])
+            legacy = json.dumps({**record, 'seal': digest(record)}, indent=2).encode('ascii')
+            path.write_bytes(legacy)
+            self.assertEqual(native_receipt('read', path), record)
+            with self.assertRaisesRegex(ValueError, 'exist'):
+                native_receipt('write', path, record)
+            self.assertEqual(path.read_bytes(), legacy)
+            fresh = path.with_name('native.json')
+            native_receipt('write', fresh, record)
+            sealed = json.loads(fresh.read_bytes())
+            self.assertEqual(sealed.pop('seal'), digest(sealed))
+            self.assertEqual(sealed, record)
+
+    def test_output_digest_matches_legacy_timing_normalization(self):
+        outputs = ('', 'TAP version 13\n# duration_ms 5.2\n',
+                   'ok 1 - café 😀\r\n  duration_ms: 10.2\r\n# other 42\r\n',
+                   '\x1c# duration_ms\x1f3.5\n\n  duration_ms: 8.9\n',
+                   '# duration_ms 1a\n# unrelated duration_ms 2\n')
+        for stdout in outputs:
+            with self.subTest(stdout=stdout):
+                legacy = re.sub(r'(?m)^(\s*(?:# )?duration_ms:?)\s+[0-9.]+\s*$',
+                                r'\1 <elapsed>', stdout)
+                self.assertEqual(output_digest(stdout), digest(legacy))
+
     def test_requires_pinned_image_without_executing_host_checks(self):
         with self.assertRaisesRegex(ValueError, "full local image ID"):
-            replay.run_isolated(Path("."), Path("."), "node:24-slim", 30)
+            run_isolated(Path("."), Path("."), "node:24-slim", 30)
+
+    def test_staging_rejects_changed_binding_and_keeps_oracle_snapshot(self):
+        scratch = ROOT / '.scratch/tmp'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+            source = Path(temporary)
+            check = source / 'café-😀.mjs'
+            check.write_bytes(b'original')
+            expected = digest(files_in(source))
+            with staged_project(source, mode='oracle', expected=expected) as staged:
+                check.write_bytes(b'changed')
+                self.assertEqual((staged / check.name).read_bytes(), b'original')
+            with self.assertRaisesRegex(ValueError, 'source bytes differ from the binding'):
+                with staged_project(source, mode='oracle', expected=expected):
+                    self.fail('staging accepted changed input')
 
     def test_links_are_rejected(self):
         scratch = ROOT / ".scratch" / "tmp"
@@ -30,14 +149,16 @@ class ReplayInputs(unittest.TestCase):
                     raise
                 subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "link"), str(root / "real")],
                                capture_output=True, text=True, check=True, timeout=10)
-            with self.assertRaisesRegex(ValueError, "nonregular input"):
-                replay.files_in(root)
+            with self.assertRaisesRegex(ValueError, "nonregular replay input"):
+                files_in(root)
 
 
 class DockerReplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.image = replay.local_image("node:24-slim")
+        result = invoke('outcome-local-image', 'node:24-slim')
+        result.check_returncode()
+        cls.image = result.stdout.strip()
 
     def setUp(self):
         scratch = ROOT / ".scratch" / "tmp"
@@ -64,20 +185,12 @@ class DockerReplay(unittest.TestCase):
         self.receipt = self.root / "receipt.json"
 
     def seal(self):
-        return replay.seal_attempt(self.task, self.candidate, self.measurements, "1", self.receipt, self.image)
+        return native('outcome-replay-seal', rel(self.task), rel(self.candidate), rel(self.measurements),
+                      '1', self.image, 60, rel(self.receipt))
 
     def test_real_seal_and_fresh_replay(self):
-        sealed = subprocess.run([sys.executable, "-B", str(Path(replay.__file__)), "seal",
-                                 "--task-dir", str(self.task), "--candidate-dir", str(self.candidate),
-                                 "--measurements", str(self.measurements), "--candidate", "1",
-                                 "--image", self.image, "--receipt", str(self.receipt)],
-                                capture_output=True, text=True, timeout=60)
-        self.assertEqual(sealed.returncode, 0, sealed.stderr)
-        self.assertEqual(replay.replay_attempt(self.receipt)["passing"], ["answer"])
-        proc = subprocess.run([sys.executable, "-B", str(Path(replay.__file__)), "replay",
-                               "--receipt", str(self.receipt)], capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["passed"], 1)
+        self.assertEqual(self.seal()['passing'], ['answer'])
+        self.assertEqual(replay_attempt(self.receipt)['passed'], 1)
 
     def test_changed_inputs_are_rejected(self):
         self.seal()
@@ -89,20 +202,21 @@ class DockerReplay(unittest.TestCase):
                 target.write_bytes(original + b"\n ")
                 try:
                     with self.assertRaisesRegex(ValueError, "inputs changed"):
-                        replay.replay_attempt(self.receipt)
+                        replay_attempt(self.receipt)
                 finally:
                     target.write_bytes(original)
 
     def test_seal_output_command_and_runtime_tampering_are_rejected(self):
         self.seal()
         original = json.loads(self.receipt.read_text(encoding="utf-8"))
+        self.assertEqual(original['seal'], digest({k: v for k, v in original.items() if k != 'seal'}))
         for field in ("stdout", "output", "verdict", "binding"):
             with self.subTest(field=field):
                 altered = dict(original)
                 altered[field] = "tampered"
                 self.receipt.write_text(json.dumps(altered), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "seal was modified"):
-                    replay.replay_attempt(self.receipt)
+                    replay_attempt(self.receipt)
         self.receipt.write_text(json.dumps(original), encoding="utf-8")
 
     def test_saved_verdict_mismatch_fails_without_receipt(self):
@@ -116,8 +230,7 @@ class DockerReplay(unittest.TestCase):
             "import test from 'node:test'; import {randomUUID} from 'node:crypto';\n"
             "console.log(randomUUID()); test('answer',()=>{});", encoding="utf-8")
         self.seal()
-        proc = subprocess.run([sys.executable, "-B", str(Path(replay.__file__)), "replay",
-                               "--receipt", str(self.receipt)], capture_output=True, text=True, timeout=60)
+        proc = invoke('outcome-replay', rel(self.receipt))
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("output mismatch", proc.stderr)
 
@@ -139,9 +252,9 @@ class DockerReplay(unittest.TestCase):
         os.environ["REPLAY_SECRET"] = "disposable-fixture-secret"
         try:
             for _ in range(2):
-                code, stdout = replay.run_isolated(self.candidate, self.oracle, self.image, 30)
+                code, stdout = run_isolated(self.candidate, self.oracle, self.image, 30)
                 self.assertEqual(code, 0, stdout)
-                self.assertEqual(replay.outcome(stdout, code)["passing"], ["isolation"])
+                self.assertEqual(outcome(stdout, code)["passing"], ["isolation"])
         finally:
             if old is None:
                 os.environ.pop("REPLAY_SECRET", None)
@@ -163,9 +276,9 @@ class DockerReplay(unittest.TestCase):
             "for (const name of ['.git','.omp','.scratch','.worktrees','node_modules','nested/.git'])"
             "assert.equal(fs.existsSync(`${root}/${name}`),false,`${root}/${name}`); });",
             encoding="utf-8")
-        code, stdout = replay.run_isolated(self.candidate, self.oracle, self.image, 30)
+        code, stdout = run_isolated(self.candidate, self.oracle, self.image, 30)
         self.assertEqual(code, 0, stdout)
-        self.assertEqual(replay.outcome(stdout, code)["passing"], ["answer"])
+        self.assertEqual(outcome(stdout, code)["passing"], ["answer"])
         self.seal()
         self.assertTrue((self.candidate / ".omp/marker").is_file())
 
@@ -173,37 +286,54 @@ class DockerReplay(unittest.TestCase):
         specs = {"test/original.mjs":
                  "import test from 'node:test'; import assert from 'node:assert/strict'; "
                  "import {answer} from '../solution.mjs'; test('baseline',()=>assert.ok(answer>=0));"}
-        replay.restore_specs(self.base, specs)
-        replay.restore_specs(self.candidate, specs)
-        module = replay.runner()
+        for tree in (self.base, self.candidate):
+            (tree / 'test').mkdir()
+            (tree / 'test/original.mjs').write_text(specs['test/original.mjs'], encoding='utf-8')
+        (self.candidate / 'test/original.mjs').write_text("throw Error('not the frozen spec');", encoding='utf-8')
         frozen = {"checks": {"answer.mjs": (self.oracle / "answer.mjs").read_text(encoding="utf-8")},
                   "specs": specs, "required": ["answer"], "maintenance": [], "fixes": ["answer"],
                   "baseline_required": ["baseline"]}
-        frozen["digest"] = module.oracle_digest(frozen)
+        frozen['digest'] = outcome_run.oracle_digest(frozen)
         (self.root / "key.json").write_text(json.dumps({"oracle": frozen}), encoding="utf-8")
-        verdict, _ = replay.execute_attempt(self.task, self.candidate, self.image, 30, frozen)
+        verdict, _ = native('outcome-replay-attempt', payload={
+            'candidate': rel(self.candidate), 'oracle': rel(self.oracle), 'image': self.image,
+            'timeout': 30, 'frozen': frozen,
+        })
         self.assertTrue(verdict["approved"])
+        self.assertEqual((self.candidate / 'test/original.mjs').read_text(encoding='utf-8'),
+                         "throw Error('not the frozen spec');")
         self.measurements.write_text(json.dumps({"1": {"hidden": verdict}}), encoding="utf-8")
         self.seal()
-        self.assertTrue(replay.replay_attempt(self.receipt)["baseline_preserved"])
+        self.assertTrue(replay_attempt(self.receipt)["baseline_preserved"])
         (self.candidate / "test" / "original.mjs").write_text("throw Error('candidate replacement');")
         with self.assertRaisesRegex(ValueError, "inputs changed"):
-            replay.replay_attempt(self.receipt)
+            replay_attempt(self.receipt)
+
+    def test_native_runner_refuses_unstaged_candidate_and_staged_metadata(self):
+        tests = oracle_tests(self.oracle)
+        with self.assertRaisesRegex(ValueError, 'expected a replay staging directory'):
+            native_container(self.candidate, self.oracle, self.image, 10, tests)
+        with staged_project(self.candidate) as staged:
+            (staged / 'nested').mkdir()
+            (staged / 'nested/.git').write_text('runtime metadata', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'runtime metadata in staged replay input'):
+                native_container(staged, self.oracle, self.image, 10, tests)
 
     def test_output_flood_fails_closed(self):
         (self.oracle / "answer.mjs").write_text(
             "process.stdout.write('x'.repeat(5*1024*1024));", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "output exceeds"):
-            replay.run_isolated(self.candidate, self.oracle, self.image, 10)
+            run_isolated(self.candidate, self.oracle, self.image, 10)
 
     def test_timeout_removes_container(self):
         (self.oracle / "answer.mjs").write_text("setInterval(()=>{},1000);", encoding="utf-8")
-        with self.assertRaises(TimeoutError):
-            replay.run_isolated(self.candidate, self.oracle, self.image, 1)
-        names = replay.docker(["ps", "-a", "--filter",
-                               f"label=dmb.replay.project={replay.digest(str(self.candidate))}",
-                               "--format", "{{.Names}}"])
-        self.assertEqual(names.stdout.strip(), "")
+        with staged_project(self.candidate) as staged:
+            with self.assertRaises(TimeoutError):
+                unpack_tap(native_container(staged, self.oracle, self.image, 1, oracle_tests(self.oracle)))
+            names = subprocess.run(['docker', 'ps', '-a', '--filter',
+                                    f'label=dmb.replay.project={digest(str(staged))}', '--format', '{{.Names}}'],
+                                   capture_output=True, encoding='utf-8', check=True, timeout=30)
+            self.assertEqual(names.stdout.strip(), "")
 
 
 if __name__ == "__main__":

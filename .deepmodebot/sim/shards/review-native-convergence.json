@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Rereview still requires Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 25,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "00cff62379d7cd5dcbecf35b1f123f2c25c6a047bcf6ca79bd3c6840b4ea580a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 25,
+    "what": "Port offline review convergence without launching external verifiers"
+  },
+  "name": "Rereview still requires Python",
+  "opened_round": 1,
+  "problem_id": "P-1b718b63",
+  "proposal_id": "review-native-convergence",
+  "schema_version": 1
+}

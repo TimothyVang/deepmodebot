@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Public replay entry point still sequences Rust commands in Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/outcome/replay.py",
+      "evals/outcome/test_replay.py",
+      "evals/outcome/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "b7d339fa5afbf4a77da96d2429ad86e3abba0bcc7b4b832d6ee24d6f3dde9ead",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Drive receipt sealing and verification from the Rust CLI"
+  },
+  "name": "Public replay entry point still sequences Rust commands in Python",
+  "opened_round": 1,
+  "problem_id": "P-bcd376a2",
+  "proposal_id": "replay-native-delivery",
+  "schema_version": 1
+}

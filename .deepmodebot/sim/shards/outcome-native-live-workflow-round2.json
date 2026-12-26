@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "outcome-live-launch",
+    "cause_key": "Workflow guidance selects the deprecated Python evaluator directly",
+    "domain": "evals",
+    "files": [
+      "evals/workflows/README.md",
+      "evals/workflows/scenarios.json"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "18e390bc2bf0047bd43f625f6ceb73cb63aa1783f7a9460a49e129d3da9c9c2b",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Drive workflow outcome evidence through native live evaluator commands"
+  },
+  "name": "Workflow guidance selects the deprecated Python evaluator directly",
+  "opened_round": 2,
+  "problem_id": "P-35d75d87",
+  "proposal_id": "outcome-native-live-workflow-round2",
+  "schema_version": 1
+}

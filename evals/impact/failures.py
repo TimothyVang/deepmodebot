@@ -19,6 +19,10 @@ import tempfile
 import threading
 import time
 
+ROOT = Path(__file__).resolve().parents[2]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
 MAX_BYTES = 1024 * 1024
 MAX_ASSERTIONS = 64
 TIMEOUT = 10
@@ -224,34 +228,37 @@ def task_row(db, task):
     return row
 
 
+def _read_diagnostic(store, action, *options):
+    from evals.impact.run import dmb_command
+    try:
+        process = subprocess.run([*dmb_command(), 'verify-control', 'impact-failures', '--root', str(ROOT),
+                                  '--store', str(Path(store).absolute()), action, *options],
+                                 capture_output=True, encoding='utf-8', timeout=30)
+    except subprocess.TimeoutExpired:
+        raise sqlite3.OperationalError('native failure diagnostics timed out') from None
+    except OSError:
+        raise OSError('unable to launch native failure diagnostics') from None
+    if not process.returncode:
+        return json.loads(process.stdout)
+    try:
+        error = json.loads(process.stderr)['error']
+    except (ValueError, KeyError, TypeError):
+        raise ValueError('native failure diagnostics unavailable') from None
+    kinds = {'FileNotFoundError': FileNotFoundError, 'ValueError': ValueError, 'OSError': OSError,
+             'OperationalError': sqlite3.OperationalError, 'DatabaseError': sqlite3.DatabaseError}
+    detail = 'unsupported failure store schema' if action == 'summary' else 'invalid failure store or unknown task'
+    raise kinds.get(error, ValueError)(detail)
+
+
 def task_summary(store, task):
-    with database(store) as db:
-        row = task_row(db, task)
-        counts = db.execute('SELECT count(*),count(DISTINCT project) FROM events WHERE fingerprint=?',
-                            (row['fingerprint'],)).fetchone()
-        related = [r[0] for r in db.execute('SELECT task FROM counterexamples WHERE fingerprint=? ORDER BY task',
-                                          (row['fingerprint'],))]
-        return {'task': task, 'fingerprint': row['fingerprint'], 'occurrences': counts[0],
-                'projects': counts[1], 'recurring': counts[0] > 1, 'cross_project': counts[1] > 1,
-                'status': 'green' if row['green'] else 'confirmed' if row['red'] else 'triage',
-                'counterexamples': related,
-                'coverage': 'live-artifact-contract' if row['producer'] else 'artifact-contract'}
+    return _read_diagnostic(store, 'task', f'--task={task}')
 
 
 def summary(store: Path) -> dict:
-    """Dashboard contract. Aggregates only; never return feedback, paths, argv or artifact values."""
     if not Path(store).exists():
-        return dict(escaped_defects=0, recurring=0, counterexamples=0, events=0,
-                    cross_project=0, confirmed=0, regressions=0)
-    with database(store) as db:
-        count = lambda query: db.execute(query).fetchone()[0]
-        return {'escaped_defects': count('SELECT count(DISTINCT task) FROM escapes'),
-                'recurring': count('SELECT count(*) FROM (SELECT fingerprint FROM events GROUP BY fingerprint HAVING count(*)>1)'),
-                'cross_project': count('SELECT count(*) FROM (SELECT fingerprint FROM events GROUP BY fingerprint HAVING count(DISTINCT project)>1)'),
-                'counterexamples': count('SELECT count(*) FROM counterexamples'),
-                'events': count('SELECT count(*) FROM events'),
-                'confirmed': count('SELECT count(*) FROM tasks WHERE red IS NOT NULL'),
-                'regressions': count('SELECT count(*) FROM tasks WHERE green IS NOT NULL')}
+        return dict.fromkeys(('escaped_defects', 'recurring', 'cross_project', 'counterexamples',
+                              'events', 'confirmed', 'regressions'), 0)
+    return _read_diagnostic(store, 'summary')
 
 
 def validate_oracle(assertions):

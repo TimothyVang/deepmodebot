@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Reports spawn one process per saved verdict",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 27,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "8c23b906e433488080e3d7ca41ad47b6fb8f7cc2baff0096b23abd986e3251b9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 27,
+    "what": "Batch rechecks without accumulating an entire experiment of TAP logs"
+  },
+  "name": "Reports spawn one process per saved verdict",
+  "opened_round": 1,
+  "problem_id": "P-5f292ece",
+  "proposal_id": "impact-native-tap-batch",
+  "schema_version": 1
+}

@@ -1,22 +1,22 @@
 # Review-quality evaluator
 
-The evaluator runs sealed, read-only reviews through `omp -p` and scores independently adjudicated findings. It is standard-library Python around the existing `omp` CLI. It makes no GitHub writes, downloads no source itself, and executes no corpus code. Prompts and raw outputs live under `.scratch/review-runs/`.
+The native evaluator runs sealed, read-only reviews through `omp -p` and scores independently adjudicated findings. It makes no GitHub writes, downloads no source itself, and executes no corpus code during review. Prompts and raw outputs live under `.scratch/review-runs/`. Offline reproduction is a separate, operator-approved command.
 
 ## Prepare, run, adjudicate, score
 
-From the repository root in a POSIX-compatible shell:
+From the repository root in a POSIX-compatible shell, with `MODEL` set to an explicit OAuth-backed `PROVIDER/MODEL`:
 
 ```bash
-python evals/review/run.py prepare
+dmb verify-control review-prepare
 STAMP=$(date +%Y%m%d-%H%M%S)
 RUN=.scratch/review-runs/$STAMP/run.json
 ADJ=.scratch/review-runs/$STAMP/adjudication.json
-python evals/review/run.py run --model openai-codex/gpt-6-astra --mode diff-only --split calibration --out "$RUN"
-python evals/review/run.py adjudicate "$RUN" --out "$ADJ"
+dmb verify-control review-run --model "$MODEL" --mode diff-only --split calibration --out "$RUN"
+dmb verify-control review-adjudicate "$RUN" --out "$ADJ"
 # Independently inspect source evidence for each finding. Set adjudication to true_positive only for a verified,
 # unique expected bug; set maps_to to that bug ID. Set unsupported and duplicate findings to false_positive.
 # Add a short evidence-based rationale to every adjudicated finding, save the worksheet, then:
-python evals/review/run.py score "$RUN" "$ADJ"
+dmb verify-control review-score "$RUN" "$ADJ"
 ```
 
 `diff-only` is the neutral baseline: it applies the production sealed reviewer prompt to the source patch without repository context. `enriched` uses the same prompt and patch plus that case's pinned bounded source packet.
@@ -32,7 +32,7 @@ Malformed finding field types, including array or object severities, fail the in
 `--mode enriched` uses a separately pinned git-object packet for each case, never one unrelated context for the whole corpus:
 
 ```bash
-python evals/review/run.py run --model openai-codex/gpt-6-astra --mode enriched --split calibration --context-repos-dir .scratch/review-context --out .scratch/review-runs/enriched.json
+dmb verify-control review-run --model "$MODEL" --mode enriched --split calibration --context-repos-dir .scratch/review-context --out .scratch/review-runs/enriched.json
 ```
 
 Before that optional command, prepare local Git object repositories under `.scratch/review-context/{pytest,requests,django}` with the exact commit IDs pinned in each case's `context`. Bug packets read the pre-fix commit; paired clean packets read the fix commit. The evaluator never checks out or executes those files.
@@ -60,11 +60,15 @@ Precision, expected-bug recall, clean-case false-positive rate, missed bugs and 
 
 Reproduction and scoring require the reviewed case's `context_bindings` entry to name the exact `base` and `head` commits. A diff-only run without pinned revisions can still be adjudicated, but cannot supply reproduction evidence.
 
-Use `python -B evals/review/run.py <command> --help`. `reproduce` binds the case, finding, base, head and typed probes to an operator-supplied SHA-256. An external consumer verifier needs a separate approval and a pinned script outside the reviewed repository. Run only trusted verifiers. Repeated observations must distinguish base and head. An unavailable or unstable probe is not a resolution.
+Use `dmb verify-control review-reproduce --help`. The command binds the case, finding, base, head and typed probes to an operator-supplied SHA-256. An external consumer verifier needs a separate approval and a pinned script outside the reviewed repository. Run only trusted verifiers. Repeated observations must distinguish base and head. An unavailable or unstable probe is not a resolution. The command exits 0 when reproduced or fixed, 1 when blocked or inconclusive, and 2 for invalid or unauthorized input. `--out` saves a new receipt under `.scratch` and never overwrites an existing file.
 
-`reliability` combines adjudication with verified reproductions. `bind-change` records patch and file identities, context and tool dependencies. Supply explicit per-file dependencies with `--file-dependencies`, including an empty list only for genuinely independent files. `incremental` carries a diagnostic only on matching dependencies and unchanged content, never a vote. `rereview` tracks open blockers, verified fixes, scope changes and the round limit. A stale binding cannot authorize a merge.
+`dmb verify-control review-reliability RUN ADJUDICATION --reproduction RECEIPT` combines adjudication with verified reproductions. Repeat `--reproduction` to supply multiple receipts. `dmb verify-control review-bind-change --repo DIR --base OID --head OID --dependencies FILE` records patch and file identities, context and tool dependencies. Supply explicit per-file dependencies with `--file-dependencies`, including an empty list only for genuinely independent files. Use `dmb verify-control review-incremental --previous OLD.json --binding NEW.json --findings FINDINGS.json` for incremental planning. Only unchanged regular-file diagnostics with matching dependencies can carry, never votes. A stale binding cannot authorize a merge.
 
-Static probes are diagnostic only. To reproduce or resolve a finding, authorize a consumer with `schema: 1`, `script`, `script_sha256`, `test_id`, `finding_sha256`, `base` and `head`. The script receives `--worktree` and `--test-id` and returns one JSON object with `schema: 1`, matching `test_id` and boolean `passed`. A changed static assertion cannot substitute for the behavioral transition.
+Generate review bindings with Git 2.43 or newer, in a trusted local repository. Patch hashes use attributes from the reviewed head instead of the checkout. For cross-machine comparisons, use the same Git version and repository-local attribute configuration, including `.git/info/attributes` if present.
+
+Use `dmb verify-control review-rereview --previous OLD.json --binding NEW.json --findings FINDINGS.json --scope PATH` to check convergence. Repeat `--scope` and `--resolution` as needed. The command exits 0 when converged, 1 when review remains open, and 2 for invalid inputs. The `--stdin` JSON form also accepts an empty scope, which disallows all changed paths.
+
+Static probes are diagnostic only. To reproduce or resolve a finding, authorize a consumer with `schema: 1`, `script`, `script_sha256`, `test_id`, `finding_sha256`, `base` and `head`. The script receives `--worktree` and `--test-id` and returns one JSON object with `schema: 1`, matching `test_id` and boolean `passed`. A changed static assertion cannot substitute for the behavioral transition. Python is required only for the external Python consumer and `python_compiles` subject checks; native text and JSON probes need no interpreter.
 
 ## Corpus provenance and limitations
 

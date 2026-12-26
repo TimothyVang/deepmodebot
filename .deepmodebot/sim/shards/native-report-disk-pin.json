@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Disk report accepts a caller-supplied pin independent of the selected directory",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/impact_summary.rs",
+      "native/crates/dmb-tools/src/impact_grade.rs",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 12,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "58211c615ec69748743c51ee4e6e3e77ffbdb90e6c948eae8985a3ee330a6794",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Read the report pin from the evidence run directory"
+  },
+  "name": "Disk report accepts a caller-supplied pin independent of the selected directory",
+  "opened_round": 1,
+  "problem_id": "P-e4e0a02a",
+  "proposal_id": "native-report-disk-pin",
+  "schema_version": 1
+}

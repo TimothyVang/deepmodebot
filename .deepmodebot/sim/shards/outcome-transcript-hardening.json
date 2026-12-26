@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Equivalent path spellings bypass transcript scrub",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "d5579b19be2d678157f1378e93c74542e34b1565b951f480adc79ef60371b1d8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Handle mixed Windows transcript paths and redact explicit reply skill references"
+  },
+  "name": "Equivalent path spellings bypass transcript scrub",
+  "opened_round": 1,
+  "problem_id": "P-1b3cf2d0",
+  "proposal_id": "outcome-transcript-hardening",
+  "schema_version": 1
+}

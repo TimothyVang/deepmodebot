@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Stored verdict comparisons still execute in the Python adapter",
+    "domain": "verification",
+    "files": [
+      "evals/impact/run.py",
+      "native/crates/dmb-tools/src/impact_grade.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 27,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "48cffd803ee7d53974530ab9a661b7d7303c75443f02aa0cd612e0e042031265",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 27,
+    "what": "Move grade evidence comparison into the native grader"
+  },
+  "name": "Stored verdict comparisons still execute in the Python adapter",
+  "opened_round": 1,
+  "problem_id": "P-f6a358ff",
+  "proposal_id": "impact-native-tap-recheck",
+  "schema_version": 1
+}

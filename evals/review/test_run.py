@@ -1,16 +1,39 @@
 import copy
-import importlib.util
+import hashlib
 import json
-import unittest
 import os
-import tempfile
 from pathlib import Path
-from types import SimpleNamespace
+import shutil
+import subprocess
+import unittest
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("review_eval", Path(__file__).with_name("run.py"))
-review_eval = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(review_eval)
+ROOT = Path(__file__).resolve().parents[2]
+CORPUS = Path(__file__).with_name("cases-v2.json")
+
+
+def _dmb_cmd():
+    exe = os.environ.get("DMB_BIN") or shutil.which("dmb")
+    return [exe] if exe else ["node", str(ROOT / "bin" / "deepmodebot.mjs")]
+
+
+def json_digest(value):
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def load_corpus():
+    source = CORPUS.read_text(encoding="utf-8")
+    native("review-prepare", "--corpus", "-", payload=source)
+    return json.loads(source)
+
+
+def native(*args, payload):
+    result = subprocess.run([*_dmb_cmd(), "verify-control", *args], input=payload, capture_output=True,
+                            encoding="utf-8", timeout=30, check=False)
+    if result.returncode != 0:
+        raise ValueError(result.stderr.strip().removeprefix("error: "))
+    return result.stdout
 
 
 def finding(fid, file="src/a.py", line=12):
@@ -20,7 +43,7 @@ def finding(fid, file="src/a.py", line=12):
 
 def worksheet(case_id, status, error, findings, expected, decisions):
     return {"case_id": case_id, "status": status, "error": error, "expected_bugs": expected,
-            "findings": [{"finding": f, "finding_sha256": review_eval.finding_digest(f), **d}
+            "findings": [{"finding": f, "finding_sha256": json_digest(f), **d}
                          for f, d in zip(findings, decisions)]}
 
 
@@ -34,7 +57,7 @@ class ScoringBehaviorTests(unittest.TestCase):
         ]}
         self.run = {"model_requested": "model-a", "model_observed": ["provider/model-a"],
                     "cli": {"version": "18.19.0", "sha256": "cli-hash"}, "mode": "diff-only",
-                    "settings": ["--no-tools"], "corpus_sha256": review_eval.json_digest(self.corpus),
+                    "settings": ["--no-tools"], "corpus_sha256": json_digest(self.corpus),
                     "results": [
                         {"case_id": "bug", "status": "valid", "findings": [finding("F1"), finding("F2", line=30), finding("F3", line=40)]},
                         {"case_id": "clean", "status": "valid", "findings": [finding("F1", "src/clean.py")]},
@@ -56,7 +79,10 @@ class ScoringBehaviorTests(unittest.TestCase):
                     ]}
 
     def score(self, run=None, adj=None, corpus=None):
-        return review_eval.score_data(run or self.run, adj or self.adj, corpus or self.corpus, "run-hash")
+        return json.loads(native("review-score", "--stdin", payload=json.dumps({
+            "run": run or self.run, "adjudication": adj or self.adj, "corpus": corpus or self.corpus,
+            "run_digest": "run-hash",
+        }, ensure_ascii=False)))
 
     def test_duplicate_unmapped_and_clean_findings_are_false_positives(self):
         score = self.score()
@@ -100,10 +126,30 @@ class ScoringBehaviorTests(unittest.TestCase):
         adj = copy.deepcopy(self.adj)
         added = finding("invented")
         adj["cases"][0]["findings"].append(
-            {"finding": added, "finding_sha256": review_eval.finding_digest(added),
+            {"finding": added, "finding_sha256": json_digest(added),
              "maps_to": None, "adjudication": "false_positive", "rationale": "unsupported"})
         with self.assertRaises(ValueError):
             self.score(adj=adj)
+
+    def test_scoring_rejects_duplicate_run_cases(self):
+        duplicate_run = {**self.run, "results": self.run["results"] + self.run["results"][:1]}
+        duplicate_adj = {**self.adj, "cases": self.adj["cases"] + self.adj["cases"][:1]}
+        with self.assertRaisesRegex(ValueError, 'duplicate run case: bug'):
+            self.score(run=duplicate_run, adj=duplicate_adj)
+
+    def test_scoring_rejects_self_consistent_invalid_labels(self):
+        for index, labels, error in ((0, ['b1', 'b1'], 'expected bug labels must be globally unique'),
+                                     (1, ['clean-label'], 'clean control has expected bug labels')):
+            with self.subTest(index=index):
+                corpus = copy.deepcopy(self.corpus)
+                corpus['cases'][index]['expected_bugs'] = labels
+                digest = json_digest(corpus)
+                run = {**self.run, 'corpus_sha256': digest}
+                adj = copy.deepcopy(self.adj)
+                adj['corpus_sha256'] = digest
+                adj['cases'][index]['expected_bugs'] = labels
+                with self.assertRaisesRegex(ValueError, error):
+                    self.score(run=run, adj=adj, corpus=corpus)
 
     def test_mutated_finding_status_or_expected_labels_are_rejected(self):
         for mutate in ("finding", "status", "labels"):
@@ -131,7 +177,7 @@ class ScoringBehaviorTests(unittest.TestCase):
 
     def test_zero_denominators_are_unavailable(self):
         corpus = {"cases": [{"id": "bug", "kind": "bug", "expected_bugs": ["b"]}]}
-        run = {**self.run, "corpus_sha256": review_eval.json_digest(corpus),
+        run = {**self.run, "corpus_sha256": json_digest(corpus),
                "results": [{"case_id": "bug", "status": "valid", "findings": []}]}
         adj = {**self.adj, "corpus_sha256": run["corpus_sha256"],
                "cases": [worksheet("bug", "valid", None, [], ["b"], [])]}
@@ -140,95 +186,70 @@ class ScoringBehaviorTests(unittest.TestCase):
         self.assertIsNone(score["clean_case_false_positive_rate"])
         self.assertEqual(score["bug_recall"], 0.0)
 
-    def test_production_fenced_response_and_malformed_json(self):
-        self.assertEqual(review_eval.parse_findings('Summary.\n```json\n{"findings": []}\n```'), [])
-        with self.assertRaises(json.JSONDecodeError):
-            review_eval.parse_findings("not json")
-        with self.assertRaises(ValueError):
-            review_eval.parse_findings('{"findings":[{"file":"a.py"}]}')
-        for severity in ([], {}, None, 1):
-            with self.subTest(severity=severity), self.assertRaises(ValueError):
-                review_eval.parse_findings(json.dumps({"findings": [
-                    {**finding("invalid"), "severity": severity},
-                ]}))
 
-class InterruptedRunTests(unittest.TestCase):
-    def test_interruption_retains_completed_started_and_pending_cases(self):
-        root = review_eval.ROOT / ".scratch/tmp"
-        root.mkdir(parents=True, exist_ok=True)
-        corpus = review_eval.load_corpus()
-        selected = [c for c in corpus["cases"] if c["split"] == "calibration"][:3]
-        seal = SimpleNamespace(NO_DISCOVERY="", SYSTEM="synthetic", omp_oauth_credentials=lambda model: {"synthetic"})
+class NativeReviewAdmissionTests(unittest.TestCase):
+    def test_enriched_mode_requires_pinned_context_directory(self):
+        for options, error in (([], "requires --context-repos-dir"),
+                               (["--context-repos-dir", "evals/review"], "must be beneath")):
+            result = subprocess.run([*_dmb_cmd(), "verify-control", "review-run", "--model", "test/model",
+                                     "--mode", "enriched", *options], capture_output=True, encoding="utf-8", timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(error, result.stderr)
+            self.assertEqual(result.stdout, "")
 
-        def attempt(case, *args):
-            if case["id"] == selected[1]["id"]:
-                raise KeyboardInterrupt
-            return {"case_id": case["id"], "status": "valid", "findings": [], "model_observed": "synthetic"}
+    def test_review_output_cannot_escape_the_evidence_directory(self):
+        result = subprocess.run([*_dmb_cmd(), "verify-control", "review-run", "--model", "test/model",
+                                 "--out", "evals/review/cases-v2.json"], capture_output=True, encoding="utf-8", timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("must be beneath", result.stderr)
+        self.assertEqual(result.stdout, "")
 
-        with tempfile.TemporaryDirectory(dir=root) as tmp, patch.dict(os.environ):
-            out = Path(tmp) / "run.json"
-            args = SimpleNamespace(corpus=str(review_eval.CORPUS), split="calibration",
-                                   only=[c["id"] for c in selected], timeout=1, max_cost=1,
-                                   context_repos_dir=None, mode="diff-only", out=str(out), model="synthetic")
-            with patch.object(review_eval, "SCRATCH", Path(tmp)), \
-                    patch.object(review_eval.shutil, "which", return_value="synthetic"), \
-                    patch.object(review_eval, "version_info", return_value={}), \
-                    patch.object(review_eval, "load_seal", return_value=seal), \
-                    patch.object(review_eval, "load_reviewer", return_value=None), \
-                    patch.object(review_eval, "run_case", side_effect=attempt):
-                with self.assertRaises(KeyboardInterrupt):
-                    review_eval.run(args)
-            saved = json.loads(out.read_text())
-            self.assertEqual([r["status"] for r in saved["results"]], ["valid", "interrupted", "pending"])
-            self.assertEqual([r["case_id"] for r in saved["results"]], [c["id"] for c in selected])
-            self.assertEqual(saved["model_observed"], ["synthetic"])
-
-
-
-class BudgetBoundaryTests(unittest.TestCase):
     def test_nonfinite_and_nonpositive_caps_fail_before_launch(self):
-        for cap in (float("nan"), float("inf"), float("-inf"), 0, -1):
-            args = SimpleNamespace(corpus=review_eval.CORPUS, split="calibration", only=[],
-                                   timeout=30, max_cost=cap)
-            with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, "positive and finite"):
-                review_eval.run(args)
+        for cap in ("nan", "inf", "-inf", "0", "-1"):
+            result = subprocess.run([*_dmb_cmd(), "verify-control", "review-run", "--model", "test/model",
+                                     "--max-cost", cap, "--corpus", "nonexistent.json"],
+                                    capture_output=True, encoding="utf-8", timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("positive and finite", result.stderr)
+            self.assertEqual(result.stdout, "")
 
 
 class CorpusContextTests(unittest.TestCase):
     def test_case_ids_cannot_escape_or_use_reserved_directories(self):
-        corpus = review_eval.load_corpus()
+        corpus = load_corpus()
         for identifier in ("../previous", "/absolute", "C:\\outside", "a/b", "a\\b",
                            ".", "", "CON", "com1", [], None):
             corpus["cases"][0]["id"] = identifier
             with self.subTest(identifier=identifier), \
                     patch.object(Path, "read_text", return_value=json.dumps(corpus)), \
                     self.assertRaisesRegex(ValueError, "portable directory slugs"):
-                review_eval.load_corpus()
+                load_corpus()
 
     def test_case_ids_cannot_collide_on_case_insensitive_filesystems(self):
-        corpus = review_eval.load_corpus()
+        corpus = load_corpus()
         corpus["cases"][1]["id"] = corpus["cases"][0]["id"].upper()
         with patch.object(Path, "read_text", return_value=json.dumps(corpus)), \
                 self.assertRaisesRegex(ValueError, "duplicate case id"):
-            review_eval.load_corpus()
+            load_corpus()
 
     def test_forward_patch_can_have_bugs_but_cannot_use_unrelated_context(self):
-        corpus = review_eval.load_corpus()
+        corpus = load_corpus()
         forward = next(c for c in corpus["cases"]
                        if c["input_direction"] == "forward-repair" and c["kind"] == "bug")
         self.assertTrue(forward["expected_bugs"])
         forward["context"]["head"] = "0" * 40
         with patch.object(Path, "read_text", return_value=json.dumps(corpus)):
             with self.assertRaisesRegex(ValueError, "immutable forward and reverse"):
-                review_eval.load_corpus()
+                load_corpus()
 
-    def test_context_coverage_exposes_included_files_and_omissions(self):
-        packet = ("--- src/module.py (head " + "a" * 40 + ", blob " + "b" * 40
-                  + ", 3 bytes, changed) ---\nsource\n\nOMISSIONS:\n- src/large.py: byte limit")
-        files, omissions = review_eval.context_coverage(packet)
-        self.assertEqual(files, ["src/module.py"])
-        self.assertEqual(omissions, ["- src/large.py: byte limit"])
-        self.assertEqual(review_eval.context_coverage("OMISSIONS: none")[0], [])
+    def test_live_run_rejects_mismatched_split_before_dispatch(self):
+        result = subprocess.run([*_dmb_cmd(), "verify-control", "review-run", "--model", "test/model",
+                                 "--split", "holdout", "--only", "pytest-indirect-fixture-param-clean"],
+                                capture_output=True, encoding="utf-8", timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unknown or other-split", result.stderr)
+        self.assertEqual(result.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Separate task and subtree reads could bind inconsistent bytes",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_replay.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "838b6bdb3377142f1687b817657027f617590af1a8fd2cc62e581a8cb1ad0d0e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Validate overlap between whole-task and component snapshots before sealing"
+  },
+  "name": "Separate task and subtree reads could bind inconsistent bytes",
+  "opened_round": 1,
+  "problem_id": "P-cc5b6d50",
+  "proposal_id": "replay-binding-consistency",
+  "schema_version": 1
+}

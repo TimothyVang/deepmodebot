@@ -20,10 +20,16 @@ Read `evals/workflows/README.md`, choose a journey and invoke deepmodebot throug
 
 Preconditions: `dmb verify-control doctor` passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
 
-Run `dmb verify-control run --id workflows-help workflows --help`. Follow the documented validate/prepare/capture/collect/report sequence. Use explicit models, isolated context and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
+Run `dmb verify-control run --id workflows-inventory workflows -- validate` to check the inventory and `dmb verify-control workflows-report` to summarize its evidence without Python. To capture a report receipt, use `dmb verify-control run --id workflows-summary workflows -- report`.
+Prepare with `dmb verify-control workflows-prepare SCENARIO --id ID --ref COMMIT`, capture with `dmb verify-control workflows-capture`, and collect with `dmb verify-control workflows-collect --id ID --assessment FILE`. Collection checks captured artifacts in Rust. Only the handoff probe uses Python to run the candidate's Python behavior and regression tests on a disposable copy.
+For a journey, use explicit models, isolated context, and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
 Inspect the newly collected `checks.json`, its capture and scenario bindings, and its retained evidence. A prewritten passing receipt must not rescue a failing artifact. The independent assessment remains required.
 Verify capture `input_snapshot` chains and schema-version-2 result metadata. Older unbound passes remain invalid.
 Inspect candidate code before executing probes; environment scrubbing is not a host sandbox.
+
+Run `dmb verify-control workflows-check-live --json --strict` to compare the pinned workflow inventory with live GitHub trees through the logged-in `gh` CLI. Exit 1 means drift; exit 2 means the comparison failed. The check does not refresh the pinned inventory.
+
+Run `dmb verify-control workflows-refresh --out .scratch/workflow-refresh` with a new output directory. Verify that every refreshed row binds to its snapshot commit, new workflows without mappings stay blocked, and a second run at the same path refuses to overwrite the preview.
 
 ## Source-backed procedure probes
 

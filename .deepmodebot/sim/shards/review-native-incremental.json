@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Review incremental falls through to Python",
+    "domain": "verification",
+    "files": [
+      "native/crates/dmb-tools/src/review_score.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [],
+    "proposal_sha256": "e323275afca1fc7bf7e50d3b58c7a289bb542891021dd7dbdd7e383ff83fa6a7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Run incremental review planning in native verify-control dispatch"
+  },
+  "name": "Review incremental falls through to Python",
+  "opened_round": 1,
+  "problem_id": "P-4e7dc65c",
+  "proposal_id": "review-native-incremental",
+  "schema_version": 1
+}

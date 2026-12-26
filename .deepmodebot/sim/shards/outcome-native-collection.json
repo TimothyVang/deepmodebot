@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Outcome collection still delegates transcript contamination and native stage coordination to Python",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/outcome_audit.rs",
+      "native/crates/dmb-tools/src/outcome_events.rs",
+      "native/crates/dmb-tools/src/outcome_setup.rs",
+      "native/crates/dmb-tools/src/outcome_freeze.rs",
+      "native/crates/dmb-tools/src/outcome_judge_scores.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "native/crates/dmb-tools/src/lib.rs",
+      "evals/outcome/test_run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "034396dfbd81a28ae43258d329e4266e7878d1de2528c72e2bf73d59d40d59fd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Run outcome collection and transcript path auditing entirely in Rust"
+  },
+  "name": "Outcome collection still delegates transcript contamination and native stage coordination to Python",
+  "opened_round": 1,
+  "problem_id": "P-6f06f13d",
+  "proposal_id": "outcome-native-collection",
+  "schema_version": 1
+}

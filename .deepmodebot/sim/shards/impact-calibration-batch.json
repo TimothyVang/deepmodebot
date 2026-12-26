@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Per-model CLI startup dominates lightweight calibration",
+    "domain": "evals",
+    "files": [
+      "native/crates/dmb-tools/src/impact_calibration.rs",
+      "native/crates/dmb-tools/src/dev_tools.rs",
+      "evals/impact/portfolio.py",
+      "evals/impact/run.py"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 25,
+    "policy": "native-runtime",
+    "predicted": [],
+    "proposal_sha256": "7a9963a41e73f1004076fb075c64ba6b953e1d945721d9ce4c4cd1f53f199014",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 25,
+    "what": "Batch native calibration cohorts"
+  },
+  "name": "Per-model CLI startup dominates lightweight calibration",
+  "opened_round": 1,
+  "problem_id": "P-5a727231",
+  "proposal_id": "impact-calibration-batch",
+  "schema_version": 1
+}

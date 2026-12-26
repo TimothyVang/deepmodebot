@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "review-offline",
+    "cause_key": "Review guide does not distinguish native offline operations from Python orchestration",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [
+      "review-offline"
+    ],
+    "missed": [],
+    "passed": 0,
+    "policy": "native-validation",
+    "predicted": [
+      "review-offline"
+    ],
+    "proposal_sha256": "124489eca5a0cda52bdf4eaff4ba41c7853e6ee63b8d38dc3319ec6864f38877",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Point offline review preparation, worksheet and score verification at native commands"
+  },
+  "name": "Review guide does not distinguish native offline operations from Python orchestration",
+  "opened_round": 1,
+  "problem_id": "P-8adaace7",
+  "proposal_id": "native-review-offline",
+  "schema_version": 1
+}
