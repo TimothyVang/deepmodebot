@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "spec-to-100-and-local-pr-review-hardening",
+    "cause_key": "P-24bf16fc",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/frontdoor.rs",
+      "native/crates/dmb-hooks/src/claude.rs",
+      "native/crates/dmb-hooks/src/omp.rs",
+      "native/crates/dmb-orchestrate/src/translator/context_rot.rs",
+      "native/crates/dmb-orchestrate/src/translator/domain_500.rs",
+      "native/crates/dmb-orchestrate/src/translator/meta_prompt.rs",
+      "native/crates/dmb-orchestrate/src/translator/signature.rs",
+      "native/crates/dmb-state/src/scope_contract.rs",
+      "native/crates/dmb-studio/src/api/mod.rs",
+      "native/crates/dmb-studio/src/api/translator_canvas.rs",
+      "native/crates/dmb-studio/src/arena.rs",
+      "native/crates/dmb-studio/src/cli_runner.rs",
+      "native/crates/dmb-studio/src/lib.rs",
+      "native/crates/dmb-studio/src/orchestrator.rs",
+      "native/crates/dmb-studio/src/store.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 5,
+    "policy": "deepmode-meta-translator-500-gaps-visual-canvas",
+    "predicted": [],
+    "proposal_sha256": "9e0534a87ef7166d5831c05b8ed14bc146e1fc1497527dd0b288cb088141c5f5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Harden ScopeContract fail-closed loading, worktree inheritance, and max_files/max_changed_lines budgets; enforce atomic canvas-scoped node transactions, symlink-safe media uploads/RFC-9110 Range serving, unified zero-rot handoff delivery on first harness run, honest pre-parallel git checkpoints/rollback, read-only prompt preservation, and custom signature bindings."
+  },
+  "name": "Vague user prompts reached AI harnesses untranslated without DSPy spec/syntax separation, 500-entry domain grounding, visual/video reference trees, fail-closed anchor+delta scope guards, context-rot nuking, or automated pre-parallel git checkpoints.",
+  "opened_round": 1,
+  "problem_id": "P-24bf16fc",
+  "proposal_id": "meta-prompt-translator-canvas-hardening-v2",
+  "schema_version": 1
+}

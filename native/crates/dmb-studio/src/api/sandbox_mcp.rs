@@ -220,6 +220,89 @@ pub fn mcp_tool_definitions() -> Value {
                     "command": {"type": "string"}
                 }
             }
+        },
+        {
+            "name": "translator_translate",
+            "description": "Translate a vague user prompt into a DSPy-style SpecSignature, 500 unique domain gaps/jargon/subsystems, pinned visual/video references, ScopeContract constraints, and target harness syntax.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                    "prompt": {"type": "string"},
+                    "harness": {"type": "string", "description": "omp|claude|codex|agy|direct"},
+                    "adapter": {"type": "string", "description": "harness|xml|json|chat"},
+                    "canvas_id": {"type": "string"},
+                    "signature_string": {"type": "string"}
+                }
+            }
+        },
+        {
+            "name": "canvas_inspect",
+            "description": "List Visual Vibe-Coding canvases or inspect a canvas reference image/video tree with wins/losses/improvements summary.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "canvas_id": {"type": "string"}
+                }
+            }
+        },
+        {
+            "name": "canvas_pin_node",
+            "description": "Add or update a visual/video reference node on a Visual Vibe-Coding canvas tree with wins, losses, improvements, and pin state.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["canvas_id", "label"],
+                "properties": {
+                    "canvas_id": {"type": "string"},
+                    "id": {"type": "string"},
+                    "parent_id": {"type": "string"},
+                    "label": {"type": "string"},
+                    "media_kind": {"type": "string", "description": "image|video"},
+                    "media_url": {"type": "string"},
+                    "timestamp_sec": {"type": "integer"},
+                    "status": {"type": "string", "description": "anchor|win|improved|loss|exploring"},
+                    "pinned": {"type": "boolean"},
+                    "wins": {"type": "array", "items": {"type": "string"}},
+                    "losses": {"type": "array", "items": {"type": "string"}},
+                    "improvements": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        },
+        {
+            "name": "scope_contract",
+            "description": "Get, set, or clear the Anchor + Delta + ScopeContract (.deepmodebot/scope-contract.json) enforced fail-closed by write hooks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "get|set|clear"},
+                    "contract": {"type": "object"}
+                }
+            }
+        },
+        {
+            "name": "thread_nuke_context",
+            "description": "Measure context rot, create a safety git checkpoint, mark the rotten thread nuked, and spawn a fresh zero-rot thread with a structured handoff packet.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["thread_id"],
+                "properties": {
+                    "thread_id": {"type": "string"},
+                    "canvas_id": {"type": "string"},
+                    "next_delta": {"type": "string"}
+                }
+            }
+        },
+        {
+            "name": "git_checkpoint",
+            "description": "List, create, or rollback non-destructive pre-parallel git safety checkpoints under refs/deepmodebot/checkpoints/*.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "list|create|rollback"},
+                    "label": {"type": "string"},
+                    "ref_name": {"type": "string"}
+                }
+            }
         }
     ])
 }
@@ -667,7 +750,10 @@ async fn call_mcp_tool(
                 .await?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
-        other => Err(format!("unknown tool \"{other}\"")),
+        other => match super::translator_canvas::dispatch_translator_mcp_tool(srv, other, args).await {
+            Some(res) => res,
+            None => Err(format!("unknown tool \"{other}\"")),
+        },
     }
 }
 

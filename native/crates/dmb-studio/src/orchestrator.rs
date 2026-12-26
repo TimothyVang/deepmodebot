@@ -95,6 +95,32 @@ async fn checkpoint_workspace(work_dir: &str, run_id: &str, deadline: tokio::tim
     Ok(head.output.trim().to_string())
 }
 
+fn prepare_thread_for_run(t: &ThreadRecord, thread_id: &str) -> Result<Option<String>, String> {
+    if t.status == "nuked" {
+        return Err(format!(
+            "thread `{thread_id}` was nuked due to context rot; run in its fresh successor thread instead"
+        ));
+    }
+    Ok(t.metadata
+        .get("pending_handoff_prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from))
+}
+
+fn mark_handoff_delivered(t: &mut ThreadRecord, store: &Store, had_pending: &mut bool, exit_code: i32) {
+    if !*had_pending || exit_code != 0 {
+        return;
+    }
+    *had_pending = false;
+    if let Some(obj) = t.metadata.as_object_mut() {
+        obj.remove("pending_handoff_prompt");
+        obj.insert("handoff_delivered".to_string(), json!(true));
+    }
+    let _ = store.update_thread(t);
+}
+
 fn resolve_max_attempts(requested: i32, configured: i32) -> i32 {
     if requested > 0 {
         requested.clamp(1, 20)
@@ -158,7 +184,7 @@ impl Engine {
         }
     }
 
-    fn thread_lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn thread_lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.thread_mu.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, mu| Arc::strong_count(mu) > 1);
         map.entry(thread_id.to_string())
@@ -331,6 +357,11 @@ impl Engine {
             wt_path = sb.root_path;
             base_commit = sb.base_commit;
         }
+        let mut meta_val = match metadata {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        meta_val.insert("sandbox_tier".to_string(), json!(sandbox_tier));
         let mut t = ThreadRecord {
             thread_id: tid,
             assistant_id: assistant_id.to_string(),
@@ -341,7 +372,7 @@ impl Engine {
             worktree_path: wt_path,
             base_commit,
             native_session_id: String::new(),
-            metadata,
+            metadata: Value::Object(meta_val),
             values: json!({"messages": []}),
             created_at: String::new(),
             updated_at: String::new(),
@@ -460,6 +491,8 @@ impl Engine {
             input.model.clone()
         };
 
+        let pending_handoff = prepare_thread_for_run(&t, thread_id)?;
+        let mut pending_handoff_active = pending_handoff.is_some();
         t.status = "busy".to_string();
         t.harness = resolved_harness.clone();
         if !model.is_empty() {
@@ -496,7 +529,10 @@ impl Engine {
             timestamp: String::new(),
         });
 
-        let mut prompt = input.prompt.clone();
+        let mut prompt = match pending_handoff {
+            Some(h) => format!("{h}\n\n## Current Turn Request\n{}", input.prompt),
+            None => input.prompt.clone(),
+        };
         let mut prior_fingerprints: Vec<String> = Vec::new();
         let mut prior_rejections = 0i32;
         let mut final_answer = String::new();
@@ -587,6 +623,7 @@ impl Engine {
             };
 
             if let Some(res) = &res_opt {
+                mark_handoff_delivered(&mut t, &self.store, &mut pending_handoff_active, res.exit_code);
                 all_events.extend(res.events.clone());
                 root_run.prompt_tokens += res.prompt_tokens;
                 root_run.completion_tokens += res.completion_tokens;

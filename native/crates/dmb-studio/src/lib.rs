@@ -20,6 +20,19 @@ use url::Url;
 
 pub const VERSION: &str = dmb_core::VERSION;
 
+fn resolve_effective_repo_root(explicit_repo: &str, fallback_root: &str, loaded_root: &str) -> String {
+    let chosen = if !explicit_repo.trim().is_empty() {
+        explicit_repo
+    } else if !loaded_root.trim().is_empty() && std::path::Path::new(loaded_root).is_dir() {
+        loaded_root
+    } else {
+        fallback_root
+    };
+    dmb_core::paths::real_path(std::path::Path::new(chosen))
+        .to_string_lossy()
+        .to_string()
+}
+
 pub fn boot(repo_root: &str) -> Result<Arc<api::Server>, String> {
     let root = if repo_root.is_empty() {
         std::env::current_dir()
@@ -28,7 +41,8 @@ pub fn boot(repo_root: &str) -> Result<Arc<api::Server>, String> {
     } else {
         repo_root.to_string()
     };
-    let cfg = config::RuntimeConfig::load(&root);
+    let mut cfg = config::RuntimeConfig::load(&root);
+    cfg.repo_root = resolve_effective_repo_root(repo_root, &root, &cfg.repo_root);
     boot_with_config(cfg)
 }
 
@@ -150,6 +164,46 @@ fn take_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<Strin
     Ok(args[*idx].clone())
 }
 
+fn verify_running_studio_repo(bind_check: &str, repo: &str, auth_token: &str) -> Result<(), String> {
+    if repo.trim().is_empty() {
+        return Ok(());
+    }
+    let want = dmb_core::paths::real_path(std::path::Path::new(repo));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| format!("probe running Studio on http://{bind_check}: {e}"))?;
+    let mut req = client.get(format!("http://{bind_check}/api/studio/config"));
+    if !auth_token.is_empty() {
+        req = req.header("Authorization", format!("Bearer {auth_token}"));
+    }
+    let resp = req
+        .send()
+        .map_err(|e| format!("failed to verify running Studio workspace on http://{bind_check}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Deepmode Studio on http://{bind_check} rejected workspace probe (HTTP {}); refusing to reuse an unverified workspace.",
+            resp.status()
+        ));
+    }
+    let payload = resp
+        .json::<serde_json::Value>()
+        .map_err(|e| format!("invalid Studio config response from http://{bind_check}: {e}"))?;
+    let active_repo = payload["repo_root"].as_str().unwrap_or("").trim();
+    if active_repo.is_empty() {
+        return Err(format!(
+            "Deepmode Studio on http://{bind_check} did not report a repo_root; refusing to reuse an unverified workspace."
+        ));
+    }
+    if dmb_core::paths::real_path(std::path::Path::new(active_repo)) != want {
+        return Err(format!(
+            "Deepmode Studio on http://{bind_check} is serving `{active_repo}`, not `{}`. Pass a different --addr or restart Studio for this workspace.",
+            want.display()
+        ));
+    }
+    Ok(())
+}
+
 fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("autostart") {
         return cmd_autostart(&args[1..]);
@@ -206,10 +260,13 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
     } else {
         addr.clone()
     };
+    let probe_token = config::RuntimeConfig::load(if repo.is_empty() { "." } else { &repo }).auth_token;
     if if_not_running && autostart::is_healthy(&bind_check) {
+        verify_running_studio_repo(&bind_check, &repo, &probe_token)?;
         return Ok(());
     }
     if open_ui && autostart::is_healthy(&bind_check) {
+        verify_running_studio_repo(&bind_check, &repo, &probe_token)?;
         if !no_open {
             open_browser(&format!("http://{bind_check}"));
         }
@@ -241,6 +298,7 @@ fn cmd_serve(args: &[String], open_ui: bool) -> Result<(), String> {
             repo.clone()
         };
         let mut cfg = config::RuntimeConfig::load(&root);
+        cfg.repo_root = resolve_effective_repo_root(&repo, &root, &cfg.repo_root);
         if !addr.is_empty() {
             cfg.bind_addr = addr.clone();
         }

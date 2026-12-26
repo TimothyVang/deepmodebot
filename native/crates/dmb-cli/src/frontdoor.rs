@@ -111,6 +111,8 @@ const RUN_SHORTHAND_FLAGS: &[&str] = &[
     "-c",
     "--route",
     "--no-route",
+    "--translate",
+    "--no-translate",
     "--force-gates",
     "--max-attempts",
     "--extra-arg",
@@ -157,7 +159,11 @@ pub fn resolve_deepmode_frontdoor(args: &[String]) -> FrontdoorAction {
 // Default to a small scheduling hint. Explicit routing retains the full
 // workspace intelligence packet and --no-route passes the prompt through.
 pub fn run_task(args: &[String]) -> std::process::ExitCode {
-    if args.iter().take_while(|arg| *arg != "--").any(|arg| matches!(arg.as_str(), "--route" | "--no-route")) {
+    if args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| matches!(arg.as_str(), "--route" | "--no-route"))
+    {
         return dmb_studio::cli_runner::run_with_route(args, Some(&build_autoroute_context));
     }
     let mut routed = vec!["--route".to_string()];
@@ -313,6 +319,42 @@ mod tests {
             resolve_deepmode_frontdoor(&sv(&["--bogus"])),
             FrontdoorAction::UnknownSingleToken("--bogus".into())
         );
+    }
+
+    #[test]
+    fn frontdoor_auto_translates_vague_prompts_into_500_gap_task_schema() {
+        let root = std::env::current_dir().unwrap();
+        let args = vec![
+            "--dry-run".into(),
+            "--harness".into(),
+            "auto".into(),
+            "make the boss sprite attack look better".into(),
+        ];
+        let effective = dmb_studio::cli_runner::preview_cli_effective_prompt(
+            &args,
+            &root,
+            "claude",
+            Some(&budget_context),
+        )
+        .unwrap();
+        assert!(effective.contains("Deepmode Meta-Prompt Translator"));
+        assert!(effective.contains("500 unique domain entries, harness=claude"));
+        assert!(effective.contains("Harness Execution Contract (claude)"));
+        assert!(effective.contains("<task_schema"));
+
+        let opt_out = vec![
+            "--dry-run".into(),
+            "--no-translate".into(),
+            "make the boss sprite attack look better".into(),
+        ];
+        let raw_effective = dmb_studio::cli_runner::preview_cli_effective_prompt(
+            &opt_out,
+            &root,
+            "claude",
+            Some(&budget_context),
+        )
+        .unwrap();
+        assert!(!raw_effective.contains("Deepmode Meta-Prompt Translator"));
     }
 
     #[test]

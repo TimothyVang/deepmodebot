@@ -3,6 +3,7 @@ pub mod langgraph;
 pub mod langsmith;
 pub mod memory_rules;
 pub mod sandbox_mcp;
+pub mod translator_canvas;
 
 use crate::arena;
 use crate::config::RuntimeConfig;
@@ -204,6 +205,54 @@ impl Server {
                 any(analytics_prompts::handle_studio_prompts),
             )
             .route(
+                "/api/studio/translator/translate",
+                post(translator_canvas::handle_translator_translate),
+            )
+            .route(
+                "/api/studio/canvas",
+                any(translator_canvas::handle_canvas_root),
+            )
+            .route(
+                "/api/studio/canvas/:id",
+                any(translator_canvas::handle_canvas_by_id),
+            )
+            .route(
+                "/api/studio/canvas/:id/nodes",
+                any(translator_canvas::handle_canvas_nodes_root),
+            )
+            .route(
+                "/api/studio/canvas/:id/nodes/:node_id",
+                any(translator_canvas::handle_canvas_node_by_id),
+            )
+            .route(
+                "/api/studio/canvas/:id/upload",
+                post(translator_canvas::handle_canvas_upload),
+            )
+            .route(
+                "/api/studio/canvas-media/:canvas_id/:filename",
+                get(translator_canvas::handle_canvas_media),
+            )
+            .route(
+                "/api/studio/scope",
+                any(translator_canvas::handle_studio_scope),
+            )
+            .route(
+                "/api/studio/threads/:id/rot",
+                get(translator_canvas::handle_thread_rot),
+            )
+            .route(
+                "/api/studio/threads/:id/nuke-context",
+                post(translator_canvas::handle_thread_nuke_context),
+            )
+            .route(
+                "/api/studio/checkpoints",
+                any(translator_canvas::handle_studio_checkpoints),
+            )
+            .route(
+                "/api/studio/checkpoints/rollback",
+                post(translator_canvas::handle_studio_checkpoint_rollback),
+            )
+            .route(
                 "/api/studio/analytics",
                 get(analytics_prompts::handle_studio_analytics),
             )
@@ -400,6 +449,55 @@ fn has_valid_auth_token(headers: &axum::http::HeaderMap, auth_token: &str) -> bo
     dmb_core::crypto::constant_time_eq(tok.as_bytes(), auth_token.as_bytes())
 }
 
+pub fn sign_scoped_media_token(auth_token: &str, media_path: &str, ttl_secs: i64) -> Option<String> {
+    if auth_token.is_empty() {
+        return None;
+    }
+    let exp = chrono::Utc::now().timestamp().saturating_add(ttl_secs.max(60));
+    let sig = dmb_core::crypto::hmac_sha256_hex(
+        auth_token.as_bytes(),
+        format!("canvas-media:{media_path}:{exp}").as_bytes(),
+    );
+    Some(format!("{exp}.{sig}"))
+}
+
+fn verify_scoped_media_token(auth_token: &str, media_path: &str, raw_tok: &str) -> bool {
+    let Some((exp_str, sig_hex)) = raw_tok.split_once('.') else {
+        return false;
+    };
+    let Ok(exp) = exp_str.parse::<i64>() else {
+        return false;
+    };
+    if chrono::Utc::now().timestamp() > exp {
+        return false;
+    }
+    let expected = dmb_core::crypto::hmac_sha256_hex(
+        auth_token.as_bytes(),
+        format!("canvas-media:{media_path}:{exp}").as_bytes(),
+    );
+    dmb_core::crypto::constant_time_eq(sig_hex.as_bytes(), expected.as_bytes())
+}
+
+fn has_valid_request_auth(req: &Request<Body>, auth_token: &str) -> bool {
+    if has_valid_auth_token(req.headers(), auth_token) {
+        return true;
+    }
+    if auth_token.is_empty()
+        || *req.method() != Method::GET
+        || !req.uri().path().starts_with("/api/studio/canvas-media/")
+    {
+        return false;
+    }
+    req.uri()
+        .query()
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "mtok")
+                .map(|(_, v)| v.into_owned())
+        })
+        .is_some_and(|tok| verify_scoped_media_token(auth_token, req.uri().path(), &tok))
+}
+
 async fn cors_and_auth_middleware(
     State(srv): State<Arc<Server>>,
     req: Request<Body>,
@@ -413,7 +511,7 @@ async fn cors_and_auth_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let is_mutating = method != Method::GET && method != Method::HEAD && method != Method::OPTIONS;
-    let has_valid_auth = has_valid_auth_token(req.headers(), &auth_token);
+    let has_valid_auth = has_valid_request_auth(&req, &auth_token);
 
     // 1. DNS rebinding protection via Host header
     match req.headers().get("host") {

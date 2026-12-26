@@ -272,6 +272,55 @@ impl Store {
                 updated_at TEXT NOT NULL
             );"#,
             r#"CREATE INDEX IF NOT EXISTS idx_local_creds_provider ON local_credentials(provider);"#,
+            r#"CREATE TABLE IF NOT EXISTS visual_canvases (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                repo_root TEXT NOT NULL DEFAULT '',
+                domain TEXT NOT NULL DEFAULT '',
+                vague_prompt TEXT NOT NULL DEFAULT '',
+                signature_json TEXT NOT NULL DEFAULT '{}',
+                scope_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );"#,
+            r#"CREATE TABLE IF NOT EXISTS visual_nodes (
+                id TEXT PRIMARY KEY,
+                canvas_id TEXT NOT NULL,
+                parent_id TEXT NOT NULL DEFAULT '',
+                label TEXT NOT NULL,
+                media_kind TEXT NOT NULL DEFAULT 'image',
+                media_path TEXT NOT NULL DEFAULT '',
+                media_url TEXT NOT NULL DEFAULT '',
+                timestamp_sec INTEGER,
+                status TEXT NOT NULL DEFAULT 'exploring',
+                x REAL NOT NULL DEFAULT 80.0,
+                y REAL NOT NULL DEFAULT 80.0,
+                notes TEXT NOT NULL DEFAULT '',
+                delta_summary TEXT NOT NULL DEFAULT '',
+                wins_json TEXT NOT NULL DEFAULT '[]',
+                losses_json TEXT NOT NULL DEFAULT '[]',
+                improvements_json TEXT NOT NULL DEFAULT '[]',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                signature_rev TEXT NOT NULL DEFAULT '',
+                git_checkpoint TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(canvas_id) REFERENCES visual_canvases(id) ON DELETE CASCADE
+            );"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_visual_nodes_canvas ON visual_nodes(canvas_id, created_at ASC);"#,
+            r#"CREATE TABLE IF NOT EXISTS git_checkpoints (
+                id TEXT PRIMARY KEY,
+                repo_root TEXT NOT NULL,
+                ref_name TEXT NOT NULL,
+                commit_sha TEXT NOT NULL,
+                base_head TEXT NOT NULL,
+                dirty_snapshot INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT '',
+                match_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_git_checkpoints_time ON git_checkpoints(created_at DESC);"#,
         ];
 
         let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
@@ -1715,6 +1764,437 @@ pub struct DashboardStats {
     pub passed_gates: i64,
     pub failed_runs: i64,
     pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VisualCanvasRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub repo_root: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub vague_prompt: String,
+    #[serde(default)]
+    pub signature: Value,
+    #[serde(default)]
+    pub scope: Value,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VisualNodeRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub canvas_id: String,
+    #[serde(default)]
+    pub parent_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub media_kind: String,
+    #[serde(default)]
+    pub media_path: String,
+    #[serde(default)]
+    pub media_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_sec: Option<u32>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub delta_summary: String,
+    #[serde(default)]
+    pub wins: Vec<String>,
+    #[serde(default)]
+    pub losses: Vec<String>,
+    #[serde(default)]
+    pub improvements: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub signature_rev: String,
+    #[serde(default)]
+    pub git_checkpoint: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecordedGitCheckpoint {
+    pub id: String,
+    pub repo_root: String,
+    pub ref_name: String,
+    pub commit_sha: String,
+    pub base_head: String,
+    pub dirty_snapshot: bool,
+    pub label: String,
+    pub match_id: String,
+    pub created_at: String,
+}
+
+fn scan_visual_canvas(r: &Row<'_>) -> rusqlite::Result<VisualCanvasRecord> {
+    Ok(VisualCanvasRecord {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        description: r.get(2)?,
+        repo_root: r.get(3)?,
+        domain: r.get(4)?,
+        vague_prompt: r.get(5)?,
+        signature: parse_json_or(&r.get::<_, String>(6)?, json!({})),
+        scope: parse_json_or(&r.get::<_, String>(7)?, json!({})),
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+fn validate_visual_node_tx(tx: &rusqlite::Transaction<'_>, n: &VisualNodeRecord) -> Result<(), String> {
+    let existing_canvas: Option<String> = tx
+        .query_row(
+            "SELECT canvas_id FROM visual_nodes WHERE id = ?1",
+            params![n.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("check visual_node ownership: {e}"))?;
+    if existing_canvas.as_deref().is_some_and(|owner| owner != n.canvas_id) {
+        return Err(format!("node `{}` belongs to another canvas", n.id));
+    }
+    if n.parent_id.is_empty() {
+        return Ok(());
+    }
+    if n.parent_id == n.id {
+        return Err("parent assignment would create a cycle in reference tree".to_string());
+    }
+    let mut cursor = n.parent_id.clone();
+    for _ in 0..512 {
+        if cursor.is_empty() {
+            return Ok(());
+        }
+        let next: Option<String> = tx
+            .query_row(
+                "SELECT parent_id FROM visual_nodes WHERE canvas_id = ?1 AND id = ?2",
+                params![n.canvas_id, cursor],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("validate parent_id: {e}"))?;
+        let Some(parent_of_cur) = next else {
+            return Err(format!("parent node `{cursor}` not found in canvas `{}`", n.canvas_id));
+        };
+        if parent_of_cur == n.id {
+            return Err("parent assignment would create a cycle in reference tree".to_string());
+        }
+        cursor = parent_of_cur;
+    }
+    Err("parent assignment would create a cycle in reference tree".to_string())
+}
+
+fn scan_visual_node(r: &Row<'_>) -> rusqlite::Result<VisualNodeRecord> {
+    let ts: Option<i64> = r.get(7)?;
+    let wins_raw: String = r.get(13)?;
+    let losses_raw: String = r.get(14)?;
+    let imps_raw: String = r.get(15)?;
+    Ok(VisualNodeRecord {
+        id: r.get(0)?,
+        canvas_id: r.get(1)?,
+        parent_id: r.get(2)?,
+        label: r.get(3)?,
+        media_kind: r.get(4)?,
+        media_path: r.get(5)?,
+        media_url: r.get(6)?,
+        timestamp_sec: ts.and_then(|v| u32::try_from(v).ok()),
+        status: r.get(8)?,
+        x: r.get(9)?,
+        y: r.get(10)?,
+        notes: r.get(11)?,
+        delta_summary: r.get(12)?,
+        wins: serde_json::from_str(&wins_raw).unwrap_or_default(),
+        losses: serde_json::from_str(&losses_raw).unwrap_or_default(),
+        improvements: serde_json::from_str(&imps_raw).unwrap_or_default(),
+        pinned: r.get::<_, i64>(16)? != 0,
+        signature_rev: r.get(17)?,
+        git_checkpoint: r.get(18)?,
+        created_at: r.get(19)?,
+        updated_at: r.get(20)?,
+    })
+}
+
+impl Store {
+    pub fn upsert_visual_canvas(&self, c: &mut VisualCanvasRecord) -> Result<(), String> {
+        let now = now_iso();
+        if c.id.is_empty() {
+            c.id = Uuid::new_v4().to_string();
+        }
+        if c.created_at.is_empty() {
+            c.created_at = now.clone();
+        }
+        c.updated_at = now;
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        conn.execute(
+            "INSERT INTO visual_canvases (id, name, description, repo_root, domain, vague_prompt, signature_json, scope_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+               name=excluded.name,
+               description=excluded.description,
+               repo_root=excluded.repo_root,
+               domain=excluded.domain,
+               vague_prompt=excluded.vague_prompt,
+               signature_json=excluded.signature_json,
+               scope_json=excluded.scope_json,
+               updated_at=excluded.updated_at",
+            params![
+                c.id,
+                c.name,
+                c.description,
+                c.repo_root,
+                c.domain,
+                c.vague_prompt,
+                ensure_json_str(&c.signature, "{}"),
+                ensure_json_str(&c.scope, "{}"),
+                c.created_at,
+                c.updated_at,
+            ],
+        )
+        .map_err(|e| format!("upsert visual_canvas: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_visual_canvases(&self) -> Result<Vec<VisualCanvasRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, description, repo_root, domain, vague_prompt, signature_json, scope_json, created_at, updated_at
+                 FROM visual_canvases ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("prepare list_visual_canvases: {e}"))?;
+        let rows = stmt
+            .query_map([], scan_visual_canvas)
+            .map_err(|e| format!("query list_visual_canvases: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_visual_canvas(&self, id: &str) -> Result<Option<VisualCanvasRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        conn.query_row(
+            "SELECT id, name, description, repo_root, domain, vague_prompt, signature_json, scope_json, created_at, updated_at
+             FROM visual_canvases WHERE id = ?1",
+            params![id],
+            scan_visual_canvas,
+        )
+        .optional()
+        .map_err(|e| format!("get_visual_canvas: {e}"))
+    }
+
+    pub fn delete_visual_canvas(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let n = conn
+            .execute("DELETE FROM visual_canvases WHERE id = ?1", params![id])
+            .map_err(|e| format!("delete_visual_canvas: {e}"))?;
+        Ok(n > 0)
+    }
+
+    pub fn upsert_visual_node(&self, n: &mut VisualNodeRecord) -> Result<(), String> {
+        let now = now_iso();
+        if n.id.is_empty() {
+            n.id = Uuid::new_v4().to_string();
+        }
+        if n.media_kind.is_empty() {
+            n.media_kind = "image".to_string();
+        }
+        if n.status.is_empty() {
+            n.status = "exploring".to_string();
+        }
+        if n.created_at.is_empty() {
+            n.created_at = now.clone();
+        }
+        n.updated_at = now;
+        let mut conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin upsert_visual_node tx: {e}"))?;
+        validate_visual_node_tx(&tx, n)?;
+        tx.execute(
+            "INSERT INTO visual_nodes (
+                id, canvas_id, parent_id, label, media_kind, media_path, media_url, timestamp_sec,
+                status, x, y, notes, delta_summary, wins_json, losses_json, improvements_json,
+                pinned, signature_rev, git_checkpoint, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             ON CONFLICT(id) DO UPDATE SET
+               parent_id=excluded.parent_id,
+               label=excluded.label,
+               media_kind=excluded.media_kind,
+               media_path=excluded.media_path,
+               media_url=excluded.media_url,
+               timestamp_sec=excluded.timestamp_sec,
+               status=excluded.status,
+               x=excluded.x,
+               y=excluded.y,
+               notes=excluded.notes,
+               delta_summary=excluded.delta_summary,
+               wins_json=excluded.wins_json,
+               losses_json=excluded.losses_json,
+               improvements_json=excluded.improvements_json,
+               pinned=excluded.pinned,
+               signature_rev=excluded.signature_rev,
+               git_checkpoint=excluded.git_checkpoint,
+               updated_at=excluded.updated_at",
+            params![
+                n.id,
+                n.canvas_id,
+                n.parent_id,
+                n.label,
+                n.media_kind,
+                n.media_path,
+                n.media_url,
+                n.timestamp_sec.map(i64::from),
+                n.status,
+                n.x,
+                n.y,
+                n.notes,
+                n.delta_summary,
+                serde_json::to_string(&n.wins).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&n.losses).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&n.improvements).unwrap_or_else(|_| "[]".to_string()),
+                i64::from(n.pinned),
+                n.signature_rev,
+                n.git_checkpoint,
+                n.created_at,
+                n.updated_at,
+            ],
+        )
+        .map_err(|e| format!("upsert visual_node: {e}"))?;
+        tx.commit().map_err(|e| format!("commit upsert_visual_node: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_visual_nodes(&self, canvas_id: &str) -> Result<Vec<VisualNodeRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, canvas_id, parent_id, label, media_kind, media_path, media_url, timestamp_sec,
+                        status, x, y, notes, delta_summary, wins_json, losses_json, improvements_json,
+                        pinned, signature_rev, git_checkpoint, created_at, updated_at
+                 FROM visual_nodes WHERE canvas_id = ?1 ORDER BY created_at ASC",
+            )
+            .map_err(|e| format!("prepare list_visual_nodes: {e}"))?;
+        let rows = stmt
+            .query_map(params![canvas_id], scan_visual_node)
+            .map_err(|e| format!("query list_visual_nodes: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_visual_node(&self, canvas_id: &str, node_id: &str) -> Result<Option<VisualNodeRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        conn.query_row(
+            "SELECT id, canvas_id, parent_id, label, media_kind, media_path, media_url, timestamp_sec,
+                    status, x, y, notes, delta_summary, wins_json, losses_json, improvements_json,
+                    pinned, signature_rev, git_checkpoint, created_at, updated_at
+             FROM visual_nodes WHERE canvas_id = ?1 AND id = ?2",
+            params![canvas_id, node_id],
+            scan_visual_node,
+        )
+        .optional()
+        .map_err(|e| format!("get_visual_node: {e}"))
+    }
+
+    pub fn delete_visual_node(&self, canvas_id: &str, node_id: &str) -> Result<bool, String> {
+        let mut conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("begin delete_visual_node tx: {e}"))?;
+        let parent_of_deleted: Option<String> = tx
+            .query_row(
+                "SELECT parent_id FROM visual_nodes WHERE canvas_id = ?1 AND id = ?2",
+                params![canvas_id, node_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("lookup deleted node parent: {e}"))?;
+        let Some(reparent_to) = parent_of_deleted else {
+            return Ok(false);
+        };
+        let _ = tx.execute(
+            "UPDATE visual_nodes SET parent_id = ?1 WHERE canvas_id = ?2 AND parent_id = ?3",
+            params![reparent_to, canvas_id, node_id],
+        );
+        let n = tx
+            .execute(
+                "DELETE FROM visual_nodes WHERE canvas_id = ?1 AND id = ?2",
+                params![canvas_id, node_id],
+            )
+            .map_err(|e| format!("delete visual_node: {e}"))?;
+        tx.commit().map_err(|e| format!("commit delete_visual_node: {e}"))?;
+        Ok(n > 0)
+    }
+
+    pub fn record_git_checkpoint(
+        &self,
+        cp: &dmb_orchestrate::translator::GitCheckpointRecord,
+        match_id: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO git_checkpoints
+             (id, repo_root, ref_name, commit_sha, base_head, dirty_snapshot, label, match_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                cp.id,
+                cp.repo_root,
+                cp.ref_name,
+                cp.commit_sha,
+                cp.base_head,
+                i64::from(cp.dirty_snapshot),
+                cp.label,
+                match_id,
+                cp.created_at,
+            ],
+        )
+        .map_err(|e| format!("record_git_checkpoint: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_recorded_git_checkpoints(&self, limit: usize) -> Result<Vec<RecordedGitCheckpoint>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, repo_root, ref_name, commit_sha, base_head, dirty_snapshot, label, match_id, created_at
+                 FROM git_checkpoints ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| format!("prepare list_recorded_git_checkpoints: {e}"))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(RecordedGitCheckpoint {
+                    id: r.get(0)?,
+                    repo_root: r.get(1)?,
+                    ref_name: r.get(2)?,
+                    commit_sha: r.get(3)?,
+                    base_head: r.get(4)?,
+                    dirty_snapshot: r.get::<_, i64>(5)? != 0,
+                    label: r.get(6)?,
+                    match_id: r.get(7)?,
+                    created_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("query list_recorded_git_checkpoints: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
 }
 
 #[cfg(test)]

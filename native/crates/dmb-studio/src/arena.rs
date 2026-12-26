@@ -75,6 +75,8 @@ pub struct MatchRecord {
     pub winner_index: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_checkpoint: Option<dmb_orchestrate::translator::GitCheckpointRecord>,
     pub candidates: Vec<CandidateResult>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -250,13 +252,33 @@ impl Manager {
             });
         }
 
+        let match_uuid = Uuid::new_v4().to_string();
+        let repo_path = Path::new(&repo_root);
+        let is_git_repo = std::process::Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(repo_path)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let pre_run_checkpoint = if is_git_repo {
+            let cp = dmb_orchestrate::translator::create_pre_parallel_git_checkpoint(
+                repo_path,
+                &format!("arena-{}", &match_uuid[..8]),
+            )
+            .map_err(|e| format!("pre-parallel git checkpoint failed (aborting parallel launch): {e}"))?;
+            let _ = self.store.record_git_checkpoint(&cp, &match_uuid);
+            Some(cp)
+        } else {
+            None
+        };
+
         let match_rec = MatchRecord {
-            id: Uuid::new_v4().to_string(),
+            id: match_uuid,
             prompt: req.prompt.clone(),
             repo_root: repo_root.clone(),
             status: "running".to_string(),
             winner_index: -1,
             merged_index: None,
+            pre_run_checkpoint,
             candidates,
             created_at: now_iso(),
             finished_at: String::new(),

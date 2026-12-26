@@ -56,6 +56,47 @@
     header button, #tab-arena :is(button, input, select) { min-height: 44px; }
     #tab-arena .row > * { max-width: 100%; }
     #tab-arena p, #arena-notice { overflow-wrap: anywhere; line-height: 1.5; font-size: 14px; }
+    .vibe-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    .vibe-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr); gap: 14px; align-items: start; }
+    .vc-shell { background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+    .vc-toolbar { padding: 10px 12px; background: var(--panel2); box-shadow: inset 0 -1px 0 var(--border); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .vc-stats { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 11.5px; padding: 8px 12px; background: #0f141e; box-shadow: inset 0 -1px 0 var(--border); }
+    .vc-viewport { position: relative; height: 610px; overflow: hidden; cursor: grab; background-color: #090d14; background-image: radial-gradient(rgba(139,155,180,0.22) 1px, transparent 1px); background-size: 22px 22px; user-select: none; }
+    .vc-viewport.panning { cursor: grabbing; }
+    .vc-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 4200px; height: 2800px; }
+    .vc-edges { position: absolute; left: 0; top: 0; width: 4200px; height: 2800px; pointer-events: none; overflow: visible; }
+    .vc-node { position: absolute; width: 248px; background: var(--panel); border-radius: 10px; box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 1.5px var(--border); overflow: hidden; cursor: grab; transition: box-shadow .12s ease; }
+    .vc-node.selected { box-shadow: 0 12px 30px rgba(88,166,255,0.28), inset 0 0 0 2px var(--accent); }
+    .vc-node.st-anchor { box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 2px var(--accent); }
+    .vc-node.st-win { box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 2px var(--green); }
+    .vc-node.st-improved { box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 2px var(--purple); }
+    .vc-node.st-loss { box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 2px var(--red); }
+    .vc-node-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 9px; background: var(--panel2); box-shadow: inset 0 -1px 0 var(--border); font-size: 11px; }
+    .vc-media { height: 138px; background: #06090f; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
+    .vc-media img, .vc-media video { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .vc-ts-pill { position: absolute; right: 6px; bottom: 6px; background: rgba(8,11,16,0.85); color: var(--text); font-family: var(--mono); font-size: 10.5px; padding: 2px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--border); }
+    .vc-node-body { padding: 8px 9px; font-size: 12px; }
+    .vc-node-title { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .vc-node-meta { display: flex; gap: 5px; flex-wrap: wrap; margin: 6px 0; font-family: var(--mono); font-size: 10.5px; }
+    .vc-node-actions { display: flex; gap: 5px; padding-top: 6px; box-shadow: inset 0 1px 0 var(--border); }
+    .vc-node-actions button { flex: 1; padding: 5px 6px; font-size: 11px; border-radius: 6px; border: 0; cursor: pointer; background: var(--panel2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
+    .vc-node-actions button:hover { background: #212b3f; }
+    .vc-subtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+    .vc-subtabs button { background: var(--panel2); color: var(--muted); border: 0; padding: 7px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: inset 0 0 0 1px var(--border); }
+    .vc-subtabs button.active { background: #1c2940; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .vi-panel { display: none; }
+    .vi-panel.active { display: block; }
+    .gap-list { max-height: 410px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+    .gap-row { background: #0d121c; box-shadow: inset 0 0 0 1px var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+    .gap-row.pinned { box-shadow: inset 0 0 0 1.5px var(--accent); background: #131e30; }
+    .rot-meter { height: 10px; border-radius: 99px; background: #080b10; overflow: hidden; box-shadow: inset 0 0 0 1px var(--border); margin: 8px 0; }
+    .rot-fill { height: 100%; width: 100%; transform-origin: left center; transform: scaleX(0); transition: transform .2s ease; }
+    .btn.danger { background: var(--red); color: #fff; }
+    .badge.purp { background: rgba(188,140,255,.16); color: var(--purple); }
+    .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 1120px) {
+      .vibe-grid { grid-template-columns: minmax(0, 1fr); }
+    }
     @media (max-width: 760px) {
       body { flex-direction: column; }
       aside { width: 100%; padding: 8px; }
@@ -75,7 +116,8 @@
   <aside>
     <div class="brand"><span class="dot"></span>Deepmode Studio</div>
     <nav>
-      <button class="active" data-tab="traces">Traces &amp; Runs <span class="pill" id="cnt-runs">0</span></button>
+      <button class="active" data-tab="vibe">Visual Vibe &amp; Translator <span class="pill" id="cnt-canvas">0</span></button>
+      <button data-tab="traces">Traces &amp; Runs <span class="pill" id="cnt-runs">0</span></button>
       <button data-tab="threads">Threads &amp; Chat <span class="pill" id="cnt-threads">0</span></button>
       <button data-tab="arena">Multi-Agent Arena <span class="pill" id="cnt-arena">0</span></button>
       <button data-tab="providers">Providers &amp; OAuth <span class="pill" id="cnt-provs">0</span></button>
@@ -103,8 +145,228 @@
       </div>
     </header>
     <div class="content">
+      <!-- VISUAL VIBE CODING CANVAS & META-PROMPT TRANSLATOR -->
+      <section id="tab-vibe" class="tab active">
+        <div class="card">
+          <h3>
+            <span>Deepmode Meta-Prompt Translator · Spec vs Syntax · 500 Unique Domain Gaps</span>
+            <div class="row">
+              <select id="vc-select" onchange="selectCanvas(this.value)" style="min-width:190px"></select>
+              <button class="btn sec" onclick="createNewCanvas()">+ New Canvas</button>
+            </div>
+          </h3>
+          <div class="vibe-bar">
+            <input id="vt-prompt" placeholder="Type any vague prompt (e.g. make the boss slam sprite attack feel heavier)..." style="flex:1;min-width:260px" />
+            <select id="vt-harness" title="Target AI Harness">
+              <option value="omp">Harness: omp</option>
+              <option value="claude">Harness: claude</option>
+              <option value="codex">Harness: codex</option>
+              <option value="agy">Harness: agy</option>
+              <option value="direct">Harness: direct</option>
+            </select>
+            <select id="vt-adapter" title="Syntax Adapter (Specification separated from Syntax)" onchange="if(lastTranslation) runMetaTranslator()">
+              <option value="harness">Adapter: Harness + XML</option>
+              <option value="xml">Adapter: XML &lt;task_schema&gt;</option>
+              <option value="json">Adapter: JSON Contract</option>
+              <option value="chat">Adapter: Chat Markdown</option>
+            </select>
+            <button class="btn" id="vt-run-btn" onclick="runMetaTranslator()">Translate (500 Gaps)</button>
+            <button class="btn sec" onclick="copyTranslatedPrompt()">Copy Prompt</button>
+            <button class="btn sec" onclick="runTranslatedInThread()">Run in Thread</button>
+          </div>
+          <div class="muted" id="vt-status">Ready. Type a vague idea, pin visual/video references on the canvas tree, and translate into a grounded harness specification.</div>
+        </div>
+
+        <div class="vibe-grid">
+          <!-- LEFT: INTERACTIVE PAN/ZOOM VISUAL REFERENCE TREE CANVAS -->
+          <div class="vc-shell">
+            <div class="vc-toolbar">
+              <div class="row">
+                <button class="btn" onclick="triggerMediaUpload('image')">+ Pin Image Ref</button>
+                <button class="btn sec" onclick="triggerMediaUpload('video')">+ Pin Video Ref</button>
+                <button class="btn sec" onclick="addNodeByUrl()">+ Add by URL/Path</button>
+                <button class="btn sec" onclick="autoLayoutCanvasTree()">Auto-Layout Tree</button>
+                <button class="btn sec" onclick="toggleCompareDrawer()">Compare A/B</button>
+              </div>
+              <div class="row">
+                <button class="btn sec" onclick="zoomCanvas(-0.15)">-</button>
+                <span class="mono muted" id="vc-zoom">100%</span>
+                <button class="btn sec" onclick="zoomCanvas(0.15)">+</button>
+                <button class="btn sec" onclick="fitCanvasView()">Fit</button>
+              </div>
+              <input id="vc-file-input" type="file" style="display:none" onchange="handleMediaFilePicked(this)" />
+            </div>
+            <div class="vc-stats" id="vc-stats-bar">
+              <span class="badge info">Nodes: 0</span>
+              <span class="badge ok">Wins: 0</span>
+              <span class="badge purp">Improved: 0</span>
+              <span class="badge err">Losses: 0</span>
+              <span class="muted">Drag background to pan · Drag cards to arrange · Scroll to zoom</span>
+            </div>
+            <div id="vc-viewport" class="vc-viewport">
+              <div id="vc-world" class="vc-world">
+                <svg id="vc-edges" class="vc-edges" role="img" aria-label="Reference image and video tree connectors"></svg>
+                <div id="vc-nodes"></div>
+              </div>
+            </div>
+            <div id="vc-compare-drawer" class="card" style="display:none;margin:10px;border-radius:8px">
+              <h3><span>Side-by-Side Visual Anchor vs Try Compare</span>
+                <div class="row">
+                  <select id="cmp-a" onchange="renderCompare()"></select>
+                  <select id="cmp-b" onchange="renderCompare()"></select>
+                  <button class="btn sec" onclick="toggleCompareDrawer(false)">Close</button>
+                </div>
+              </h3>
+              <div id="vc-compare-body" class="compare-grid"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT: TABBED INSPECTOR (SPEC VS SYNTAX / 500 GAPS / NODE EDITOR / SCOPE+NUKE+CHECKPOINTS) -->
+          <div class="card" style="margin-bottom:0">
+            <div class="vc-subtabs">
+              <button class="active" data-vtab="spec" onclick="switchVibeInspector('spec', this)">1. Spec vs Syntax</button>
+              <button data-vtab="gaps" onclick="switchVibeInspector('gaps', this)">2. 500 Domain Gaps</button>
+              <button data-vtab="node" onclick="switchVibeInspector('node', this)">3. Node &amp; Wins/Losses</button>
+              <button data-vtab="guard" onclick="switchVibeInspector('guard', this)">4. Scope · Nuke · Git</button>
+            </div>
+
+            <!-- SUBTAB 1: SPEC VS SYNTAX -->
+            <div id="vi-spec" class="vi-panel active">
+              <div class="muted" style="margin-bottom:6px">DSPy Signature (Specification)</div>
+              <input id="sig-string-in" placeholder="operator_intent, visual_refs: list[Image] -> patch_delta: Code" style="width:100%;margin-bottom:8px" class="mono" />
+              <div id="sig-fields-box" class="row" style="margin-bottom:10px"></div>
+              <div class="muted" style="margin-bottom:6px">Writer-Monad 5-Pass Refinement Trace</div>
+              <div id="writer-trace-box" style="margin-bottom:10px;font-size:12px"></div>
+              <div class="muted" style="margin-bottom:6px">Compiled Harness Syntax (<span id="compiled-adapter-label" class="mono">harness</span>)</div>
+              <pre id="vt-compiled-out" style="max-height:280px">Run Translate to compile your vague prompt into a typed SpecSignature and target harness syntax.</pre>
+            </div>
+
+            <!-- SUBTAB 2: 500 UNIQUE DOMAIN TERMS, GAPS, JARGON & SUBSYSTEMS -->
+            <div id="vi-gaps" class="vi-panel">
+              <div class="row" style="margin-bottom:8px">
+                <input id="gap-search" placeholder="Search 500 domain terms, jargon, gaps, subsystems..." oninput="renderDomain500List()" style="flex:1;min-width:160px" />
+                <select id="gap-kind" onchange="renderDomain500List()">
+                  <option value="">All Kinds</option>
+                  <option value="subsystem">Subsystems</option>
+                  <option value="jargon">Domain Jargon</option>
+                  <option value="gap">Unique Gaps</option>
+                  <option value="invariant">Invariants</option>
+                  <option value="oracle">Oracles</option>
+                </select>
+                <select id="gap-prio" onchange="renderDomain500List()">
+                  <option value="">All Prio</option>
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                </select>
+              </div>
+              <div class="row" style="justify-content:space-between;margin-bottom:8px">
+                <span class="mono muted" id="gap-count-meta">0 / 500 unique entries loaded</span>
+                <span class="mono muted" id="gap-pinned-meta">Pinned to Spec: 0</span>
+              </div>
+              <div id="gap-list-box" class="gap-list"></div>
+            </div>
+
+            <!-- SUBTAB 3: NODE INSPECTOR + WINS/LOSSES/IMPROVEMENTS LEDGER -->
+            <div id="vi-node" class="vi-panel">
+              <div id="node-editor-empty" class="muted" style="margin-bottom:10px">Select any node on the Visual Reference Tree to edit media, pin to prompt, or record wins/losses/improvements.</div>
+              <div id="node-editor-form" style="display:none">
+                <div class="row" style="margin-bottom:8px">
+                  <input id="ne-label" placeholder="Label (e.g. king · try A)" style="flex:1" />
+                  <select id="ne-status">
+                    <option value="anchor">ANCHOR</option>
+                    <option value="win">WIN</option>
+                    <option value="improved">IMPROVED</option>
+                    <option value="loss">LOSS</option>
+                    <option value="exploring">EXPLORING</option>
+                  </select>
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <select id="ne-kind">
+                    <option value="image">Image Ref</option>
+                    <option value="video">Video Ref</option>
+                  </select>
+                  <input id="ne-url" placeholder="Media URL or local .scratch path" style="flex:1" />
+                  <input id="ne-ts" type="number" min="0" placeholder="Sec" style="width:74px" title="Pinned video timestamp in seconds" />
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <label class="row" style="font-size:12px"><input id="ne-pinned" type="checkbox" /> Pin into Meta-Prompt &lt;input_slots&gt;</label>
+                  <select id="ne-parent" style="flex:1"></select>
+                </div>
+                <input id="ne-delta" placeholder="Delta summary (what changed from parent node)" style="width:100%;margin-bottom:8px" />
+                <textarea id="ne-notes" rows="2" placeholder="Reference notes / visual direction..." style="margin-bottom:8px"></textarea>
+                <div class="grid2" style="gap:8px;margin-bottom:8px">
+                  <div><div class="muted">Wins (one per line)</div><textarea id="ne-wins" rows="3" placeholder="Crisp silhouette"></textarea></div>
+                  <div><div class="muted">Losses (one per line)</div><textarea id="ne-losses" rows="3" placeholder="Green halo bleed"></textarea></div>
+                </div>
+                <div style="margin-bottom:8px"><div class="muted">Next Improvements (one per line)</div><textarea id="ne-imps" rows="2" placeholder="Add 2 settle frames"></textarea></div>
+                <div class="row">
+                  <button class="btn" onclick="saveSelectedNode()">Save Node</button>
+                  <button class="btn sec" onclick="forkSelectedNode()">+ Fork Child Try</button>
+                  <button class="btn danger" onclick="deleteSelectedNode()">Delete</button>
+                </div>
+              </div>
+              <div style="margin-top:12px;padding-top:10px;box-shadow:inset 0 1px 0 var(--border)">
+                <div class="muted" style="margin-bottom:6px">Tree Progress Ledger (Wins / Losses / Improvements)</div>
+                <div id="vc-ledger-box" style="max-height:170px;overflow:auto;font-size:12px"></div>
+              </div>
+            </div>
+
+            <!-- SUBTAB 4: ANCHOR+DELTA+SCOPE, CONTEXT-ROT NUKER, PRE-PARALLEL GIT CHECKPOINTS -->
+            <div id="vi-guard" class="vi-panel">
+              <div style="margin-bottom:12px;padding-bottom:12px;box-shadow:inset 0 -1px 0 var(--border)">
+                <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                  <strong>Anchor + Delta + Scope Constraints</strong>
+                  <label class="row" style="font-size:12px"><input id="sc-active" type="checkbox" /> Enforce in Hooks</label>
+                </div>
+                <input id="sc-name" placeholder="Contract name (e.g. boss-sprite-delta)" style="width:100%;margin-bottom:6px" />
+                <input id="sc-delta" placeholder="Bounded delta objective..." style="width:100%;margin-bottom:6px" />
+                <textarea id="sc-anchors" rows="2" placeholder="Read-only anchor paths (one per line, e.g. src/core/engine.rs)" style="margin-bottom:6px"></textarea>
+                <div class="grid2" style="gap:6px;margin-bottom:6px">
+                  <textarea id="sc-allow" rows="2" placeholder="Allow path globs (one/line)"></textarea>
+                  <textarea id="sc-forbid" rows="2" placeholder="Forbid path globs (one/line)"></textarea>
+                </div>
+                <div class="row" style="margin-bottom:8px">
+                  <input id="sc-max-files" type="number" min="0" placeholder="Max files" style="width:105px" />
+                  <input id="sc-max-lines" type="number" min="0" placeholder="Max lines" style="width:110px" />
+                  <button class="btn" onclick="saveScopeContractUI()">Save Scope</button>
+                  <button class="btn sec" onclick="clearScopeContractUI()">Clear</button>
+                </div>
+                <div class="muted" id="sc-status"></div>
+              </div>
+
+              <div style="margin-bottom:12px;padding-bottom:12px;box-shadow:inset 0 -1px 0 var(--border)">
+                <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                  <strong>Context-Rot Detector &amp; Nuker</strong>
+                  <span class="badge ok" id="rot-badge">0/100 FRESH</span>
+                </div>
+                <div class="row" style="margin-bottom:6px">
+                  <select id="rot-thread-select" onchange="inspectThreadRot()" style="flex:1"></select>
+                  <button class="btn sec" onclick="inspectThreadRot()">Measure Rot</button>
+                </div>
+                <div class="rot-meter"><div id="rot-fill" class="rot-fill" style="background:var(--green)"></div></div>
+                <div class="muted" id="rot-advice" style="margin-bottom:6px">Select a thread to measure context rot.</div>
+                <div class="row">
+                  <input id="nuke-delta-in" placeholder="Next clean delta after nuking context..." style="flex:1" />
+                  <button class="btn danger" onclick="nukeThreadContextUI()">Nuke Rotten Context</button>
+                </div>
+                <div class="muted" id="nuke-status" style="margin-top:6px"></div>
+              </div>
+
+              <div>
+                <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                  <strong>Pre-Parallel Git Checkpoints</strong>
+                  <button class="btn sec" onclick="createGitCheckpointUI()">+ Checkpoint Now</button>
+                </div>
+                <div id="cp-list-box" style="max-height:150px;overflow:auto;font-size:12px"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TRACES -->
-      <section id="tab-traces" class="tab active">
+      <section id="tab-traces" class="tab">
         <div class="card">
           <h3><span>LangSmith-Compatible Trace Explorer (SQLite FTS5)</span>
             <div class="row">
@@ -982,8 +1244,855 @@ async function createSSHSandbox() {
   loadSandboxes();
 }
 
+// === VISUAL VIBE-CODING CANVAS & META-PROMPT TRANSLATOR ===
+let vibeCanvases = [];
+let activeCanvasId = null;
+let canvasNodes = [];
+let selectedNodeId = null;
+let lastTranslation = null;
+let pinnedGapIds = new Set();
+let pendingUploadKind = 'image';
+let vcPanX = 36, vcPanY = 36, vcZoom = 1.0;
+
+function switchVibeInspector(name, btn) {
+  document.querySelectorAll('.vc-subtabs button').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.vi-panel').forEach(p => p.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  const panel = document.getElementById('vi-' + name);
+  if (panel) panel.classList.add('active');
+}
+
+function applyCanvasTransform() {
+  const world = document.getElementById('vc-world');
+  if (world) world.style.transform = `translate(${vcPanX.toFixed(1)}px, ${vcPanY.toFixed(1)}px) scale(${vcZoom.toFixed(3)})`;
+  const zEl = document.getElementById('vc-zoom');
+  if (zEl) zEl.textContent = Math.round(vcZoom * 100) + '%';
+}
+
+function zoomCanvas(delta) {
+  vcZoom = Math.max(0.25, Math.min(2.5, vcZoom + delta));
+  applyCanvasTransform();
+}
+
+function fitCanvasView() {
+  const vp = document.getElementById('vc-viewport');
+  if (!vp || !canvasNodes.length) {
+    vcPanX = 36; vcPanY = 36; vcZoom = 1.0;
+    applyCanvasTransform();
+    return;
+  }
+  const minX = Math.min(...canvasNodes.map(n => n.x || 0));
+  const minY = Math.min(...canvasNodes.map(n => n.y || 0));
+  const maxX = Math.max(...canvasNodes.map(n => (n.x || 0) + 260));
+  const maxY = Math.max(...canvasNodes.map(n => (n.y || 0) + 260));
+  const bw = Math.max(300, maxX - minX + 80);
+  const bh = Math.max(300, maxY - minY + 80);
+  vcZoom = Math.max(0.3, Math.min(1.15, Math.min(vp.clientWidth / bw, vp.clientHeight / bh)));
+  vcPanX = (vp.clientWidth - bw * vcZoom) / 2 - (minX - 40) * vcZoom;
+  vcPanY = (vp.clientHeight - bh * vcZoom) / 2 - (minY - 40) * vcZoom;
+  applyCanvasTransform();
+}
+
+(function bindCanvasPanZoom() {
+  const vp = document.getElementById('vc-viewport');
+  if (!vp) return;
+  let panning = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  vp.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.vc-node')) return;
+    panning = true; sx = e.clientX; sy = e.clientY; ox = vcPanX; oy = vcPanY;
+    vp.classList.add('panning');
+    vp.setPointerCapture(e.pointerId);
+  });
+  vp.addEventListener('pointermove', (e) => {
+    if (!panning) return;
+    vcPanX = ox + (e.clientX - sx);
+    vcPanY = oy + (e.clientY - sy);
+    applyCanvasTransform();
+  });
+  const stopPan = () => { panning = false; vp.classList.remove('panning'); };
+  vp.addEventListener('pointerup', stopPan);
+  vp.addEventListener('pointercancel', stopPan);
+  const onCanvasWheel = (e) => {
+    const factor = e.deltaY < 0 ? 0.1 : -0.1;
+    const rect = vp.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const prev = vcZoom;
+    vcZoom = Math.max(0.25, Math.min(2.5, vcZoom + factor));
+    const ratio = vcZoom / prev;
+    vcPanX = mx - (mx - vcPanX) * ratio;
+    vcPanY = my - (my - vcPanY) * ratio;
+    applyCanvasTransform();
+  };
+  vp.addEventListener('wheel', onCanvasWheel, { passive: true });
+})();
+
+async function loadCanvases() {
+  const d = await api('/api/studio/canvas');
+  vibeCanvases = d.canvases || [];
+  if (!vibeCanvases.length) {
+    const created = await api('/api/studio/canvas', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ name: 'Visual Reference Tree', description: 'Pin image & video references and track wins/losses/improvements' })
+    });
+    if (created && created.id) vibeCanvases = [created];
+  }
+  document.getElementById('cnt-canvas').textContent = vibeCanvases.length;
+  const sel = document.getElementById('vc-select');
+  sel.replaceChildren(...vibeCanvases.map(c => el('option', { value: c.id }, c.name || c.id.slice(0,8))));
+  if (!activeCanvasId || !vibeCanvases.some(c => c.id === activeCanvasId)) {
+    activeCanvasId = vibeCanvases[0]?.id || null;
+  }
+  if (activeCanvasId) {
+    sel.value = activeCanvasId;
+    await loadActiveCanvas(true);
+  }
+}
+
+async function selectCanvas(id) {
+  activeCanvasId = id;
+  selectedNodeId = null;
+  await loadActiveCanvas(true);
+}
+
+async function createNewCanvas() {
+  const name = prompt('New Visual Canvas name:', 'Character & Combat Ref Tree');
+  if (!name || !name.trim()) return;
+  const created = await api('/api/studio/canvas', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ name: name.trim() })
+  });
+  if (created && created.id) {
+    activeCanvasId = created.id;
+    await loadCanvases();
+  }
+}
+
+async function loadActiveCanvas(shouldFit = false) {
+  if (!activeCanvasId) return;
+  const d = await api('/api/studio/canvas/' + encodeURIComponent(activeCanvasId));
+  canvasNodes = d.nodes || [];
+  const c = d.canvas || {};
+  if (c.vague_prompt && !document.getElementById('vt-prompt').value) {
+    document.getElementById('vt-prompt').value = c.vague_prompt;
+  }
+  renderCanvasStats(d.summary || {});
+  renderCanvasGraph();
+  renderLedger();
+  if (selectedNodeId && canvasNodes.some(n => n.id === selectedNodeId)) {
+    populateNodeEditor(selectedNodeId);
+  } else if (canvasNodes.length && !selectedNodeId) {
+    populateNodeEditor(canvasNodes[0].id);
+  } else {
+    document.getElementById('node-editor-form').style.display = 'none';
+    document.getElementById('node-editor-empty').style.display = 'block';
+  }
+  if (shouldFit) fitCanvasView();
+  else applyCanvasTransform();
+  if (shouldFit && c.vague_prompt && !lastTranslation) {
+    await runMetaTranslator();
+  }
+}
+
+function renderCanvasStats(s) {
+  const bar = document.getElementById('vc-stats-bar');
+  bar.replaceChildren(
+    el('span', { class: 'badge info' }, `Nodes: ${s.total_nodes || 0}`),
+    el('span', { class: 'badge info' }, `Anchors: ${s.anchors || 0}`),
+    el('span', { class: 'badge ok' }, `Wins: ${s.wins || 0}`),
+    el('span', { class: 'badge purp' }, `Improved: ${s.improved || 0}`),
+    el('span', { class: 'badge err' }, `Losses: ${s.losses || 0}`),
+    el('span', { class: 'badge run' }, `Pinned: ${s.pinned || 0}`),
+    el('span', { class: 'mono muted' }, `Win/Improve Rate: ${s.win_rate_pct || 0}%`)
+  );
+}
+
+function renderCanvasEdges() {
+  const svg = document.getElementById('vc-edges');
+  const ns = 'http://www.w3.org/2000/svg';
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const defs = document.createElementNS(ns, 'defs');
+  const marker = document.createElementNS(ns, 'marker');
+  marker.setAttribute('id', 'vc-arrow');
+  marker.setAttribute('markerWidth', '9');
+  marker.setAttribute('markerHeight', '7');
+  marker.setAttribute('refX', '8');
+  marker.setAttribute('refY', '3.5');
+  marker.setAttribute('orient', 'auto');
+  const poly = document.createElementNS(ns, 'polygon');
+  poly.setAttribute('points', '0 0, 9 3.5, 0 7');
+  poly.setAttribute('fill', '#6e86b2');
+  marker.appendChild(poly);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  const byId = new Map(canvasNodes.map(n => [n.id, n]));
+  for (const child of canvasNodes) {
+    if (!child.parent_id || !byId.has(child.parent_id)) continue;
+    const p = byId.get(child.parent_id);
+    const x1 = (p.x || 0) + 124;
+    const y1 = (p.y || 0) + 252;
+    const x2 = (child.x || 0) + 124;
+    const y2 = (child.y || 0);
+    const dy = Math.max(48, Math.abs(y2 - y1) * 0.5);
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', child.status === 'win' ? '#3fb950' : child.status === 'loss' ? '#f85149' : '#6e86b2');
+    path.setAttribute('stroke-width', child.pinned ? '2.4' : '1.8');
+    path.setAttribute('marker-end', 'url(#vc-arrow)');
+    svg.appendChild(path);
+  }
+}
+
+function statusBadgeClass(st) {
+  if (st === 'win') return 'ok';
+  if (st === 'loss') return 'err';
+  if (st === 'improved') return 'purp';
+  if (st === 'anchor') return 'info';
+  return 'run';
+}
+
+function safeMediaSrc(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/api/studio/canvas-media/') || s.startsWith('data:image/') || s.startsWith('data:video/')) return s;
+  return safeHTTPURL(s);
+}
+
+function renderCanvasGraph() {
+  renderCanvasEdges();
+  const container = document.getElementById('vc-nodes');
+  if (!canvasNodes.length) {
+    container.replaceChildren(
+      el('div', { style: { position: 'absolute', left: '60px', top: '60px', width: '360px' }, class: 'card' },
+        el('h3', {}, 'Pin Your First Visual or Video Reference'),
+        el('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Upload an image or reference video (MP4/WebM) to anchor your visual tree, then fork child tries (try A, try B) and track wins, losses, and improvements.'),
+        el('div', { class: 'row' },
+          el('button', { class: 'btn', onclick: () => triggerMediaUpload('image') }, '+ Pin Image Ref'),
+          el('button', { class: 'btn sec', onclick: () => triggerMediaUpload('video') }, '+ Pin Video Ref')
+        )
+      )
+    );
+    return;
+  }
+
+  container.replaceChildren(...canvasNodes.map(n => {
+    const src = safeMediaSrc(n.media_url);
+    const mediaChildren = [];
+    if (n.media_kind === 'video' && src) {
+      const vid = el('video', { src, controls: 'true', muted: 'true', loop: 'true', playsinline: 'true' });
+      if (n.timestamp_sec != null) {
+        vid.addEventListener('loadedmetadata', () => { try { vid.currentTime = n.timestamp_sec; } catch {} });
+      }
+      mediaChildren.push(vid);
+    } else if (src) {
+      mediaChildren.push(el('img', { src, alt: n.label || 'reference', loading: 'lazy' }));
+    } else {
+      mediaChildren.push(el('div', { class: 'muted mono', style: { padding: '12px', textAlign: 'center' } }, n.media_kind === 'video' ? 'VIDEO REF · click Edit to attach' : 'IMAGE REF · click Edit to attach'));
+    }
+    if (n.timestamp_sec != null) {
+      mediaChildren.push(el('span', { class: 'vc-ts-pill' }, '@' + n.timestamp_sec + 's'));
+    }
+
+    const card = el('div', {
+      class: `vc-node st-${n.status || 'exploring'}${selectedNodeId === n.id ? ' selected' : ''}`,
+      'data-node-id': n.id,
+      style: { left: (n.x || 40) + 'px', top: (n.y || 40) + 'px' },
+      onclick: (e) => { if (!e.target.closest('button, video')) selectCanvasNode(n.id); }
+    },
+      el('div', { class: 'vc-node-head' },
+        el('span', { class: 'badge ' + statusBadgeClass(n.status) }, (n.status || 'exploring').toUpperCase()),
+        el('span', { class: 'badge ' + (n.pinned ? 'ok' : 'sec'), style: { cursor: 'pointer' }, onclick: (e) => { e.stopPropagation(); toggleNodePin(n); } }, n.pinned ? 'PINNED' : 'Pin')
+      ),
+      el('div', { class: 'vc-media' }, ...mediaChildren),
+      el('div', { class: 'vc-node-body' },
+        el('div', { class: 'vc-node-title', title: n.label }, n.label || 'Untitled Node'),
+        el('div', { class: 'muted', style: { fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, n.delta_summary || n.notes || 'No notes yet'),
+        el('div', { class: 'vc-node-meta' },
+          el('span', { style: { color: 'var(--green)' } }, `+${(n.wins||[]).length}W`),
+          el('span', { style: { color: 'var(--red)' } }, `-${(n.losses||[]).length}L`),
+          el('span', { style: { color: 'var(--purple)' } }, `^${(n.improvements||[]).length}I`),
+          el('span', { class: 'muted' }, n.media_kind === 'video' ? 'VIDEO' : 'IMG')
+        ),
+        el('div', { class: 'vc-node-actions' },
+          el('button', { onclick: (e) => { e.stopPropagation(); forkNodeFrom(n); } }, '+ Fork Try'),
+          el('button', { onclick: (e) => { e.stopPropagation(); selectCanvasNode(n.id, true); } }, 'Edit'),
+          el('button', { onclick: (e) => { e.stopPropagation(); deleteNodeById(n.id); } }, 'Del')
+        )
+      )
+    );
+
+    card.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button, video')) return;
+      e.stopPropagation();
+      selectCanvasNode(n.id);
+      const startX = e.clientX, startY = e.clientY;
+      const origX = n.x || 0, origY = n.y || 0;
+      let moved = false;
+      card.setPointerCapture(e.pointerId);
+      const onMove = (me) => {
+        const dx = (me.clientX - startX) / vcZoom;
+        const dy = (me.clientY - startY) / vcZoom;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        n.x = Math.round(origX + dx);
+        n.y = Math.round(origY + dy);
+        card.style.left = n.x + 'px';
+        card.style.top = n.y + 'px';
+        renderCanvasEdges();
+      };
+      const onUp = async () => {
+        card.removeEventListener('pointermove', onMove);
+        card.removeEventListener('pointerup', onUp);
+        if (moved) {
+          await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes/${encodeURIComponent(n.id)}`, {
+            method: 'PATCH',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ x: n.x, y: n.y })
+          });
+        }
+      };
+      card.addEventListener('pointermove', onMove);
+      card.addEventListener('pointerup', onUp);
+    });
+
+    return card;
+  }));
+}
+
+function selectCanvasNode(id, openInspector = false) {
+  selectedNodeId = id;
+  populateNodeEditor(id);
+  document.querySelectorAll('.vc-node').forEach(nodeEl => {
+    nodeEl.classList.toggle('selected', nodeEl.dataset.nodeId === id);
+  });
+  if (openInspector) {
+    const btn = document.querySelector('.vc-subtabs button[data-vtab="node"]');
+    switchVibeInspector('node', btn);
+  }
+}
+
+function populateNodeEditor(id) {
+  const n = canvasNodes.find(x => x.id === id);
+  if (!n) return;
+  document.getElementById('node-editor-empty').style.display = 'none';
+  document.getElementById('node-editor-form').style.display = 'block';
+  document.getElementById('ne-label').value = n.label || '';
+  document.getElementById('ne-status').value = n.status || 'exploring';
+  document.getElementById('ne-kind').value = n.media_kind || 'image';
+  document.getElementById('ne-url').value = n.media_url || n.media_path || '';
+  document.getElementById('ne-ts').value = n.timestamp_sec != null ? n.timestamp_sec : '';
+  document.getElementById('ne-pinned').checked = !!n.pinned;
+  document.getElementById('ne-delta').value = n.delta_summary || '';
+  document.getElementById('ne-notes').value = n.notes || '';
+  document.getElementById('ne-wins').value = (n.wins || []).join('\n');
+  document.getElementById('ne-losses').value = (n.losses || []).join('\n');
+  document.getElementById('ne-imps').value = (n.improvements || []).join('\n');
+  const pSel = document.getElementById('ne-parent');
+  pSel.replaceChildren(
+    el('option', { value: '' }, '(Root / No Parent)'),
+    ...canvasNodes.filter(o => o.id !== n.id).map(o => el('option', { value: o.id }, 'Parent: ' + (o.label || o.id.slice(0,8))))
+  );
+  pSel.value = n.parent_id || '';
+}
+
+const linesToArr = (raw) => String(raw || '').split('\n').map(s => s.trim()).filter(Boolean);
+
+async function saveSelectedNode() {
+  if (!activeCanvasId || !selectedNodeId) return;
+  const tsVal = document.getElementById('ne-ts').value.trim();
+  const payload = {
+    label: document.getElementById('ne-label').value.trim() || 'Reference Node',
+    status: document.getElementById('ne-status').value,
+    media_kind: document.getElementById('ne-kind').value,
+    media_url: document.getElementById('ne-url').value.trim(),
+    timestamp_sec: tsVal === '' ? null : Math.max(0, parseInt(tsVal, 10) || 0),
+    pinned: document.getElementById('ne-pinned').checked,
+    parent_id: document.getElementById('ne-parent').value,
+    delta_summary: document.getElementById('ne-delta').value.trim(),
+    notes: document.getElementById('ne-notes').value.trim(),
+    wins: linesToArr(document.getElementById('ne-wins').value),
+    losses: linesToArr(document.getElementById('ne-losses').value),
+    improvements: linesToArr(document.getElementById('ne-imps').value),
+  };
+  const res = await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes/${encodeURIComponent(selectedNodeId)}`, {
+    method: 'PATCH',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  if (res.error) alert(res.error);
+  await loadActiveCanvas();
+}
+
+async function toggleNodePin(node) {
+  await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes/${encodeURIComponent(node.id)}`, {
+    method: 'PATCH',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ pinned: !node.pinned })
+  });
+  await loadActiveCanvas();
+}
+
+async function forkNodeFrom(parent) {
+  if (!activeCanvasId) return;
+  const siblings = canvasNodes.filter(n => n.parent_id === parent.id).length;
+  const letter = String.fromCharCode(65 + (siblings % 26));
+  const created = await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      parent_id: parent.id,
+      label: `${parent.label.split('·')[0].trim()} · try ${letter}`,
+      media_kind: parent.media_kind || 'image',
+      media_url: parent.media_url || '',
+      media_path: parent.media_path || '',
+      status: 'exploring',
+      pinned: false,
+      x: (parent.x || 60) + (siblings - 1) * 280,
+      y: (parent.y || 60) + 310,
+      delta_summary: `Branched from ${parent.label}`
+    })
+  });
+  if (created && created.id) {
+    selectedNodeId = created.id;
+    await loadActiveCanvas();
+    selectCanvasNode(created.id, true);
+  }
+}
+
+function forkSelectedNode() {
+  const n = canvasNodes.find(x => x.id === selectedNodeId);
+  if (n) forkNodeFrom(n);
+}
+
+async function deleteNodeById(nodeId) {
+  if (!activeCanvasId) return;
+  await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' });
+  if (selectedNodeId === nodeId) selectedNodeId = null;
+  await loadActiveCanvas();
+}
+
+function deleteSelectedNode() {
+  if (selectedNodeId) deleteNodeById(selectedNodeId);
+}
+
+function triggerMediaUpload(kind) {
+  pendingUploadKind = kind;
+  const inp = document.getElementById('vc-file-input');
+  inp.accept = kind === 'video' ? 'video/mp4,video/webm,video/quicktime' : 'image/png,image/jpeg,image/webp,image/gif';
+  inp.value = '';
+  inp.click();
+}
+
+async function handleMediaFilePicked(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file || !activeCanvasId) return;
+  const dataUrl = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = reject;
+    fr.readAsDataURL(file);
+  });
+  const up = await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/upload`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ filename: file.name, data_base64: dataUrl })
+  });
+  if (!up.ok) { alert('Upload failed: ' + (up.error || 'unknown')); return; }
+  const parentId = selectedNodeId || '';
+  const parent = canvasNodes.find(n => n.id === parentId);
+  const created = await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      parent_id: parentId,
+      label: file.name.replace(/\.[^.]+$/, ''),
+      media_kind: up.media_kind || pendingUploadKind,
+      media_path: up.media_path,
+      media_url: up.media_url,
+      status: parentId ? 'exploring' : 'anchor',
+      pinned: !parentId,
+      x: parent ? (parent.x || 80) + 40 : 80 + canvasNodes.length * 270,
+      y: parent ? (parent.y || 80) + 310 : 70
+    })
+  });
+  if (created && created.id) {
+    selectedNodeId = created.id;
+    await loadActiveCanvas();
+  }
+}
+
+async function addNodeByUrl() {
+  if (!activeCanvasId) return;
+  const label = prompt('Node label (e.g. king · try B):', 'king · try A');
+  if (!label) return;
+  const url = prompt('Image/Video URL or relative path:', '');
+  const kind = (url && /\.(mp4|webm|mov)(\?|$)/i.test(url)) ? 'video' : 'image';
+  const parent = canvasNodes.find(n => n.id === selectedNodeId);
+  const created = await api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      parent_id: parent ? parent.id : '',
+      label: label.trim(),
+      media_kind: kind,
+      media_url: (url || '').trim(),
+      status: parent ? 'exploring' : 'anchor',
+      pinned: !parent,
+      x: parent ? (parent.x || 80) + 40 : 80 + canvasNodes.length * 280,
+      y: parent ? (parent.y || 80) + 310 : 70
+    })
+  });
+  if (created && created.id) {
+    selectedNodeId = created.id;
+    await loadActiveCanvas();
+  }
+}
+
+async function autoLayoutCanvasTree() {
+  if (!canvasNodes.length || !activeCanvasId) return;
+  const childrenMap = new Map();
+  const byId = new Map(canvasNodes.map(n => [n.id, n]));
+  const roots = [];
+  for (const n of canvasNodes) {
+    if (!n.parent_id || !byId.has(n.parent_id)) roots.push(n);
+    else {
+      if (!childrenMap.has(n.parent_id)) childrenMap.set(n.parent_id, []);
+      childrenMap.get(n.parent_id).push(n);
+    }
+  }
+  const levels = [];
+  const visit = (node, depth) => {
+    if (!levels[depth]) levels[depth] = [];
+    levels[depth].push(node);
+    for (const ch of (childrenMap.get(node.id) || [])) visit(ch, depth + 1);
+  };
+  roots.forEach(r => visit(r, 0));
+  const patches = [];
+  levels.forEach((row, depth) => {
+    row.forEach((node, idx) => {
+      node.x = 60 + idx * 290;
+      node.y = 60 + depth * 315;
+      patches.push(api(`/api/studio/canvas/${encodeURIComponent(activeCanvasId)}/nodes/${encodeURIComponent(node.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ x: node.x, y: node.y })
+      }));
+    });
+  });
+  await Promise.all(patches);
+  renderCanvasGraph();
+  fitCanvasView();
+}
+
+function toggleCompareDrawer(force) {
+  const drawer = document.getElementById('vc-compare-drawer');
+  const open = typeof force === 'boolean' ? force : drawer.style.display === 'none';
+  drawer.style.display = open ? 'block' : 'none';
+  if (!open) return;
+  const opts = canvasNodes.map(n => el('option', { value: n.id }, `${n.label} [${(n.status||'').toUpperCase()}]`));
+  const a = document.getElementById('cmp-a');
+  const b = document.getElementById('cmp-b');
+  a.replaceChildren(...opts.map(o => o.cloneNode(true)));
+  b.replaceChildren(...opts.map(o => o.cloneNode(true)));
+  if (canvasNodes.length >= 2) { a.value = canvasNodes[0].id; b.value = canvasNodes[1].id; }
+  renderCompare();
+}
+
+function renderCompare() {
+  const a = canvasNodes.find(n => n.id === document.getElementById('cmp-a').value);
+  const b = canvasNodes.find(n => n.id === document.getElementById('cmp-b').value);
+  const box = document.getElementById('vc-compare-body');
+  const cardFor = (n) => {
+    if (!n) return el('div', { class: 'muted' }, 'Select a node');
+    const src = safeMediaSrc(n.media_url);
+    const media = n.media_kind === 'video' && src ? el('video', { src, controls: 'true', muted: 'true', style: { width: '100%', maxHeight: '180px' } })
+      : src ? el('img', { src, alt: n.label, style: { width: '100%', maxHeight: '180px', objectFit: 'contain' } })
+      : el('div', { class: 'muted' }, 'No media');
+    return el('div', { class: 'gap-row' },
+      el('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '6px' } },
+        el('strong', {}, n.label),
+        el('span', { class: 'badge ' + statusBadgeClass(n.status) }, (n.status||'').toUpperCase())
+      ),
+      media,
+      el('div', { style: { marginTop: '6px', color: 'var(--green)' } }, 'Wins: ' + ((n.wins||[]).join('; ') || 'none')),
+      el('div', { style: { color: 'var(--red)' } }, 'Losses: ' + ((n.losses||[]).join('; ') || 'none')),
+      el('div', { style: { color: 'var(--purple)' } }, 'Next: ' + ((n.improvements||[]).join('; ') || 'none'))
+    );
+  };
+  box.replaceChildren(cardFor(a), cardFor(b));
+}
+
+function renderLedger() {
+  const box = document.getElementById('vc-ledger-box');
+  if (!canvasNodes.length) {
+    box.replaceChildren(el('div', { class: 'muted' }, 'No reference nodes yet.'));
+    return;
+  }
+  box.replaceChildren(...canvasNodes.map(n => el('div', { class: 'gap-row', style: { marginBottom: '6px' } },
+    el('div', { class: 'row', style: { justifyContent: 'space-between' } },
+      el('strong', {}, n.label),
+      el('span', { class: 'badge ' + statusBadgeClass(n.status) }, (n.status||'').toUpperCase())
+    ),
+    (n.wins||[]).length ? el('div', { style: { color: 'var(--green)' } }, '+ Wins: ' + n.wins.join(' · ')) : null,
+    (n.losses||[]).length ? el('div', { style: { color: 'var(--red)' } }, '- Losses: ' + n.losses.join(' · ')) : null,
+    (n.improvements||[]).length ? el('div', { style: { color: 'var(--purple)' } }, '^ Improvements: ' + n.improvements.join(' · ')) : null
+  )));
+}
+
+async function runMetaTranslator() {
+  const promptText = document.getElementById('vt-prompt').value.trim();
+  if (!promptText) { document.getElementById('vt-status').textContent = 'Enter a vague prompt first.'; return; }
+  const btn = document.getElementById('vt-run-btn');
+  btn.disabled = true;
+  document.getElementById('vt-status').textContent = 'Running 5-pass Meta-Prompt Functor + synthesizing 500 unique domain terms & gaps...';
+  const submittedKey = currentTranslationInputKey();
+  try {
+    const sigStr = document.getElementById('sig-string-in').value.trim();
+    const res = await api('/api/studio/translator/translate', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        prompt: promptText,
+        harness: document.getElementById('vt-harness').value,
+        adapter: document.getElementById('vt-adapter').value,
+        canvas_id: activeCanvasId,
+        signature_string: sigStr || undefined,
+        pinned_entry_ids: Array.from(pinnedGapIds),
+      })
+    });
+    if (res.error) {
+      document.getElementById('vt-status').textContent = 'Translation error: ' + res.error;
+      return;
+    }
+    if (submittedKey !== currentTranslationInputKey()) {
+      return;
+    }
+    const validIds = new Set((res.domain_catalog?.entries || []).map(e => e.id));
+    for (const pid of Array.from(pinnedGapIds)) {
+      if (!validIds.has(pid)) pinnedGapIds.delete(pid);
+    }
+    res._inputKey = currentTranslationInputKey();
+    lastTranslation = res;
+    const cat = res.domain_catalog || {};
+    const droppedNote = (res.unmatched_pinned_ids || []).length
+      ? ` · Removed ${res.unmatched_pinned_ids.length} stale pin(s)`
+      : '';
+    document.getElementById('vt-status').textContent =
+      `Translated (${res.was_vague ? 'VAGUE->UPGRADED' : 'STRUCTURED'}) · Domain: ${cat.primary_domain_label || cat.primary_domain} · ${cat.unique_terms || 0}/${cat.total_entries || 0} unique entries · ${res.pinned_refs?.length || 0} pinned visual/video refs` +
+      droppedNote +
+      (res.catalog_path ? ` · Saved: ${res.catalog_path}` : '');
+    renderSpecInspector(res);
+    renderDomain500List();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderSpecInspector(res) {
+  const sig = res.signature || {};
+  const sigStrEl = document.getElementById('sig-string-in');
+  if (!sigStrEl.value.trim()) {
+    const ins = (sig.fields || []).filter(f => f.kind === 'input').map(f => f.name);
+    const outs = (sig.fields || []).filter(f => f.kind === 'output').map(f => f.name);
+    sigStrEl.placeholder = `${ins.join(', ')} -> ${outs.join(', ')}`;
+  }
+  const fBox = document.getElementById('sig-fields-box');
+  fBox.replaceChildren(...(sig.fields || []).map(f => el('span', { class: 'badge ' + (f.kind === 'input' ? 'info' : 'ok') }, `${f.kind === 'input' ? 'IN' : 'OUT'} ${f.name}`)));
+  const tBox = document.getElementById('writer-trace-box');
+  tBox.replaceChildren(...(res.writer_trace || []).map(t => el('div', { class: 'gap-row', style: { marginBottom: '4px' } },
+    el('span', { class: 'badge purp', style: { marginRight: '6px' } }, `Pass ${t.pass}`),
+    el('strong', { class: 'mono' }, t.stage),
+    el('div', { class: 'muted', style: { marginTop: '2px' } }, t.summary)
+  )));
+  document.getElementById('compiled-adapter-label').textContent = `${res.adapter} (${res.harness})`;
+  document.getElementById('vt-compiled-out').textContent = res.translated_prompt || '';
+}
+
+function renderDomain500List() {
+  const box = document.getElementById('gap-list-box');
+  const entries = lastTranslation?.domain_catalog?.entries || [];
+  const q = (document.getElementById('gap-search').value || '').trim().toLowerCase();
+  const kind = document.getElementById('gap-kind').value;
+  const prio = document.getElementById('gap-prio').value;
+  const filtered = entries.filter(e => {
+    if (kind && e.kind !== kind) return false;
+    if (prio && e.priority !== prio) return false;
+    if (q && !`${e.id} ${e.term} ${e.subsystem} ${e.plain_meaning} ${e.harness_directive}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  document.getElementById('gap-count-meta').textContent = `Showing ${Math.min(filtered.length, 150)} of ${filtered.length} matched (${entries.length} total unique)`;
+  document.getElementById('gap-pinned-meta').textContent = `Pinned to Spec: ${pinnedGapIds.size}`;
+  if (!filtered.length) {
+    box.replaceChildren(el('div', { class: 'muted' }, entries.length ? 'No entries match current filter.' : 'Click "Translate (500 Gaps)" to synthesize 500 unique domain terms, jargon, gaps, and subsystems.'));
+    return;
+  }
+  box.replaceChildren(...filtered.slice(0, 150).map(e => {
+    const isPinned = pinnedGapIds.has(e.id);
+    return el('div', { class: 'gap-row' + (isPinned ? ' pinned' : '') },
+      el('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '4px' } },
+        el('div', { class: 'row' },
+          el('span', { class: 'badge ' + (e.priority === 'P0' ? 'err' : e.priority === 'P1' ? 'run' : 'info') }, `${e.id} ${e.priority}`),
+          el('span', { class: 'badge purp' }, e.kind),
+          el('strong', {}, e.term)
+        ),
+        el('button', { class: 'btn sec', style: { padding: '3px 8px', fontSize: '11px' }, onclick: () => {
+          if (pinnedGapIds.has(e.id)) pinnedGapIds.delete(e.id); else pinnedGapIds.add(e.id);
+          renderDomain500List();
+        } }, isPinned ? 'Pinned' : '+ Pin')
+      ),
+      el('div', { class: 'muted mono', style: { fontSize: '11px' } }, e.subsystem),
+      el('div', { style: { marginTop: '3px' } }, e.plain_meaning),
+      el('div', { class: 'muted', style: { marginTop: '2px' } }, '-> ' + e.harness_directive)
+    );
+  }));
+}
+
+async function copyTranslatedPrompt() {
+  const txt = document.getElementById('vt-compiled-out').textContent || '';
+  if (!txt) return;
+  try { await navigator.clipboard.writeText(txt); document.getElementById('vt-status').textContent = 'Copied compiled prompt to clipboard.'; }
+  catch { document.getElementById('vt-status').textContent = 'Clipboard unavailable; copy from Compiled Harness Syntax panel.'; }
+}
+
+function currentTranslationInputKey() {
+  return JSON.stringify({
+    prompt: (document.getElementById('vt-prompt').value || '').trim(),
+    harness: document.getElementById('vt-harness').value,
+    adapter: document.getElementById('vt-adapter').value,
+    canvas: activeCanvasId || '',
+    sig: (document.getElementById('sig-string-in').value || '').trim(),
+    pins: Array.from(pinnedGapIds).sort(),
+  });
+}
+
+async function runTranslatedInThread() {
+  const keyBefore = currentTranslationInputKey();
+  if (!lastTranslation || lastTranslation._inputKey !== keyBefore) {
+    await runMetaTranslator();
+  }
+  if (!lastTranslation?.translated_prompt || lastTranslation._inputKey !== currentTranslationInputKey()) {
+    return;
+  }
+  const capturedPrompt = lastTranslation.translated_prompt;
+  const currentHarness = document.getElementById('vt-harness').value;
+  const th = await api('/threads', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ harness: currentHarness })
+  });
+  if (!th.thread_id) { alert('Could not create thread'); return; }
+  await loadThreads();
+  document.querySelector('nav button[data-tab="threads"]').click();
+  await selectThread(th.thread_id);
+  document.getElementById('chat-input').value = capturedPrompt;
+  await sendPrompt();
+}
+
+async function loadScopeAndCheckpoints() {
+  const [sc, cps, threads] = await Promise.all([
+    api('/api/studio/scope'),
+    api('/api/studio/checkpoints'),
+    api('/threads'),
+  ]);
+  if (sc && !sc.error) {
+    document.getElementById('sc-active').checked = !!sc.active;
+    document.getElementById('sc-name').value = sc.name || '';
+    document.getElementById('sc-delta').value = sc.delta_objective || '';
+    document.getElementById('sc-anchors').value = (sc.anchors || []).map(a => a.path).join('\n');
+    document.getElementById('sc-allow').value = (sc.allow_paths || []).join('\n');
+    document.getElementById('sc-forbid').value = (sc.forbid_paths || []).join('\n');
+    document.getElementById('sc-max-files').value = sc.max_files || '';
+    document.getElementById('sc-max-lines').value = sc.max_changed_lines || '';
+  }
+  const cpBox = document.getElementById('cp-list-box');
+  const list = cps.checkpoints || [];
+  cpBox.replaceChildren(...(list.length ? list.map(cp => el('div', { class: 'gap-row', style: { marginBottom: '5px' } },
+    el('div', { class: 'row', style: { justifyContent: 'space-between' } },
+      el('span', { class: 'mono' }, `${cp.id} (${(cp.commit_sha||'').slice(0,7)})`),
+      el('button', { class: 'btn sec', style: { padding: '3px 8px', fontSize: '11px' }, onclick: () => rollbackGitCheckpointUI(cp.ref_name) }, 'Rollback')
+    ),
+    el('div', { class: 'muted mono', style: { fontSize: '10.5px' } }, cp.ref_name)
+  )) : [el('div', { class: 'muted' }, 'No git checkpoints yet. Automated checkpoints are created before every parallel Arena run.')]));
+
+  const tSel = document.getElementById('rot-thread-select');
+  const arr = Array.isArray(threads) ? threads : [];
+  tSel.replaceChildren(...(arr.length ? arr.map(t => el('option', { value: t.thread_id }, `${t.thread_id.slice(0,8)} · ${t.harness} [${t.status}]`)) : [el('option', { value: '' }, 'No threads yet')]));
+  if (arr.length) inspectThreadRot();
+}
+
+async function saveScopeContractUI() {
+  const payload = {
+    active: document.getElementById('sc-active').checked,
+    name: document.getElementById('sc-name').value.trim() || 'active-delta',
+    delta_objective: document.getElementById('sc-delta').value.trim(),
+    anchors: linesToArr(document.getElementById('sc-anchors').value).map(p => ({ path: p, kind: 'code', reason: 'Pinned anchor', read_only: true })),
+    allow_paths: linesToArr(document.getElementById('sc-allow').value),
+    forbid_paths: linesToArr(document.getElementById('sc-forbid').value),
+    max_files: parseInt(document.getElementById('sc-max-files').value, 10) || 0,
+    max_changed_lines: parseInt(document.getElementById('sc-max-lines').value, 10) || 0,
+    locked_invariants: [],
+  };
+  const res = await api('/api/studio/scope', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  document.getElementById('sc-status').textContent = res.ok ? 'Saved & enforced at .deepmodebot/scope-contract.json' : ('Error: ' + (res.error || 'failed'));
+}
+
+async function clearScopeContractUI() {
+  await api('/api/studio/scope', { method: 'DELETE' });
+  document.getElementById('sc-status').textContent = 'ScopeContract cleared.';
+  loadScopeAndCheckpoints();
+}
+
+async function inspectThreadRot() {
+  const tid = document.getElementById('rot-thread-select').value;
+  if (!tid) return;
+  const d = await api(`/api/studio/threads/${encodeURIComponent(tid)}/rot`);
+  const rep = d.report || {};
+  const score = rep.rot_score || 0;
+  const st = (rep.status || 'fresh').toUpperCase();
+  const badge = document.getElementById('rot-badge');
+  badge.textContent = `${score}/100 ${st}`;
+  badge.className = 'badge ' + (score >= 60 ? 'err' : score >= 30 ? 'run' : 'ok');
+  const fill = document.getElementById('rot-fill');
+  fill.style.transform = `scaleX(${Math.max(0, Math.min(1, score / 100)).toFixed(3)})`;
+  fill.style.background = score >= 60 ? 'var(--red)' : score >= 30 ? 'var(--amber)' : 'var(--green)';
+  document.getElementById('rot-advice').textContent = (rep.recommended_action || '') + ((rep.signals || []).length ? ' | ' + rep.signals.join('; ') : '');
+}
+
+async function nukeThreadContextUI() {
+  const tid = document.getElementById('rot-thread-select').value;
+  if (!tid) { document.getElementById('nuke-status').textContent = 'Create or select a thread first.'; return; }
+  const nextDelta = document.getElementById('nuke-delta-in').value.trim();
+  const res = await api(`/api/studio/threads/${encodeURIComponent(tid)}/nuke-context`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ canvas_id: activeCanvasId, next_delta: nextDelta })
+  });
+  if (res.ok) {
+    document.getElementById('nuke-status').textContent = `Nuked ${tid.slice(0,8)} -> Fresh Zero-Rot Thread ${res.fresh_thread.thread_id.slice(0,8)} (checkpoint: ${(res.handoff?.git_checkpoint_sha||'none').slice(0,7)})`;
+    await loadThreads();
+    await loadScopeAndCheckpoints();
+  } else {
+    document.getElementById('nuke-status').textContent = 'Nuke failed: ' + (res.error || 'unknown');
+  }
+}
+
+async function createGitCheckpointUI() {
+  const res = await api('/api/studio/checkpoints', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ label: 'manual-pre-parallel' }) });
+  if (res.error) alert(res.error);
+  await loadScopeAndCheckpoints();
+}
+
+async function rollbackGitCheckpointUI(refName) {
+  if (!confirm('Rollback tracked files to checkpoint ' + refName + '?')) return;
+  const res = await api('/api/studio/checkpoints/rollback', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ref_name: refName }) });
+  alert(res.ok ? ('Rolled back to ' + (res.restored_sha||'').slice(0,7)) : ('Rollback failed: ' + (res.error || 'unknown')));
+}
+
 async function refreshAll() {
-  await Promise.all([loadStats(), loadModels(), loadTraces(), loadThreads(), loadArena(), loadProviders(), loadGatesAndHarnesses(), loadAnalytics(), loadEvals(), loadSandboxes(), loadMCPBridge(), loadCrons(), loadMemoryAndRules()]);
+  await Promise.all([loadCanvases(), loadScopeAndCheckpoints(), loadStats(), loadModels(), loadTraces(), loadThreads(), loadArena(), loadProviders(), loadGatesAndHarnesses(), loadAnalytics(), loadEvals(), loadSandboxes(), loadMCPBridge(), loadCrons(), loadMemoryAndRules()]);
 }
 refreshAll();
 </script>
