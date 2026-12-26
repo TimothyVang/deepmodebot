@@ -55,6 +55,25 @@ fn held_by<'a>(jobs: &'a mut [Job], id: &str, owner: &str) -> Result<&'a mut Job
     Ok(job)
 }
 
+/// The default branch as the remote has it.
+pub(crate) struct Trunk {
+    pub name: String,
+    pub commit: String,
+}
+
+/// The remote's default branch after a fetch.
+pub(crate) fn fetched_trunk(root: &Path) -> Result<Trunk, String> {
+    let fetched = git(root, &["fetch", "-q", "--prune", "origin"]);
+    if fetched.code != 0 { return Err(format!("cannot fetch origin: {}", fetched.stderr.trim())); }
+    let head = git_stdout(root, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
+        .and_then(|name| name.trim().strip_prefix("origin/").map(str::to_owned));
+    let names = head.into_iter().chain(["main".to_string(), "master".to_string()]);
+    names.filter_map(|name| {
+        let commit = git_stdout(root, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{name}")])?.trim().to_string();
+        Some(Trunk { name, commit })
+    }).next().ok_or_else(|| "origin has no default branch".into())
+}
+
 /// The newest commit of the default branch. The main checkout may be on any other branch.
 fn trunk(root: &Path) -> Option<String> {
     let listed = git_stdout(root, &["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/heads", "refs/remotes/origin"])?;
@@ -141,6 +160,9 @@ impl Board {
         Ok(result)
     }
 
+    /// The main checkout.
+    pub fn root(&self) -> &Path { &self.root }
+
     pub fn jobs(&self) -> Result<Vec<Job>, String> { read_jobs(&self.conn) }
 
     pub fn add(&mut self, job: Job) -> Result<(), String> {
@@ -222,6 +244,8 @@ impl Board {
         let mut path = self.root.join(".worktrees").join(id).to_string_lossy().into_owned();
         if cfg!(windows) { path = path.replace('\\', "/"); }
         let branch = format!("job/{id}");
+        let on_branch = |dir: &Path| dir.is_dir() && git_stdout(dir, &["symbolic-ref", "-q", "HEAD"]).is_some_and(|head| head.trim() == format!("refs/heads/{branch}"));
+        if on_branch(Path::new(&path)) { return Ok(path); }
         let result = if git_cat_file_exists(&self.root, &format!("refs/heads/{branch}")) {
             git(&self.root, &["worktree", "add", &path, &branch])
         } else {

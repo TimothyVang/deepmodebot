@@ -1,0 +1,304 @@
+//! The merge queue: tests finished jobs of the board together, merges the good ones, sends the rest
+//! back with the reason, and undoes a merge that broke the trunk. No step waits for a person.
+
+mod cli;
+mod github;
+
+use std::cell::OnceCell;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use dmb_core::git::{git, git_stdout};
+use dmb_core::paths::ensure_scratch_dir;
+
+use crate::board::plan::{Job, State};
+use crate::board::{fetched_trunk, Board, Trunk};
+use crate::warm::warm;
+pub use cli::run_cli;
+
+/// A pull request as the host reports it for exactly this commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pull {
+    pub number: u64,
+    pub head: String,
+    pub verdict: Verdict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Ready,
+    /// Checks or reviews are still running.
+    Pending(String),
+    /// The worker has to change something first.
+    Rejected(String),
+}
+
+/// Where pull requests live. GitHub in use, a local repository in the tests.
+pub trait Host {
+    /// The open pull request of `branch` at `head`, opened if there is none.
+    fn pull(&self, job: &Job, branch: &str, head: &str, trunk: &str) -> Result<Pull, String>;
+    /// Merges exactly this commit and returns the commit that put it on the trunk.
+    fn merge(&self, pull: &Pull) -> Result<String, String>;
+    /// Merges `branch`, which undoes a merge, without waiting for checks.
+    fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String>;
+}
+
+/// Runs the project's checks in a folder. The error says what failed.
+pub type Check<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Report {
+    pub landed: Vec<String>,
+    pub sent_back: Vec<(String, String)>,
+    pub waiting: Vec<(String, String)>,
+    pub undone: Vec<String>,
+    /// Set when the trunk fails its own checks, so that no job is to blame.
+    pub trunk_broken: Option<String>,
+}
+
+#[derive(Clone)]
+struct Candidate {
+    job: Job,
+    branch: String,
+    pull: Pull,
+}
+
+pub struct Queue<'a> {
+    root: PathBuf,
+    board: &'a mut Board,
+    host: &'a dyn Host,
+    check: Check<'a>,
+    _only: File,
+}
+
+fn stdout(root: &Path, args: &[&str]) -> Result<String, String> {
+    let result = git(root, args);
+    if result.code == 0 { Ok(result.stdout.trim().to_string()) } else { Err(format!("git {}: {}", args.join(" "), result.stderr.trim())) }
+}
+
+fn tree(root: &Path, commit: &str) -> Result<String, String> { stdout(root, &["rev-parse", &format!("{commit}^{{tree}}")]) }
+
+/// The last part of a check's output, enough to act on without flooding the board.
+fn shortened(output: &str) -> String {
+    const LONGEST: usize = 4000;
+    let output = output.trim();
+    let start = output.char_indices().rev().nth(LONGEST).map_or(0, |(at, _)| at);
+    output[start..].to_string()
+}
+
+/// One tested state of the trunk plus some jobs, in a worktree of its own.
+struct Trial<'q> {
+    dir: PathBuf,
+    base: String,
+    check: Check<'q>,
+    trunk_result: OnceCell<Result<(), String>>,
+}
+
+impl Trial<'_> {
+    fn reset(&self, commit: &str) -> Result<(), String> {
+        let _ = git(&self.dir, &["merge", "--abort"]);
+        stdout(&self.dir, &["reset", "--hard", "-q", commit])?;
+        stdout(&self.dir, &["clean", "-fdq"]).map(|_| ())
+    }
+
+    /// Puts the jobs on top of the base in order. The error names the job that does not fit.
+    fn combine<'c>(&self, jobs: &'c [Candidate]) -> Result<Result<(), (&'c Candidate, String)>, String> {
+        self.reset(&self.base)?;
+        for one in jobs {
+            let result = git(&self.dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "merge", "--no-ff", "--no-edit", "-q", &one.pull.head]);
+            if result.code != 0 {
+                let files = stdout(&self.dir, &["diff", "--name-only", "--diff-filter=U"])?;
+                if files.is_empty() { return Err(format!("cannot combine {}: {}", one.job.id, result.stderr.trim())); }
+                return Ok(Err((one, files.replace('\n', ", "))));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    fn trunk_passes(&self) -> Result<Result<(), String>, String> {
+        if let Some(known) = self.trunk_result.get() { return Ok(known.clone()); }
+        self.reset(&self.base)?;
+        Ok(self.trunk_result.get_or_init(|| (self.check)(&self.dir)).clone())
+    }
+}
+
+/// What a batch came to: jobs that pass together, and jobs to send back with the reason.
+#[derive(Default)]
+struct Outcome {
+    good: Vec<Candidate>,
+    bad: Vec<(Candidate, String)>,
+    trunk_broken: Option<String>,
+}
+
+/// Finds the jobs that pass together. A failing batch is halved until the job to blame is alone, so
+/// one bad job among n costs about log n more checks and never holds back the others.
+fn sort_out(trial: &Trial<'_>, accepted: &[Candidate], jobs: Vec<Candidate>, outcome: &mut Outcome) -> Result<(), String> {
+    if jobs.is_empty() || outcome.trunk_broken.is_some() { return Ok(()); }
+    let all = [accepted, &jobs].concat();
+    if let Err((clash, files)) = trial.combine(&all)? {
+        let id = clash.job.id.clone();
+        let (out, rest): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|one| one.job.id == id);
+        let others = if accepted.is_empty() && rest.is_empty() { "the trunk" } else { "the trunk or a job that lands before it" };
+        outcome.bad.extend(out.into_iter().map(|one| (one, format!("changes the same lines as {others}: {files}"))));
+        return sort_out(trial, accepted, rest, outcome);
+    }
+    let Err(failure) = (trial.check)(&trial.dir) else {
+        outcome.good = all;
+        return Ok(());
+    };
+    if let [alone] = jobs.as_slice() {
+        if accepted.is_empty() {
+            if let Err(broken) = trial.trunk_passes()? {
+                outcome.trunk_broken = Some(shortened(&broken));
+                return Ok(());
+            }
+        }
+        // Once more before blaming the job, because a check can fail by chance.
+        trial.combine(&all)?.map_err(|(_, files)| format!("the same jobs no longer combine: {files}"))?;
+        if (trial.check)(&trial.dir).is_ok() { outcome.good = all; } else {
+            outcome.good = accepted.to_vec();
+            outcome.bad.push((alone.clone(), format!("the checks fail with it on top of the trunk and the jobs that land before it:\n{}", shortened(&failure))));
+        }
+        return Ok(());
+    }
+    let mut first = jobs;
+    let second = first.split_off(first.len() / 2);
+    sort_out(trial, accepted, first, outcome)?;
+    let accepted = outcome.good.clone();
+    sort_out(trial, &accepted, second, outcome)
+}
+
+impl<'a> Queue<'a> {
+    pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
+        let root = board.root().to_path_buf();
+        let only = OpenOptions::new().create(true).truncate(false).write(true)
+            .open(ensure_scratch_dir(&root).map_err(|e| e.to_string())?.join("landing.lock")).map_err(|e| e.to_string())?;
+        only.try_lock().map_err(|_| "another merge queue already runs for this repository")?;
+        Ok(Self { root, board, host, check, _only: only })
+    }
+
+    pub fn jobs(&self) -> Result<Vec<Job>, String> { self.board.jobs() }
+
+    /// Takes every finished job as far as it can go now.
+    pub fn pass(&mut self) -> Result<Report, String> {
+        let mut report = Report::default();
+        let trunk = fetched_trunk(&self.root)?;
+        let mut ready = Vec::new();
+        for job in self.board.jobs()?.into_iter().filter(|job| job.state == State::Built) {
+            let branch = format!("job/{}", job.id);
+            let head = stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
+            match self.host.pull(&job, &branch, &head, &trunk.name) {
+                Ok(pull) => match &pull.verdict {
+                    Verdict::Ready => ready.push(Candidate { job, branch, pull }),
+                    Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
+                    Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
+                },
+                Err(error) => report.waiting.push((job.id, error)),
+            }
+        }
+        ready.sort_by_key(|one| (std::cmp::Reverse(one.job.passed_over), one.job.id.clone()));
+        if !ready.is_empty() {
+            let (good, tested) = self.good_together(&trunk, ready, &mut report)?;
+            if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
+        }
+        Ok(report)
+    }
+
+    fn send_back(&mut self, id: &str, why: &str, report: &mut Report) -> Result<(), String> {
+        self.board.send_back(id, why)?;
+        report.sent_back.push((id.into(), why.into()));
+        Ok(())
+    }
+
+    /// The jobs that pass together, and the tree that passed.
+    fn good_together(&mut self, trunk: &Trunk, ready: Vec<Candidate>, report: &mut Report) -> Result<(Vec<Candidate>, String), String> {
+        // The host already checked exactly this result when a single job contains the whole trunk.
+        if let [one] = ready.as_slice() {
+            if git(&self.root, &["merge-base", "--is-ancestor", &trunk.commit, &one.pull.head]).code == 0 {
+                let tested = tree(&self.root, &one.pull.head)?;
+                return Ok((ready, tested));
+            }
+        }
+        let trial = self.trial(&trunk.commit)?;
+        let mut outcome = Outcome::default();
+        sort_out(&trial, &[], ready, &mut outcome)?;
+        for (one, why) in outcome.bad { self.send_back(&one.job.id, &why, report)?; }
+        if let Some(broken) = outcome.trunk_broken {
+            self.ask_for_repair(trunk, &broken)?;
+            report.trunk_broken = Some(broken);
+            return Ok((Vec::new(), String::new()));
+        }
+        trial.combine(&outcome.good)?.map_err(|(one, files)| format!("{} no longer combines: {files}", one.job.id))?;
+        let tested = tree(&trial.dir, "HEAD")?;
+        Ok((outcome.good, tested))
+    }
+
+    fn ask_for_repair(&mut self, trunk: &Trunk, broken: &str) -> Result<(), String> {
+        let id = format!("repair-{}", &trunk.commit[..8]);
+        if self.board.jobs()?.iter().any(|job| job.id == id) { return Ok(()); }
+        self.board.add(Job { id, title: format!("Make the checks pass on {} again", trunk.name), note: broken.into(), fix: true, minutes: 10, ..Job::default() })
+    }
+
+    fn trial(&self, base: &str) -> Result<Trial<'a>, String> {
+        let dir = self.root.join(".worktrees").join("landing");
+        if !dir.is_dir() {
+            stdout(&self.root, &["worktree", "add", "-q", "--detach", &dir.to_string_lossy(), base])?;
+            if let Err(error) = warm(&dir) { eprintln!("land: the first check starts from nothing: {error}"); }
+        }
+        Ok(Trial { dir, base: base.into(), check: self.check, trunk_result: OnceCell::new() })
+    }
+
+    fn land(&mut self, before: &Trunk, good: Vec<Candidate>, tested: &str, report: &mut Report) -> Result<(), String> {
+        if fetched_trunk(&self.root)?.commit != before.commit {
+            report.waiting.extend(good.into_iter().map(|one| (one.job.id, "the trunk moved while its batch was checked".into())));
+            return Ok(());
+        }
+        let mut merged = Vec::new();
+        for one in good {
+            match self.host.merge(&one.pull) {
+                Ok(commit) => merged.push((one, commit)),
+                Err(error) => report.waiting.push((one.job.id, error)),
+            }
+        }
+        if merged.is_empty() { return Ok(()); }
+        let after = fetched_trunk(&self.root)?;
+        // Another tree than the tested one means that someone else merged too, or that a merge was refused.
+        if tree(&self.root, &after.commit)? != tested {
+            let trial = self.trial(&after.commit)?;
+            if let Err(failure) = trial.trunk_passes()? { return self.undo(&after, merged, &failure, report); }
+        }
+        for (one, _) in merged {
+            self.board.landed(&one.job.id)?;
+            self.clear_away(&one);
+            report.landed.push(one.job.id);
+        }
+        Ok(())
+    }
+
+    /// Takes the merges of this pass off the trunk again, and nobody else's, and sends those jobs back.
+    fn undo(&mut self, after: &Trunk, merged: Vec<(Candidate, String)>, failure: &str, report: &mut Report) -> Result<(), String> {
+        let trial = self.trial(&after.commit)?;
+        trial.reset(&after.commit)?;
+        for (_, commit) in merged.iter().rev() {
+            stdout(&trial.dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "revert", "--no-edit", commit])?;
+        }
+        let branch = format!("undo/{}", &after.commit[..12]);
+        stdout(&trial.dir, &["branch", "-f", &branch, "HEAD"])?;
+        let names: Vec<&str> = merged.iter().map(|(one, _)| one.job.id.as_str()).collect();
+        let why = format!("the checks fail on the trunk after merging it:\n{}", shortened(failure));
+        self.host.undo(&branch, &format!("Undo {}", names.join(", ")), &why, &after.name)?;
+        for (one, _) in &merged {
+            self.send_back(&one.job.id, &why, report)?;
+            report.undone.push(one.job.id.clone());
+        }
+        Ok(())
+    }
+
+    /// Removes the worktree and branch of a landed job unless they hold something that did not land.
+    fn clear_away(&self, one: &Candidate) {
+        let clean = git_stdout(Path::new(&one.job.worktree), &["status", "--porcelain"]).is_some_and(|text| text.trim().is_empty());
+        if clean { git(&self.root, &["-c", "core.longpaths=true", "worktree", "remove", &one.job.worktree]); }
+        let same = stdout(&self.root, &["rev-parse", &one.branch]).is_ok_and(|head| head == one.pull.head);
+        if clean && same { git(&self.root, &["branch", "-D", "-q", &one.branch]); }
+    }
+}

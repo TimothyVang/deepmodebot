@@ -1,4 +1,5 @@
 pub mod board;
+pub mod landing;
 pub mod lessons;
 pub mod memory;
 pub mod rules;
