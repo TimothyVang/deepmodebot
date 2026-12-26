@@ -831,6 +831,14 @@ fn failure_report(root: &Path, id: &str, output: &str) -> String {
 /// Called before the first step that really runs, so that cached runs never wait. Returns environment
 /// for the steps. The command line sets it to take processor cores.
 pub static BEFORE_WORK: std::sync::OnceLock<fn() -> &'static [(&'static str, String)]> = std::sync::OnceLock::new();
+/// Where steps look for programs. A step that calls `dmb` gets the program that runs the gate, not an
+/// older one that happens to be installed.
+fn program_folders() -> Option<std::ffi::OsString> {
+    let path = std::env::var_os("PATH")?;
+    let own = std::env::current_exe().ok().filter(|exe| exe.file_stem().is_some_and(|name| name == "dmb"));
+    let own = own.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    std::env::join_paths(own.into_iter().chain(std::env::split_paths(&path))).ok()
+}
 
 fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -> (bool, String) {
     #[cfg(windows)]
@@ -850,6 +858,7 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs([dmb_core::process::GIT_LEAN_ENV])
         .envs(BEFORE_WORK.get().map_or(&[][..], |take| take()).iter().map(|(name, value)| (*name, value)))
+        .envs(program_folders().map(|folders| ("PATH", folders)))
         .envs(scheduler::cargo_jobs(root).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
         if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }
