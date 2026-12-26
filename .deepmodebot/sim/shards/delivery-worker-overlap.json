@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "work",
+    "cause_key": "A fixed delay in the test agent can finish before the second checkout is ready under parallel load even when real workers can overlap",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "test/work.test.mjs"
+    ],
+    "fixed": [
+      "worker-overlap"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "delivery",
+    "predicted": [
+      "worker-overlap"
+    ],
+    "proposal_sha256": "b5d6dfb286a8e8024657ef3a3d042979a07db49c2a907cbcd668f49caff0859b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Replace sleeping fake work with a bounded two-agent rendezvous and assert that both first starts precede any finish, keeping the worker cap and retries checked"
+  },
+  "name": "A fixed delay in the test agent can finish before the second checkout is ready under parallel load even when real workers can overlap",
+  "opened_round": 1,
+  "problem_id": "P-dfc7aabb",
+  "proposal_id": "delivery-worker-overlap",
+  "schema_version": 1
+}

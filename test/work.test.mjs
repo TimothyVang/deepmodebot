@@ -8,14 +8,16 @@ import { dmbBin } from "./dmb-bin.mjs";
 
 const dmb = dmbBin();
 
-// Leaves its work uncommitted the first time it does the job "messy", and works for a while so that workers overlap.
 const AGENT = `
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const brief = readFileSync(0, "utf8");
 const id = brief.match(/^Job ([^:]+):/m)[1];
 appendFileSync(process.argv[2], "start " + id + "\\n");
-await new Promise((done) => setTimeout(done, 1500));
+const deadline = Date.now() + 30000;
+while (!readFileSync(process.argv[2], "utf8").includes("\\nstart ") && Date.now() < deadline) {
+  await new Promise((done) => setTimeout(done, 25));
+}
 const again = existsSync(id + ".txt");
 writeFileSync(id + ".txt", brief);
 appendFileSync(process.argv[2], "end " + id + "\\n");
@@ -55,6 +57,7 @@ test("workers do all jobs side by side, repeat a failed one and set a hopeless o
     assert.match(out, /messy: not done by worker-\d, will be tried again: .*uncommitted.*I forgot to commit/);
     assert.match(readFileSync(join(jobs.messy.worktree, "messy.txt"), "utf8"), /More about messy\.[\s\S]*An earlier try did not land[\s\S]*uncommitted/);
     const events = readFileSync(log, "utf8").trim().split("\n");
+    assert.match(events[1], /^start /, `the first agent finished before another started: ${events}`);
     let now = 0, most = 0;
     for (const event of events) most = Math.max(most, now += event.startsWith("start") ? 1 : -1);
     assert.ok(most >= 2 && most <= 3, `${most} at once: ${events}`);

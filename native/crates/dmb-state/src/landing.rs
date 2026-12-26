@@ -5,7 +5,7 @@ mod cli;
 mod github;
 
 use std::cell::OnceCell;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use dmb_core::git::{git, git_stdout};
@@ -67,12 +67,33 @@ struct Candidate {
     pull: Pull,
 }
 
+struct QueueLock(File);
+
+impl QueueLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        let path = ensure_scratch_dir(root).map_err(|e| e.to_string())?.join("landing.lock");
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| e.to_string())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(TryLockError::WouldBlock) => Err("another merge queue already runs for this repository".into()),
+            Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
+        }
+    }
+}
+
+impl Drop for QueueLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Queue<'a> {
     root: PathBuf,
     board: &'a mut Board,
     host: &'a dyn Host,
     check: Check<'a>,
-    _only: File,
+    _only: QueueLock,
 }
 
 fn stdout(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -175,9 +196,7 @@ fn sort_out(trial: &Trial<'_>, accepted: &[Candidate], jobs: Vec<Candidate>, out
 impl<'a> Queue<'a> {
     pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
         let root = board.root().to_path_buf();
-        let only = OpenOptions::new().create(true).truncate(false).write(true)
-            .open(ensure_scratch_dir(&root).map_err(|e| e.to_string())?.join("landing.lock")).map_err(|e| e.to_string())?;
-        only.try_lock().map_err(|_| "another merge queue already runs for this repository")?;
+        let only = QueueLock::acquire(&root)?;
         Ok(Self { root, board, host, check, _only: only })
     }
 
@@ -333,5 +352,24 @@ impl<'a> Queue<'a> {
         if clean { git(&self.root, &["-c", "core.longpaths=true", "worktree", "remove", &one.job.worktree]); }
         let same = stdout(&self.root, &["rev-parse", &one.branch]).is_ok_and(|head| head == one.pull.head);
         if clean && same { git(&self.root, &["branch", "-D", "-q", &one.branch]); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duplicate_handle_does_not_keep_a_finished_queue_in_charge() {
+        let root = std::env::temp_dir().join(format!("dmb-queue-{}", dmb_core::crypto::random_hex(6)));
+        let first = QueueLock::acquire(&root).unwrap();
+        let inherited = first.0.try_clone().unwrap();
+        assert_eq!(QueueLock::acquire(&root).err().as_deref(), Some("another merge queue already runs for this repository"));
+        drop(first);
+        let next = QueueLock::acquire(&root).unwrap();
+        drop(inherited);
+        assert!(QueueLock::acquire(&root).is_err());
+        drop(next);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

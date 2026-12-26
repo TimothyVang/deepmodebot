@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Closing a queue file leaves its advisory lock live when another descriptor still references it during a concurrent fork",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs"
+    ],
+    "fixed": [
+      "queue-handoff",
+      "trunk-merge"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "delivery",
+    "predicted": [
+      "queue-handoff",
+      "trunk-merge"
+    ],
+    "proposal_sha256": "5b041083dde1233724916bfa2579e515b3173d896c6d89a9fe2c1303bcb5847b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Explicitly release the merge queue lock on drop and test immediate handoff and exclusion while a duplicate handle outlives the owner"
+  },
+  "name": "Closing a queue file leaves its advisory lock live when another descriptor still references it during a concurrent fork",
+  "opened_round": 1,
+  "problem_id": "P-f7a152b8",
+  "proposal_id": "delivery-queue-handoff",
+  "schema_version": 1
+}
