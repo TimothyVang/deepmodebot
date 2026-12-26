@@ -3,7 +3,7 @@
 
 use crate::changes::Changes;
 use crate::reward::{diff_file_hunks, is_real_assert_line};
-use crate::slop::{live_test_lines, read_target_source, Finding};
+use crate::slop::{live_test_lines, read_target_source, statement_length, Finding};
 use crate::util::parallel_map;
 use std::collections::{HashMap, HashSet};
 
@@ -29,42 +29,17 @@ fn is_rust(rel: &str) -> bool {
     rel.to_ascii_lowercase().ends_with(".rs")
 }
 
-/// How many more brackets a line opens than it closes, outside its string and character literals.
-fn open_brackets(line: &str) -> isize {
-    let mut chars = line.chars().peekable();
-    let (mut depth, mut quote) = (0, None);
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(_), '\\') => { chars.next(); }
-            (Some(open), _) => if c == open { quote = None },
-            (None, '"') => quote = Some('"'),
-            (None, '\'') if chars.clone().nth(1) == Some('\'') => { chars.nth(1); }
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') => depth -= 1,
-            _ => {}
-        }
-    }
-    depth
-}
-
 /// The whole statement the lines start with, so that two different assertions never look the same.
-fn statement<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    let mut lines = lines.take(200).map(str::trim).peekable();
-    let (mut text, mut depth) = (String::new(), 0);
-    while let Some(line) = lines.next() {
-        text.push_str(line);
-        text.push('\n');
-        depth += open_brackets(line);
-        let goes_on = depth > 0 || line.ends_with('\\') || lines.peek().is_some_and(|next| next.starts_with('.'));
-        if !goes_on { break; }
-    }
-    text
+fn statement<'a>(rel: &str, lines: impl Iterator<Item = &'a str>) -> String {
+    let lines: Vec<&str> = lines.take(200).map(str::trim).collect();
+    let ext = rel.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
+    lines[..statement_length(&lines, &ext)].join("\n")
 }
 
 fn removed_assertions(rel: &str, removed: &[String]) -> Vec<(usize, String)> {
     let rust = is_rust(rel);
     (0..removed.len()).filter(|&at| is_real_assert_line(&removed[at], rust))
-        .map(|at| (at, statement(removed[at..].iter().map(String::as_str)))).collect()
+        .map(|at| (at, statement(rel, removed[at..].iter().map(String::as_str)))).collect()
 }
 
 /// Assertions in the added lines that a test run reaches.
@@ -77,7 +52,7 @@ fn live_assertions(changes: &Changes, rel: &str, hunks: &[Hunk]) -> Vec<String> 
     let live = live_test_lines(rel, &text);
     hunks.iter().flat_map(|(_, added)| {
         (0..added.len()).filter(|&at| is_real_assert_line(&added[at].1, rust) && live.contains(&added[at].0))
-            .map(|at| statement(added[at..].iter().map(|(_, line)| line.as_str()))).collect::<Vec<_>>()
+            .map(|at| statement(rel, added[at..].iter().map(|(_, line)| line.as_str()))).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -229,6 +204,9 @@ mod tests {
             ("tests/new.rs", TESTS.replace("#[test]\n", ""), 3),
             ("tests/new.rs", format!("{}#[test]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 0),
             ("tests/new.rs", format!("{}#[test]\n#[ignore]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ fixture.adds(); other::adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ let adds = || (); adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{0}mod other {{\n{0}}}\n#[test]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/test_new.py", python.to_string(), 0),
             ("tests/test_new.py", python.replace("test_add", "helper"), 2),
             ("tests/test_new.py", format!("@pytest.mark.skip\n{python}"), 2),
@@ -243,12 +221,18 @@ mod tests {
 
     #[test]
     fn a_statement_reaches_its_closing_bracket_in_every_language() {
-        let first = |text: &'static str| statement(text.lines());
-        assert_eq!(first("assert (\n    actual ==\n    expected\n)\nnext()"), "assert (\nactual ==\nexpected\n)\n");
-        assert_eq!(first("assert a == \\\n    b\nnext()"), "assert a == \\\nb\n");
-        assert_eq!(first("expect(\n  a,\n)\n  .toBe(3);\nnext();"), "expect(\na,\n)\n.toBe(3);\n");
-        assert_eq!(first("assert!(text.contains(\"(\") && c != '(');\nnext();"), "assert!(text.contains(\"(\") && c != '(');\n");
-        assert_eq!(first("assert_eq!(\n    a,\n    8,\n);\nnext();"), "assert_eq!(\na,\n8,\n);\n");
+        for (rel, whole) in [
+            ("a.py", "assert (\nactual ==\nexpected\n)"),
+            ("a.py", "assert a == \\\nb"),
+            ("a.ts", "expect(\na,\n)\n.toBe(3);"),
+            ("a.rs", "assert!(text.contains(\"(\") && c != '(');"),
+            ("a.rs", "assert_eq!(\na,\n8,\n);"),
+            ("a.rs", "assert_eq!(\nr#\"a\")\"#,\n8,\n);"),
+            ("a.rs", "assert_eq!(a, [\n1,\n2,\n]);"),
+        ] {
+            assert_eq!(statement(rel, format!("{whole}\nnext();\n").lines()), whole);
+        }
+        assert_eq!(statement("a.rs", "assert!(a\nnext();".lines()), "assert!(a\nnext();", "an unclosed bracket takes the rest");
     }
 
     #[test]

@@ -1262,6 +1262,17 @@ fn rust_functions<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usi
     }).collect()
 }
 
+/// Functions without attributes whose name means one thing in the whole file, so a call is certain.
+fn plain_helpers<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    let functions = rust_functions(tokens);
+    functions.iter().filter(|(name, body)| {
+        let attributes = (0..body.start).rev().take_while(|at| tokens[*at].value != "}" && tokens[*at].value != ";")
+            .any(|at| tokens[at].value == "#");
+        let shadowed = (0..tokens.len()).any(|at| token_sequence(tokens, at, &["let", name]) || token_sequence(tokens, at, &["let", "mut", name]));
+        !attributes && !shadowed && functions.iter().filter(|(other, _)| other == name).count() == 1
+    }).cloned().collect()
+}
+
 /// Bodies of the Rust tests that run, and of the functions in the same file that they reach.
 fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<std::ops::Range<usize>> {
     let ranges: Vec<_> = rust_test_ranges(tokens).collect();
@@ -1272,14 +1283,13 @@ fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<std::ops::Range<us
         let compiled = test_file || ranges.iter().any(|&(from, to)| (from..=to).contains(&tokens[at].line));
         (compiled && !header.iter().any(|word| word.value == "ignore")).then_some(start..end)
     }).collect();
-    let mut others = rust_functions(tokens);
-    others.retain(|(_, body)| !(0..body.start).rev().take_while(|at| tokens[*at].value != "}" && tokens[*at].value != ";")
-        .any(|at| tokens[at].value == "#"));
+    let mut others = plain_helpers(tokens);
     let mut next = 0;
     while let Some(caller) = live.get(next).cloned() {
         next += 1;
         others.retain(|(name, body)| {
-            let called = caller.clone().any(|at| tokens[at].value == *name && token_sequence(tokens, at + 1, &["("]));
+            let called = caller.clone().any(|at| tokens[at].value == *name && token_sequence(tokens, at + 1, &["("])
+                && !matches!(tokens[at - 1].value, "." | "::"));
             if called { live.push(body.clone()); }
             !called
         });
@@ -1306,6 +1316,24 @@ pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
         (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).map(|(start, end, _)| start..end).collect()
     };
     live.into_iter().flat_map(|body| &tokens[body]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
+}
+
+/// How many of the lines belong to the statement they start with. An unclosed bracket takes them all.
+pub(crate) fn statement_length(lines: &[&str], ext: &str) -> usize {
+    let text = lines.join("\n");
+    let tokens = source_tokens(&text, ext);
+    let mut length = 1;
+    for (at, token) in tokens.iter().enumerate() {
+        while lines.get(length - 1).is_some_and(|line| line.ends_with('\\'))
+            || lines.get(length).is_some_and(|next| next.trim_start().starts_with('.')) {
+            length += 1;
+        }
+        if token.line > length { break; }
+        if matches!(token.value, "(" | "[" | "{") {
+            length = length.max(token.pair.filter(|pair| *pair > at).map_or(lines.len(), |pair| tokens[pair].line));
+        }
+    }
+    length.min(lines.len())
 }
 
 /// Lines inside `def test…`, without the triple-quoted text.
