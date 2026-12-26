@@ -15,6 +15,12 @@ Not: evidence command
 **Receipt**: A recorded result tied to the exact files it was made from. It goes stale when they change.
 Not: attestation
 
+**Work board**: The shared list of a repository's jobs. It shows who does each job, what it waits for and which jobs change the same files.
+Not: kanban, task list
+
+**Clash**: Two unfinished jobs that change the same file, so one waits for the other to land.
+Not: collision
+
 **Goal loop**: A run that repeats an agent turn until its check passes or its budget ends.
 Not: autoloop, ralph loop
 
