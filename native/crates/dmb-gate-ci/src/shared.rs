@@ -20,14 +20,14 @@ fn repository(root: &Path) -> Option<(PathBuf, String)> {
     if ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"].iter()
         .any(|key| std::env::var_os(key).is_some()) { return None; }
     let info = git_stdout(root, &["rev-parse", "--path-format=absolute", "--show-toplevel",
-        "--git-common-dir", "--absolute-git-dir", "HEAD"])?;
+        "--git-common-dir", "--absolute-git-dir", "HEAD^{tree}"])?;
     let lines = info.lines().collect::<Vec<_>>();
-    let [top, common, admin, head] = lines.as_slice() else { return None; };
+    let [top, common, admin, tree] = lines.as_slice() else { return None; };
     let common = Path::new(common);
     let admin = Path::new(admin);
     if real_path(Path::new(top)) != root || common != real_path(common)
-        || !common.ends_with(".git") || !matches!(head.len(), 40 | 64)
-        || !head.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        || !common.ends_with(".git") || !matches!(tree.len(), 40 | 64)
+        || !tree.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     // A .git pointer alone cannot enroll an arbitrary checkout into another repo's cache.
     if admin == common {
         if root.join(".git") != common { return None; }
@@ -37,12 +37,13 @@ fn repository(root: &Path) -> Option<(PathBuf, String)> {
             || Path::new(back.trim_end()) != root.join(".git") { return None; }
     }
     git_stdout(root, &["diff", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--"])?;
-    Some((common.to_owned(), head.to_string()))
+    Some((common.to_owned(), tree.to_string()))
 }
 
 pub(super) struct Session {
     pub jobs: HashSet<String>,
-    pub head: String,
+    /// The committed files. A merge that only makes a new commit of them keeps every result.
+    pub tree: String,
     common: PathBuf,
     path: PathBuf,
     lock: fs::File,
@@ -65,9 +66,9 @@ impl Session {
             }
         }
         if jobs.is_empty() { return None; }
-        let (common, head) = repository(root)?;
+        let (common, tree) = repository(root)?;
         let dir = build_pool::directory(&common, "dmb-test-cache-v1").ok()?;
-        let path = dir.join(format!("{head}.kv"));
+        let path = dir.join(format!("{tree}.kv"));
         let lock_path = path.with_extension("lock");
         if fs::symlink_metadata(&lock_path).is_ok_and(|m| !m.is_file()) { return None; }
         let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
@@ -83,12 +84,12 @@ impl Session {
                 Err(_) => return None,
             }
         }
-        let session = Self { jobs, head, common, path, lock };
+        let session = Self { jobs, tree, common, path, lock };
         session.current(root).then_some(session)
     }
 
     fn current(&self, root: &Path) -> bool {
-        repository(root).is_some_and(|(common, head)| common == self.common && head == self.head)
+        repository(root).is_some_and(|(common, tree)| common == self.common && tree == self.tree)
     }
 
     pub fn load(&self, cache: &mut BTreeMap<String, String>) {
