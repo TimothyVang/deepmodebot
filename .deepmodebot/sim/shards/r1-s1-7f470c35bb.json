@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "proof guidance let passing code tests stand as done and ignored what users and experts of the work judge",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/principles/prove-it-works.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/formal-verification.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "skill-proof",
+    "predicted": [],
+    "proposal_sha256": "7f470c35bbd21fcfd4e139bcf2d7b95051de0f5a3060f16ca209c1fe9721bf63",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Make proof domain-first and multimodal with a KEEP/TUNE/FIX verdict; code checks stay the safety net; new test scripts in Go unless the project dictates a language"
+  },
+  "name": "proof guidance let passing code tests stand as done and ignored what users and experts of the work judge",
+  "opened_round": 1,
+  "problem_id": "P-6007b86d",
+  "proposal_id": "r1-s1-7f470c35bb",
+  "schema_version": 1
+}
