@@ -1262,6 +1262,16 @@ fn rust_functions<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usi
     }).collect()
 }
 
+/// Bindings whose name never appears again, such as a stored closure that nothing calls.
+fn unused_bindings(tokens: &[Token<'_>]) -> Vec<std::ops::Range<usize>> {
+    tokens.iter().enumerate().filter(|(_, token)| matches!(token.value, "let" | "const" | "var")).filter_map(|(at, _)| {
+        let name = at + 1 + usize::from(token_sequence(tokens, at + 1, &["mut"]));
+        let word = tokens.get(name)?.value;
+        let once = tokens.iter().filter(|token| token.value == word).count() == 1;
+        once.then(|| at..next_top_level(tokens, name, tokens.len(), &[";", "}"]))
+    }).collect()
+}
+
 /// A call by name alone, without a receiver or a path.
 fn plain_call(tokens: &[Token<'_>], at: usize) -> bool {
     token_sequence(tokens, at + 1, &["("]) && at.checked_sub(1).is_none_or(|before| !matches!(tokens[before].value, "." | "::" | "fn"))
@@ -1292,8 +1302,11 @@ fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<usize> {
         (compiled && !header.iter().any(|word| word.value == "ignore")).then_some(start..end)
     }).collect();
     let functions = rust_functions(tokens);
+    let unused = unused_bindings(tokens);
     let own = |body: &std::ops::Range<usize>| -> Vec<usize> {
-        body.clone().filter(|at| !functions.iter().any(|(_, inner)| inner != body && body.contains(&inner.start) && inner.contains(at))).collect()
+        let inner = functions.iter().map(|(_, inner)| inner).filter(|inner| *inner != body && body.contains(&inner.start));
+        let left_out: Vec<_> = inner.chain(&unused).collect();
+        body.clone().filter(|at| !left_out.iter().any(|range| range.contains(at))).collect()
     };
     let mut others = plain_helpers(tokens);
     let mut next = 0;
@@ -1325,7 +1338,9 @@ pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
     let live: Vec<usize> = if ext == "rs" {
         running_rust(&tokens, is_test_file(rel))
     } else {
-        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).flat_map(|(start, end, _)| start..end).collect()
+        let unused = unused_bindings(&tokens);
+        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).flat_map(|(start, end, _)| start..end)
+            .filter(|at| !unused.iter().any(|range| range.contains(at))).collect()
     };
     live.into_iter().map(|at| &tokens[at]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
 }

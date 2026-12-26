@@ -211,6 +211,8 @@ mod tests {
             ("tests/new.rs", format!("{}#[test]\nfn calls() {{ let adds = || (); adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/new.rs", format!("{0}mod other {{\n{0}}}\n#[test]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/new.rs", format!("{}#[test]\nfn calls() {{ with(|adds| adds()); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ let run = || adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ let run = || adds(); run(); }}\n", TESTS.replace("#[test]\n", "")), 0),
             ("tests/new.rs", format!("#[test]\nfn calls() {{\n{}}}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/new.rs", format!("#[test]\nfn calls() {{\n{}adds();\n}}\n", TESTS.replace("#[test]\n", "")), 0),
             ("tests/test_new.py", python.replace("def test_add():\n", "def test_add():\n    def inner():\n").replace("    assert", "        assert"), 2),
