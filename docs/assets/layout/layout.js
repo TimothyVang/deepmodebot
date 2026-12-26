@@ -54,21 +54,26 @@ function liveWord(slot) {
   });
   let at = 0;
   const show = i => {
-    spans.forEach((s, k) => { s.style.transition = 'none'; s.className = k === i ? '' : 'is-next'; void s.offsetWidth; s.style.transition = ''; });
+    spans.forEach((s, k) => { s.style.transition = 'none'; s.className = k === i ? '' : 'is-next'; });
+    void slot.offsetWidth;
+    spans.forEach(s => { s.style.transition = ''; });
     at = i;
   };
   if (reduced() || phone() || other()) { show(0); return; }
-  const ctl = ui.loop(slot, async api => {
+  function* wordTour() {
     for (let n = 1; n <= words.length; n++) {
-      await api.wait(2000);
-      const next = n % words.length, cur = at;
-      spans[cur].className = 'is-out';
-      spans[next].className = '';
-      at = next;
-      await api.wait(620);
-      spans[cur].style.transition = 'none'; spans[cur].className = 'is-next'; void spans[cur].offsetWidth; spans[cur].style.transition = '';
+      const next = n % words.length, outgoing = spans[at];
+      yield [2000, () => {
+        outgoing.className = 'is-out';
+        spans[next].className = '';
+        at = next;
+      }];
+      yield [620, () => {
+        outgoing.style.transition = 'none'; outgoing.className = 'is-next'; void outgoing.offsetWidth; outgoing.style.transition = '';
+      }];
     }
-  }, { still: () => show(0), rest: 900, cycles: 2, pause: false });
+  }
+  const ctl = ui.loop(slot, api => api.cues(wordTour()), { still: () => show(0), rest: 900, cycles: 2, pause: false });
   if (h1) h1.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') ctl.restart(); });
 }
 
@@ -187,13 +192,31 @@ function lockLines(h1) {
 function collage(box) {
   const sets = [...box.querySelectorAll(':scope > .ly-collage__set')];
   if (!sets.length) return;
-  const show = i => sets.forEach((s, k) => { s.classList.toggle('is-on', k === i); s.toggleAttribute('inert', k !== i); s.setAttribute('aria-hidden', String(k !== i)); });
-  show(0);
+  const setActive = (panel, active) => {
+    panel.classList.toggle('is-on', active);
+    panel.toggleAttribute('inert', !active);
+    panel.setAttribute('aria-hidden', String(!active));
+  };
+  let at = 0;
+  const show = i => {
+    if (i === at) return;
+    setActive(sets[at], false);
+    setActive(sets[i], true);
+    at = i;
+  };
+  sets.forEach((panel, i) => setActive(panel, i === 0));
   if (sets.length < 2 || phone() || other()) return;
   box.setAttribute('data-ui-pause-host', '');
-  ui.loop(box, async api => {
-    for (let n = 1; n <= sets.length; n++) { await api.wait(2800); box.classList.add('is-cycling'); show(n % sets.length); await api.wait(700); }
-  }, { still: () => show(0), rest: 600 });
+  function* collageTour() {
+    for (let n = 1; n <= sets.length; n++) {
+      yield [2800, () => {
+        box.classList.add('is-cycling');
+        show(n % sets.length);
+      }];
+      yield [700];
+    }
+  }
+  ui.loop(box, api => api.cues(collageTour()), { still: () => show(0), rest: 600 });
 }
 
 /* ---------------------------------------------------------------- steps inside a piece of UI */
@@ -214,7 +237,18 @@ function steps(box) {
   ui.loop(box, async api => {
     await api.wait(hold);
     set(0);
-    for (let n = 1; n <= items.length; n++) { await api.wait(n === 1 ? 380 : every); set(n); }
+    await api.wait(380);
+    let shown = 0;
+    const reveal = target => {
+      while (shown < target) items[shown++].classList.remove('is-off');
+    };
+    reveal(1);
+    if (items.length > 1 && every > 0) {
+      const remaining = items.length - 1;
+      await api.tween(every * remaining, progress => reveal(1 + Math.floor(progress * remaining)), progress => progress);
+    } else {
+      reveal(items.length);
+    }
   }, { still: done, rest: 1200 });
 }
 

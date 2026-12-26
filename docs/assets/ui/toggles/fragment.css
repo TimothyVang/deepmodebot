@@ -28,3 +28,7 @@
   .ui-tg { gap: 12px; padding: 8px 14px; }
   .ui-tg__sub { white-space: normal; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toggles :is(.ui-tg, .ui-switch, .ui-switch i) { transition: none; }
+}

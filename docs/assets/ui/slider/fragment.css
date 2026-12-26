@@ -29,3 +29,7 @@
 .ui-slider--compact .ui-slider__head { height: 52px; margin-bottom: 4px; }
 .ui-slider--compact :is(.ui-slider__row + .ui-slider__row, .ui-slider__seg, .ui-slider__reset) { display: none; }
 @media (max-width: 320px) { .ui-slider { width: 100%; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-slider .ui-slider__thumb { transition: none; }
+}

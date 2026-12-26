@@ -436,24 +436,33 @@ function lightGrounds() {
 // the featured plan's lit border (cards.css .plan.is-featured): it rests on a quiet accent hairline;
 // on hover or keyboard focus one light runs round its edge (edge-glow, mounted for that lap, then
 // faded and freed), so nothing moves on its own or because the page scrolled
+async function glowLap(fx, el) {
+  let params = {};
+  try { params = JSON.parse(el.dataset.glowParams || '{}'); } catch { /* defaults */ }
+  const effect = await fx.mount(el, el.dataset.glow, { palette: fx.readPalette(el), params, seed: 2 });
+  try {
+    const { width, height } = el.getBoundingClientRect();
+    const perimeter = 2 * (width + height);
+    const speed = Math.max(40, Math.min(effect.params?.speed || 400, perimeter / 4));
+    await new Promise(resolve => setTimeout(resolve, perimeter / speed * 1000));
+    el.classList.add('is-fading');
+    await new Promise(resolve => setTimeout(resolve, 650));
+  } finally {
+    effect.destroy();
+  }
+}
+
 function glowOnHover(fx, els) {
   for (const el of els) {
     let busy = false;
-    const lap = async () => {
-      if (busy || reduced()) return;
+    const lap = event => {
+      if (busy || reduced() || event.pointerType === 'touch') return;
+      if (event.type === 'focusin' && (!event.target.matches(':focus-visible') || el.contains(event.relatedTarget))) return;
       busy = true;
-      try {
-        let params = {};
-        try { params = JSON.parse(el.dataset.glowParams || '{}'); } catch { /* defaults */ }
-        const c = await fx.mount(el, el.dataset.glow, { palette: fx.readPalette(el), params, seed: 2 });
-        const r = el.getBoundingClientRect(), per = 2 * (r.width + r.height);
-        await new Promise(res => setTimeout(res, per / Math.max(40, Math.min(c.params?.speed || 400, per / 4)) * 1000));
-        el.classList.add('is-fading');
-        await new Promise(res => setTimeout(res, 650));
-        c.destroy();
-      } catch (e) { console.warn('system.js: glow', e); }
-      el.classList.remove('is-fading');
-      busy = false;
+      glowLap(fx, el).catch(error => console.warn('system.js: glow', error)).finally(() => {
+        el.classList.remove('is-fading');
+        busy = false;
+      });
     };
     el.addEventListener('pointerenter', lap);
     el.addEventListener('focusin', lap);

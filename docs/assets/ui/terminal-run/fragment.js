@@ -12,6 +12,56 @@
 // every fragment.
 import { loop } from '../ui.js';
 
+const ROW = 20;
+
+function updateMeter(el, count, steps) {
+  el.querySelector('.ui-term__bar')?.style.setProperty('--p', String(count / steps));
+  const label = el.querySelector('[data-term-count]');
+  if (label) {
+    label.dataset.termText ??= label.textContent;
+    label.textContent = label.dataset.termText.replace(/\d+/, String(count));
+  }
+}
+
+function showSpinner(el) {
+  const tick = el.querySelector('.ui-term__tick');
+  if (!tick) return;
+  const wait = el.ownerDocument.createElement('span');
+  wait.className = 'ui-term__wait';
+  const spinner = el.ownerDocument.createElement('i');
+  spinner.className = 'ui-spin';
+  wait.append(spinner);
+  tick.replaceWith(wait);
+  return () => { tick.classList.add('is-new'); wait.replaceWith(tick); };
+}
+
+function* streamOutput(outs, next, fresh, append) {
+  next.classList.add('is-ran');
+  const steps = outs.filter(line => line.hasAttribute('data-term-step')).length || 1;
+  let meter, count = 0;
+  for (const template of outs) {
+    const line = template.cloneNode(true);
+    if (template.hasAttribute('data-term-meter')) {
+      meter = line;
+      updateMeter(meter, 0, steps);
+    }
+    if (template.hasAttribute('data-term-step')) {
+      const finish = showSpinner(line);
+      append(line);
+      yield [80];
+      yield [150];
+      finish?.();
+      if (meter) updateMeter(meter, ++count, steps);
+      yield [30];
+    } else {
+      append(line);
+      if (line.textContent.trim()) yield [template.hasAttribute('data-term-done') ? 260 : 100];
+    }
+  }
+  append(fresh.cloneNode(true));
+  yield [400];
+}
+
 export default function init(root, opts = {}) {
   const screen = root.querySelector('[data-term-screen]');
   const track = root.querySelector('[data-term-track]');
@@ -27,27 +77,12 @@ export default function init(root, opts = {}) {
   const fresh = next.cloneNode(true);
   fresh.removeAttribute('data-term-next');
 
-  // the meter: its bar at --p (0..1) and its count's first figure, the words kept as written
-  const steps = outs.filter(o => o.hasAttribute('data-term-step')).length || 1;
-  const meter = (el, k) => {
-    const bar = el.querySelector('.ui-term__bar');
-    if (bar) bar.style.setProperty('--p', String(k / steps));
-    const c = el.querySelector('[data-term-count]');
-    if (c) {
-      if (c.dataset.termText == null) c.dataset.termText = c.textContent;
-      c.textContent = c.dataset.termText.replace(/\d+/, String(k));
-    }
-  };
-
-  // scroll by whole 20px rows (every line is one row) and fade out whole each line that leaves the top
-  const ROW = 20;
-  const pad = () => parseFloat(getComputedStyle(track).paddingTop) || 0;
-  let added = [];
+  const added = [];
   const scroll = () => {
     const over = Math.max(0, track.offsetHeight - screen.clientHeight);
     const dy = Math.max(0, Math.ceil((over - 2) / ROW)) * ROW;
     track.style.transform = dy ? `translateY(${-dy}px)` : '';
-    const top = dy + pad();
+    const top = dy + (parseFloat(getComputedStyle(track).paddingTop) || 0);
     for (const ln of track.children) ln.classList.toggle('is-gone', ln.offsetTop < top - 1);
   };
   const add = el => {
@@ -59,21 +94,11 @@ export default function init(root, opts = {}) {
     added.push(el);
     scroll();
   };
-  // a file's line arrives running: the kit's spinner where its tick goes
-  const running = el => {
-    const tick = el.querySelector('.ui-term__tick');
-    if (!tick) return () => {};
-    const wait = document.createElement('span');
-    wait.className = 'ui-term__wait';
-    wait.innerHTML = '<i class="ui-spin"></i>';
-    tick.replaceWith(wait);
-    return () => { tick.classList.add('is-new'); wait.replaceWith(tick); };
-  };
   // back to the markup as written: no copies, no scroll, no faded line, the fresh prompt empty with
   // its caret; nothing transitions on the way back
   const reset = () => {
     added.forEach(el => el.remove());
-    added = [];
+    added.length = 0;
     const gone = [...track.querySelectorAll('.is-gone')];
     gone.forEach(el => { el.style.transition = 'none'; el.classList.remove('is-gone'); });
     track.style.transition = 'none';
@@ -106,26 +131,6 @@ export default function init(root, opts = {}) {
     }, k => k);
     root.classList.remove('is-typing');
     await api.wait(100);
-    next.classList.add('is-ran');
-    let bar = null, k = 0;
-    for (const o of outs) {
-      const c = o.cloneNode(true);
-      if (o.hasAttribute('data-term-meter')) { bar = c; meter(c, 0); }
-      if (o.hasAttribute('data-term-step')) {
-        const finish = running(c);
-        add(c);
-        await api.wait(80);      // the scroll, then the row arrives
-        await api.wait(150);     // running: a spinner long enough to read
-        finish();
-        if (bar) meter(bar, ++k);
-        await api.wait(30);
-      } else {
-        add(c);
-        // the blank row comes with the line after it
-        if (c.textContent.trim()) await api.wait(o.hasAttribute('data-term-done') ? 260 : 100);
-      }
-    }
-    add(fresh.cloneNode(true));
-    await api.wait(400);
+    await api.cues(streamOutput(outs, next, fresh, add));
   }, { still: reset });
 }

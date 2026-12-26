@@ -31,10 +31,41 @@ function buildNotificationItem([ico, title, body]) {
   return li;
 }
 
+function* insertNotice(list, li, times) {
+  const old = list.lastElementChild;
+  const survivors = [...list.children].slice(0, -1);
+  const before = survivors.map(node => node.getBoundingClientRect().top);
+  li.classList.remove('is-leave');
+  li.classList.add('is-enter');
+  li.querySelector('.ui-note__btn')?.remove();
+  old.classList.add('is-leave');
+  yield [260];
+  old.style.position = 'absolute';
+  old.style.visibility = 'hidden';
+  list.prepend(li);
+  const offsets = survivors.map((node, index) => before[index] - node.getBoundingClientRect().top);
+  survivors.forEach((node, index) => {
+    node.style.transition = 'none';
+    node.style.transform = `translateY(${offsets[index]}px)`;
+  });
+  li.getBoundingClientRect();
+  for (const node of survivors) {
+    node.style.transition = '';
+    node.style.transform = '';
+  }
+  li.classList.remove('is-enter');
+  old.remove();
+  while (list.children.length > times.length) list.lastElementChild.remove();
+  [...list.children].forEach((node, index) => {
+    const time = node.querySelector('time');
+    if (time && times[index] != null) time.textContent = times[index];
+    if (index) node.querySelector('.ui-note__btn')?.remove();
+  });
+}
+
 export default function init(root, opts = {}) {
   const list = root.querySelector('[data-notify-list]');
   if (!list || !list.children.length) return null;
-  const keep = list.children.length;
   const initialNodes = [...list.children].map(li => li.cloneNode(true));
   const times = [...list.children].map(li => li.querySelector('time')?.textContent ?? null);
   const fresh = opts.items ? opts.items.map(buildNotificationItem) : null;
@@ -49,37 +80,13 @@ export default function init(root, opts = {}) {
     }
   };
   // one cycle (2.82 s): three notifications slide in in turn, the oldest leaving; the third is held 0.4 s
-  return loop(root, async api => { for (let step = 0; step < 3; step++) {
-    const kids = [...list.children];
-    const before = kids.map(k => k.getBoundingClientRect().top);
-    const old = kids[kids.length - 1];
-    const li = fresh ? fresh[n++ % fresh.length].cloneNode(true) : old.cloneNode(true);
-    li.classList.remove('is-leave');
-    li.classList.add('is-enter');
-    li.querySelector('.ui-note__btn')?.remove();
-    old.classList.add('is-leave');
-    await api.wait(260);
-    old.style.position = 'absolute';
-    old.style.visibility = 'hidden';
-    dirty = true;
-    list.prepend(li);
-    kids.forEach((k, i) => {
-      if (k === old) return;
-      const dy = before[i] - k.getBoundingClientRect().top;
-      k.style.transition = 'none';
-      k.style.transform = `translateY(${dy}px)`;
-    });
-    li.getBoundingClientRect();
-    kids.forEach(k => { if (k !== old) { k.style.transition = ''; k.style.transform = ''; } });
-    li.classList.remove('is-enter');
-    old.remove();
-    while (list.children.length > keep) list.lastElementChild.remove();
-    // the times belong to the places: the top one is always the newest; only it keeps a button
-    [...list.children].forEach((k, i) => {
-      const t = k.querySelector('time');
-      if (t && times[i] != null) t.textContent = times[i];
-      if (i) k.querySelector('.ui-note__btn')?.remove();
-    });
-    await api.wait(step < 2 ? 820 : 400);
-  } }, { still });
+  function* deliver() {
+    for (const rest of [820, 820, 400]) {
+      const source = fresh ? fresh[n++ % fresh.length] : list.lastElementChild;
+      dirty = true;
+      yield* insertNotice(list, source.cloneNode(true), times);
+      yield [rest];
+    }
+  }
+  return loop(root, api => api.cues(deliver()), { still });
 }

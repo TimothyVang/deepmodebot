@@ -23,7 +23,7 @@
 .ui-doc__note {
   position: absolute; right: 0; top: 0; width: 200px; padding: 12px 14px;
   opacity: 0; transform: translateY(6px) scale(0.98);
-  transition: opacity 260ms var(--u-ease), transform 360ms var(--u-ease), top 420ms var(--u-ease);
+  transition: opacity 200ms var(--u-ease), transform 220ms var(--u-ease);
 }
 .ui-doc__note.is-on { opacity: 1; transform: none; }
 .ui-doc__kind { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; line-height: 16px; color: var(--u-ink); }
@@ -33,4 +33,8 @@
 @media (max-width: 440px) {
   .ui-doc { width: 100%; padding-right: 32px; }
   .ui-doc__note { width: 176px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-doc :is(.ui-doc__mark, .ui-doc__note) { transition: none; }
 }

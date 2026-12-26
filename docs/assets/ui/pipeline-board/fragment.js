@@ -97,7 +97,6 @@ export default function init(root) {
   // (the first at least 0.4 s, the rest about 0.7 s), the passed run held 0.7 s, the button pressed (0.16 s),
   // every step back at once (0.14 s) and the written picture held 0.45 s
   return loop(root, async api => {
-    const fill = (to, ms) => { const from = k; return api.tween(ms, e => { k = from + (to - from) * e; tick(); }, e => e); };
     await api.wait(150);
     const startPassed = j >= N;
     if (startPassed) {
@@ -110,11 +109,24 @@ export default function init(root) {
     }
     const units = (1 - k) + (N - j - 1);
     const unit = Math.min(900, Math.max(350, (startPassed ? 2500 : 1800) / Math.max(1, units)));
-    while (j < N) {
-      await fill(1, Math.max(350, Math.round((1 - k) * unit)));
-      j++; k = 0;
-      paint();
-    }
+    const firstDuration = Math.max(350, Math.round((1 - k) * unit));
+    const stepDuration = Math.max(350, Math.round(unit));
+    const duration = firstDuration + (N - j - 1) * stepDuration;
+    const from = k;
+    let start = 0, end = firstDuration, initial = from;
+    await api.tween(duration, progress => {
+      const elapsed = progress * duration;
+      const previous = j;
+      while (j < N && elapsed >= end) {
+        j++;
+        start = end;
+        end += stepDuration;
+        initial = 0;
+      }
+      k = j < N ? initial + (1 - initial) * (elapsed - start) / (end - start) : 0;
+      if (j !== previous) paint();
+      else tick();
+    }, progress => progress);
     if (startPassed) { await api.wait(450); return; }
     await api.wait(700);                          // passed: Passed, Re-run and the frozen total, read
     await press(api);

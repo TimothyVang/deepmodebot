@@ -28,3 +28,8 @@
 .ui-search__foot span { display: inline-flex; align-items: center; gap: 4px; }
 .ui-search__foot kbd { min-width: 20px; height: 20px; font-size: 13px; }
 @media (max-width: 420px) { .ui-search { width: 100%; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-search .ui-search__row { transition: none; }
+  .ui-search .ui-search__caret { animation: none; }
+}

@@ -116,8 +116,12 @@ export async function start(root, opts) {
   const name = root.dataset.ui;
   if (!/^[a-z0-9-]+$/.test(name || '')) return null;
   if (!opts) { try { opts = root.dataset.uiOpts ? JSON.parse(root.dataset.uiOpts) : {}; } catch { opts = {}; } }
-  await Promise.all([link(new URL('base.css', BASE).href), link(new URL(`${name}/fragment.css`, BASE).href)]);
-  const init = await script(name).catch(() => null);
+  const [init] = await Promise.all([
+    script(name).catch(() => null),
+    link(new URL('base.css', BASE).href),
+    link(new URL(`${name}/fragment.css`, BASE).href),
+  ]);
+  if (root.__ui) return root.__ui;
   if (!init) return null;
   root.__ui = init(root, opts) || { destroy() {} };
   return root.__ui;
@@ -343,11 +347,10 @@ export function loop(root, cycle, { still, rest = 600, rootMargin = '0px', cycle
   let visible = false, stopped = false, paused = false, hovering = false, unpause = null;
   let gen = 0, cur = 0, began = 0, played = 0;     // gen moves on at every restart; cur is the cycle's own
   let stalled = false, warned = false;             // a cycle that waited off screen or paused is not measured
-  const queue = [], aborts = new Set(), wake = [];
+  const queue = [], aborts = new Set();
   const active = () => visible && !paused && !document.hidden && !stopped;
   const flush = () => { if (!active()) return; while (queue.length) queue.shift()(); };
   const abort = why => { gen++; const fs = [...aborts]; aborts.clear(); queue.length = 0; fs.forEach(f => f(why)); };
-  const kick = () => { while (wake.length) wake.shift()(); };
   // the cycle's own clock: the waits of a cycle add up on a timeline that starts when the cycle starts,
   // and each wait ends at its place on that timeline, not a delay after the last one. So a busy main
   // thread (a CPU renderer, six loops on one page, a scroll) cannot stretch the cycle: a wait that
@@ -391,6 +394,23 @@ export function loop(root, cycle, { still, rest = 600, rootMargin = '0px', cycle
       else if (due > 1) await sleep(due);
       else await frame();
       await gate();
+    },
+    cues(schedule) {
+      const cues = schedule[Symbol.iterator]();
+      const generation = cur;
+      const advance = () => {
+        if (stopped) throw STOP;
+        if (generation !== gen) throw AGAIN;
+        const { value, done } = cues.next();
+        if (done) return;
+        const [delay, apply] = value;
+        return api.wait(delay).then(() => {
+          if (stopped) throw STOP;
+          if (generation !== gen) throw AGAIN;
+          return apply?.();
+        }).then(advance);
+      };
+      return Promise.resolve().then(advance);
     },
     // frames count only while the loop is active, so a pause or a scroll away holds the tween where it is
     async tween(ms, fn, ease = t => 1 - Math.pow(1 - t, 3)) {
@@ -455,7 +475,6 @@ export function loop(root, cycle, { still, rest = 600, rootMargin = '0px', cycle
       io.disconnect();
       document.removeEventListener('visibilitychange', onVis);
       abort(STOP);
-      kick();
       unlisten();
       if (unpause) unpause();
       root.classList.remove('is-ui-paused');
@@ -474,13 +493,18 @@ export function loop(root, cycle, { still, rest = 600, rootMargin = '0px', cycle
       // leaving: the cycle under way plays to its end and rests on the finished picture
     },
   };
+  let scheduled = false, failed = false;
   const unlisten = hostListen(hostOf(root), rec);
   setHeld(mode === 'held');
   show();
-  (async () => {
-    for (;;) {
-      if (stopped) return;
-      if (want <= 0) { setHeld(true); await new Promise(r => wake.push(r)); continue; }
+  function kick() {
+    if (scheduled || stopped || failed || want <= 0) return;
+    scheduled = true;
+    queueMicrotask(runCycle);
+  }
+  async function runCycle() {
+    try {
+      if (stopped || want <= 0) return;
       cur = gen;
       setHeld(false);
       try {
@@ -513,10 +537,15 @@ export function loop(root, cycle, { still, rest = 600, rootMargin = '0px', cycle
       } catch (e) {
         began = 0;
         if (e === STOP) return;
-        if (e !== AGAIN) { console.error(e); return; }
+        if (e !== AGAIN) { failed = true; console.error(e); }
       }
+    } finally {
+      scheduled = false;
+      if (!stopped && want <= 0) setHeld(true);
+      kick();
     }
-  })();
+  }
+  kick();
   return ctl;
 }
 
@@ -548,19 +577,11 @@ export function restart(el = document) {
 const grounded = new WeakMap();
 const bakeQueue = [];
 let bakeBusy = null;
-const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
 const parseJSON = s => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
 // live: marked so, or holding a fragment that drives it and is not held still (a still slider never
 // moves); never under reduced motion, where no fragment moves
 const isLive = el => !reduced() && (el.hasAttribute('data-fx-live') ||
   [...el.querySelectorAll('[data-ui-opts]')].some(f => /"drive"/.test(f.dataset.uiOpts || '') && !f.closest('[data-ui-still]')));
-// mount with a device-pixel cap of its own: fx.shader reads fx.config.maxDpr once, when it is made
-async function mountAt(fx, el, spec, dpr) {
-  await fx.load(el.dataset.fx);
-  const cfg = fx.config, keep = cfg ? cfg.maxDpr : null;
-  if (cfg) cfg.maxDpr = dpr;
-  try { return await fx.mount(el, el.dataset.fx, spec); } finally { if (cfg) cfg.maxDpr = keep; }
-}
 const bakeDpr = () => Math.min(2, Math.max(1, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1));
 
 function groundSpec(el, fx, extra) {
@@ -578,11 +599,7 @@ async function bakeOne(el, fx, st) {
   if (!el.isConnected || !st.near || !st.dirty) return;
   const gen = ++st.gen;
   unground(el);
-  // a baked picture is kept for good, so it is drawn at full scale: fx's adaptive scale (which lowers the
-  // render scale when frames run slow) is off while it draws; bakes run one at a time
-  const cfg = fx.config, adaptive = cfg ? cfg.adaptive : undefined;
-  if (cfg) cfg.adaptive = false;
-  try { await bakeDraw(el, fx, st, gen); } finally { if (cfg) cfg.adaptive = adaptive; }
+  await bakeDraw(el, fx, st, gen);
 }
 // a ground that could not be drawn (no WebGL, a shader error, too slow) still shows a picture: a still
 // field in its own colours (fx.fallbackCSS), never an empty panel; it is tried again when it comes back
@@ -590,41 +607,97 @@ function stand(el, fx) {
   if (el.style.background || !fx.fallbackCSS) return;
   try { el.style.background = fx.fallbackCSS(groundSpec(el, fx).palette); el.dataset.uiStandIn = ''; } catch { /* the panel's own fill stays */ }
 }
+function waitForGroundFrame(el, api, signal) {
+  return new Promise(resolve => {
+    const finish = value => {
+      observer.disconnect();
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', cancelled);
+      resolve(value);
+    };
+    const cancelled = () => finish(null);
+    const inspect = () => {
+      if (signal.aborted || el.__fx !== api || el.dataset.fxFallback) return finish(null);
+      const canvas = el.querySelector(':scope > canvas.fx-canvas:not(.is-baked)');
+      if (canvas?.style.opacity === '1') finish(canvas);
+    };
+    const observer = new MutationObserver(inspect);
+    const timeout = setTimeout(cancelled, 10000);
+    signal.addEventListener('abort', cancelled, { once: true });
+    observer.observe(el, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['style', 'data-fx-fallback', 'data-fx-mounted'] });
+    inspect();
+  });
+}
+
+function copyGroundFrame(api, src) {
+  try {
+    api.set({});
+    const out = document.createElement('canvas');
+    out.width = src.width;
+    out.height = src.height;
+    out.getContext('2d').drawImage(src, 0, 0);
+    return out;
+  } finally {
+    api.destroy();
+  }
+}
+
 async function bakeDraw(el, fx, st, gen) {
   let api;
   // a second try (after a frame that never came) draws at 1 device pixel: a slower machine still gets a picture
-  try { api = await mountAt(fx, el, groundSpec(el, fx), st.tries ? 1 : bakeDpr()); } catch (e) { console.warn('ui: ground', e); stand(el, fx); st.dirty = false; return; }
-  // fx makes the context once it sees the element; wait for its first drawn frame (slow on a CPU renderer)
-  let src = null;
-  for (const t0 = performance.now(); performance.now() - t0 < 10000;) {
-    if (el.__fx !== api) return;                                    // replaced meanwhile
-    if (gen !== st.gen || !st.near) { api.destroy(); if (st.near) queueBake(el, fx, st); return; }
-    if (el.dataset.fxFallback) { st.dirty = false; return; }      // no WebGL: the CSS fallback stays
-    const c = el.querySelector(':scope > canvas.fx-canvas:not(.is-baked)');
-    if (c && c.style.opacity === '1') { src = c; break; }
-    await nextFrame();
+  try {
+    api = await fx.mount(el, el.dataset.fx, { ...groundSpec(el, fx), maxDpr: st.tries ? 1 : bakeDpr(), adaptive: false });
+  } catch (e) {
+    if (gen !== st.gen || !st.near) return;
+    console.warn('ui: ground', e);
+    stand(el, fx);
+    st.dirty = false;
+    return;
   }
+  const readiness = new AbortController();
+  st.frameWait = readiness;
+  if (gen !== st.gen || !st.near) readiness.abort();
+  const src = await waitForGroundFrame(el, api, readiness.signal);
+  st.frameWait = null;
+  if (el.__fx !== api) return;
+  if (readiness.signal.aborted || gen !== st.gen || !st.near) { api.destroy(); if (st.near) queueBake(el, fx, st); return; }
+  if (el.dataset.fxFallback) { st.dirty = false; return; }
   if (!src) {
     // too slow: a still field in its colours for now, and one more try a moment later at 1 device pixel
     api.destroy(); stand(el, fx);
-    if (!st.tries) { st.tries = 1; setTimeout(() => { if (st.near && st.dirty) queueBake(el, fx, st); }, 1200); }
+    if (!st.tries) { st.tries = 1; setTimeout(() => { if (gen === st.gen && st.near && st.dirty) queueBake(el, fx, st); }, 1200); }
     return;
   }
-  api.set({});                    // one more frame now, so the drawing buffer is whole when it is copied
-  const out = document.createElement('canvas');
-  out.width = src.width; out.height = src.height;
-  out.getContext('2d').drawImage(src, 0, 0);
+  publishGroundFrame(el, fx, st, api, src);
+}
+
+function publishGroundFrame(el, fx, st, api, src) {
+  let out;
+  try {
+    out = copyGroundFrame(api, src);
+  } catch (e) {
+    console.warn('ui: ground capture', e);
+    stand(el, fx);
+    st.dirty = false;
+    return;
+  }
   out.className = 'fx-canvas is-baked';
   out.setAttribute('aria-hidden', 'true');
   Object.assign(out.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', display: 'block', zIndex: '-1', pointerEvents: 'none', borderRadius: 'inherit' });
-  api.destroy();                                                     // frees the WebGL context
   el.insertBefore(out, el.firstChild);
   if (el.dataset.uiStandIn != null) { el.style.background = ''; delete el.dataset.uiStandIn; }   // the real picture replaces the stand-in
   const id = el.dataset.fx;
   const stub = {
     id, el, baked: true, params: api.params, palette: api.palette, seed: api.seed,
     pause() {}, resume() {}, set() { return stub; }, setPalette() { return stub; },
-    destroy() { out.remove(); if (el.__fx === stub) delete el.__fx; el.removeAttribute('data-fx-mounted'); },
+    destroy() {
+      out.remove();
+      if (el.__fx === stub) {
+        delete el.__fx;
+        el.removeAttribute('data-fx-mounted');
+      }
+    },
     get info() { return { webgl: 0, baked: true, size: [out.width, out.height] }; },
   };
   el.__fx = stub;                 // fx.mountAll skips it; fx.mount on it replaces the picture
@@ -632,29 +705,53 @@ async function bakeDraw(el, fx, st, gen) {
   st.size = [el.clientWidth, el.clientHeight];
   st.dirty = false;
 }
-// the next ground to draw: one on the screen first (the top one), then the nearest to it, so a scroll
-// past a group never makes the panel in view wait for the ones it passed
+function eligibleBake([el, , st]) {
+  return el.isConnected && st.near && st.dirty;
+}
+
+function groundDistance(el, viewportHeight) {
+  const { top, bottom } = el.getBoundingClientRect();
+  if (top >= viewportHeight) return top - viewportHeight;
+  return bottom > 0 ? Math.max(0, top) - 1e6 : -bottom;
+}
+
 function nextBake() {
   const vh = innerHeight;
-  let best = 0, bd = Infinity;
-  bakeQueue.forEach(([el], i) => {
-    const r = el.getBoundingClientRect();
-    const d = r.bottom > 0 && r.top < vh ? Math.max(0, r.top) - 1e6 : r.top >= vh ? r.top - vh : -r.bottom;
-    if (d < bd) { bd = d; best = i; }
-  });
+  let kept = 0, best = 0, distance = Infinity;
+  for (const entry of bakeQueue) {
+    if (!eligibleBake(entry)) {
+      entry[2].queued = false;
+      continue;
+    }
+    const score = groundDistance(entry[0], vh);
+    if (score < distance) { best = kept; distance = score; }
+    bakeQueue[kept++] = entry;
+  }
+  bakeQueue.length = kept;
   return bakeQueue.splice(best, 1)[0];
 }
+
+function clearBakeQueue() {
+  for (const [, , st] of bakeQueue) st.queued = false;
+  bakeQueue.length = 0;
+  bakeBusy = null;
+}
+
+async function bakeFrame() {
+  const entry = nextBake();
+  if (entry) await bakeOne(...entry).catch(error => console.warn('ui: ground', error));
+}
+
+function startBakeQueue(resolve, reject) {
+  const tick = () => bakeFrame().then(() => {
+    if (bakeQueue.some(eligibleBake)) requestAnimationFrame(tick);
+    else { clearBakeQueue(); resolve(); }
+  }, error => { clearBakeQueue(); reject(error); });
+  queueMicrotask(tick);
+}
+
 function pump() {
-  if (!bakeBusy) bakeBusy = (async () => {
-    await null;                   // every ground the same scroll brought near is queued before one is picked
-    while (bakeQueue.length) {
-      const [el, fx, st] = nextBake();
-      try { await bakeOne(el, fx, st); } catch (e) { console.warn('ui: ground', e); }
-      await nextFrame();
-    }
-    bakeBusy = null;
-  })();
-  return bakeBusy;
+  bakeBusy ??= new Promise(startBakeQueue);
 }
 function queueBake(el, fx, st) {
   if (st.queued || !st.dirty) return;
@@ -666,7 +763,7 @@ async function liveOn(el, fx, st) {
   if (el.__fx && !el.__fx.baked) return;
   const gen = ++st.gen;
   unground(el);
-  const api = await mountAt(fx, el, groundSpec(el, fx, st.extra), 1).catch(e => { console.warn('ui: ground', e); return null; });
+  const api = await fx.mount(el, el.dataset.fx, { ...groundSpec(el, fx, st.extra), maxDpr: 1 }).catch(e => { console.warn('ui: ground', e); return null; });
   if (!api) return;
   if (gen !== st.gen || !st.near) { api.destroy(); return; }
   api.pause();                    // no frame loop: it draws when shown, resized or set() by its fragment
@@ -674,7 +771,6 @@ async function liveOn(el, fx, st) {
   api.set = next => { st.extra = { ...st.extra, ...next }; return set(next); };
 }
 
-const groundWaiters = [];
 const groundIO = typeof IntersectionObserver === 'function' ? new IntersectionObserver(es => {
   for (const e of es) {
     const st = grounded.get(e.target);
@@ -683,20 +779,60 @@ const groundIO = typeof IntersectionObserver === 'function' ? new IntersectionOb
     if (st.live) {
       if (st.near) liveOn(e.target, st.fx, st);
       else { st.gen++; unground(e.target); }                      // its context is freed off screen
-    } else if (st.near) queueBake(e.target, st.fx, st);
+    } else if (st.near) {
+      if (e.target.dataset.fxFallback || e.target.dataset.uiStandIn != null) st.dirty = true;
+      queueBake(e.target, st.fx, st);
+    } else st.frameWait?.abort();
+    const listeners = st.firstObservation;
+    st.firstObservation = null;
+    if (listeners) for (const notify of listeners) notify();
   }
-  for (const r of groundWaiters.splice(0)) r();
 }, { rootMargin: '12% 0px' }) : null;   // the same margin fx.js makes its contexts at
 const groundRO = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
   for (const e of es) {
     const st = grounded.get(e.target);
     if (!st || st.live || !st.size) continue;
+    clearTimeout(st.rt);
     const w = e.target.clientWidth, h = e.target.clientHeight;
     if (Math.abs(w - st.size[0]) < 2 && Math.abs(h - st.size[1]) < 2) continue;
-    clearTimeout(st.rt);
     st.rt = setTimeout(() => { st.dirty = true; if (st.near) queueBake(e.target, st.fx, st); }, 250);
   }
 }) : null;
+
+function waitForGrounds(pending) {
+  return new Promise(resolve => {
+    let remaining = pending.length;
+    const observed = () => { if (--remaining === 0) finish(); };
+    const finish = () => {
+      clearTimeout(timeout);
+      for (const listeners of pending) listeners.delete(observed);
+      resolve();
+    };
+    const timeout = setTimeout(finish, 300);
+    for (const listeners of pending) listeners.add(observed);
+  });
+}
+
+function refreshGround(el, fx) {
+  const existing = grounded.get(el);
+  if (existing) {
+    existing.dirty = true;
+    existing.gen++;
+    existing.frameWait?.abort();
+    if (existing.live) {
+      unground(el);
+      if (existing.near) liveOn(el, fx, existing);
+    } else if (existing.near) {
+      queueBake(el, fx, existing);
+    }
+    return existing.firstObservation;
+  }
+  const firstObservation = new Set();
+  grounded.set(el, { fx, live: isLive(el), near: false, dirty: true, queued: false, gen: 0, size: null, extra: null, tries: 0, firstObservation });
+  groundIO.observe(el);
+  groundRO?.observe(el);
+  return firstObservation;
+}
 
 export async function grounds(root, fx, { skip } = {}) {
   root = root || document;
@@ -704,22 +840,12 @@ export async function grounds(root, fx, { skip } = {}) {
   const els = [...root.querySelectorAll('[data-fx]')].filter(el => !(skip && skip(el)));
   if (root.matches && root.matches('[data-fx]') && !(skip && skip(root))) els.unshift(root);
   if (!groundIO) return fx.mountAll(root);
-  const seen = new Promise(r => groundWaiters.push(r));
+  const pending = [];
   for (const el of els) {
-    let st = grounded.get(el);
-    if (st) {
-      // again (a theme change): draw it once more in the new colours
-      st.dirty = true; st.gen++;
-      if (st.live) { unground(el); if (st.near) liveOn(el, fx, st); }
-      else if (st.near) queueBake(el, fx, st);
-      continue;
-    }
-    st = { fx, live: isLive(el), near: false, dirty: true, queued: false, gen: 0, size: null, extra: null, tries: 0 };
-    grounded.set(el, st);
-    groundIO.observe(el);
-    if (groundRO) groundRO.observe(el);
+    const observation = refreshGround(el, fx);
+    if (observation) pending.push(observation);
   }
-  await Promise.race([seen, new Promise(r => setTimeout(r, 300))]);
+  if (pending.length) await waitForGrounds(pending);
   if (bakeBusy) await bakeBusy;
 }
 

@@ -5,7 +5,7 @@
    - on a light surface a still pearl drawn in CSS (no WebGL): a pale sphere of the ink and surface
      with clouds of the accent and the ink turning slowly inside and a few specks of light; the ring opens while it speaks. Never a dark glass ball.
    The call's one accent touch is the thin ring round the orb, which opens out while it speaks. */
-.ui-voice { width: 264px; padding: 12px 12px 12px; display: grid; justify-items: center; align-content: start; }
+.ui-voice { --duration-orb-spin: 18s; width: 264px; padding: 12px 12px 12px; display: grid; justify-items: center; align-content: start; }
 .ui-voice__top { display: flex; align-items: center; width: 100%; height: 24px; }
 .ui-voice__time { font: 500 13px/16px var(--ui-mono, ui-monospace, monospace); color: var(--u-muted); font-variant-numeric: tabular-nums; }
 .ui-voice__orb {
@@ -26,7 +26,7 @@
     radial-gradient(circle at 62% 78%, color-mix(in oklab, var(--u-accent) 30%, var(--u-ink) 14%) 0, transparent 26%),
     conic-gradient(from 40deg, transparent 0 18%, color-mix(in oklab, var(--u-accent) 26%, transparent) 30%, transparent 46%, color-mix(in oklab, var(--u-ink) 14%, transparent) 70%, transparent 86%);
   filter: blur(7px); opacity: 0.92;
-  animation: ui-pearl 18s linear infinite;
+  animation: ui-pearl var(--duration-orb-spin) linear infinite;
 }
 @keyframes ui-pearl { to { transform: rotate(360deg); } }
 /* a few specks of light and the glossy highlight, over the clouds */
@@ -43,7 +43,7 @@
 }
 .ui-voice.is-talking .ui-voice__orb { box-shadow: 0 0 0 4px var(--u-bg), 0 0 0 5.5px var(--u-accent), 0 0 0 11px color-mix(in oklab, var(--u-accent) 12%, transparent), inset 0 -8px 16px -6px color-mix(in oklab, var(--u-ink) 22%, transparent); }
 /* the live orb on a dark surface fills the disc; the pearl's own layers step aside */
-.ui-voice__orb.has-fx { background: #000; }
+.ui-voice__orb.has-fx { background: color-mix(in oklab, var(--u-bg) 65%, #12141b); }
 .ui-voice__orb.has-fx::before, .ui-voice__orb.has-fx::after { display: none; }
 .ui-voice__who { display: grid; justify-items: center; margin-top: 8px; }
 .ui-voice__name { font-size: 14px; font-weight: 500; line-height: 20px; }
@@ -65,3 +65,7 @@
 .ui-voice.is-talking .ui-voice__wave i:nth-child(5n) { animation-delay: -560ms; }
 @keyframes ui-wave { from { transform: scaleY(0.35); } to { transform: scaleY(1.15); } }
 @media (max-width: 300px) { .ui-voice__wave i:nth-child(n + 19) { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-voice .ui-voice__orb::before, .ui-voice.is-talking .ui-voice__wave i { animation: none; }
+  .ui-voice :is(.ui-voice__orb, .ui-voice__cap span, .ui-voice__wave i) { transition: none; }
+}

@@ -43,8 +43,12 @@
   display: inline-flex; align-items: center; gap: 6px; margin-top: 16px; width: max-content;
   font-size: 15px; font-weight: 500; line-height: 22px; color: var(--ink); text-decoration: none;
 }
-.card__link svg { width: 14px; height: 14px; transition: transform 200ms cubic-bezier(.2,.7,.2,1); }
-.card__link:hover svg { transform: translateX(2px); }
+.card__link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.card__link svg { width: 14px; height: 14px; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .card__link svg { transition: transform 200ms cubic-bezier(.2,.7,.2,1); }
+  .card__link:hover svg { transform: translateX(2px); }
+}
 
 /* ---------------------------------------------------------------- the inset panel */
 /* Default (x.ai): aligned with the text column and running off the card's bottom edge.

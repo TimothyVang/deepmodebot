@@ -23,5 +23,10 @@
 .ui-check.is-done .ui-check__label { color: var(--u-muted); }
 .ui-check.is-done .ui-check__label::after { transform: scaleX(1); }
 .ui-check.is-now .ui-check__box { transform: scale(1.12); }
-.ui-checks.is-reset * { transition-duration: 200ms !important; transition-delay: 0ms !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .ui-checks.is-reset * { transition-duration: 200ms !important; transition-delay: 0ms !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-checks :is(i, .ui-check__box, path, .ui-check__label), .ui-checks .ui-check__label::after { transition: none; }
+}
 @media (max-width: 360px) { .ui-checks { width: 100%; } }

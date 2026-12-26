@@ -3,30 +3,69 @@
 // the page's words: only its first figure follows ("2 of 5" reads "3 of 5").
 import { loop } from '../ui.js';
 
-export default function init(root) {
-  const items = [...root.querySelectorAll('.ui-check')];
-  if (!items.length) return null;
-  const bar = root.querySelector('[data-checks-bar]'), count = root.querySelector('[data-checks-count]');
-  const start = items.filter(i => i.classList.contains('is-done')).length;
-  const count0 = count ? count.textContent : '';
-  const show = n => {
-    items.forEach((it, i) => it.classList.toggle('is-done', i < n));
-    if (bar) bar.style.setProperty('--k', n / items.length);
-    if (count) count.textContent = n === start ? count0 : count0.replace(/\d+/, String(n));
+function bindItem(el) {
+  const mark = el.querySelector('.ui-check__box svg');
+  return {
+    el,
+    initiallyDone: el.classList.contains('is-done'),
+    setDone(done) {
+      el.classList.toggle('is-done', done);
+      mark?.setAttribute('aria-hidden', String(!done));
+    },
   };
-  const left = items.length - start;
-  const step = Math.max(320, Math.min(900, 2000 / Math.max(1, left)));
+}
+
+function bindProgress(root, total, start) {
+  const bar = root.querySelector('[data-checks-bar]');
+  const count = root.querySelector('[data-checks-count]');
+  const label = count?.textContent ?? '';
+  return n => {
+    bar?.style.setProperty('--k', n / total);
+    if (count) count.textContent = n === start ? label : label.replace(/\d+/, String(n));
+  };
+}
+
+async function playPending(api, pending, step, complete) {
+  if (!pending.length) return;
+  let shown = 0;
+  let current;
+  await api.tween(step * pending.length, progress => {
+    const target = Math.min(pending.length, Math.floor(progress * pending.length) + 1);
+    if (target === shown) return;
+    current?.classList.remove('is-now');
+    while (shown < target) pending[shown++].setDone(true);
+    current = pending[shown - 1].el;
+    current.classList.add('is-now');
+    complete(shown);
+  }, progress => progress);
+}
+
+export default function init(root) {
+  const items = Array.from(root.querySelectorAll('.ui-check'), bindItem);
+  if (!items.length) return null;
+  const pending = items.filter(item => !item.initiallyDone);
+  const start = items.length - pending.length;
+  const showProgress = bindProgress(root, items.length, start);
+  for (const item of items) {
+    item.el.classList.remove('is-now');
+    item.setDone(item.initiallyDone);
+  }
+  showProgress(start);
+  const reset = () => {
+    for (const item of pending) {
+      item.el.classList.remove('is-now');
+      item.setDone(false);
+    }
+    showProgress(start);
+  };
+  const step = Math.max(320, Math.min(900, 2000 / Math.max(1, pending.length)));
   return loop(root, async api => {
     root.classList.add('is-reset');
-    show(start);
+    reset();
     await api.wait(300);
     root.classList.remove('is-reset');
-    for (let n = start + 1; n <= items.length; n++) {
-      items[n - 1].classList.add('is-now');
-      show(n);
-      await api.wait(step);
-      items[n - 1].classList.remove('is-now');
-    }
+    await playPending(api, pending, step, shown => showProgress(start + shown));
     await api.wait(390);
-  }, { still: () => { root.classList.remove('is-reset'); items.forEach(i => i.classList.remove('is-now')); show(start); } });
+    pending.at(-1)?.el.classList.remove('is-now');
+  }, { still: () => { root.classList.remove('is-reset'); reset(); } });
 }

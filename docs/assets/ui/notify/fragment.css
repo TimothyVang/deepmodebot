@@ -26,3 +26,7 @@
   .ui-note__title, .ui-note__body { white-space: normal; text-wrap: pretty; }
   .ui-note__btn { align-self: center; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-notify .ui-note { transition: none; }
+}

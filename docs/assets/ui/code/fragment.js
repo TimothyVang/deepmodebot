@@ -19,15 +19,16 @@ export default function init(root, opts = {}) {
   let k = 0;
   // one cycle (2.7 s): the highlight moves through three changed lines, the note naming each; the
   // last is held 0.4 s
-  return loop(root, async api => {
+  function* review() {
     for (let n = 0; n < 3; n++) {
       const s = steps[++k % steps.length];
       hint.classList.add('is-hidden');
       lines.forEach(l => l.classList.remove('is-mark'));
-      await api.wait(260);
+      yield [260];
       put(s);
       hint.classList.remove('is-hidden');
-      await api.wait(n < 2 ? 760 : 400);
+      yield [n < 2 ? 760 : 400];
     }
-  }, { still: () => { k = 0; put(steps[0]); hint.classList.remove('is-hidden'); } });
+  }
+  return loop(root, api => api.cues(review()), { still: () => { k = 0; put(steps[0]); hint.classList.remove('is-hidden'); } });
 }

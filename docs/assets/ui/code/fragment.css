@@ -26,3 +26,7 @@
 .ui-code__hint .ui-dot { width: 6px; height: 6px; background: var(--u-ink); }
 .ui-code__hint.is-hidden { opacity: 0; }
 @media (max-width: 440px) { .ui-code { width: 100%; } .ui-code__pre { font-size: 13px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-code :is(.ui-code__ln, .ui-code__hint), .ui-code .ui-code__ln::after { transition: none; }
+}
