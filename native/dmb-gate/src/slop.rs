@@ -1253,6 +1253,46 @@ pub fn rust_cfg_test_ranges(text: &str) -> Vec<(usize, usize)> {
     rust_test_ranges(&tokens).collect()
 }
 
+/// Lines of code that a test run reaches, so no comments, text or ignored Rust tests. A test file in
+/// another language has none once it mentions a skip, because those skips are not located.
+pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
+    const SKIPS: &[&str] = &["skip", "xfail", "xit(", "xtest(", "xdescribe(", ".todo(", "@ignore", "@disabled"];
+    let ext = extension(rel).to_ascii_lowercase();
+    if ext != "rs" {
+        let low = text.to_ascii_lowercase();
+        if !is_test_file(rel) || SKIPS.iter().any(|skip| low.contains(skip)) {
+            return BTreeSet::new();
+        }
+    }
+    if ext == "py" {
+        let mut in_text = false;
+        return text.lines().enumerate().filter(|(_, line)| {
+            let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+            let live = !in_text && quotes == 0;
+            in_text ^= quotes % 2 == 1;
+            live
+        }).map(|(at, _)| at + 1).collect();
+    }
+    let tokens = source_tokens(text, &ext);
+    let mut live: BTreeSet<usize> = tokens.iter().filter(|token| token.value != "<literal>").map(|token| token.line).collect();
+    if ext != "rs" {
+        return live;
+    }
+    if !is_test_file(rel) {
+        let ranges: Vec<_> = rust_test_ranges(&tokens).collect();
+        live.retain(|line| ranges.iter().any(|&(start, end)| (start..=end).contains(line)));
+    }
+    for (at, token) in tokens.iter().enumerate().filter(|(at, _)| token_sequence(&tokens, *at, &["#", "["])) {
+        let Some(close) = tokens[at + 1].pair else { continue };
+        if tokens[at + 2..close].iter().any(|word| word.value == "ignore") {
+            let body = next_top_level(&tokens, rust_after_attributes(&tokens, at), tokens.len(), &["{", ";"]);
+            let end = tokens.get(body).map_or(usize::MAX, |open| open.pair.map_or(open.line, |pair| tokens[pair].line));
+            live.retain(|line| !(token.line..=end).contains(line));
+        }
+    }
+    live
+}
+
 fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize, bool)> {
     let value = tokens[i].value;
     let next = tokens.get(i + 1)?;

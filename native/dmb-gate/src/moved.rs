@@ -3,7 +3,7 @@
 
 use crate::changes::Changes;
 use crate::reward::{diff_file_hunks, is_real_assert_line};
-use crate::slop::{is_test_file, read_target_source, rust_cfg_test_ranges, Finding};
+use crate::slop::{live_test_lines, read_target_source, Finding};
 use crate::util::parallel_map;
 use std::collections::{HashMap, HashSet};
 
@@ -50,15 +50,13 @@ fn removed_assertions(rel: &str, removed: &[String]) -> Vec<(usize, String)> {
 /// Assertions in the added lines that a test run reaches.
 fn live_assertions(changes: &Changes, rel: &str, hunks: &[Hunk]) -> Vec<String> {
     let rust = is_rust(rel);
-    let ranges = match is_test_file(rel) {
-        true => None,
-        false if rust => Some(read_target_source(changes.root, rel, changes.staged, 16 * 1024 * 1024)
-            .map(|text| rust_cfg_test_ranges(&text)).unwrap_or_default()),
-        false => return Vec::new(),
-    };
-    let live = |line: usize| ranges.as_ref().is_none_or(|ranges| ranges.iter().any(|&(start, end)| (start..=end).contains(&line)));
+    if !hunks.iter().any(|(_, added)| added.iter().any(|(_, line)| is_real_assert_line(line, rust))) {
+        return Vec::new();
+    }
+    let Some(text) = read_target_source(changes.root, rel, changes.staged, 16 * 1024 * 1024) else { return Vec::new() };
+    let live = live_test_lines(rel, &text);
     hunks.iter().flat_map(|(_, added)| {
-        (0..added.len()).filter(|&at| is_real_assert_line(&added[at].1, rust) && live(added[at].0))
+        (0..added.len()).filter(|&at| is_real_assert_line(&added[at].1, rust) && live.contains(&added[at].0))
             .map(|at| statement(added[at..].iter().map(|(_, line)| line.as_str()))).collect::<Vec<_>>()
     }).collect()
 }
@@ -194,6 +192,29 @@ mod tests {
         let reindented = TESTS.replace("    assert", "        assert");
         write(&repo, &[("tests/b.rs", &reindented), ("tests/c.rs", "")]);
         assert_eq!(deleted_assertions(&repo, &["tests/a.rs", "tests/b.rs"]), 3, "a rewritten twin explains nothing");
+    }
+
+    #[test]
+    fn assertions_that_no_test_run_reaches_explain_nothing() {
+        let python = "def test_add():\n    assert add(1, 2) == 3\n    assert add(0, 0) == 0\n";
+        let repo = repo("moved-dead", &[("tests/old.rs", TESTS), ("tests/test_old.py", python)]);
+        write(&repo, &[("tests/old.rs", ""), ("tests/test_old.py", "")]);
+        let ran = [
+            ("tests/new.rs", TESTS.to_string(), 0),
+            ("tests/new.rs", format!("#[ignore]\n{TESTS}"), 3),
+            ("tests/new.rs", TESTS.replace("#[test]\n", "#[test]\n#[cfg_attr(windows, ignore = \"slow\")]\n"), 3),
+            ("tests/new.rs", format!("#[test]\n#[ignore]\nfn other() {{ run(); }}\n{TESTS}"), 0),
+            ("tests/new.rs", format!("/*\n{TESTS}*/\n"), 3),
+            ("tests/new.rs", format!("const T: &str = r#\"\n{TESTS}\"#;\n"), 3),
+            ("tests/test_new.py", python.to_string(), 0),
+            ("tests/test_new.py", format!("@pytest.mark.skip\n{python}"), 2),
+            ("tests/test_new.py", format!("'''\n{python}'''\n"), 2),
+        ];
+        for (rel, text, deleted) in ran {
+            write(&repo, &[(rel, &text)]);
+            let old = if rel.ends_with(".py") { "tests/test_old.py" } else { "tests/old.rs" };
+            assert_eq!(deleted_assertions(&repo, &[old, rel]), deleted, "{text}");
+        }
     }
 
     #[test]
