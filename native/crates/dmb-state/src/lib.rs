@@ -6,4 +6,5 @@ pub mod rules;
 pub mod setup;
 pub mod spec_rubric;
 mod warm;
+pub mod work;
 pub mod workspace_map;

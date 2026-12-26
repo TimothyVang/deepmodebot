@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use dmb_core::crypto::sha256_hex;
 use dmb_core::git::git_stdout;
-use dmb_core::process::{keep_own_output, kill_process_tree};
+use dmb_core::process::{keep_own_output, kill_process_tree, shell};
 use serde::{Deserialize, Serialize};
 
 use crate::Settings;
@@ -39,24 +39,13 @@ pub struct Copy {
     settings: Settings,
 }
 
-/// A shell command that shows no window.
-fn shell(command: &str, root: &Path) -> Command {
-    #[cfg(windows)]
-    let mut shell = {
-        use std::os::windows::process::CommandExt;
-        let mut shell = Command::new("cmd");
-        shell.raw_arg(format!("/d /s /c \"{command}\"")).creation_flags(dmb_core::process::CREATE_NO_WINDOW);
-        shell
-    };
-    #[cfg(not(windows))]
-    let mut shell = {
-        use std::os::unix::process::CommandExt;
-        let mut shell = Command::new("sh");
-        shell.args(["-c", command]).process_group(0);
-        shell
-    };
-    shell.current_dir(root).stdin(Stdio::null());
-    shell
+/// A shell command in the root of the project. It outlives this process.
+fn command(line: &str, root: &Path) -> Command {
+    let mut command = shell(line);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command.current_dir(root).stdin(Stdio::null());
+    command
 }
 
 impl Copy {
@@ -124,7 +113,7 @@ impl Copy {
         let log = fs::File::create(self.log()).map_err(|error| error.to_string())?;
         let errors = log.try_clone().map_err(|error| error.to_string())?;
         keep_own_output().map_err(|error| error.to_string())?;
-        let mut child = shell(&self.fill(&self.settings.start, world), &self.root).stdout(log).stderr(errors).spawn()
+        let mut child = command(&self.fill(&self.settings.start, world), &self.root).stdout(log).stderr(errors).spawn()
             .map_err(|error| format!("cannot start the app: {error}"))?;
         let started = Started { pid: child.id(), from: self.source() };
         fs::write(self.file("json"), serde_json::to_string(&started).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
@@ -145,7 +134,7 @@ impl Copy {
 
     fn reset(&self, world: &str) -> Result<(), String> {
         let Some(reset) = &self.settings.reset else { return Ok(()) };
-        let output = shell(&self.fill(reset, world), &self.root).output().map_err(|error| format!("cannot run the reset: {error}"))?;
+        let output = command(&self.fill(reset, world), &self.root).output().map_err(|error| format!("cannot run the reset: {error}"))?;
         if output.status.success() { return Ok(()); }
         Err(format!("the reset to {world} failed: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }

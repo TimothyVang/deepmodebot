@@ -39,6 +39,7 @@ The commands below are the **github** kind's. When the user keeps a GitHub Proje
    - Fail → `dmb board back <id> --why "<findings>"`. The next `dmb board claim` gives it out first, in the same worktree. That worker fixes the findings, pushes, and a fresh panel runs. The third failed panel → `board:blocked` with the findings in a comment, and `dmb board park <id> --why "<findings>"`.
    - Done when the task is `board:done` with a green trunk check, has a revert PR open, or is `board:blocked` with the findings commented.
 6. **Loop.** Run one worker for each job `dmb board claim` hands out, as many as the machine and the subscription carry (halve the number of workers on any `429`, save `.scratch/quota-guard/<slug>-checkpoint.json`, and never wrap `work-a-queue` inside `/teamwork`; back off or rotate model families on 429s). After each merge, re-read the board. Re-plan tasks the merge changed, unblock dependents, and add the panel's dissent tasks.
+   - Without a coordinator, `dmb work --agent "<command>"` keeps workers busy by itself: each takes a job, starts the agent in the job's worktree and hands the committed result over. A job that comes back is done again, and is set aside after `--tries`. Run it beside `dmb land --watch`. Give each job what its worker must know with `dmb board add <id> --details "<text>"`, because that is all the worker gets.
    Done when no task is `board:todo`, `board:in-progress`, or `board:review`, or every one left is blocked on something only the user can supply.
 
 ### Gates

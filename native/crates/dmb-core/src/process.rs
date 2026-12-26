@@ -499,6 +499,22 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     which_in_path(bin, &path_var, pathext_val.as_deref())
 }
 
+/// A command line for the shell of the system, without a window.
+pub fn shell(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let mut shell = new_command("cmd");
+        shell.raw_arg(format!("/d /s /c \"{command}\""));
+        shell
+    }
+    #[cfg(not(windows))]
+    {
+        let mut shell = new_command("sh");
+        shell.args(["-c", command]);
+        shell
+    }
+}
+
 /// Keeps the output of this process from children that stay up after it. On Windows every child
 /// inherits it otherwise, and whoever reads it would wait until the last child ends.
 pub fn keep_own_output() -> io::Result<()> {

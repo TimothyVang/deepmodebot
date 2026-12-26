@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Someone had to start a worker each time a job became free or came back",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/board/plan.rs",
+      "native/crates/dmb-state/src/landing/cli.rs",
+      "native/crates/dmb-state/src/lib.rs",
+      "native/crates/dmb-state/src/work.rs",
+      "native/crates/dmb-state/src/work/cli.rs",
+      "native/crates/dmb-world/src/copy.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 104,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "6f4da43701ca3932ae6ffb7590bc6e742893e1e193c89cf33a9898a11fec59c7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 104,
+    "what": "Keep AI workers busy with the jobs of the work board until all have landed"
+  },
+  "name": "Someone had to start a worker each time a job became free or came back",
+  "opened_round": 1,
+  "problem_id": "P-b2a88fd5",
+  "proposal_id": "r1-s1-6f4da43701",
+  "schema_version": 1
+}
