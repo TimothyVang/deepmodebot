@@ -461,3 +461,18 @@ test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo
   });
   assert.equal(cancelMissing.status, 2);
 });
+
+test("dmb gate ci runs its dmb steps with the program that runs the gate, not an installed one", () => {
+  const demo = join(tmp, "gate-steps");
+  const installed = join(tmp, "installed");
+  mkdirSync(join(demo, ".deepmodebot"), { recursive: true });
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(join(demo, ".deepmodebot", "ci.yml"), "name: demo\njobs:\n  own:\n    steps:\n      - run: dmb version\n");
+  if (process.platform === "win32") writeFileSync(join(installed, "dmb.cmd"), "@exit /b 7\r\n");
+  else writeFileSync(join(installed, "dmb"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
+  const env = testEnv();
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  env[pathKey] = `${installed}${delimiter}${env[pathKey]}`;
+  const run = spawnSync(process.execPath, [cliBin, "gate", "ci", "run", "--root", demo], { encoding: "utf8", env, timeout: 60_000 });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});

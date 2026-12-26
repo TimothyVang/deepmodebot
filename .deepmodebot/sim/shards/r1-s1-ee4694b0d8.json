@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "An older installed dmb judged newer code and failed a healthy trunk",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/ci.rs",
+      "native/dmb-gate/src/ci/cache.rs",
+      "native/dmb-gate/src/ci/build_pool.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 41,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "ee4694b0d8ab47fda7205ec8fc75f3ebc16123a41ab5e9f823011209028d2711",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 41,
+    "what": "Run the dmb steps of a gate with the program that runs the gate"
+  },
+  "name": "An older installed dmb judged newer code and failed a healthy trunk",
+  "opened_round": 1,
+  "problem_id": "P-978dd010",
+  "proposal_id": "r1-s1-ee4694b0d8",
+  "schema_version": 1
+}
