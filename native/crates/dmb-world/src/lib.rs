@@ -112,7 +112,7 @@ impl Pool {
         let mut waiting = Some(waiting);
         loop {
             if let Some(lease) = self.free()? {
-                lease.copy.prepare(world)?;
+                lease.copy.prepare(world, &lease._lock)?;
                 return Ok(lease);
             }
             if let Some(waiting) = waiting.take() { waiting(); }

@@ -852,6 +852,14 @@ impl WorkLimits {
         let cores = env.iter().find(|(key, _)| *key == "CARGO_BUILD_JOBS").and_then(|(_, value)| value.parse().ok());
         Self { env, cores }
     }
+
+    /// The gate-wide environment, with the runtime thread pools cut to this job's cores.
+    fn runtime_env(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.env.iter().map(|(name, value)| match self.cores {
+            Some(cores) if matches!(*name, "RUST_TEST_THREADS" | "RAYON_NUM_THREADS") => (*name, cores.to_string()),
+            _ => (*name, value.clone()),
+        })
+    }
 }
 
 fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>, limits: WorkLimits) -> (bool, String) {
@@ -871,7 +879,7 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>, l
     cmd.current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs([dmb_core::process::GIT_LEAN_ENV])
-        .envs(limits.env.iter().map(|(name, value)| (*name, value)))
+        .envs(limits.runtime_env())
         .envs(program_folders().map(|folders| ("PATH", folders)))
         .envs(scheduler::cargo_jobs(root, limits.cores).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
@@ -1138,6 +1146,19 @@ fn run_worktree(options: &options::Options, pool: Option<&build_pool::BuildPool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_share_of_cores_also_limits_its_test_and_rayon_threads() {
+        let env: &'static [(&'static str, String)] = Box::leak(Box::new([
+            ("CARGO_BUILD_JOBS", "8".to_string()), ("RUST_TEST_THREADS", "8".to_string()),
+            ("RAYON_NUM_THREADS", "8".to_string()), ("DMB_OTHER", "8".to_string()),
+        ]));
+        let share: Vec<_> = WorkLimits { env, cores: Some(2) }.runtime_env().collect();
+        assert_eq!(share, [("CARGO_BUILD_JOBS", "8".to_string()), ("RUST_TEST_THREADS", "2".to_string()),
+            ("RAYON_NUM_THREADS", "2".to_string()), ("DMB_OTHER", "8".to_string())]);
+        let uncounted: Vec<_> = WorkLimits { env, cores: None }.runtime_env().collect();
+        assert_eq!(uncounted[1], ("RUST_TEST_THREADS", "8".to_string()));
+    }
 
     #[test]
     fn test_count_rejects_zero_and_masks_neither_collection_nor_build_errors() {

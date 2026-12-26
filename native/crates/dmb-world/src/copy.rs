@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use dmb_core::crypto::{sha256_file, sha256_hex};
 use dmb_core::git::git_stdout;
+use dmb_core::leased::LeasedChild;
 use dmb_core::process::{keep_own_output, kill_process_tree, shell};
 use serde::{Deserialize, Serialize};
 
@@ -196,21 +197,30 @@ impl Copy {
         }
     }
 
-    fn reset(&self, world: &str) -> Result<(), String> {
+    /// Runs the reset under the lease, so that its process tree ends before the slot is given back.
+    fn reset(&self, world: &str, lock: &fs::File) -> Result<(), String> {
         let Some(reset) = &self.settings.reset else { return Ok(()) };
-        let output = command(&self.fill(reset, world), &self.root).output().map_err(|error| format!("cannot run the reset: {error}"))?;
-        if output.status.success() { return Ok(()); }
-        Err(format!("the reset to {world} failed: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+        let path = self.file("reset.log");
+        let log = fs::File::create(&path).map_err(|error| format!("cannot run the reset: {error}"))?;
+        let errors = log.try_clone().map_err(|error| format!("cannot run the reset: {error}"))?;
+        let root = self.root.clone();
+        let line = shell(&self.fill(reset, world));
+        let child = LeasedChild::spawn(lock, line, move |cmd| {
+            cmd.current_dir(root).stdin(Stdio::null()).stdout(log).stderr(errors);
+        }).map_err(|error| format!("cannot run the reset: {error}"))?;
+        let status = child.wait().map_err(|error| format!("cannot run the reset: {error}"))?;
+        if status.success() { return Ok(()); }
+        Err(format!("the reset to {world} failed: {}", fs::read_to_string(&path).unwrap_or_default()))
     }
 
     /// Makes the copy run the current sources in the wanted world. A copy that cannot be reset is
     /// started anew once.
-    pub(crate) fn prepare(&self, world: &str) -> Result<(), String> {
+    pub(crate) fn prepare(&self, world: &str, lock: &fs::File) -> Result<(), String> {
         let from = self.source();
         if let Some(started) = self.started().filter(|started| from.is_some() && started.from == from) {
-            if started.process()?.is_some() && self.ready() && self.reset(world).is_ok() { return Ok(()); }
+            if started.process()?.is_some() && self.ready() && self.reset(world, lock).is_ok() { return Ok(()); }
         }
         self.start(world, from)?;
-        self.reset(world)
+        self.reset(world, lock)
     }
 }
