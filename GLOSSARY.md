@@ -27,6 +27,9 @@ Not: seeded worktree
 **Merge queue**: The loop that tests finished jobs together, merges those that pass and sends the others back with the reason.
 Not: landing train, bors
 
+**Test world**: Running copies of the app that stay up between tests. Each test gets one copy for itself, reset to the world it asks for.
+Not: fixture server
+
 **Clash**: Two unfinished jobs that change the same file, so one waits for the other to land.
 Not: collision
 

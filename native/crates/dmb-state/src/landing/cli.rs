@@ -4,10 +4,11 @@ use std::thread::{available_parallelism, sleep};
 use std::time::Duration;
 
 use dmb_core::load::{directory, take, Kind, Machine};
+use dmb_core::process::shell;
 
 use super::github::{GitHub, Reviewer};
 use super::{Queue, Report};
-use crate::board::plan::State;
+use crate::board::plan::settled;
 use crate::board::Board;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
@@ -66,15 +67,7 @@ fn check_command(custom: Option<&str>, dir: &Path) -> Result<Command, String> {
         command.args(["gate", "ci", "run", "--cached", "--root", "."]);
         return Ok(command);
     };
-    let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.raw_arg(format!("/d /s /c \"{custom}\""));
-    }
-    #[cfg(not(windows))]
-    command.args(["-c", custom]);
-    Ok(command)
+    Ok(shell(custom))
 }
 
 fn run_check(custom: Option<&str>, dir: &Path) -> Result<(), String> {
@@ -112,7 +105,7 @@ fn land(options: &Options) -> Result<ExitCode, String> {
         let report = queue.pass()?;
         if last.as_ref() != Some(&report) { tell(&report, options.json)?; }
         if !options.watch { return Ok(if report.trunk_broken.is_some() { ExitCode::FAILURE } else { ExitCode::SUCCESS }); }
-        if queue.jobs()?.iter().all(|job| matches!(job.state, State::Landed | State::Parked)) { return Ok(ExitCode::SUCCESS); }
+        if settled(&queue.jobs()?) { return Ok(ExitCode::SUCCESS); }
         last = Some(report);
         sleep(LOOK_EVERY);
     }

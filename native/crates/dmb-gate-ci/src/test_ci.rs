@@ -414,6 +414,9 @@ class Probe(unittest.TestCase):
     assert!(require_full_for_merge(&peer).is_err());
     assert_eq!(invoke(root, "--full"), ExitCode::SUCCESS);
     assert_eq!(runs(root) + runs(&peer), 2);
+    git(&["commit", "-q", "--allow-empty", "-m", "the same files as a new commit, as a merge makes them"]);
+    assert_eq!(invoke(root, "--cached"), ExitCode::SUCCESS);
+    assert_eq!(runs(root) + runs(&peer), 2);
     fs::write(peer.join("input.txt"), "changed").unwrap();
     assert_eq!(invoke(&peer, "--cached"), ExitCode::from(1));
     assert_eq!(invoke(&peer, "--cached"), ExitCode::from(1));

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "gate-ci",
+    "cause_key": "Dispatch mixes cache settlement, memory limits and CPU reservations, increasing branch complexity when the gate lease is shared",
+    "domain": "delivery",
+    "files": [
+      "native/crates/dmb-gate-ci/src/scheduler.rs",
+      "native/crates/dmb-gate-ci/src/lib.rs"
+    ],
+    "fixed": [
+      "quality",
+      "scheduler",
+      "concurrent-cargo"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "openai-codex/gpt-6.3-astra",
+    "predicted": [
+      "quality",
+      "scheduler",
+      "concurrent-cargo"
+    ],
+    "proposal_sha256": "c4c3e8e1723618f684da84aac5c177f58648eb9dd2d31178385eebb45b94cb0d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Separate ready-job selection and core reservations from adaptive dispatch; retain the frozen direct CLI regression"
+  },
+  "name": "Dispatch mixes cache settlement, memory limits and CPU reservations, increasing branch complexity when the gate lease is shared",
+  "opened_round": 1,
+  "problem_id": "P-72c05bcb",
+  "proposal_id": "delivery-capacity-239",
+  "schema_version": 1
+}

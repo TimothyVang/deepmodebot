@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Direct gates schedule compilers from machine capacity without constraining them to the share acquired before dispatch",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-gate-ci/src/lib.rs",
+      "native/crates/dmb-gate-ci/src/scheduler.rs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "cargo-share"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "delivery",
+    "predicted": [
+      "cargo-share"
+    ],
+    "proposal_sha256": "05aa4b9bd369b952618758157dd5dc2a4d0554bbf1bf10ef44ae9af60681e02a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Bound compiler parallelism by the acquired share and document abrupt wrapper death verification"
+  },
+  "name": "Direct gates schedule compilers from machine capacity without constraining them to the share acquired before dispatch",
+  "opened_round": 1,
+  "problem_id": "P-9360cc5e",
+  "proposal_id": "delivery-share-239",
+  "schema_version": 1
+}

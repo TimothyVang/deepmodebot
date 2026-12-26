@@ -23,6 +23,9 @@ pub enum State {
 pub struct Job {
     pub id: String,
     pub title: String,
+    /// What a worker has to know beyond the title.
+    #[serde(default)]
+    pub details: String,
     pub needs: Vec<String>,
     /// Paths or globs the job expects to change.
     pub files: Vec<String>,
@@ -43,6 +46,9 @@ pub struct Job {
     /// The commit whose merge was undone, so that it does not count as landed again.
     #[serde(default)]
     pub undone: String,
+    /// How often it was given up or came back.
+    #[serde(default)]
+    pub failed: u32,
 }
 
 impl Job {
@@ -192,6 +198,19 @@ pub fn plan(jobs: &[Job]) -> Result<Plan, String> {
 fn unmet_needs<'a>(job: &'a Job, jobs: &[Job]) -> Vec<&'a str> {
     job.needs.iter().map(String::as_str)
         .filter(|need| !jobs.iter().any(|other| other.id == *need && other.state == State::Landed)).collect()
+}
+
+/// Whether nothing on the board can move any more: every job has landed, is set aside, or waits for one
+/// that is set aside.
+pub fn settled(jobs: &[Job]) -> bool {
+    let mut dead: BTreeSet<&str> = jobs.iter().filter(|job| job.state == State::Parked).map(|job| job.id.as_str()).collect();
+    loop {
+        let more: Vec<&str> = jobs.iter().filter(|job| job.state == State::Ready && !dead.contains(job.id.as_str()))
+            .filter(|job| job.needs.iter().any(|need| dead.contains(need.as_str()))).map(|job| job.id.as_str()).collect();
+        if more.is_empty() { break; }
+        dead.extend(more);
+    }
+    jobs.iter().all(|job| job.state == State::Landed || dead.contains(job.id.as_str()))
 }
 
 /// Why a ready job cannot start now, or `None` when it can.

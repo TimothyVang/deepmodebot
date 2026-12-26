@@ -4222,10 +4222,12 @@ mod tests {
     fn run_shell_drains_large_output_without_pipe_deadlock() {
         let root = mk_repo("pipe");
         // Emit >128 KiB across stdout and stderr (well past Windows 4 KiB & Unix 64 KiB pipes).
+        fs::write(root.join("a.txt"), "A".repeat(200_000)).unwrap();
+        fs::write(root.join("b.txt"), "B".repeat(200_000)).unwrap();
         #[cfg(windows)]
-        let cmd = "powershell -NoProfile -Command \"$s='A'*200000; [Console]::Out.Write($s); [Console]::Error.Write('B'*200000)\"";
+        let cmd = "type a.txt & type b.txt 1>&2";
         #[cfg(not(windows))]
-        let cmd = "sh -c 'head -c 200000 /dev/zero | tr \"\\0\" A; head -c 200000 /dev/zero | tr \"\\0\" B >&2'";
+        let cmd = "cat a.txt; cat b.txt >&2";
         let (rc, combined) = run_shell_with_timeout(cmd, &root, 20).evidence;
         assert_eq!(rc, 0, "pipe drain failed: {combined}");
         assert!(combined.len() >= 200_000, "unexpected output len: {}", combined.len());
