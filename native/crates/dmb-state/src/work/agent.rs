@@ -21,7 +21,13 @@ const SETTINGS: &str = "compaction:\n  enabled: true\n  thresholdTokens: 60000\n
 const SETTINGS_FILE: &str = "omp.yml";
 
 impl Worker {
-    pub fn model(name: &str) -> Result<Self, String> {
+    /// From the option that names it, `--model` or `--agent`.
+    pub fn given(flag: &str, value: &str) -> Result<Self, String> {
+        if flag == "--model" { return Self::model(value); }
+        if value.trim().is_empty() { Err("--agent needs a command".into()) } else { Ok(Self::Command(value.into())) }
+    }
+
+    fn model(name: &str) -> Result<Self, String> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "/:._-@".contains(c);
         if !name.starts_with('-') && name.contains('/') && name.chars().all(plain) { Ok(Self::Model(name.into())) } else { Err(format!("{name} is not a PROVIDER/MODEL")) }
     }

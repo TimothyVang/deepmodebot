@@ -269,19 +269,19 @@ impl<'a> Queue<'a> {
         Ok(())
     }
 
+    /// The tree of a job that needs no full check, if the rest of the checks passes too.
+    fn tested_by_host(&self, trial: &Trial<'_>, ready: &[Candidate]) -> Result<Option<String>, String> {
+        let (Some(rest), [alone]) = (self.rest, ready) else { return Ok(None) };
+        let head = &alone.pull.head;
+        if git(&self.root, &["merge-base", "--is-ancestor", &trial.base, head]).code != 0 { return Ok(None); }
+        trial.reset(head)?;
+        if rest(&trial.dir).is_ok() { tree(&self.root, head).map(Some) } else { Ok(None) }
+    }
+
     /// The jobs that pass together, and the tree that passed.
     fn good_together(&mut self, trunk: &Trunk, ready: Vec<Candidate>, report: &mut Report) -> Result<(Vec<Candidate>, String), String> {
         let trial = self.trial(&trunk.commit)?;
-        if let (Some(rest), [alone]) = (self.rest, ready.as_slice()) {
-            let current = git(&self.root, &["merge-base", "--is-ancestor", &trunk.commit, &alone.pull.head]).code == 0;
-            if current {
-                trial.reset(&alone.pull.head)?;
-                if rest(&trial.dir).is_ok() {
-                    let tested = tree(&self.root, &alone.pull.head)?;
-                    return Ok((ready, tested));
-                }
-            }
-        }
+        if let Some(tested) = self.tested_by_host(&trial, &ready)? { return Ok((ready, tested)); }
         let mut outcome = Outcome::default();
         sort_out(&trial, &[], ready, &mut outcome)?;
         for (one, why) in outcome.bad { self.send_back(&one.job.id, &why, report)?; }

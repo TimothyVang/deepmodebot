@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::{ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,8 +64,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         let number = |text: &String| up_to(text, 1_000);
         match flag.as_str() {
             "--root" => options.root = PathBuf::from(value()?),
-            "--agent" => options.agents.push(Worker::Command(value()?.clone())),
-            "--model" => options.agents.push(Worker::model(value()?)?),
+            "--agent" | "--model" => options.agents.push(Worker::given(flag, value()?)?),
             "--tokens" => options.tokens = u64::from(up_to(value()?, 1_000_000)?) * 1_000,
             "--workers" => options.workers = number(value()?)? as usize,
             "--tries" => options.tries = number(value()?)?,
@@ -73,9 +72,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }
-    if options.agents.is_empty() || options.agents.iter().any(|agent| agent.name().trim().is_empty()) {
-        return Err("say who works with --model or --agent".into());
-    }
+    if options.agents.is_empty() { return Err("say who works with --model or --agent".into()); }
     Ok(options)
 }
 
@@ -85,7 +82,27 @@ fn last_line(log: &Path) -> String {
     text.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or_else(|| "it said nothing".into(), |line| line.chars().take(500).collect())
 }
 
-/// Runs the agent on one job and tells the board every minute that it is alive.
+/// Waits for the agent within its limits, and tells the board every minute that it is alive.
+fn watch(options: &Options, agent: &mut LeasedChild, board: &mut Board, job: &Job, owner: &str, sessions: &Path) -> Result<ExitStatus, Failure> {
+    let end = Instant::now() + Duration::from_secs(options.minutes * 60);
+    let (mut beat, mut count) = (Instant::now(), Instant::now());
+    loop {
+        if let Some(status) = agent.try_wait().map_err(|error| Failure::NoAgent(format!("cannot watch the agent: {error}")))? { return Ok(status); }
+        if Instant::now() > end { return Err(Failure::NotDone(format!("it took longer than {} minutes", options.minutes))); }
+        if count.elapsed() > COUNT_EVERY {
+            count = Instant::now();
+            let tokens = used(sessions).tokens;
+            if tokens > options.tokens { return Err(Failure::NotDone(format!("it used {} thousand tokens, and {} are allowed", tokens / 1_000, options.tokens / 1_000))); }
+        }
+        if beat.elapsed() > BEAT_EVERY {
+            beat = Instant::now();
+            board.beat(&job.id, owner, now_unix_secs()).map_err(Failure::NotDone)?;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Runs the agent on one job.
 fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner: &str, job: &Job, brief: &str) -> Result<(), Failure> {
     let text = |error: std::io::Error| Failure::NoAgent(format!("cannot run the agent: {error}"));
     let log = logs.join(format!("{}-{}.log", job.id, now_unix_secs()));
@@ -102,28 +119,10 @@ fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner
         // An agent that ends at once closes its input. Its exit status says more than this error.
         let _ = stdin.write_all(brief.as_bytes());
     }
-    let end = started + Duration::from_secs(options.minutes * 60);
-    let (mut beat, mut count) = (Instant::now(), Instant::now());
-    let status = loop {
-        if let Some(status) = agent.try_wait().map_err(text)? { break status; }
-        if count.elapsed() > COUNT_EVERY {
-            count = Instant::now();
-            let tokens = used(&sessions).tokens;
-            if tokens > options.tokens { return Err(Failure::NotDone(format!("it used {} thousand tokens, and {} are allowed", tokens / 1_000, options.tokens / 1_000))); }
-        }
-        let problem = if Instant::now() > end { Some(format!("it took longer than {} minutes", options.minutes)) }
-            else if beat.elapsed() > BEAT_EVERY { beat = Instant::now(); board.beat(&job.id, owner, now_unix_secs()).err() }
-            else { None };
-        if let Some(problem) = problem {
-            return Err(Failure::NotDone(problem));
-        }
-        thread::sleep(Duration::from_millis(250));
-    };
+    let status = watch(options, &mut agent, &mut board, job, owner, &sessions)?;
     drop(agent);
-    if matches!(worker, Worker::Model(_)) {
-        let used = used(&sessions);
-        if used.steps > 0 { println!("{}: {} used {} thousand tokens in {} steps", job.id, worker.name(), used.tokens / 1_000, used.steps); }
-    }
+    let used = used(&sessions);
+    if used.steps > 0 { println!("{}: {} used {} thousand tokens in {} steps", job.id, worker.name(), used.tokens / 1_000, used.steps); }
     if !status.success() {
         let why = format!("the agent failed ({status}): {}", last_line(&log));
         return Err(if started.elapsed() < TOO_SHORT_TO_WORK { Failure::NoAgent(why) } else { Failure::NotDone(why) });
