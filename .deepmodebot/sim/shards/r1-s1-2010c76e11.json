@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "a stored process number can belong to another program later, and the standalone gate program ignored the core budget",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/processes.md",
+      ".omp/skills/verify-deepmodebot/features/processes.md",
+      "native/crates/dmb-world/src/process.rs",
+      "native/dmb-gate/src/main.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "2010c76e110534730fbb333955039779245c4f0ea216170e351c5a6ba94b739e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "test world copies are recognised by process identity and the standalone gate takes its cores before work"
+  },
+  "name": "a stored process number can belong to another program later, and the standalone gate program ignored the core budget",
+  "opened_round": 1,
+  "problem_id": "P-7109858f",
+  "proposal_id": "r1-s1-2010c76e11",
+  "schema_version": 1
+}
