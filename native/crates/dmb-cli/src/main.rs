@@ -43,6 +43,7 @@ fn print_help() {
            spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check) [alias: spec-rubric]\n\
            board [sub]    Work board shared by every worktree: who does what, what clashes, what is free (show|add|claim|beat|built|back|landed|park|unpark)\n\
            load [sub]     Traffic light for heavy commands: shares this machine's cores between all terminals (show|run)\n\
+           footage        Faults over time in recorded play: freeze, black, flicker, single wrong frames, silence, clipping (--good, --look)\n\
            land           Merge queue: tests finished board jobs together, merges the good ones, sends the rest back, undoes a bad merge (--watch)\n\
            work           AI workers that do the jobs of the work board until all have landed (--agent COMMAND)\n\
            world [sub]    Running copies of the app for tests: kept warm, reset and lent to one test at a time (run|show|stop)\n\
@@ -1689,6 +1690,7 @@ fn main() -> ExitCode {
         }
         "board" => dmb_state::board::run_cli(rest),
         "load" => dmb_core::load::run_cli(rest),
+        "footage" => dmb_footage::run_cli(rest),
         "land" => dmb_state::landing::run_cli(rest),
         "work" => dmb_state::work::run_cli(rest),
         "world" => dmb_world::run_cli(rest),

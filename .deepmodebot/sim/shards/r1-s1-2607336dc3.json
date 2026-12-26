@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Frames above 60 a second were dropped before the check, and sound after the picture counted as silence",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-footage/src/media.rs",
+      "native/crates/dmb-footage/src/sound.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "2607336dc3d443dfa42b8623ecad01624fc51d628ea88835ca99b5edf664ebac",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Check every frame of fast recordings and only the sound that plays with the picture"
+  },
+  "name": "Frames above 60 a second were dropped before the check, and sound after the picture counted as silence",
+  "opened_round": 1,
+  "problem_id": "P-0a376c07",
+  "proposal_id": "r1-s1-2607336dc3",
+  "schema_version": 1
+}

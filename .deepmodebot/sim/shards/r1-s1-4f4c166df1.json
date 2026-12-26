@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Vision models guess at freezes, flicker and single wrong frames, and nothing listened to the sound",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/visual-e2e.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "4f4c166df18b2430f8bb7c90e7c29549bf09b6eabaa23dc374d072dd859260c0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Measure faults over time in recordings before a model looks at them"
+  },
+  "name": "Vision models guess at freezes, flicker and single wrong frames, and nothing listened to the sound",
+  "opened_round": 1,
+  "problem_id": "P-01185d21",
+  "proposal_id": "r1-s1-4f4c166df1",
+  "schema_version": 1
+}

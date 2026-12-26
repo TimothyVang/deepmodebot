@@ -1,0 +1,61 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Files too long to read whole made every change to them slow and clash-prone",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-gate-gap/src/citations.rs",
+      "native/crates/dmb-gate-gap/src/cli.rs",
+      "native/crates/dmb-gate-gap/src/ledger.rs",
+      "native/crates/dmb-gate-gap/src/lib.rs",
+      "native/crates/dmb-gate-gap/src/render.rs",
+      "native/crates/dmb-gate-gap/src/scan.rs",
+      "native/crates/dmb-gate-gap/src/support.rs",
+      "native/crates/dmb-gate-gap/src/verify.rs",
+      "native/crates/dmb-gate-quality/src/brace.rs",
+      "native/crates/dmb-gate-quality/src/cli.rs",
+      "native/crates/dmb-gate-quality/src/gate.rs",
+      "native/crates/dmb-gate-quality/src/lib.rs",
+      "native/crates/dmb-gate-quality/src/python.rs",
+      "native/crates/dmb-gate-quality/src/repo.rs",
+      "native/crates/dmb-gate-quality/src/report.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/audit.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/baseline.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/checks.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/cli.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/goal.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/holdout.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/improve.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/planning.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/scope.rs",
+      "native/crates/dmb-state/src/rules.rs",
+      "native/crates/dmb-state/src/rules/cli.rs",
+      "native/crates/dmb-state/src/rules/watch.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 113,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "89d354eec93487b0b2b3efd6b4d27ed8cd33e985deb5b26dbf36bee58cc9d4c2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 113,
+    "what": "Split four files above 5,000 lines into modules without changing behaviour"
+  },
+  "name": "Files too long to read whole made every change to them slow and clash-prone",
+  "opened_round": 1,
+  "problem_id": "P-d9092edd",
+  "proposal_id": "r1-s1-89d354eec9",
+  "schema_version": 1
+}

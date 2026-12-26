@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "dmb-gate",
+    "crates/dmb-footage",
     "crates/dmb-gate-base",
     "crates/dmb-gate-quality",
     "crates/dmb-gate-ci",
@@ -29,6 +30,7 @@ license = "MIT"
 dmb-core = { path = "crates/dmb-core" }
 dmb-world = { path = "crates/dmb-world" }
 dmb-gate = { path = "dmb-gate" }
+dmb-footage = { path = "crates/dmb-footage" }
 dmb-gate-base = { path = "crates/dmb-gate-base" }
 dmb-gate-quality = { path = "crates/dmb-gate-quality" }
 dmb-gate-ci = { path = "crates/dmb-gate-ci" }
