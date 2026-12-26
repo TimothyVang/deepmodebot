@@ -175,6 +175,39 @@ Around the main line:
 - **Verification skills:** Build and maintain a per-repo `verify-<app>` skill so agents can drive your app and capture proof.
 - **Self-authoring:** Writes, validates and proves a reusable prompt, skill, goal or loop, and runs a goal unattended until its check passes.
 
+## Let AI workers deliver jobs
+
+Put jobs on the work board, and workers and the merge queue carry them to the trunk. Nobody sits in between.
+
+1. Add each job to the work board. `--files` names the files it changes, and `--needs` names the jobs that must land first. Jobs whose files overlap are a clash: one waits for the other.
+
+   ```bash
+   dmb board add parser --title "Fix the CSV parser" --details "Quoted commas split a field" --files src/parser.rs
+   dmb board add export --title "Add CSV export" --files src/export.rs --needs parser
+   ```
+
+2. Start the workers. Each takes the best free job, runs your agent in a worktree of its own with the job on its standard input, and hands the committed result to the merge queue.
+
+   ```bash
+   dmb work --agent "claude -p" --workers 3
+   ```
+
+3. Start the merge queue in a second terminal. It opens a pull request for every finished job, tests the ready ones together and merges those that pass. Name the account whose review must come first (`LOGIN=ASK` adds a comment that asks it to look again after a push), or pass `--no-review` to merge on passing checks alone. One of the two is required.
+
+   ```bash
+   dmb land --watch --reviewer my-reviewer
+   ```
+
+4. Look at it. `dmb board show` lists every job, what it waits for and which job holds up the most. `dmb load show` shows the traffic light: who uses how many cores, and who waits. Start your own builds with `dmb load run -- COMMAND` so they take their turn.
+
+Both commands run until every job has landed or is set aside, and neither asks anyone.
+
+- **A job fails:** it becomes free again on the work board with the reason, and a worker tries again. A worker that ends without a commit counts as a failure. After `--tries` failures (default 8) the job is set aside with its last reason. A worker that cannot start, as at a usage limit, is tried again later and does not count.
+- **A job comes back:** if a check fails, the branch conflicts with the trunk, or review comments are open, the merge queue sends it back to the board with the reason, and a worker does it again. This counts toward `--tries` too.
+- **A merge breaks the trunk:** the merge queue undoes the merge with a revert, and the job goes back to the board. The same commit is not merged again until a fix is committed.
+
+For tests that need the running app, `dmb world run [--world NAME] -- COMMAND` lends the test a test world: a running copy that is reset before the test and belongs to it alone, so many tests run at once. Settings are in `.deepmodebot/world.json`. For faults that only show over time in a recording, such as a frozen or black picture, flicker, silence or clipped sound, run `dmb footage RECORDING` (needs FFmpeg). It exits 0 when it finds no fault and 1 when it does.
+
 ## Install
 
 ### All tools at once (npm, auto-updating)
