@@ -25,6 +25,14 @@ pub fn file_changes(changes: &Changes, files: &[String]) -> Vec<FileChange> {
     all
 }
 
+/// The file extension, where all kinds of JavaScript count as one.
+fn language(rel: &str) -> &str {
+    match rel.rsplit_once('.').map_or("", |(_, extension)| extension) {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => "js",
+        other => other,
+    }
+}
+
 fn is_rust(rel: &str) -> bool {
     rel.to_ascii_lowercase().ends_with(".rs")
 }
@@ -100,9 +108,10 @@ fn credit_moved_assertions(changes: &Changes, files: &[String], all: &mut [FileC
 }
 
 /// Which of the wanted lines the change took out of product code more often than it put them back in
-/// the same file. The rules that ask leave tests alone, so a line out of a test explains nothing.
-fn removed_from_product<'a>(changes: &'a Changes, wanted: &HashSet<&str>) -> HashMap<&'a str, usize> {
-    let mut removed: HashMap<&str, usize> = HashMap::new();
+/// the same file, by language. The rules that ask leave tests alone, so a line out of a test explains
+/// nothing, and neither does the same text out of another kind of file.
+fn removed_from_product<'a>(changes: &'a Changes, wanted: &HashSet<&str>) -> HashMap<&'a str, HashMap<&'a str, usize>> {
+    let mut removed: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for (rel, edits) in changes.edits().into_iter().filter(|(rel, _)| !is_test_file(rel)) {
         if !edits.iter().any(|edit| matches!(edit, Edit::Removed(_, line) if wanted.contains(line))) { continue; }
         let tests = if !is_rust(rel) { Vec::new() } else {
@@ -117,7 +126,7 @@ fn removed_from_product<'a>(changes: &'a Changes, wanted: &HashSet<&str>) -> Has
             }
         }
         for (line, count) in net.into_iter().filter(|(_, count)| *count > 0) {
-            *removed.entry(line).or_default() += count.unsigned_abs();
+            *removed.entry(language(rel)).or_default().entry(line).or_default() += count.unsigned_abs();
         }
     }
     removed
@@ -144,7 +153,9 @@ pub fn drop_moved_lines(changes: &Changes, files: &[String], all: &[FileChange],
         if moved.contains(&place) {
             return false;
         }
-        let gone = added.get(&(finding.file.as_str(), finding.line)).is_some_and(|line| take(&mut removed, line));
+        let gone = added.get(&(finding.file.as_str(), finding.line)).is_some_and(|line| {
+            removed.get_mut(language(&finding.file)).is_some_and(|lines| take(lines, line))
+        });
         if gone {
             moved.insert(place);
         }
@@ -293,10 +304,10 @@ mod tests {
     }
 
     #[test]
-    fn a_line_taken_out_of_a_test_does_not_excuse_product_code() {
+    fn a_line_taken_out_of_a_test_or_a_text_does_not_excuse_product_code() {
         let line = "    value.unwrap()";
         let inline = format!("fn a() {{}}\n#[cfg(test)]\nmod tests {{\n{line}\n}}\n");
-        for (rel, before) in [("tests/a.rs", format!("fn a() {{\n{line}\n}}\n")), ("src/a.rs", inline)] {
+        for (rel, before) in [("tests/a.rs", format!("fn a() {{\n{line}\n}}\n")), ("src/a.rs", inline), ("README.md", format!("{line}\n"))] {
             let repo = repo("moved-from-test", &[(rel, &before)]);
             write(&repo, &[(rel, "fn a() {}\n"), ("src/b.rs", &format!("fn b() {{\n{line}\n}}\n"))]);
             let files = vec!["src/b.rs".to_string()];

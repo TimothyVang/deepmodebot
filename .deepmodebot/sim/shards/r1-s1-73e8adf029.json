@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A line deleted from a text file excused the same line in product code",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 224,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "73e8adf0296c9356e2b3db17010089aa5cbf2caba5330762490d74c804093ccb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 224,
+    "what": "Let a removed line explain a finding only in the same language"
+  },
+  "name": "A line deleted from a text file excused the same line in product code",
+  "opened_round": 1,
+  "problem_id": "P-000e63d1",
+  "proposal_id": "r1-s1-73e8adf029",
+  "schema_version": 1
+}
