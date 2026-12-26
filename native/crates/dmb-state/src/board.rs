@@ -320,7 +320,7 @@ impl Board {
             let job = find(jobs, id)?;
             if job.state != State::Built { return Err(format!("job {id} is not finished, so it cannot be sent back")); }
             (job.state, job.fix, job.owner, job.note) = (State::Ready, true, String::new(), why.into());
-            job.failed += 1;
+            job.returned += 1;
             Ok(())
         })
     }
@@ -356,7 +356,7 @@ impl Board {
         self.change(|jobs| {
             let job = find(jobs, id)?;
             if job.state != State::Parked { return Err(format!("job {id} is not parked")); }
-            (job.state, job.failed) = (State::Ready, 0);
+            (job.state, job.failed, job.returned) = (State::Ready, 0, 0);
             Ok(())
         })
     }
