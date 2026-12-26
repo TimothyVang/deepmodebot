@@ -55,20 +55,22 @@ struct Options {
     minutes: u64,
 }
 
+fn number(flag: &str, text: &str, most: u32) -> Result<u32, String> {
+    text.parse().ok().filter(|number| (1..=most).contains(number)).ok_or(format!("{flag} needs a number from 1 to {most}"))
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options { root: PathBuf::from("."), agents: Vec::new(), tokens: 3_000_000, workers: 3, tries: 8, minutes: 90 };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
-        let up_to = |text: &String, most: u32| text.parse::<u32>().ok().filter(|number| (1..=most).contains(number)).ok_or(format!("{flag} needs a number from 1 to {most}"));
-        let number = |text: &String| up_to(text, 1_000);
         match flag.as_str() {
             "--root" => options.root = PathBuf::from(value()?),
             "--agent" | "--model" => options.agents.push(Worker::given(flag, value()?)?),
-            "--tokens" => options.tokens = u64::from(up_to(value()?, 1_000_000)?) * 1_000,
-            "--workers" => options.workers = number(value()?)? as usize,
-            "--tries" => options.tries = number(value()?)?,
-            "--minutes" => options.minutes = number(value()?)?.into(),
+            "--tokens" => options.tokens = u64::from(number(flag, value()?, 1_000_000)?) * 1_000,
+            "--workers" => options.workers = number(flag, value()?, 1_000)? as usize,
+            "--tries" => options.tries = number(flag, value()?, 1_000)?,
+            "--minutes" => options.minutes = number(flag, value()?, 1_000)?.into(),
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }
