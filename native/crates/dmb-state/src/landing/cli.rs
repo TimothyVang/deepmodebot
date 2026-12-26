@@ -22,6 +22,7 @@ the trunk. Asks no one.
   --check COMMAND         What must pass before a merge (default: dmb gate ci run --cached)
   --reviewer LOGIN[=ASK]  Wait for this account's review of the exact commit. ASK is a comment that
                           asks it to look again after a push. May be given more than once.
+  --no-review             Merge on passing checks alone. One of these two must be given
   --root DIR              Any folder of the repository (default: .)
   --json                  Print each pass as one line of JSON";
 
@@ -31,16 +32,18 @@ struct Options {
     json: bool,
     check: Option<String>,
     reviewers: Vec<Reviewer>,
+    no_review: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, reviewers: Vec::new() };
+    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, reviewers: Vec::new(), no_review: false };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--watch" => options.watch = true,
             "--json" => options.json = true,
+            "--no-review" => options.no_review = true,
             "--root" => options.root = PathBuf::from(value()?),
             "--check" => options.check = Some(value()?.clone()),
             "--reviewer" => {
@@ -52,6 +55,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }
+    if options.reviewers.is_empty() != options.no_review { return Err("say who reviews with --reviewer, or that nobody does with --no-review".into()); }
     Ok(options)
 }
 
@@ -124,4 +128,21 @@ pub fn run_cli(args: &[String]) -> ExitCode {
         Err(error) => { eprintln!("land: {error}\n{USAGE}"); return ExitCode::from(2); }
     };
     land(&options).unwrap_or_else(|error| { eprintln!("land: {error}"); ExitCode::FAILURE })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn given(args: &[&str]) -> Result<Options, String> { parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()) }
+
+    #[test]
+    fn merging_without_a_review_has_to_be_said() {
+        assert!(given(&["--watch"]).is_err());
+        assert!(given(&["--no-review", "--reviewer", "someone"]).is_err());
+        assert!(given(&["--no-review"]).is_ok_and(|options| options.reviewers.is_empty()));
+        let options = given(&["--reviewer", "bot=@bot review", "--reviewer", "other"]).unwrap_or_else(|error| panic!("{error}"));
+        let asks: Vec<_> = options.reviewers.iter().map(|reviewer| (reviewer.login.as_str(), reviewer.ask.as_deref())).collect();
+        assert_eq!(asks, [("bot", Some("@bot review")), ("other", None)]);
+    }
 }

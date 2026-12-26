@@ -12,7 +12,7 @@ use super::{Host, Pull, Verdict};
 use crate::board::plan::Job;
 
 const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(first:1,states:OPEN,headRefName:$branch,orderBy:{field:CREATED_AT,direction:DESC}){nodes{\
-number headRefOid mergeable isDraft body labels(first:50){nodes{name}}\
+number headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}}\
  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl}}}}}}}\
  reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
  comments(last:100){nodes{body author{login}}}\
@@ -31,6 +31,8 @@ pub struct GitHub {
     owner: String,
     name: String,
     reviewers: Vec<Reviewer>,
+    /// The `gh pr merge` option for a merge that this repository allows and that can be undone.
+    method: &'static str,
     /// The repository has workflows, so a pull request without checks has not been checked yet.
     expects_checks: bool,
 }
@@ -76,6 +78,8 @@ fn obstacle(pull: &Value, head: &str, trunk: &str) -> Option<Verdict> {
     if pull["isDraft"] == true { return pending("the pull request is a draft"); }
     let held = |label: &Value| matches!(text(label, "/name").to_ascii_lowercase().as_str(), "hold" | "on hold" | "do not merge" | "do-not-merge" | "needs-human");
     if nodes(pull, "/labels/nodes").iter().any(held) { return pending("a label holds the pull request"); }
+    let base = text(pull, "/baseRefName");
+    if base != trunk { return Some(Verdict::Rejected(format!("its pull request goes into {base} instead of {trunk}; change its base"))); }
     // GitHub starts no checks on a conflicting pull request, so waiting for them would never end.
     match text(pull, "/mergeable") {
         "MERGEABLE" => None,
@@ -131,13 +135,19 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     missing.map_or(Finding::Decided(Verdict::Ready), Finding::Unreviewed)
 }
 
+fn merge_method(about: &Value) -> Option<&'static str> {
+    [("squashMergeAllowed", "--squash"), ("mergeCommitAllowed", "--merge")].into_iter().find(|(allowed, _)| about[allowed] == true).map(|(_, method)| method)
+}
+
 impl GitHub {
     pub fn open(root: &Path, reviewers: Vec<Reviewer>) -> Result<Self, String> {
-        let this = Self { root: root.into(), owner: String::new(), name: String::new(), reviewers, expects_checks: false };
-        let slug = this.gh(&["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])?;
-        let (owner, name) = slug.split_once('/').ok_or("gh does not know this repository")?;
+        let this = Self { root: root.into(), owner: String::new(), name: String::new(), reviewers, method: "", expects_checks: false };
+        let about = this.gh(&["repo", "view", "--json", "nameWithOwner,squashMergeAllowed,mergeCommitAllowed"])?;
+        let about: Value = serde_json::from_str(&about).map_err(|error| format!("unreadable answer from GitHub: {error}"))?;
+        let (owner, name) = text(&about, "/nameWithOwner").split_once('/').ok_or("gh does not know this repository")?;
+        let method = merge_method(&about).ok_or("this repository allows neither squash nor merge commits, and a rebased pull request cannot be undone as one")?;
         let expects_checks = git_stdout(root, &["ls-files", "--", ".github/workflows"]).is_some_and(|files| !files.trim().is_empty());
-        Ok(Self { owner: owner.into(), name: name.into(), expects_checks, ..this })
+        Ok(Self { owner: owner.into(), name: name.into(), method, expects_checks, ..this })
     }
 
     fn gh(&self, args: &[&str]) -> Result<String, String> {
@@ -194,7 +204,7 @@ impl GitHub {
         let mut problem = String::new();
         for wait in [0, 2, 5, 10, 20] {
             sleep(Duration::from_secs(wait));
-            if let Err(error) = self.gh(&["pr", "merge", &number, "--squash", "--match-head-commit", head]) { problem = error; }
+            if let Err(error) = self.gh(&["pr", "merge", &number, self.method, "--match-head-commit", head]) { problem = error; }
             // Read back in any case: a merge can succeed although its answer was lost.
             let state = self.gh(&["pr", "view", &number, "--json", "state,mergeCommit", "--jq", ".state + \" \" + (.mergeCommit.oid // \"\")"])?;
             if let Some(commit) = state.strip_prefix("MERGED ").filter(|commit| !commit.is_empty()) { return Ok(commit.into()); }
@@ -237,7 +247,7 @@ mod tests {
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn pull() -> Value {
-        json!({ "number": 7, "headRefOid": HEAD, "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
+        json!({ "number": 7, "headRefOid": HEAD, "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [
                 { "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 1, "detailsUrl": "u", "checkSuite": { "workflowRun": { "databaseId": 2 } } },
                 { "context": "old style", "state": "SUCCESS", "targetUrl": "v" }] } } } }] },
@@ -274,9 +284,17 @@ mod tests {
             assert!(matches!(seen(&changed(path, value)), Finding::Decided(Verdict::Pending(_))), "{path}");
         }
         assert!(matches!(seen(&changed("/mergeable", json!("CONFLICTING"))), Finding::Decided(Verdict::Rejected(_))));
+        assert!(matches!(seen(&changed("/baseRefName", json!("release"))), Finding::Decided(Verdict::Rejected(_))));
         assert_eq!(seen(&changed("/reviews/nodes/0/commit/oid", json!("older"))), Finding::Unreviewed(0));
         let failed = seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("CANCELLED")));
         assert_eq!(failed, Finding::Failed(vec![(1, 2, "the check test failed: u".into())]));
+    }
+
+    #[test]
+    fn a_merge_uses_a_method_the_repository_allows_and_can_undo() {
+        for (squash, merge, method) in [(true, true, Some("--squash")), (false, true, Some("--merge")), (false, false, None)] {
+            assert_eq!(merge_method(&json!({ "squashMergeAllowed": squash, "mergeCommitAllowed": merge })), method);
+        }
     }
 
     #[test]

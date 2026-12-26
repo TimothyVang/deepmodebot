@@ -280,7 +280,11 @@ impl<'a> Queue<'a> {
         let trial = self.trial(&after.commit)?;
         trial.reset(&after.commit)?;
         for (_, commit) in merged.iter().rev() {
-            stdout(&trial.dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "revert", "--no-edit", commit])?;
+            let parents = stdout(&trial.dir, &["rev-list", "--parents", "-n1", commit])?.split(' ').count() - 1;
+            let mut args = vec!["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "revert", "--no-edit"];
+            if parents > 1 { args.extend(["-m", "1"]); }
+            args.push(commit);
+            stdout(&trial.dir, &args)?;
         }
         let branch = format!("undo/{}", &after.commit[..12]);
         stdout(&trial.dir, &["branch", "-f", &branch, "HEAD"])?;

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "The queue assumed squash merges, the right base and that somebody had reviewed",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/github.rs",
+      "native/crates/dmb-state/src/landing/cli.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 85,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "9bbc8248f772c0386c93b8e9acba7419f246f62cafaab76d9009ed2aa51625a9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 85,
+    "what": "Require a named reviewer or an explicit --no-review, check the base branch, use an allowed merge method"
+  },
+  "name": "The queue assumed squash merges, the right base and that somebody had reviewed",
+  "opened_round": 1,
+  "problem_id": "P-38a1c8e3",
+  "proposal_id": "r1-s1-9bbc8248f7",
+  "schema_version": 1
+}

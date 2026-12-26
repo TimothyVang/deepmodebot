@@ -26,6 +26,7 @@ struct Hosting {
     verdicts: RefCell<HashMap<String, Verdict>>,
     /// A file that someone else pushes to the trunk just before the next merge.
     meanwhile: RefCell<Option<&'static str>>,
+    merge_commits: Cell<bool>,
     merges: Cell<usize>,
 }
 
@@ -56,7 +57,7 @@ impl Host for Hosting {
             run(&self.clone.0, &["add", "-A"]);
             self.push("someone else's change");
         }
-        run(&self.clone.0, &["merge", "-q", "--squash", &pull.head]);
+        run(&self.clone.0, &["merge", "-q", if self.merge_commits.get() { "--no-ff" } else { "--squash" }, "--no-commit", &pull.head]);
         self.merges.set(self.merges.get() + 1);
         Ok(self.push("landed"))
     }
@@ -90,7 +91,7 @@ impl World {
         run(&main.0, &["clone", "-q", &origin.to_string_lossy(), &clone.0.to_string_lossy()]);
         fs::write(clone.0.with_extension("main"), main.0.to_string_lossy().as_bytes()).unwrap();
         let board = Board::open(&main.0).unwrap();
-        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merges: Cell::new(0) };
+        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0) };
         Self { origin, main, host, board, checks: Cell::new(0) }
     }
 
@@ -213,16 +214,19 @@ fn nobody_is_blamed_for_a_broken_trunk() {
 
 #[test]
 fn a_merge_that_breaks_the_trunk_is_undone_without_touching_other_work() {
-    let mut world = World::new("undo");
-    world.built("x", "x", "work");
-    world.built("a", "a", "work");
-    *world.host.meanwhile.borrow_mut() = Some("y");
-    let report = world.pass();
-    assert_eq!(report.undone, ["a", "x"], "{report:?}");
-    assert!(report.landed.is_empty());
-    assert_eq!(world.trunk_files(), ["y"], "the other person's change stays");
-    assert!(world.job("x").note.contains("do not work together"));
-    assert_eq!(world.job("x").state, State::Ready);
+    for merge_commits in [false, true] {
+        let mut world = World::new("undo");
+        world.host.merge_commits.set(merge_commits);
+        world.built("x", "x", "work");
+        world.built("a", "a", "work");
+        *world.host.meanwhile.borrow_mut() = Some("y");
+        let report = world.pass();
+        assert_eq!(report.undone, ["a", "x"], "{report:?}");
+        assert!(report.landed.is_empty());
+        assert_eq!(world.trunk_files(), ["y"], "the other person's change stays");
+        assert!(world.job("x").note.contains("do not work together"));
+        assert_eq!(world.job("x").state, State::Ready);
+    }
 }
 
 #[test]
