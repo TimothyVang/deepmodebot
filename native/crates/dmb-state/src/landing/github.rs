@@ -254,12 +254,11 @@ impl GitHub {
 
     /// Judges a pull request once more. The checks of the queue take many minutes, and a comment, a label
     /// or a push may have come since.
-    fn look_again(&self, pull: &Pull) -> Result<(), String> {
+    fn look_again(&self, pull: &Pull, trunk: &str) -> Result<(), String> {
         let number = pull.number.to_string();
-        let names = self.gh(&["pr", "view", &number, "--json", "headRefName,baseRefName", "--jq", ".headRefName + \" \" + .baseRefName"])?;
-        let (branch, base) = names.split_once(' ').ok_or("GitHub sent a pull request without branches")?;
-        let now = self.open_pull(branch)?.ok_or("its pull request is no longer open")?;
-        still_ready(judge(&now, &pull.head, base, &self.reviewers, self.expects_checks))
+        let branch = self.gh(&["pr", "view", &number, "--json", "headRefName", "--jq", ".headRefName"])?;
+        let now = self.open_pull(branch.trim())?.ok_or("its pull request is no longer open")?;
+        still_ready(judge(&now, &pull.head, trunk, &self.reviewers, self.expects_checks))
     }
 
     fn merge_now(&self, number: u64, head: &str) -> Result<String, String> {
@@ -295,8 +294,8 @@ impl Host for GitHub {
         Ok(Pull { number, head: head.into(), verdict: self.settle(finding, &pull, number, head)? })
     }
 
-    fn merge(&self, pull: &Pull) -> Result<String, String> {
-        self.look_again(pull)?;
+    fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String> {
+        self.look_again(pull, trunk)?;
         self.merge_now(pull.number, &pull.head)
     }
 
@@ -383,6 +382,7 @@ mod tests {
         assert!(late.contains("a.rs:3 broken"), "{late}");
         assert!(still_ready(seen(&changed("/labels/nodes", json!([{ "name": "Hold" }])))).is_err());
         assert!(still_ready(seen(&changed("/reviews/nodes", json!([])))).is_err());
+        assert!(still_ready(seen(&changed("/baseRefName", json!("side")))).unwrap_err().contains("side instead of main"));
         assert!(still_ready(seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("FAILURE")))).is_err());
     }
 

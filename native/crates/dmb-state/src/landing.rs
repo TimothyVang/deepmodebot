@@ -42,7 +42,7 @@ pub trait Host {
     /// The open pull request of `branch` at `head`, opened if there is none.
     fn pull(&self, job: &Job, branch: &str, head: &str, trunk: &str) -> Result<Pull, String>;
     /// Merges exactly this commit and returns the commit that put it on the trunk.
-    fn merge(&self, pull: &Pull) -> Result<String, String>;
+    fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String>;
     /// Merges `branch`, which undoes a merge, without waiting for checks.
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String>;
 }
@@ -295,13 +295,14 @@ impl<'a> Queue<'a> {
     }
 
     fn land(&mut self, before: &Trunk, good: Vec<Candidate>, tested: &str, report: &mut Report) -> Result<(), String> {
-        if fetched_trunk(&self.root)?.commit != before.commit {
+        let now = fetched_trunk(&self.root)?;
+        if (&now.commit, &now.name) != (&before.commit, &before.name) {
             report.waiting.extend(good.into_iter().map(|one| (one.job.id, "the trunk moved while its batch was checked".into())));
             return Ok(());
         }
         let mut merged = Vec::new();
         for one in good {
-            match self.host.merge(&one.pull) {
+            match self.host.merge(&one.pull, &before.name) {
                 Ok(commit) => merged.push((one, commit)),
                 Err(error) => report.waiting.push((one.job.id, error)),
             }
