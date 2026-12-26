@@ -28,7 +28,7 @@ The commands below are the **github** kind's. When the user keeps a GitHub Proje
    - Open issues that fall inside the goal join the board.
    - A goal whose route is foggy → run the Wayfinder playbook (`references/playbooks/wayfinder.md`) first, then fill the board from its decisions.
    - Done when every task in the goal has a `board:todo` issue with runnable acceptance criteria and its `Blocked by` lines.
-3. **Pick** the oldest unblocked `board:todo` task. Assign yourself and move it to `board:in-progress` before any work.
+3. **Pick** with the work board, so that only jobs that change the same files wait for each other. Add each task once with `dmb board add <id> --title "<title>" --files <paths or globs> --needs <ids>`, then take one with `dmb board claim --owner <name>`. It gives each worker a job that clashes with nothing in progress, in a worktree of its own. Assign yourself on the tracker and move the task to `board:in-progress` before any work.
    Done when `gh issue view <n>` shows you assigned and the `board:in-progress` label.
 4. **Build** it with the matching playbook (Feature, Bug fix, Refactoring, Perf issue), after the **prior-art** technique (`references/techniques/prior-art.md`) for anything new.
    Give the build to an owner subagent in its own worktree, pinning model tier/effort per `skill://agent-harnesses/references/delegation-efficiency.md` (small/mid for routine or oracle-backed tasks; flagship `L` for hard design, security, and final review) under Run a goal, Program scale step 3 (`references/playbooks/run-a-goal.md`). Open the PR per Opening a PR (`references/playbooks/opening-a-pr.md`), with `Closes #<n>` in the body. Move the task to `board:review`.
@@ -37,7 +37,7 @@ The commands below are the **github** kind's. When the user keeps a GitHub Proje
    - Pass → `gh pr merge <pr> --match-head-commit <sha>` with the repo's merge method, then run the checks on the new trunk. Red trunk → open a revert PR at once (PR source step 11). Green → `board:done`.
    - Fail → the owner fixes the findings, pushes, and a fresh panel runs. The third failed panel → `board:blocked` with the findings in a comment.
    - Done when the task is `board:done` with a green trunk check, has a revert PR open, or is `board:blocked` with the findings commented.
-6. **Loop.** Run at most **2** non-overlapping tasks concurrently (drop to `1` immediately on any `429`, save `.scratch/quota-guard/<slug>-checkpoint.json`, and never wrap `work-a-queue` inside `/teamwork`; back off or rotate model families on 429s). After each merge, re-read the board. Re-plan tasks the merge changed, unblock dependents, and add the panel's dissent tasks.
+6. **Loop.** Run one worker for each job `dmb board claim` hands out, as many as the machine and the subscription carry (halve the number of workers on any `429`, save `.scratch/quota-guard/<slug>-checkpoint.json`, and never wrap `work-a-queue` inside `/teamwork`; back off or rotate model families on 429s). After each merge, re-read the board. Re-plan tasks the merge changed, unblock dependents, and add the panel's dissent tasks.
    Done when no task is `board:todo`, `board:in-progress`, or `board:review`, or every one left is blocked on something only the user can supply.
 
 ### Gates
@@ -117,7 +117,7 @@ A queue of PRs is built and verified with full autonomy, one owner per PR. In mo
 13. Once owners are running, run an hourly heartbeat using the harness's scheduler (Antigravity `schedule`, Claude Code `/loop`) or a background sleep (`bash` `sleep 3300` with `timeout: 3600` / `timeout: 0` on POSIX; PowerShell `Start-Sleep -Seconds 3300` on Windows) until no delegated work is left. Each tick:
     - Re-read this playbook and the mode; fix drift (unreported head, unrecorded agent) by having its owner record it.
     - Probe every agent down to the leaf lanes (`read proc://` / `agent://<id>` in omp; `manage_task` / `read_board` in Antigravity; harness task status elsewhere) and judge by side effects (pushes, trail rows), not status text.
-    - Stuck = errors, can't start turns, nothing new past its stuck-after runtime, or an owner with no push and no trail row by the first tick. Waiting on you or the operator is not stuck, so answer it. Replace a stuck agent at once, without waiting for its stop to land.
+    - Stuck = errors, can't start turns, nothing new past its stuck-after runtime, a job `dmb board show` lists as STALLED, or an owner with no push and no trail row by the first tick. Waiting on you or the operator is not stuck, so answer it. Replace a stuck agent at once, without waiting for its stop to land.
     - Changed something for the operator → catch them up (see Evidence); changed nothing → stay quiet.
     - Done when no delegated work is left and the heartbeat job has ended.
 14. On the operator's stop, stand down at once. Send every owner a zero-writes order (`write agent://<id>` in omp; `SendMessage` in Claude Code; `send_message`/`post_message` in Antigravity); each reports where it stands and keeps its brief until released.
