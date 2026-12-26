@@ -1616,8 +1616,30 @@ fn dispatch_deepmode_frontdoor(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+fn dispatch_install(first: &str, rest: &[String]) -> Option<ExitCode> {
+    let run: fn(&[String]) -> ExitCode = match first {
+        "setup" => cmd_setup,
+        "update" => cmd_update,
+        "doctor" => |_| cmd_doctor(),
+        "uninstall" => |_| cmd_uninstall(),
+        "build-native" => |_| cmd_build_native(),
+        _ => return None,
+    };
+    Some(match install_options(first, rest) {
+        Ok(()) => run(rest),
+        Err(rc) => rc,
+    })
+}
+
 fn dispatch_multicall_stem(stem: &str, args: &[String]) -> Option<ExitCode> {
     match stem {
+        #[cfg(unix)]
+        _ if args.first().is_some_and(|arg| arg == "__leased") => {
+            Some(dmb_core::leased::supervise(&args[1..]).unwrap_or_else(|error| {
+                eprintln!("leased command: {error}");
+                ExitCode::from(2)
+            }))
+        }
         "dmb-gate" => Some(dmb_gate::run_cli(args)),
         "dmb-net" => Some(dmb_net::run_cli(args)),
         "dmb-studio" => Some(dmb_studio::run_cli(args)),
@@ -1631,13 +1653,6 @@ fn main() -> ExitCode {
     // serves dmb, deepmode, deepmodebot, dmb-gate, dmb-net, and dmb-studio.
     let stem = invoked_stem();
     let args: Vec<String> = env::args().skip(1).collect();
-    #[cfg(unix)]
-    if args.first().is_some_and(|arg| arg == "__leased") {
-        return dmb_core::leased::supervise(&args[1..]).unwrap_or_else(|error| {
-            eprintln!("leased command: {error}");
-            ExitCode::from(2)
-        });
-    }
     dmb_gate_ci::BEFORE_WORK.get_or_init(|| || dmb_core::load::hold_for_process("gate ci"));
     if let Some(rc) = dispatch_multicall_stem(&stem, &args) {
         return rc;
@@ -1650,10 +1665,8 @@ fn main() -> ExitCode {
     let first = args[0].as_str();
     let rest = &args[1..];
 
-    if matches!(first, "setup" | "update" | "doctor" | "uninstall" | "build-native") {
-        if let Err(rc) = install_options(first, rest) {
-            return rc;
-        }
+    if let Some(rc) = dispatch_install(first, rest) {
+        return rc;
     }
     match first {
         "-V" | "--version" | "version" => {
@@ -1669,7 +1682,6 @@ fn main() -> ExitCode {
         }
         "watch-pr" => concise::watch_pr(rest),
         "compact" => concise::compact(rest),
-        "setup" => cmd_setup(rest),
         "init" => cmd_init(rest),
         "gate" => cmd_gate(rest),
         "sim" => {
@@ -1714,10 +1726,6 @@ fn main() -> ExitCode {
         | "check" | "eval-routing" | "whitelabel" | "llms-full" | "media" | "verify-control"
         | "dl" | "check-agy" => dmb_tools::run_cli(&args),
         "dev" => dmb_tools::run_cli(rest),
-        "build-native" => cmd_build_native(),
-        "update" => cmd_update(rest),
-        "doctor" => cmd_doctor(),
-        "uninstall" => cmd_uninstall(),
         other => {
             eprintln!("Unknown command: {other}\n");
             print_help();
