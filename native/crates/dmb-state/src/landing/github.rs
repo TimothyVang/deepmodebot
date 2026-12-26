@@ -127,10 +127,19 @@ fn check_results(checks: &[Value]) -> (Vec<(u64, u64, String)>, Vec<&str>) {
     (failed, running)
 }
 
+/// Whether a comment says that the review of this commit is over. Some reviewers name the commit when
+/// they start and keep the state in a hidden line, which then decides.
+fn tells_of_review(body: &str, head: &str) -> bool {
+    const STATE: &str = "<!-- codex-review-state:v1 ";
+    let Some((_, state)) = body.split_once(STATE) else { return body.contains(&head[..10]) };
+    let state = state.split_once(" -->").and_then(|(state, _)| serde_json::from_str::<Value>(state).ok()).unwrap_or_default();
+    text(&state, "/code_review/commit_sha") == head && text(&state, "/code_review/status") == "completed"
+}
+
 fn reviewed(pull: &Value, head: &str, reviewer: &Reviewer) -> bool {
     let theirs = |entry: &&Value| same_login(&reviewer.login, text(entry, "/author/login"));
     nodes(pull, "/reviews/nodes").iter().filter(theirs).any(|review| text(review, "/commit/oid") == head)
-        || nodes(pull, "/comments/nodes").iter().filter(theirs).any(|comment| text(comment, "/body").contains(&head[..10]))
+        || nodes(pull, "/comments/nodes").iter().filter(theirs).any(|comment| tells_of_review(text(comment, "/body"), head))
 }
 
 fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_checks: bool) -> Finding {
@@ -152,6 +161,15 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     if !running.is_empty() { return pending(&format!("checks still run: {}", running.join(", "))); }
     let missing = reviewers.iter().position(|reviewer| !reviewed(pull, head, reviewer));
     missing.map_or(Finding::Decided(Verdict::Ready), Finding::Unreviewed)
+}
+
+fn still_ready(finding: Finding) -> Result<(), String> {
+    Err(match finding {
+        Finding::Decided(Verdict::Ready) => return Ok(()),
+        Finding::Decided(Verdict::Pending(what) | Verdict::Rejected(what)) => format!("not merged, because meanwhile: {what}"),
+        Finding::Failed(failed) => format!("not merged, because meanwhile: {}", failed.into_iter().map(|(_, _, what)| what).collect::<Vec<_>>().join("\n")),
+        other => format!("not merged, because it is no longer ready: {other:?}"),
+    })
 }
 
 fn merge_method(about: &Value) -> Option<&'static str> {
@@ -225,6 +243,16 @@ impl GitHub {
         }
     }
 
+    /// Judges a pull request once more. The checks of the queue take many minutes, and a comment, a label
+    /// or a push may have come since.
+    fn look_again(&self, pull: &Pull) -> Result<(), String> {
+        let number = pull.number.to_string();
+        let names = self.gh(&["pr", "view", &number, "--json", "headRefName,baseRefName", "--jq", ".headRefName + \" \" + .baseRefName"])?;
+        let (branch, base) = names.split_once(' ').ok_or("GitHub sent a pull request without branches")?;
+        let now = self.open_pull(branch)?.ok_or("its pull request is no longer open")?;
+        still_ready(judge(&now, &pull.head, base, &self.reviewers, self.expects_checks))
+    }
+
     fn merge_now(&self, number: u64, head: &str) -> Result<String, String> {
         let number = number.to_string();
         let mut problem = String::new();
@@ -258,7 +286,10 @@ impl Host for GitHub {
         Ok(Pull { number, head: head.into(), verdict: self.settle(finding, &pull, number, head)? })
     }
 
-    fn merge(&self, pull: &Pull) -> Result<String, String> { self.merge_now(pull.number, &pull.head) }
+    fn merge(&self, pull: &Pull) -> Result<String, String> {
+        self.look_again(pull)?;
+        self.merge_now(pull.number, &pull.head)
+    }
 
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String> {
         let head = git_stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).ok_or("the undo branch is missing")?;
@@ -319,6 +350,31 @@ mod tests {
         assert_eq!(seen(&changed("/reviews/nodes/0/commit/oid", json!("older"))), Finding::Unreviewed(0));
         let failed = seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("CANCELLED")));
         assert_eq!(failed, Finding::Failed(vec![(1, 2, "the check test failed: u".into())]));
+    }
+
+    #[test]
+    fn a_review_that_has_only_started_is_no_review() {
+        let comment = |body: String| {
+            let mut pull = changed("/reviews/nodes", json!([]));
+            pull["comments"]["nodes"] = json!([{ "body": body, "author": { "login": "reviewer" } }]);
+            seen(&pull)
+        };
+        let state = |commit: &str, status: &str| format!("<!-- codex-review-state:v1 {{\"code_review\":{{\"commit_sha\":\"{commit}\",\"status\":\"{status}\"}}}} -->\nCode Review of `{HEAD}`");
+        assert_eq!(comment(state(HEAD, "in_progress")), Finding::Unreviewed(0));
+        assert_eq!(comment(state("older", "completed")), Finding::Unreviewed(0));
+        assert_eq!(comment(format!("<!-- codex-review-state:v1 unreadable\n{HEAD}")), Finding::Unreviewed(0));
+        assert_eq!(comment(state(HEAD, "completed")), Finding::Decided(Verdict::Ready));
+        assert_eq!(comment(format!("No problems in {HEAD}.")), Finding::Decided(Verdict::Ready));
+    }
+
+    #[test]
+    fn what_comes_up_during_the_checks_stops_the_merge() {
+        assert_eq!(still_ready(seen(&pull())), Ok(()));
+        let late = still_ready(seen(&changed("/reviewThreads/nodes", thread(false, "NONE", "Bot", "reviewer")))).unwrap_err();
+        assert!(late.contains("a.rs:3 broken"), "{late}");
+        assert!(still_ready(seen(&changed("/labels/nodes", json!([{ "name": "Hold" }])))).is_err());
+        assert!(still_ready(seen(&changed("/reviews/nodes", json!([])))).is_err());
+        assert!(still_ready(seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("FAILURE")))).is_err());
     }
 
     #[test]
