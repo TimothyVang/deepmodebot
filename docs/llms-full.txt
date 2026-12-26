@@ -198,16 +198,18 @@ Put jobs on the work board, and workers and the merge queue carry them to the tr
 2. Start the workers. Each takes the best free job, runs your agent in a worktree of its own with the job on its standard input, and hands the committed result to the merge queue.
 
    ```bash
-   dmb work --agent "claude -p" --workers 3
+   dmb work --model anthropic/claude-sonnet-5-5 --workers 3
    ```
 
-3. Start the merge queue in a second terminal. It opens a pull request for every finished job, tests the ready ones together and merges those that pass. Name the account whose review must come first (`LOGIN=ASK` adds a comment that asks it to look again after a push), or pass `--no-review` to merge on passing checks alone. One of the two is required.
+   `--model` runs a small omp worker, which uses far fewer tokens than a full session. Name it more than once, the cheapest first: the next model takes over after a failure or at a usage limit. `--tokens N` ends a try above N thousand tokens. `--agent "COMMAND"` starts any other agent.
+
+3. Start the merge queue in a second terminal. It opens a pull request for every finished job, tests the ready ones together and merges those that pass. Say who reviews: `--review-model` lets a model read each change, `--reviewer LOGIN=ASK` waits for an account on GitHub and asks it with the comment ASK, and `--no-review` merges on passing checks alone. One of the three is required.
 
    ```bash
-   dmb land --watch --reviewer my-reviewer
+   dmb land --watch --review-model anthropic/claude-sonnet-5-5
    ```
 
-   Ready jobs are tested with the checks in `.deepmodebot/ci.yml`. A project without that file must name its checks with `--check COMMAND`, for example `dmb land --watch --no-review --check "npm test"`. Without it, the merge queue reports an error when a ready job reaches the checks.
+   Ready jobs are tested with the checks in `.deepmodebot/ci.yml`. A project without that file must name its checks with `--check COMMAND`, for example `dmb land --watch --no-review --check "npm test"`. Without either, the merge queue stops at once and says so.
 
 4. Look at it. `dmb board show` lists every job, what it waits for and which job holds up the most. `dmb load show` shows the traffic light: who uses how many cores, and who waits. Start your own builds with `dmb load run -- COMMAND` so they take their turn.
 
