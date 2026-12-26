@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Vision models guess at faults over time",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-footage/src/cli.rs",
+      "native/crates/dmb-footage/src/lib.rs",
+      "native/crates/dmb-footage/src/media.rs",
+      "native/crates/dmb-footage/src/picture.rs",
+      "native/crates/dmb-footage/src/sound.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "ded7040e13f96e59432b1708ac1253a58f570a0ec960a5556f07c33a99db6ce1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Add the footage checker as a crate of its own"
+  },
+  "name": "Vision models guess at faults over time",
+  "opened_round": 1,
+  "problem_id": "P-e21432f1",
+  "proposal_id": "r1-s1-ded7040e13",
+  "schema_version": 1
+}

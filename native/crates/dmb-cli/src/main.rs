@@ -43,6 +43,7 @@ fn print_help() {
            spec [sub]     Spec-to-100 proof-gated rubric (init|add-spec|update|verify|block|reverify-all|status|verdict|pause|resume|attach|note|hook-check) [alias: spec-rubric]\n\
            board [sub]    Work board shared by every worktree: who does what, what clashes, what is free (show|add|claim|beat|built|back|landed|park|unpark)\n\
            load [sub]     Traffic light for heavy commands: shares this machine's cores between all terminals (show|run)\n\
+           footage        Faults over time in recorded play: freeze, black, flicker, single wrong frames, silence, clipping (--good, --look)\n\
            map [sub]      Workspace map SQLite index (build|overview|query|status|symbols|worktrees|prs|prune)\n\
            memory [sub]   Project memory SQLite WAL+FTS5 (init|put|recall|compact|stats|scan)\n\
            model-setup    Inspect/plan/write model tier configs\n\
@@ -1678,6 +1679,7 @@ fn main() -> ExitCode {
         }
         "board" => dmb_state::board::run_cli(rest),
         "load" => dmb_core::load::run_cli(rest),
+        "footage" => dmb_footage::run_cli(rest),
         "map" | "workspace-map" => dmb_state::workspace_map::run_cli(rest),
         "memory" | "project-memory" => dmb_state::memory::run_cli(rest),
         "lessons" | "red-lessons" => dmb_state::lessons::run_cli(rest),

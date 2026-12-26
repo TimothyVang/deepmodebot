@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 dmb-core = { workspace = true }
+dmb-footage = { workspace = true }
 dmb-gate = { workspace = true }
 dmb-state = { workspace = true }
 dmb-hooks = { workspace = true }

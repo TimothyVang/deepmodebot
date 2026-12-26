@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "dmb-gate",
+    "crates/dmb-footage",
     "crates/dmb-core",
     "crates/dmb-state",
     "crates/dmb-hooks",
@@ -22,6 +23,7 @@ license = "MIT"
 [workspace.dependencies]
 dmb-core = { path = "crates/dmb-core" }
 dmb-gate = { path = "dmb-gate" }
+dmb-footage = { path = "crates/dmb-footage" }
 dmb-state = { path = "crates/dmb-state" }
 dmb-hooks = { path = "crates/dmb-hooks" }
 dmb-mcp = { path = "crates/dmb-mcp" }
