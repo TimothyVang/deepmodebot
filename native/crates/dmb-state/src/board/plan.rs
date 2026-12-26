@@ -195,12 +195,14 @@ fn unmet_needs<'a>(job: &'a Job, jobs: &[Job]) -> Vec<&'a str> {
 pub fn held_back(job: &Job, jobs: &[Job]) -> Option<String> {
     let unmet = unmet_needs(job, jobs);
     if !unmet.is_empty() { return Some(format!("needs {}", unmet.join(", "))); }
+    // Returned work already changed its files and is nearly done, so waiting could only make it older.
+    if job.fix { return None; }
     let others = || jobs.iter().filter(|other| other.id != job.id);
     let busy = others().filter(|other| other.occupies()).find_map(|other| {
         let files = shared_files(job, other);
         (!files.is_empty()).then(|| format!("changes the same files as {}: {}", other.id, files.join(", ")))
     });
-    if busy.is_some() || job.fix || job.passed_over >= MAX_PASSES { return busy; }
+    if busy.is_some() || job.passed_over >= MAX_PASSES { return busy; }
     others().find(|other| {
         other.state == State::Ready && other.passed_over >= MAX_PASSES
             && unmet_needs(other, jobs).is_empty() && !shared_files(job, other).is_empty()
@@ -323,6 +325,16 @@ mod tests {
         jobs[2].state = State::Landed;
         assert_eq!(next_job(&jobs, 100, 60).unwrap().as_deref(), Some("left"));
         assert_eq!(next_job(&jobs, 30, 60).unwrap().as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn returned_work_never_waits_for_a_job_that_started_later() {
+        let mut jobs = vec![job("big", 90, &[], &["a.rs"]), job("returned", 5, &[], &["a.rs"]), job("other", 5, &[], &["a.rs"])];
+        jobs[0].state = State::Working;
+        jobs[1].fix = true;
+        assert_eq!(held_back(&jobs[1], &jobs), None);
+        assert!(held_back(&jobs[2], &jobs).is_some());
+        assert_eq!(next_job(&jobs, 0, 60).unwrap().as_deref(), Some("returned"));
     }
 
     #[test]
