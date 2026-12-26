@@ -1,7 +1,9 @@
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::{ExitCode, ExitStatus, Stdio};
+use std::slice::Iter;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,57 +13,72 @@ use dmb_core::paths::ensure_scratch_dir;
 use dmb_core::process::shell;
 use dmb_core::time::now_unix_secs;
 
+use super::agent::{choose, used, Worker};
 use super::{has_work, step, Failure, Step};
 use crate::board::plan::{Job, State};
 use crate::board::Board;
 
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+const COUNT_EVERY: Duration = Duration::from_secs(5);
 const BEAT_EVERY: Duration = Duration::from_secs(60);
 /// An agent that fails sooner did not get to work.
 const TOO_SHORT_TO_WORK: Duration = Duration::from_secs(5 * 60);
 const FIRST_PAUSE: Duration = Duration::from_secs(30);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15 * 60);
 
-const USAGE: &str = "Usage: dmb work --agent COMMAND [OPTIONS]
+const USAGE: &str = "Usage: dmb work (--model PROVIDER/MODEL | --agent COMMAND)... [OPTIONS]
 
 Keeps workers busy with the jobs of the work board until every job has landed or is set aside. Each
 worker takes the best free job, starts the agent in the job's own worktree, and hands the committed
 result to the merge queue (dmb land --watch). A job that comes back is done again. Asks no one.
 
-  --agent COMMAND  Starts one AI worker. It gets the job on its standard input, for example
-                   \"omp -p --no-title --auto-approve\", \"claude -p\" or \"codex exec -\"
+  --model MODEL    Works with omp and this model, for example anthropic/claude-sonnet-5-5. Starts it
+                   without skills and other extras, which makes every step several times smaller
+  --agent COMMAND  Starts any other AI worker. It gets the job on its standard input, for example
+                   \"claude -p\" or \"codex exec -\"
+                   Give several, cheapest first: the next one takes over when a job failed, or when
+                   the one before it cannot work, as at a usage limit
+  --tokens N       Most tokens one try with --model may use, in thousands (default: 3000)
   --workers N      How many work at once (default: 3)
   --tries N        How often a job may fail or come back before it is set aside (default: 8). An agent
                    that cannot work, as at a usage limit, is tried again later and does not count
   --minutes N      How long one try may take (default: 90)
   --root DIR       Any folder of the repository (default: .)
 
-Each try is logged in .scratch/work/.";
+Each try is logged in .scratch/work/. A try with --model also says how many tokens it used.";
 
 struct Options {
     root: PathBuf,
-    agent: String,
+    agents: Vec<Worker>,
+    tokens: u64,
     workers: usize,
     tries: u32,
     minutes: u64,
 }
 
+fn value<'a>(flag: &str, args: &mut Iter<'a, String>) -> Result<&'a str, String> {
+    args.next().map(String::as_str).filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"))
+}
+
+fn number(flag: &str, args: &mut Iter<'_, String>, most: u32) -> Result<u32, String> {
+    value(flag, args)?.parse().ok().filter(|number| (1..=most).contains(number)).ok_or(format!("{flag} needs a number from 1 to {most}"))
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { root: PathBuf::from("."), agent: String::new(), workers: 3, tries: 8, minutes: 90 };
+    let mut options = Options { root: PathBuf::from("."), agents: Vec::new(), tokens: 3_000_000, workers: 3, tries: 8, minutes: 90 };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
-        let number = |text: &String| text.parse::<u32>().ok().filter(|number| (1..=1_000).contains(number)).ok_or(format!("{flag} needs a number from 1 to 1000"));
         match flag.as_str() {
-            "--root" => options.root = PathBuf::from(value()?),
-            "--agent" => options.agent.clone_from(value()?),
-            "--workers" => options.workers = number(value()?)? as usize,
-            "--tries" => options.tries = number(value()?)?,
-            "--minutes" => options.minutes = number(value()?)?.into(),
+            "--root" => options.root = PathBuf::from(value(flag, &mut args)?),
+            "--agent" | "--model" => options.agents.push(Worker::given(flag, value(flag, &mut args)?)?),
+            "--tokens" => options.tokens = u64::from(number(flag, &mut args, 1_000_000)?) * 1_000,
+            "--workers" => options.workers = number(flag, &mut args, 1_000)? as usize,
+            "--tries" => options.tries = number(flag, &mut args, 1_000)?,
+            "--minutes" => options.minutes = number(flag, &mut args, 1_000)?.into(),
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }
-    if options.agent.trim().is_empty() { return Err("say how to start a worker with --agent".into()); }
+    if options.agents.is_empty() { return Err("say who works with --model or --agent".into()); }
     Ok(options)
 }
 
@@ -71,34 +88,47 @@ fn last_line(log: &Path) -> String {
     text.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or_else(|| "it said nothing".into(), |line| line.chars().take(500).collect())
 }
 
-/// Runs the agent on one job and tells the board every minute that it is alive.
-fn run_agent(options: &Options, logs: &Path, lock: &File, owner: &str, job: &Job, brief: &str) -> Result<(), Failure> {
+/// Waits for the agent within its limits, and tells the board every minute that it is alive.
+fn watch(options: &Options, agent: &mut LeasedChild, board: &mut Board, job: &Job, owner: &str, sessions: &Path) -> Result<ExitStatus, Failure> {
+    let end = Instant::now() + Duration::from_secs(options.minutes * 60);
+    let (mut beat, mut count) = (Instant::now(), Instant::now());
+    loop {
+        if let Some(status) = agent.try_wait().map_err(|error| Failure::NoAgent(format!("cannot watch the agent: {error}")))? { return Ok(status); }
+        if Instant::now() > end { return Err(Failure::NotDone(format!("it took longer than {} minutes", options.minutes))); }
+        if count.elapsed() > COUNT_EVERY {
+            count = Instant::now();
+            let tokens = used(sessions).tokens;
+            if tokens > options.tokens { return Err(Failure::NotDone(format!("it used {} thousand tokens, and {} are allowed", tokens / 1_000, options.tokens / 1_000))); }
+        }
+        if beat.elapsed() > BEAT_EVERY {
+            beat = Instant::now();
+            board.beat(&job.id, owner, now_unix_secs()).map_err(Failure::NotDone)?;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Runs the agent on one job.
+fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner: &str, job: &Job, brief: &str) -> Result<(), Failure> {
     let text = |error: std::io::Error| Failure::NoAgent(format!("cannot run the agent: {error}"));
     let log = logs.join(format!("{}-{}.log", job.id, now_unix_secs()));
+    let sessions = log.with_extension("sessions");
+    let command = worker.command(logs, &sessions).map_err(text)?;
     let out = File::create(&log).map_err(text)?;
     let mut board = Board::open(&options.root).map_err(Failure::NoAgent)?;
     let started = Instant::now();
     let errors = out.try_clone().map_err(text)?;
-    let mut agent = LeasedChild::spawn(lock, shell(&options.agent), |cmd| {
+    let mut agent = LeasedChild::spawn(lock, shell(&command), |cmd| {
         cmd.current_dir(&job.worktree).stdin(Stdio::piped()).stdout(out).stderr(errors);
     }).map_err(text)?;
     if let Some(mut stdin) = agent.take_stdin() {
         // An agent that ends at once closes its input. Its exit status says more than this error.
         let _ = stdin.write_all(brief.as_bytes());
     }
-    let end = started + Duration::from_secs(options.minutes * 60);
-    let mut beat = Instant::now();
-    let status = loop {
-        if let Some(status) = agent.try_wait().map_err(text)? { break status; }
-        let problem = if Instant::now() > end { Some(format!("it took longer than {} minutes", options.minutes)) }
-            else if beat.elapsed() > BEAT_EVERY { beat = Instant::now(); board.beat(&job.id, owner, now_unix_secs()).err() }
-            else { None };
-        if let Some(problem) = problem {
-            return Err(Failure::NotDone(problem));
-        }
-        thread::sleep(Duration::from_millis(250));
-    };
+    let status = watch(options, &mut agent, &mut board, job, owner, &sessions)?;
     drop(agent);
+    let used = used(&sessions);
+    if used.steps > 0 { println!("{}: {} used {} thousand tokens in {} steps", job.id, worker.name(), used.tokens / 1_000, used.steps); }
     if !status.success() {
         let why = format!("the agent failed ({status}): {}", last_line(&log));
         return Err(if started.elapsed() < TOO_SHORT_TO_WORK { Failure::NoAgent(why) } else { Failure::NotDone(why) });
@@ -124,13 +154,23 @@ fn worker(options: &Options, logs: &Path, lock: &File, number: usize) -> Result<
     let owner = format!("worker-{number}");
     let mut board = Board::open(&options.root)?;
     let mut pause = FIRST_PAUSE;
+    let mut rested: Vec<(usize, Instant)> = Vec::new();
+    let chosen = Cell::new(0);
     loop {
-        let done = step(&mut board, &owner, &|job, brief| run_agent(options, logs, lock, &owner, job, brief), options.tries);
+        rested.retain(|(_, since)| since.elapsed() < LONGEST_PAUSE);
+        let resting: Vec<usize> = rested.iter().map(|(at, _)| *at).collect();
+        let agent = |job: &Job, brief: &str| {
+            chosen.set(choose(options.agents.len(), job.failed, &resting));
+            run_agent(options, &options.agents[chosen.get()], logs, lock, &owner, job, brief)
+        };
+        let done = step(&mut board, &owner, &agent, options.tries);
         match &done { Ok(step) => tell(&owner, step), Err(error) => println!("{owner} pauses, {error}") }
         match done {
             Ok(Step::Finished) => return Ok(()),
             Ok(Step::Idle) => thread::sleep(LOOK_EVERY),
+            Ok(Step::NoAgent(..)) if resting.len() + 1 < options.agents.len() => rested.push((chosen.get(), Instant::now())),
             Ok(Step::NoAgent(..)) | Err(_) => {
+                rested.clear();
                 thread::sleep(pause);
                 pause = LONGEST_PAUSE.min(pause * 2);
             }

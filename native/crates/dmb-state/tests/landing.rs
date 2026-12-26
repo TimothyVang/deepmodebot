@@ -291,6 +291,36 @@ fn a_single_current_job_also_has_to_pass_the_checks_of_the_queue() {
 }
 
 #[test]
+fn what_the_host_already_tested_is_not_tested_again() {
+    let mut world = World::new("rest");
+    let full = Cell::new(0);
+    let quick = Cell::new(0);
+    let pass = |world: &mut World, verdict: Result<(), String>| {
+        let check = |_: &Path| { full.set(full.get() + 1); Ok(()) };
+        let rest = |_: &Path| { quick.set(quick.get() + 1); verdict.clone() };
+        let report = Queue::open(&mut world.board, &world.host, &check).unwrap().trusting_the_host(Some(&rest)).pass().unwrap();
+        (report.landed, full.replace(0), quick.replace(0))
+    };
+    world.built("alone", "alone", "work");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["alone".to_string()], 0, 1));
+
+    world.built("unsure", "unsure", "work");
+    assert_eq!(pass(&mut world, Err("no".into())), (vec!["unsure".to_string()], 1, 1), "a failure is looked into with the full check");
+
+    world.built("a", "a", "work");
+    world.built("b", "b", "work");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["a".to_string(), "b".to_string()], 1, 0), "nobody tested the two together yet");
+
+    world.built("late", "late", "work");
+    world.host.latest();
+    fs::write(world.host.clone.0.join("z"), "someone else").unwrap();
+    run(&world.host.clone.0, &["add", "-A"]);
+    world.host.push("someone else's change");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["late".to_string()], 1, 0), "the pull request was tested on an older trunk");
+    assert_eq!(world.trunk_files().len(), 6);
+}
+
+#[test]
 fn a_new_default_branch_becomes_the_trunk() {
     let mut world = World::new("renamed");
     world.built("a", "a", "work");

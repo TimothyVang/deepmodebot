@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "P-112cd721",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/work/cli.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "44d6c134ddc50b9c0b8a891119bba20139b87efc26336c9fc888a26172af3700",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "read an option's value and number in one step"
+  },
+  "name": "the option parser had grown too long",
+  "opened_round": 1,
+  "problem_id": "P-112cd721",
+  "proposal_id": "r1-s1-44d6c134dd",
+  "schema_version": 1
+}
