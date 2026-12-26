@@ -12,9 +12,9 @@ use super::{Host, Pull, Verdict};
 use crate::board::plan::Job;
 
 const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(first:1,states:OPEN,headRefName:$branch,orderBy:{field:CREATED_AT,direction:DESC}){nodes{\
-number headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}}\
+number url headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}}\
  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl}}}}}}}\
- reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
+ reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
  comments(last:100){nodes{body author{login}}}\
  reviews(last:100){nodes{state body authorAssociation author{login __typename} commit{oid}}}}}}}";
 
@@ -85,8 +85,17 @@ fn refusals(pull: &Value, head: &str, reviewers: &[Reviewer]) -> Vec<String> {
 fn open_findings(pull: &Value, reviewers: &[Reviewer]) -> Vec<String> {
     nodes(pull, "/reviewThreads/nodes").iter().filter(|thread| thread["isResolved"] == false).filter_map(|thread| {
         let comment = nodes(thread, "/comments/nodes").first()?;
-        trusted(comment, reviewers).then(|| format!("{}:{} {}", text(comment, "/path"), comment["line"], text(comment, "/body")))
+        trusted(comment, reviewers).then(|| format!("Thread {}, {}:{} {}", text(thread, "/id"), text(comment, "/path"), comment["line"], text(comment, "/body")))
     }).collect()
+}
+
+/// What a worker has to do about the findings, for one that knows nothing about the pull request.
+fn how_to_answer(pull: &Value, findings: &[String]) -> String {
+    format!("open review comments on {}; fix or answer each one and resolve it. A comment that is already dealt with still has to be resolved, or the job comes back.
+Answer a thread:  gh api graphql -f query='mutation($id:ID!,$body:String!){{addPullRequestReviewThreadReply(input:{{pullRequestReviewThreadId:$id,body:$body}}){{comment{{id}}}}}}' -f id=THREAD -f body='TEXT'
+Resolve a thread: gh api graphql -f query='mutation($id:ID!){{resolveReviewThread(input:{{threadId:$id}}){{thread{{isResolved}}}}}}' -f id=THREAD
+
+{}", text(pull, "/url"), findings.join("\n\n"))
 }
 
 /// Why the pull request cannot be judged by its checks and reviews yet.
@@ -148,7 +157,7 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     let mut findings = open_findings(pull, reviewers);
     findings.extend(refusals(pull, head, reviewers));
     if !findings.is_empty() {
-        return Finding::Decided(Verdict::Rejected(format!("open review comments; fix or answer each one and resolve it:\n{}", findings.join("\n\n"))));
+        return Finding::Decided(Verdict::Rejected(how_to_answer(pull, &findings)));
     }
     const CHECKS: &str = "/commits/nodes/0/commit/statusCheckRollup/contexts";
     if ["/reviewThreads", CHECKS].iter().any(|list| pull.pointer(&format!("{list}/pageInfo/hasNextPage")).is_some_and(|more| *more == true)) {
@@ -309,7 +318,7 @@ mod tests {
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn pull() -> Value {
-        json!({ "number": 7, "headRefOid": HEAD, "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
+        json!({ "number": 7, "url": "https://example.com/pull/7", "headRefOid": HEAD, "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [
                 { "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 1, "detailsUrl": "u", "checkSuite": { "workflowRun": { "databaseId": 2 } } },
                 { "context": "old style", "state": "SUCCESS", "targetUrl": "v" }] } } } }] },
@@ -328,7 +337,7 @@ mod tests {
     }
 
     fn thread(resolved: bool, association: &str, kind: &str, login: &str) -> Value {
-        json!([{ "isResolved": resolved, "comments": { "nodes": [{ "path": "a.rs", "line": 3, "body": "broken", "authorAssociation": association, "author": { "login": login, "__typename": kind } }] } }])
+        json!([{ "id": "T1", "isResolved": resolved, "comments": { "nodes": [{ "path": "a.rs", "line": 3, "body": "broken", "authorAssociation": association, "author": { "login": login, "__typename": kind } }] } }])
     }
 
     #[test]
@@ -403,7 +412,7 @@ mod tests {
     fn open_comments_of_the_project_send_a_job_back_and_those_of_strangers_do_not() {
         for (association, kind, login) in [("OWNER", "User", "me"), ("NONE", "Bot", "robot"), ("NONE", "User", "reviewer")] {
             let Finding::Decided(Verdict::Rejected(why)) = seen(&changed("/reviewThreads/nodes", thread(false, association, kind, login))) else { panic!("{login}") };
-            assert!(why.contains("a.rs:3 broken"), "{why}");
+            for part in ["a.rs:3 broken", "https://example.com/pull/7", "Thread T1", "resolveReviewThread(input:{threadId:$id})"] { assert!(why.contains(part), "{part}: {why}"); }
         }
         assert_eq!(seen(&changed("/reviewThreads/nodes", thread(true, "OWNER", "User", "me"))), Finding::Decided(Verdict::Ready));
         assert_eq!(seen(&changed("/reviewThreads/nodes", thread(false, "NONE", "User", "stranger"))), Finding::Decided(Verdict::Ready));
