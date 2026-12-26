@@ -160,7 +160,7 @@ fn added_lines_for_file(changes: &Changes, rel: &str, baseline: Option<&str>, te
     out
 }
 
-fn is_test_file(rel: &str) -> bool {
+pub(crate) fn is_test_file(rel: &str) -> bool {
     let low = rel.to_ascii_lowercase();
     let (dirs, file) = low.rsplit_once('/').unwrap_or(("", &low));
     dirs.split('/').any(|dir| matches!(dir, "test" | "tests" | "spec" | "__tests__"))
@@ -1251,6 +1251,157 @@ fn rust_test_ranges<'a>(tokens: &'a [Token<'a>]) -> impl Iterator<Item = (usize,
 pub fn rust_cfg_test_ranges(text: &str) -> Vec<(usize, usize)> {
     let tokens = source_tokens(text, "rs");
     rust_test_ranges(&tokens).collect()
+}
+
+/// Rust functions with a body, as their name and the tokens of that body.
+fn rust_functions<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    tokens.iter().enumerate().filter(|(_, token)| token.value == "fn").filter_map(|(at, _)| {
+        let body = next_top_level(tokens, at + 2, tokens.len(), &["{", ";", "}"]);
+        let end = tokens.get(body).filter(|open| open.value == "{")?.pair?;
+        Some((tokens.get(at + 1)?.value, body + 1..end))
+    }).collect()
+}
+
+/// Bindings whose name never appears again, such as a stored closure that nothing calls.
+fn unused_bindings(tokens: &[Token<'_>]) -> Vec<std::ops::Range<usize>> {
+    tokens.iter().enumerate().filter(|(_, token)| matches!(token.value, "let" | "const" | "var")).filter_map(|(at, _)| {
+        let name = at + 1 + usize::from(token_sequence(tokens, at + 1, &["mut"]));
+        let word = tokens.get(name)?.value;
+        let once = tokens.iter().filter(|token| token.value == word).count() == 1;
+        once.then(|| at..next_top_level(tokens, name, tokens.len(), &[";", "}"]))
+    }).collect()
+}
+
+/// Items behind a `cfg` that may never be on. Tests for one platform run there, so those stay.
+fn switched_off(tokens: &[Token<'_>]) -> Vec<std::ops::Range<usize>> {
+    const RUNS_SOMEWHERE: &[&str] = &["test", "unix", "windows", "target_os", "target_family", "all", "not", "<literal>", "=", ",", "(", ")"];
+    (0..tokens.len()).filter_map(|at| {
+        let inner = token_sequence(tokens, at, &["#", "!", "[", "cfg", "("]);
+        if !inner && !token_sequence(tokens, at, &["#", "[", "cfg", "("]) { return None; }
+        let open = at + 1 + usize::from(inner);
+        let close = tokens[open].pair?;
+        let condition = open + 2..close;
+        let runs = condition.clone().all(|word| RUNS_SOMEWHERE.contains(&tokens[word].value))
+            && !condition.clone().any(|word| token_sequence(tokens, word, &["not", "(", "test"]));
+        if runs { return None; }
+        if inner { return Some(0..tokens.len()); }
+        let body = next_top_level(tokens, rust_after_attributes(tokens, at), tokens.len(), &["{", ";"]);
+        Some(at..tokens.get(body).and_then(|start| start.pair).unwrap_or(body) + 1)
+    }).collect()
+}
+
+/// A call by name alone, without a receiver or a path.
+fn plain_call(tokens: &[Token<'_>], at: usize) -> bool {
+    token_sequence(tokens, at + 1, &["("]) && at.checked_sub(1).is_none_or(|before| !matches!(tokens[before].value, "." | "::" | "fn"))
+}
+
+/// Functions without attributes whose name the file uses only for one definition and plain calls, so
+/// that no variable, parameter or method can be meant instead.
+fn plain_helpers<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    let mut functions = rust_functions(tokens);
+    functions.retain(|(name, body)| {
+        let attributes = (0..body.start - 1).rev().take_while(|at| !matches!(tokens[*at].value, "{" | "}" | ";"))
+            .any(|at| tokens[at].value == "#");
+        let other_uses = (0..tokens.len()).filter(|at| tokens[*at].value == *name && !plain_call(tokens, *at)).count();
+        !attributes && other_uses == 1
+    });
+    functions
+}
+
+/// Tokens of the Rust tests that run, and of the functions in the same file that they reach. A
+/// function inside a test counts only when it is reached too.
+fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<usize> {
+    let ranges: Vec<_> = rust_test_ranges(tokens).collect();
+    let off = switched_off(tokens);
+    let mut live: Vec<std::ops::Range<usize>> = (0..tokens.len()).filter(|at| !off.iter().any(|item| item.contains(at))).filter_map(|at| {
+        let (start, end, _) = test_body(tokens, at, "rs")?;
+        let first = rust_before_attributes(tokens, at);
+        let header = &tokens[first..next_top_level(tokens, rust_after_attributes(tokens, at), start, &["fn"])];
+        let compiled = test_file || ranges.iter().any(|&(from, to)| (from..=to).contains(&tokens[at].line));
+        (compiled && !header.iter().any(|word| word.value == "ignore")).then_some(start..end)
+    }).collect();
+    let functions = rust_functions(tokens);
+    let unused = unused_bindings(tokens);
+    let own = |body: &std::ops::Range<usize>| -> Vec<usize> {
+        let inner = functions.iter().map(|(_, inner)| inner).filter(|inner| *inner != body && body.contains(&inner.start));
+        let left_out: Vec<_> = inner.chain(&unused).collect();
+        body.clone().filter(|at| !left_out.iter().any(|range| range.contains(at))).collect()
+    };
+    let mut others = plain_helpers(tokens);
+    let mut next = 0;
+    while let Some(caller) = live.get(next).cloned() {
+        next += 1;
+        let caller = own(&caller);
+        others.retain(|(name, body)| {
+            let called = caller.iter().any(|&at| tokens[at].value == *name && plain_call(tokens, at));
+            if called { live.push(body.clone()); }
+            !called
+        });
+    }
+    live.iter().flat_map(own).collect()
+}
+
+/// Lines of the tests that a test run reaches: no comments, text, ignored tests or functions that no
+/// test calls. A file in another language has none once it mentions a skip.
+pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
+    const SKIPS: &[&str] = &["skip", "xfail", "xit(", "xtest(", "xdescribe(", ".todo(", "@ignore", "@disabled"];
+    let ext = extension(rel).to_ascii_lowercase();
+    let low = text.to_ascii_lowercase();
+    if ext != "rs" && (!is_test_file(rel) || SKIPS.iter().any(|skip| low.contains(skip))) {
+        return BTreeSet::new();
+    }
+    if ext == "py" {
+        return live_python_lines(text);
+    }
+    let tokens = source_tokens(text, &ext);
+    let live: Vec<usize> = if ext == "rs" {
+        running_rust(&tokens, is_test_file(rel))
+    } else {
+        let unused = unused_bindings(&tokens);
+        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).flat_map(|(start, end, _)| start..end)
+            .filter(|at| !unused.iter().any(|range| range.contains(at))).collect()
+    };
+    live.into_iter().map(|at| &tokens[at]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
+}
+
+/// How many of the lines belong to the statement they start with. An unclosed bracket takes them all.
+pub(crate) fn statement_length(lines: &[&str], ext: &str) -> usize {
+    let text = lines.join("\n");
+    let tokens = source_tokens(&text, ext);
+    let mut length = 1;
+    for (at, token) in tokens.iter().enumerate() {
+        while lines.get(length - 1).is_some_and(|line| line.ends_with('\\'))
+            || lines.get(length).is_some_and(|next| next.trim_start().starts_with('.')) {
+            length += 1;
+        }
+        if token.line > length { break; }
+        if matches!(token.value, "(" | "[" | "{") {
+            length = length.max(token.pair.filter(|pair| *pair > at).map_or(lines.len(), |pair| tokens[pair].line));
+        }
+    }
+    length.min(lines.len())
+}
+
+/// Lines inside `def test…`, without the triple-quoted text and the functions defined inside it.
+fn live_python_lines(text: &str) -> BTreeSet<usize> {
+    let mut in_text = false;
+    let mut functions: Vec<(usize, bool)> = Vec::new();
+    text.lines().enumerate().filter(|(_, line)| {
+        let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
+        let code = !in_text && quotes == 0;
+        in_text ^= quotes % 2 == 1;
+        let body = line.trim_start();
+        if !code || body.is_empty() || body.starts_with('#') {
+            return false;
+        }
+        let depth = line.len() - body.len();
+        if !body.starts_with([')', ']', '}']) { functions.retain(|(start, _)| *start < depth); }
+        if let Some(name) = body.strip_prefix("async ").unwrap_or(body).strip_prefix("def ") {
+            functions.push((depth, name.starts_with("test")));
+            return false;
+        }
+        matches!(functions.as_slice(), [(_, true)])
+    }).map(|(at, _)| at + 1).collect()
 }
 
 fn test_body(tokens: &[Token<'_>], i: usize, ext: &str) -> Option<(usize, usize, bool)> {
@@ -2762,8 +2913,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let may_suppress = allowed_suppressions(&root, staged);
     let count_prod = !allow_untested && explicit_files.is_empty() && !changed.iter().any(|f| is_test_file(f));
 
-    // Parallel diff & line scanning across all changed files
-    let per_file_findings = parallel_map(&changed, |rel| {
+    let file_changes = crate::moved::file_changes(&changes, &changed);
+    let scanned: Vec<_> = changed.iter().zip(&file_changes).collect();
+    let per_file_findings = parallel_map(&scanned, |(rel, change)| {
+        let rel = *rel;
         let mut local = Vec::new();
         if !allow_config && (GUARDRAIL_CONFIGS.contains(&rel.as_str()) || rel.starts_with(".deepmodebot/guardrails/")) {
             local.push(Finding {
@@ -2803,12 +2956,12 @@ pub fn run(args: &[String]) -> ExitCode {
         }
 
         if !scan_scratch || !rel.starts_with(".scratch/") {
-        let (_, r_hunks) = crate::reward::diff_file_hunks(&changes, rel);
+        let r_hunks = &change.hunks;
         if !added.is_empty() || !r_hunks.is_empty() {
             let mypy_lines = (ext == "ini" || ext == "cfg").then(|| crate::reward::find_mypy_section_lines(&text));
             let mut r_findings = Vec::new();
             crate::reward::scan_file_reward_hacks_full(
-                rel, &added, &r_hunks, true, false, None, mypy_lines.as_ref(), Some(&text), &mut r_findings,
+                rel, &added, r_hunks, true, false, None, mypy_lines.as_ref(), Some(&text), &mut r_findings,
             );
             append_reward(&mut local, r_findings);
         }
@@ -2907,6 +3060,7 @@ pub fn run(args: &[String]) -> ExitCode {
             largest = (file.as_str(), production);
         }
     }
+    crate::moved::drop_moved_lines(&changes, &changed, &file_changes, &mut findings);
     if total >= 30 && !test_touched && git_paths(&root, &["ls-files", "-z"]).any(|f| is_test_file(&f)) {
         findings.push(Finding {
             severity: "P1", rule: "untested-code-diff", file: largest.0.to_owned(), line: 1,

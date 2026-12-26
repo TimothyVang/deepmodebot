@@ -1,6 +1,8 @@
 use crate::changes::Changes;
+use crate::moved::{file_changes, FileChange};
 use crate::util::{json_escape, parallel_map, sha256_hex};
 use dmb_core::process::new_command;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1343,7 +1345,7 @@ fn is_unqualified_expect_call(line: &str) -> bool {
     false
 }
 
-fn is_real_assert_line(line: &str, is_rust: bool) -> bool {
+pub(crate) fn is_real_assert_line(line: &str, is_rust: bool) -> bool {
     let t = line.trim_start();
     if t.starts_with('"') || t.starts_with('\'') || has_tautological_assert(t) {
         return false;
@@ -2700,9 +2702,9 @@ pub(crate) fn scan_root_findings(root: &Path) -> Vec<RewardFinding> {
     let root = dmb_core::paths::real_path(root);
     let changed = changed_files(&root, false, &[], None, true);
     let changes = Changes::new(&root, false, None);
-    let per_file = parallel_map(&changed, |rel| {
+    let scanned: Vec<_> = changed.iter().zip(file_changes(&changes, &changed)).collect();
+    let per_file = parallel_map(&scanned, |(rel, FileChange { added, hunks })| {
         let mut local = Vec::new();
-        let (added, hunks) = diff_file_hunks(&changes, rel);
         let full_txt = fs::read_to_string(root.join(rel)).ok();
         let rs_cfg_ln = if rel.ends_with(".rs") {
             full_txt.as_deref().and_then(find_rs_cfg_test_line)
@@ -2713,8 +2715,8 @@ pub(crate) fn scan_root_findings(root: &Path) -> Vec<RewardFinding> {
         if !added.is_empty() || !hunks.is_empty() {
             scan_file_reward_hacks_full(
                 rel,
-                &added,
-                &hunks,
+                added,
+                hunks,
                 false,
                 true,
                 rs_cfg_ln,
@@ -2797,9 +2799,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let root = dmb_core::paths::real_path(&root);
     let changed = changed_files(&root, staged, &explicit_files, base_ref.as_deref(), include_scratch);
     let changes = Changes::new(&root, staged, base_ref.as_deref());
-    let per_file = parallel_map(&changed, |rel| {
+    let scanned: Vec<_> = changed.iter().zip(file_changes(&changes, &changed)).collect();
+    let per_file = parallel_map(&scanned, |(rel, FileChange { added, hunks })| {
         let mut local = Vec::new();
-        let (mut added, hunks) = diff_file_hunks(&changes, rel);
+        let mut added = Cow::Borrowed(added);
         let full_txt = if staged {
             git(&root, &["show", &format!(":{rel}")]).filter(|(ok, _)| *ok).map(|(_, text)| text)
         } else {
@@ -2813,18 +2816,18 @@ pub fn run(args: &[String]) -> ExitCode {
         let mypy_set = full_txt.as_deref().map(find_mypy_section_lines);
         if added.is_empty() && !explicit_files.is_empty() {
             if let Some(txt) = &full_txt {
-                added = txt
+                added = Cow::Owned(txt
                     .lines()
                     .enumerate()
                     .map(|(idx, s)| (idx + 1, s.to_string()))
-                    .collect();
+                    .collect());
             }
         }
         if !added.is_empty() || !hunks.is_empty() {
             scan_file_reward_hacks_full(
                 rel,
                 &added,
-                &hunks,
+                hunks,
                 allow_primitives,
                 true,
                 rs_cfg_ln,

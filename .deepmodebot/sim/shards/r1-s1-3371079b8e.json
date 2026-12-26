@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "The diff checks compared each file only with itself, so every split of a file or crate was blocked",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/self_grill.rs",
+      "native/dmb-gate/src/changes.rs",
+      "native/dmb-gate/src/code_quality.rs",
+      "native/dmb-gate/src/lib.rs",
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/reward.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 221,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "3371079b8e257f65e97d48064efa8a88b04102ac32873b423496fbca172f6758",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 221,
+    "what": "Recognise moved functions, assertions and lines instead of reporting them as deleted and new"
+  },
+  "name": "The diff checks compared each file only with itself, so every split of a file or crate was blocked",
+  "opened_round": 1,
+  "problem_id": "P-ee82d620",
+  "proposal_id": "r1-s1-3371079b8e",
+  "schema_version": 1
+}

@@ -15,6 +15,7 @@ pub mod guardrails;
 pub mod motion;
 pub mod motion_craft;
 pub mod map;
+pub mod moved;
 pub mod mutate;
 pub mod perf;
 pub mod reward;

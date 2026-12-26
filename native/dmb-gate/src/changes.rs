@@ -107,6 +107,45 @@ impl<'a> Changes<'a> {
         let diffs = self.diffs.get_or_init(|| FileDiffs::read(self.root, against)).as_ref()?;
         Some(diffs.by_path.get(rel).map_or("", |range| &diffs.text[range.clone()]))
     }
+
+    /// The text of a file before the change.
+    pub fn before(&self, rel: &str) -> Option<String> {
+        let base = self.base.filter(|_| !self.staged).unwrap_or("HEAD");
+        git_stdout(self.root, &["show", &format!("{base}:{rel}")])
+    }
+
+    /// The changed files with what the change did to their lines.
+    pub fn edits(&self) -> Vec<(&str, Vec<Edit<'_>>)> {
+        if self.diff("").is_none() {
+            return Vec::new();
+        }
+        let Some(diffs) = self.diffs.get().and_then(Option::as_ref) else { return Vec::new() };
+        diffs.by_path.iter().map(|(rel, range)| (rel.as_str(), edits_of(&diffs.text[range.clone()]))).collect()
+    }
+}
+
+/// One changed line, trimmed.
+pub enum Edit<'a> {
+    /// With its line number before the change.
+    Removed(usize, &'a str),
+    Added(&'a str),
+}
+
+fn edits_of(section: &str) -> Vec<Edit<'_>> {
+    let mut old_line = None;
+    section.lines().filter_map(|line| {
+        match (line.as_bytes().first()?, old_line) {
+            (b'@', _) => old_line = line.strip_prefix("@@ -").and_then(|rest| rest.split([',', ' ']).next()?.parse::<usize>().ok()),
+            (b'd', _) => old_line = None,
+            (b'-', Some(number)) => {
+                old_line = Some(number + 1);
+                return Some(Edit::Removed(number, line[1..].trim()));
+            }
+            (b'+', Some(_)) => return Some(Edit::Added(line[1..].trim())),
+            _ => {}
+        }
+        None
+    }).collect()
 }
 
 #[cfg(test)]
