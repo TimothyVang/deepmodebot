@@ -12,9 +12,9 @@ use super::{Host, Pull, Verdict};
 use crate::board::plan::Job;
 
 const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(first:1,states:OPEN,headRefName:$branch,orderBy:{field:CREATED_AT,direction:DESC}){nodes{\
-number headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}}\
+number url headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}}\
  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl}}}}}}}\
- reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
+ reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}}\
  comments(last:100){nodes{body author{login}}}\
  reviews(last:100){nodes{state body authorAssociation author{login __typename} commit{oid}}}}}}}";
 
@@ -85,8 +85,17 @@ fn refusals(pull: &Value, head: &str, reviewers: &[Reviewer]) -> Vec<String> {
 fn open_findings(pull: &Value, reviewers: &[Reviewer]) -> Vec<String> {
     nodes(pull, "/reviewThreads/nodes").iter().filter(|thread| thread["isResolved"] == false).filter_map(|thread| {
         let comment = nodes(thread, "/comments/nodes").first()?;
-        trusted(comment, reviewers).then(|| format!("{}:{} {}", text(comment, "/path"), comment["line"], text(comment, "/body")))
+        trusted(comment, reviewers).then(|| format!("Thread {}, {}:{} {}", text(thread, "/id"), text(comment, "/path"), comment["line"], text(comment, "/body")))
     }).collect()
+}
+
+/// What a worker has to do about the findings, for one that knows nothing about the pull request.
+fn how_to_answer(pull: &Value, findings: &[String]) -> String {
+    format!("open review comments on {}; fix or answer each one and resolve it. A comment that is already dealt with still has to be resolved, or the job comes back.
+Answer a thread:  gh api graphql -f query='mutation($id:ID!,$body:String!){{addPullRequestReviewThreadReply(input:{{pullRequestReviewThreadId:$id,body:$body}}){{comment{{id}}}}}}' -f id=THREAD -f body='TEXT'
+Resolve a thread: gh api graphql -f query='mutation($id:ID!){{resolveReviewThread(input:{{threadId:$id}}){{thread{{isResolved}}}}}}' -f id=THREAD
+
+{}", text(pull, "/url"), findings.join("\n\n"))
 }
 
 /// Why the pull request cannot be judged by its checks and reviews yet.
@@ -127,10 +136,19 @@ fn check_results(checks: &[Value]) -> (Vec<(u64, u64, String)>, Vec<&str>) {
     (failed, running)
 }
 
+/// Whether a comment says that the review of this commit is over. Some reviewers name the commit when
+/// they start and keep the state in a hidden line, which then decides.
+fn tells_of_review(body: &str, head: &str) -> bool {
+    const STATE: &str = "<!-- codex-review-state:v1 ";
+    let Some((_, state)) = body.split_once(STATE) else { return body.contains(&head[..10]) };
+    let state = state.split_once(" -->").and_then(|(state, _)| serde_json::from_str::<Value>(state).ok()).unwrap_or_default();
+    text(&state, "/code_review/commit_sha") == head && text(&state, "/code_review/status") == "completed"
+}
+
 fn reviewed(pull: &Value, head: &str, reviewer: &Reviewer) -> bool {
     let theirs = |entry: &&Value| same_login(&reviewer.login, text(entry, "/author/login"));
     nodes(pull, "/reviews/nodes").iter().filter(theirs).any(|review| text(review, "/commit/oid") == head)
-        || nodes(pull, "/comments/nodes").iter().filter(theirs).any(|comment| text(comment, "/body").contains(&head[..10]))
+        || nodes(pull, "/comments/nodes").iter().filter(theirs).any(|comment| tells_of_review(text(comment, "/body"), head))
 }
 
 fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_checks: bool) -> Finding {
@@ -139,7 +157,7 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     let mut findings = open_findings(pull, reviewers);
     findings.extend(refusals(pull, head, reviewers));
     if !findings.is_empty() {
-        return Finding::Decided(Verdict::Rejected(format!("open review comments; fix or answer each one and resolve it:\n{}", findings.join("\n\n"))));
+        return Finding::Decided(Verdict::Rejected(how_to_answer(pull, &findings)));
     }
     const CHECKS: &str = "/commits/nodes/0/commit/statusCheckRollup/contexts";
     if ["/reviewThreads", CHECKS].iter().any(|list| pull.pointer(&format!("{list}/pageInfo/hasNextPage")).is_some_and(|more| *more == true)) {
@@ -152,6 +170,15 @@ fn judge(pull: &Value, head: &str, trunk: &str, reviewers: &[Reviewer], expects_
     if !running.is_empty() { return pending(&format!("checks still run: {}", running.join(", "))); }
     let missing = reviewers.iter().position(|reviewer| !reviewed(pull, head, reviewer));
     missing.map_or(Finding::Decided(Verdict::Ready), Finding::Unreviewed)
+}
+
+fn still_ready(finding: Finding) -> Result<(), String> {
+    Err(match finding {
+        Finding::Decided(Verdict::Ready) => return Ok(()),
+        Finding::Decided(Verdict::Pending(what) | Verdict::Rejected(what)) => format!("not merged, because meanwhile: {what}"),
+        Finding::Failed(failed) => format!("not merged, because meanwhile: {}", failed.into_iter().map(|(_, _, what)| what).collect::<Vec<_>>().join("\n")),
+        other => format!("not merged, because it is no longer ready: {other:?}"),
+    })
 }
 
 fn merge_method(about: &Value) -> Option<&'static str> {
@@ -225,6 +252,15 @@ impl GitHub {
         }
     }
 
+    /// Judges a pull request once more. The checks of the queue take many minutes, and a comment, a label
+    /// or a push may have come since.
+    fn look_again(&self, pull: &Pull, trunk: &str) -> Result<(), String> {
+        let number = pull.number.to_string();
+        let branch = self.gh(&["pr", "view", &number, "--json", "headRefName", "--jq", ".headRefName"])?;
+        let now = self.open_pull(branch.trim())?.ok_or("its pull request is no longer open")?;
+        still_ready(judge(&now, &pull.head, trunk, &self.reviewers, self.expects_checks))
+    }
+
     fn merge_now(&self, number: u64, head: &str) -> Result<String, String> {
         let number = number.to_string();
         let mut problem = String::new();
@@ -258,7 +294,10 @@ impl Host for GitHub {
         Ok(Pull { number, head: head.into(), verdict: self.settle(finding, &pull, number, head)? })
     }
 
-    fn merge(&self, pull: &Pull) -> Result<String, String> { self.merge_now(pull.number, &pull.head) }
+    fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String> {
+        self.look_again(pull, trunk)?;
+        self.merge_now(pull.number, &pull.head)
+    }
 
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String> {
         let head = git_stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).ok_or("the undo branch is missing")?;
@@ -278,7 +317,7 @@ mod tests {
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn pull() -> Value {
-        json!({ "number": 7, "headRefOid": HEAD, "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
+        json!({ "number": 7, "url": "https://example.com/pull/7", "headRefOid": HEAD, "baseRefName": "main", "mergeable": "MERGEABLE", "isDraft": false, "body": "", "labels": { "nodes": [] },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "pageInfo": { "hasNextPage": false }, "nodes": [
                 { "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 1, "detailsUrl": "u", "checkSuite": { "workflowRun": { "databaseId": 2 } } },
                 { "context": "old style", "state": "SUCCESS", "targetUrl": "v" }] } } } }] },
@@ -297,7 +336,7 @@ mod tests {
     }
 
     fn thread(resolved: bool, association: &str, kind: &str, login: &str) -> Value {
-        json!([{ "isResolved": resolved, "comments": { "nodes": [{ "path": "a.rs", "line": 3, "body": "broken", "authorAssociation": association, "author": { "login": login, "__typename": kind } }] } }])
+        json!([{ "id": "T1", "isResolved": resolved, "comments": { "nodes": [{ "path": "a.rs", "line": 3, "body": "broken", "authorAssociation": association, "author": { "login": login, "__typename": kind } }] } }])
     }
 
     #[test]
@@ -319,6 +358,32 @@ mod tests {
         assert_eq!(seen(&changed("/reviews/nodes/0/commit/oid", json!("older"))), Finding::Unreviewed(0));
         let failed = seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("CANCELLED")));
         assert_eq!(failed, Finding::Failed(vec![(1, 2, "the check test failed: u".into())]));
+    }
+
+    #[test]
+    fn a_review_that_has_only_started_is_no_review() {
+        let comment = |body: String| {
+            let mut pull = changed("/reviews/nodes", json!([]));
+            pull["comments"]["nodes"] = json!([{ "body": body, "author": { "login": "reviewer" } }]);
+            seen(&pull)
+        };
+        let state = |commit: &str, status: &str| format!("<!-- codex-review-state:v1 {{\"code_review\":{{\"commit_sha\":\"{commit}\",\"status\":\"{status}\"}}}} -->\nCode Review of `{HEAD}`");
+        assert_eq!(comment(state(HEAD, "in_progress")), Finding::Unreviewed(0));
+        assert_eq!(comment(state("older", "completed")), Finding::Unreviewed(0));
+        assert_eq!(comment(format!("<!-- codex-review-state:v1 unreadable\n{HEAD}")), Finding::Unreviewed(0));
+        assert_eq!(comment(state(HEAD, "completed")), Finding::Decided(Verdict::Ready));
+        assert_eq!(comment(format!("No problems in {HEAD}.")), Finding::Decided(Verdict::Ready));
+    }
+
+    #[test]
+    fn what_comes_up_during_the_checks_stops_the_merge() {
+        assert_eq!(still_ready(seen(&pull())), Ok(()));
+        let late = still_ready(seen(&changed("/reviewThreads/nodes", thread(false, "NONE", "Bot", "reviewer")))).unwrap_err();
+        assert!(late.contains("a.rs:3 broken"), "{late}");
+        assert!(still_ready(seen(&changed("/labels/nodes", json!([{ "name": "Hold" }])))).is_err());
+        assert!(still_ready(seen(&changed("/reviews/nodes", json!([])))).is_err());
+        assert!(still_ready(seen(&changed("/baseRefName", json!("side")))).unwrap_err().contains("side instead of main"));
+        assert!(still_ready(seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("FAILURE")))).is_err());
     }
 
     #[test]
@@ -347,7 +412,7 @@ mod tests {
     fn open_comments_of_the_project_send_a_job_back_and_those_of_strangers_do_not() {
         for (association, kind, login) in [("OWNER", "User", "me"), ("NONE", "Bot", "robot"), ("NONE", "User", "reviewer")] {
             let Finding::Decided(Verdict::Rejected(why)) = seen(&changed("/reviewThreads/nodes", thread(false, association, kind, login))) else { panic!("{login}") };
-            assert!(why.contains("a.rs:3 broken"), "{why}");
+            for part in ["a.rs:3 broken", "https://example.com/pull/7", "Thread T1", "resolveReviewThread(input:{threadId:$id})"] { assert!(why.contains(part), "{part}: {why}"); }
         }
         assert_eq!(seen(&changed("/reviewThreads/nodes", thread(true, "OWNER", "User", "me"))), Finding::Decided(Verdict::Ready));
         assert_eq!(seen(&changed("/reviewThreads/nodes", thread(false, "NONE", "User", "stranger"))), Finding::Decided(Verdict::Ready));

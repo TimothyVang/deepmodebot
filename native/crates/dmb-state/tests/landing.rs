@@ -54,7 +54,8 @@ impl Host for Hosting {
         Ok(Pull { number: 1, head: head.into(), verdict })
     }
 
-    fn merge(&self, pull: &Pull) -> Result<String, String> {
+    fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String> {
+        assert_eq!(trunk, "main");
         self.latest();
         if let Some(file) = self.meanwhile.take() {
             fs::write(self.clone.0.join(file), "someone else").unwrap();
