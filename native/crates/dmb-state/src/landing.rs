@@ -31,6 +31,8 @@ pub enum Verdict {
     Pending(String),
     /// The worker has to change something first.
     Rejected(String),
+    /// Cannot be merged into the trunk as it is.
+    Conflicts,
     /// Merged already, as when the queue stopped before it could tell the board.
     Merged,
 }
@@ -194,6 +196,7 @@ impl<'a> Queue<'a> {
                     Verdict::Ready => ready.push(Candidate { job, branch, pull }),
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
                     Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
+                    Verdict::Conflicts => self.merge_trunk_in(&job, &trunk, &mut report)?,
                     Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &mut report)?,
                 },
                 Err(error) => report.waiting.push((job.id, error)),
@@ -205,6 +208,23 @@ impl<'a> Queue<'a> {
             if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
         }
         Ok(report)
+    }
+
+    /// Merges the trunk into the job. Git follows moved files where the host does not, so many conflicts
+    /// need no worker. A real one goes back with its files.
+    fn merge_trunk_in(&mut self, job: &Job, trunk: &Trunk, report: &mut Report) -> Result<(), String> {
+        let dir = Path::new(&job.worktree);
+        if git_stdout(dir, &["status", "--porcelain"]).is_none_or(|changes| !changes.trim().is_empty()) {
+            return self.send_back(&job.id, &format!("conflicts with {}, and its worktree has uncommitted changes", trunk.name), report);
+        }
+        let merged = git(dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "merge", "--no-edit", "-q", &trunk.commit]);
+        if merged.code == 0 {
+            report.waiting.push((job.id.clone(), format!("{} was merged into it, so its checks start again", trunk.name)));
+            return Ok(());
+        }
+        let files = git_stdout(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().trim().replace('\n', ", ");
+        git(dir, &["merge", "--abort"]);
+        self.send_back(&job.id, &format!("conflicts with {} in {files}; merge {} into the branch and resolve it", trunk.name, trunk.name), report)
     }
 
     /// Tells the board about a merge it never heard of.

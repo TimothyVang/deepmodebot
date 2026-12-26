@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "GitHub reports conflicts that Git resolves by following moved files, and gate runs ignored the traffic light",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-core/src/load.rs",
+      "native/crates/dmb-gate-ci/src/lib.rs",
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 85,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "72db7b641165fb00311780e78f6a6852901295d22e9a5a28dd2c72254b836dff",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 85,
+    "what": "Merge the trunk into conflicting jobs by itself, and let gate runs take processor cores"
+  },
+  "name": "GitHub reports conflicts that Git resolves by following moved files, and gate runs ignored the traffic light",
+  "opened_round": 1,
+  "problem_id": "P-026cdd4f",
+  "proposal_id": "r1-s1-72db7b6411",
+  "schema_version": 1
+}

@@ -828,6 +828,10 @@ fn failure_report(root: &Path, id: &str, output: &str) -> String {
     parts.join("\n")
 }
 
+/// Called before the first step that really runs, so that cached runs never wait. Returns environment
+/// for the steps. The command line sets it to take processor cores.
+pub static BEFORE_WORK: std::sync::OnceLock<fn() -> &'static [(&'static str, String)]> = std::sync::OnceLock::new();
+
 fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -> (bool, String) {
     #[cfg(windows)]
     let mut cmd = {
@@ -845,6 +849,7 @@ fn run_shell(root: &Path, cmd_str: &str, pool: Option<&build_pool::BuildPool>) -
     cmd.current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs([dmb_core::process::GIT_LEAN_ENV])
+        .envs(BEFORE_WORK.get().map_or(&[][..], |take| take()).iter().map(|(name, value)| (*name, value)))
         .envs(scheduler::cargo_jobs(root).map(|jobs| ("CARGO_BUILD_JOBS", jobs.to_string())));
     if let Some(pool) = pool {
         if let Err(error) = pool.configure(&mut cmd, root) { return (false, error); }

@@ -880,6 +880,7 @@ fn cmd_gate(args: &[String]) -> ExitCode {
             slop_rc
         }
         _ => {
+            dmb_gate_ci::BEFORE_WORK.get_or_init(|| || dmb_core::load::hold_for_process("gate ci"));
             let mut forwarded = Vec::with_capacity(rest.len() + 1);
             forwarded.push(sub.to_string());
             forwarded.extend(rest);

@@ -357,6 +357,7 @@ dependencies = [
  "chrono",
  "dmb-core",
  "dmb-gate",
+ "dmb-gate-ci",
  "dmb-gate-quality",
  "dmb-gate-rules",
  "dmb-hooks",
