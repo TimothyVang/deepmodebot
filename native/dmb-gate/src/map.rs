@@ -1,4 +1,4 @@
-use crate::util::{json_escape, normalize_rel, parallel_map, walk_files, SKIP_DIRS};
+use dmb_gate_base::util::{json_escape, normalize_rel, parallel_map, walk_files, SKIP_DIRS};
 use dmb_core::process::new_command;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ fn git_branch(root: &Path) -> String {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("map", args, "dmb gate map [--root DIR] [--out FILE] [--json]", &["--json"], &["--root", "--out"], 0, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("map", args, "dmb gate map [--root DIR] [--out FILE] [--json]", &["--json"], &["--root", "--out"], 0, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut out_path: Option<PathBuf> = None;
     let mut as_json = false;
@@ -196,7 +196,7 @@ mod tests {
         );
         assert_eq!(syms, vec!["serve_req", "helper_task", "sync_ok"]);
 
-        let repo = crate::tests::TestRepo::new("map-write-err");
+        let repo = dmb_gate_base::testing::TestRepo::new("map-write-err");
         let dir_as_file = repo.0.join("dir_target");
         fs::create_dir_all(&dir_as_file).unwrap();
         let code = run(&[

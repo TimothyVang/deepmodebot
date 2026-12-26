@@ -70,7 +70,7 @@ pub fn is_allowed_write(root: &Path, target: &Path, extras: &[PathBuf]) -> bool 
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("guard", args, "dmb gate guard [--root DIR] [--path TARGET]", &[], &["--root", "--path"], 0, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("guard", args, "dmb gate guard [--root DIR] [--path TARGET]", &[], &["--root", "--path"], 0, false, false) { return code; }
     let mut root = PathBuf::from(".");
     let mut explicit_path: Option<String> = None;
     let mut i = 0;

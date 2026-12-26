@@ -382,10 +382,10 @@ fn pinned_merge_checks_the_verified_worktree_and_keeps_other_ship_gates() {
     let check = |command: &str| gates.ship(&root, "merge", false, false, command).unwrap();
     assert!(check(&cmd).contains("--full"), "verified checkout must still require CI");
     let args = ["run".into(), "--root".into(), root.to_string_lossy().into_owned(), "--full".into()];
-    assert_eq!(dmb_gate::ci::run(&args), std::process::ExitCode::SUCCESS);
+    assert_eq!(dmb_gate_ci::run(&args), std::process::ExitCode::SUCCESS);
     assert_eq!(gates.ship(&root, "merge", false, false, &cmd), None);
     fs::write(root.join("unverified.rs"), "fn changed() {}").unwrap();
-    assert!(dmb_gate::ci::require_full_for_merge(&root).is_err());
+    assert!(dmb_gate_ci::require_full_for_merge(&root).is_err());
     assert!(gates.ship(&root, "merge", false, false, &cmd).is_some());
     assert!(check(&cmd.replace("owner/repo", "other/repo")).contains("origin"));
     assert!(check(&cmd.replace(head.trim(), &"0".repeat(40))).contains("HEAD"));
@@ -421,7 +421,7 @@ fn pinned_merge_cd_checks_only_the_named_same_repo_worktree() {
     git(&foreign, &["remote", "set-url", "origin", "https://github.com/acme/repo.git"]);
     for dir in [&topic, &foreign] {
         let args = ["run".into(), "--root".into(), dir.to_string_lossy().into_owned(), "--full".into()];
-        assert_eq!(dmb_gate::ci::run(&args), std::process::ExitCode::SUCCESS);
+        assert_eq!(dmb_gate_ci::run(&args), std::process::ExitCode::SUCCESS);
     }
     let gates = common::target::TargetGates::default();
     let ship = |command: &str| gates.ship(&root, "merge", false, false, command);
@@ -447,7 +447,7 @@ fn pinned_merge_cd_checks_only_the_named_same_repo_worktree() {
     fs::write(topic.join("sub/.deepmodebot/ci.yml"),
         "on: [pre-merge]\njobs:\n  smoke:\n    steps:\n      - run: echo ok\n").unwrap();
     let sub_args = ["run".into(), "--root".into(), topic.join("sub").to_string_lossy().into_owned(), "--full".into()];
-    assert_eq!(dmb_gate::ci::run(&sub_args), std::process::ExitCode::SUCCESS);
+    assert_eq!(dmb_gate_ci::run(&sub_args), std::process::ExitCode::SUCCESS);
     fs::write(topic.join("unverified.rs"), "fn changed() {}").unwrap();
     blocked(".worktrees/topic/sub", &head, "worktree root");
     assert!(ship(&merge(".worktrees/topic", &head)).is_some(), "a dirty worktree must not reuse its receipt");
@@ -3056,13 +3056,13 @@ fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipt
     assert!(!reason.contains(unrelated.to_str().unwrap()));
     assert_eq!(handle_omp_json("session-stop", &stop.to_string())["pause"], true);
     for target in [&first, &second] {
-        assert_eq!(dmb_gate::code_quality::run_cli(&[
+        assert_eq!(dmb_gate_quality::run_cli(&[
             "diff".into(), "--root".into(), target.to_string_lossy().into_owned(),
         ]), std::process::ExitCode::SUCCESS);
     }
     assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
     git(&second, &["add", "src/lib.rs"]);
-    assert_eq!(dmb_gate::code_quality::run_cli(&[
+    assert_eq!(dmb_gate_quality::run_cli(&[
         "diff".into(), "--root".into(), second.to_string_lossy().into_owned(), "--staged".into(),
     ]), std::process::ExitCode::SUCCESS);
     git(&second, &["restore", "--staged", "src/lib.rs"]);
@@ -3079,7 +3079,7 @@ fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipt
     });
     assert_eq!(handle_omp_json("tool-call", &ship.to_string())["block"], true);
 
-    assert_eq!(dmb_gate::code_quality::run_cli(&[
+    assert_eq!(dmb_gate_quality::run_cli(&[
         "diff".into(), "--root".into(), second.to_string_lossy().into_owned(),
     ]), std::process::ExitCode::SUCCESS);
     let first_receipt = first.join(".scratch/code-quality/receipt.json");
@@ -3091,7 +3091,7 @@ fn impact_omp_retains_two_worktrees_across_unrelated_dirty_cwd_and_stale_receipt
     assert!(reason.contains("Stale code-quality receipt"), "{reason}");
     assert!(reason.contains(second.to_str().unwrap()), "{reason}");
     assert_eq!(handle_omp_json("session-stop", &stop.to_string()), json!({}));
-    let refreshed = dmb_gate::code_quality::evaluate_gate(&second, None, false, &[], true, false);
+    let refreshed = dmb_gate_quality::evaluate_gate(&second, None, false, &[], true, false);
     assert!(refreshed.passed && refreshed.receipt_fresh);
     assert_eq!(fs::read(first_receipt).unwrap(), unchanged);
     assert!(!unrelated.join(".scratch/code-quality/receipt.json").exists());
@@ -3189,8 +3189,8 @@ fn omp_stop_refreshes_stale_quality_without_waiving_other_blocks() {
         format!("pub fn value(x: i32) -> i32 {{\n    if x > 0 {{ x + {increment} }} else {{ 0 }}\n}}\n")
     };
     fs::write(&code, revision(2)).unwrap();
-    let diff = dmb_gate::code_quality::diff_repo(&root, None, false, &[], false);
-    let old = dmb_gate::code_quality::record_receipt(&root, &diff, "diff", false).unwrap().unwrap();
+    let diff = dmb_gate_quality::diff_repo(&root, None, false, &[], false);
+    let old = dmb_gate_quality::record_receipt(&root, &diff, "diff", false).unwrap().unwrap();
     let receipt = root.join(".scratch/code-quality/receipt.json");
     let saved = fs::read(&receipt).unwrap();
     let ctx = json!({"cwd": root, "sessionId": "stale-quality"});
@@ -3198,12 +3198,12 @@ fn omp_stop_refreshes_stale_quality_without_waiving_other_blocks() {
 
     fs::write(&code, revision(3)).unwrap();
     for event in ["stop", "pre-ship"] {
-        let result = dmb_gate::code_quality::hook_check(&root, event, None, false, true);
+        let result = dmb_gate_quality::hook_check(&root, event, None, false, true);
         assert!(result.block && result.reason.contains("Stale code-quality receipt"), "{result:?}");
     }
     assert_eq!(fs::read(&receipt).unwrap(), saved);
     assert_eq!(stop(), json!({}));
-    let fresh = dmb_gate::code_quality::evaluate_gate(&root, None, false, &[], true, false);
+    let fresh = dmb_gate_quality::evaluate_gate(&root, None, false, &[], true, false);
     assert!(fresh.passed && fresh.receipt_fresh);
     assert_ne!(fresh.code_tree_sha, old.code_tree_sha);
     let refreshed = fs::read(&receipt).unwrap();
@@ -3313,7 +3313,7 @@ fn code_quality_blocks_pre_ship_and_stop_across_agy_claude_and_omp_even_when_spe
     // Clean code + fresh receipt passes pre-ship & stop
     fs::write(agy_repo.join("src/lib.rs"), clean_code).unwrap();
     assert_eq!(
-        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), agy_repo.to_string_lossy().into()]),
+        dmb_gate_quality::run_cli(&["diff".into(), "--root".into(), agy_repo.to_string_lossy().into()]),
         std::process::ExitCode::SUCCESS
     );
     assert_eq!(handle_agy_json(&agy_ship.to_string(), false).0["decision"], "allow");
@@ -3352,7 +3352,7 @@ fn code_quality_blocks_pre_ship_and_stop_across_agy_claude_and_omp_even_when_spe
 
     fs::write(claude_repo.join("src/lib.rs"), clean_code).unwrap();
     assert_eq!(
-        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), claude_repo.to_string_lossy().into()]),
+        dmb_gate_quality::run_cli(&["diff".into(), "--root".into(), claude_repo.to_string_lossy().into()]),
         std::process::ExitCode::SUCCESS
     );
     assert!(!handle_claude_json("if-active", Some(&cdata), &claude_ship.to_string()).denied);
@@ -3398,7 +3398,7 @@ fn code_quality_blocks_pre_ship_and_stop_across_agy_claude_and_omp_even_when_spe
 
     fs::write(omp_repo.join("src/lib.rs"), clean_code).unwrap();
     assert_eq!(
-        dmb_gate::code_quality::run_cli(&["diff".into(), "--root".into(), omp_repo.to_string_lossy().into()]),
+        dmb_gate_quality::run_cli(&["diff".into(), "--root".into(), omp_repo.to_string_lossy().into()]),
         std::process::ExitCode::SUCCESS
     );
     assert_eq!(handle_omp_json("tool-call", &omp_ship.to_string()), json!({}));

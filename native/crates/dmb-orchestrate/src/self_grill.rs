@@ -8,11 +8,11 @@ use crate::verify_proof::scan_proof_file;
 use dmb_core::crypto::sha256_hex;
 use dmb_core::paths::{inside, real_path};
 use dmb_core::walk::{walk_files, SKIP_DIRS};
-use dmb_gate::perf::scan_text as perf_scan_text;
-use dmb_gate::changes::Changes;
-use dmb_gate::moved::file_changes;
-use dmb_gate::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
-use dmb_gate::ui::scan_ui;
+use dmb_gate_rules::perf::scan_text as perf_scan_text;
+use dmb_gate_base::changes::Changes;
+use dmb_gate_rules::moved::file_changes;
+use dmb_gate_rules::reward::{find_mypy_section_lines, find_rs_cfg_test_line, scan_file_reward_hacks_full};
+use dmb_gate_rules::ui::scan_ui;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2125,18 +2125,18 @@ fn load_code_quality_section(
     base: Option<&str>,
     explicit_files: Option<&[String]>,
 ) -> (String, Value) {
-    if !dmb_gate::code_quality::code_quality_enabled(root) {
+    if !dmb_gate_quality::code_quality_enabled(root) {
         return (String::new(), Value::Null);
     }
     let explicit_vec: Vec<String> = explicit_files.map(|s| s.to_vec()).unwrap_or_default();
-    let diff = dmb_gate::code_quality::diff_repo(root, base, false, &explicit_vec, false);
-    let (acks_map, acks_tampered) = dmb_gate::code_quality::load_acks(root);
+    let diff = dmb_gate_quality::diff_repo(root, base, false, &explicit_vec, false);
+    let (acks_map, acks_tampered) = dmb_gate_quality::load_acks(root);
     let changed_set: HashSet<&str> = diff.files_compared.iter().map(String::as_str).collect();
-    let active_acks: Vec<dmb_gate::code_quality::AckEntry> = acks_map
+    let active_acks: Vec<dmb_gate_quality::AckEntry> = acks_map
         .into_values()
         .filter(|e| changed_set.is_empty() || changed_set.contains(e.file.as_str()))
         .collect();
-    let summary = dmb_gate::code_quality::format_brief_summary(&diff, &active_acks);
+    let summary = dmb_gate_quality::format_brief_summary(&diff, &active_acks);
     if summary.is_empty() {
         return (String::new(), Value::Null);
     }

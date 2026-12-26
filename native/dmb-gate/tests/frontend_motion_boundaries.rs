@@ -1,4 +1,4 @@
-use dmb_gate::{motion::scan_motion_file, ui::scan_ui};
+use dmb_gate_rules::{motion::scan_motion_file, ui::scan_ui};
 
 const PREFIXES: &[&str] = &["", "/* café 𝄞 */\n", "/* 雪 */\r\n\r\n", "/* naïve */ "];
 const SPACES: &[&str] = &[" ", "\t", "\n", "\r\n", "\u{000c}"];
