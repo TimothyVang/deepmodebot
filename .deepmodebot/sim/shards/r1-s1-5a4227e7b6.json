@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "The match between old and new place left out the wrapper flag",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/code_quality.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 223,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "5a4227e7b6d1c42af6553b8de7a3946c7568ece3b83efa8ca742318a1bf86ae2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 223,
+    "what": "Report a moved function that became a trivial wrapper"
+  },
+  "name": "The match between old and new place left out the wrapper flag",
+  "opened_round": 1,
+  "problem_id": "P-a7a2d48f",
+  "proposal_id": "r1-s1-5a4227e7b6",
+  "schema_version": 1
+}

@@ -1140,7 +1140,7 @@ pub fn verify(
 
 pub fn run(args: &[String]) -> ExitCode {
     let options = if args.first().is_some_and(|a| matches!(a.as_str(), "freeze" | "verify")) { &args[1..] } else { args };
-    if let Some(code) = crate::util::gate_args("f2p", options, "dmb gate f2p <verify|freeze> [--root DIR] [--base REF] [--test-cmd CMD] [--worker ID] [--timeout SECONDS] [--json]", &["--json"], &["--root", "--base", "--test-cmd", "--worker", "--timeout"], 0, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("f2p", options, "dmb gate f2p <verify|freeze> [--root DIR] [--base REF] [--test-cmd CMD] [--worker ID] [--timeout SECONDS] [--json]", &["--json"], &["--root", "--base", "--test-cmd", "--worker", "--timeout"], 0, false, false) { return code; }
     let Some(action) = args.first().map(String::as_str) else {
         eprintln!("Usage: dmb-gate f2p <verify|freeze> --root DIR ...");
         return ExitCode::from(2);
@@ -1255,7 +1255,7 @@ mod tests {
 
     #[test]
     fn freeze_creates_receipt_and_blocks_duplicate_or_edited_tests() {
-        let repo = crate::tests::TestRepo::new("f2p-freeze");
+        let repo = dmb_gate_base::testing::TestRepo::new("f2p-freeze");
         git_bytes(&repo.0, &["init", "-q", "-b", "main"]).unwrap();
         fs::write(repo.0.join("test_a.py"), "def test_one(): assert True\n").unwrap();
         let res = freeze(&repo.0, "w1").unwrap();

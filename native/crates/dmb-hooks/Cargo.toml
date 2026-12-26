@@ -8,7 +8,9 @@ description = "Native Rust cross-harness lifecycle hooks (Antigravity, Claude Co
 [dependencies]
 dmb-core = { workspace = true }
 dmb-state = { workspace = true }
-dmb-gate = { workspace = true }
+dmb-gate-base = { workspace = true }
+dmb-gate-quality = { workspace = true }
+dmb-gate-ci = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }

@@ -1,0 +1,13 @@
+[package]
+name = "dmb-gate-quality"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Code-quality metrics, diff gate and receipts."
+
+[dependencies]
+dmb-core = { workspace = true }
+dmb-gate-base = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }

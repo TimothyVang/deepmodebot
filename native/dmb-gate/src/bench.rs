@@ -319,7 +319,7 @@ fn validate_options(args: &[String]) -> Option<ExitCode> {
     if let Some(sub) = args.first().map(String::as_str) {
         match sub {
             "http" => {
-                if let Some(code) = crate::util::gate_args("bench http", &args[1..], USAGE, &["--gzip", "--json"], &["--url", "--concurrency", "--duration", "--warmup"], 0, false, false) { return Some(code); }
+                if let Some(code) = dmb_gate_base::util::gate_args("bench http", &args[1..], USAGE, &["--gzip", "--json"], &["--url", "--concurrency", "--duration", "--warmup"], 0, false, false) { return Some(code); }
             }
             "cmd" => {
                 let mut end = 1;
@@ -334,7 +334,7 @@ fn validate_options(args: &[String]) -> Option<ExitCode> {
                         _ => break,
                     }
                 }
-                if let Some(code) = crate::util::gate_args("bench cmd", &args[1..end], USAGE, &["--json"], &["--runs", "--warmup", "--max-peak-mb"], 0, false, false) { return Some(code); }
+                if let Some(code) = dmb_gate_base::util::gate_args("bench cmd", &args[1..end], USAGE, &["--json"], &["--runs", "--warmup", "--max-peak-mb"], 0, false, false) { return Some(code); }
             }
             "--help" | "-h" | "help" if args.len() == 1 => { println!("Usage: {USAGE}"); return Some(ExitCode::SUCCESS); }
             _ => {}

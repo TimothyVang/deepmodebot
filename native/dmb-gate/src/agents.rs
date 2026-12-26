@@ -1,4 +1,4 @@
-use crate::util::{json_escape, SKIP_DIRS};
+use dmb_gate_base::util::{json_escape, SKIP_DIRS};
 use dmb_core::paths::{atomic_write_text, home_dir, real_path};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -224,7 +224,7 @@ fn has_python_tests(root: &Path) -> bool {
                 .filter(|p| p.is_file())
                 .collect()
         } else {
-            crate::util::walk_files(&dir, Some(&["py"]), SKIP_DIRS)
+            dmb_gate_base::util::walk_files(&dir, Some(&["py"]), SKIP_DIRS)
         };
         if files.iter().any(|p| {
             p.file_name()
@@ -349,7 +349,7 @@ fn repo_block(report: &RepoAudit, root: &Path) -> String {
     if has_policy {
         lines.push("- Governance policy: `.deepmodebot/policy.xml` (containment, CI gate, UI gate, hard stops).".to_string());
     }
-    if crate::structure::is_required(root) {
+    if dmb_gate_rules::structure::is_required(root) {
         lines.push(
             "- Folder structure and names: one folder, one job. A new top-level folder needs a row in the `Folder` table of this file, a numbered stage needs a `CONTEXT.md`, and names use the words in `GLOSSARY.md`. Check with `dmb-gate structure`."
                 .to_string(),
@@ -792,7 +792,7 @@ fn check(root: &Path) -> Vec<String> {
 
 pub fn run(args: &[String]) -> ExitCode {
     let options = if args.first().is_some_and(|a| matches!(a.as_str(), "build" | "check" | "user")) { &args[1..] } else { args };
-    if let Some(code) = crate::util::gate_args("agents", options, "dmb gate agents [build|check|user] [PATH] [--root DIR] [--overwrite] [--dry-run] [--write] [--json]", &["--overwrite", "--dry-run", "--write", "--json"], &["--root"], 1, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("agents", options, "dmb gate agents [build|check|user] [PATH] [--root DIR] [--overwrite] [--dry-run] [--write] [--json]", &["--overwrite", "--dry-run", "--write", "--json"], &["--root"], 1, false, false) { return code; }
     let mut action = "check";
     let mut start = 0usize;
     if let Some(first @ ("build" | "check" | "user")) = args.first().map(String::as_str) {
@@ -920,7 +920,7 @@ mod tests {
 
     #[test]
     fn checks_omp_rules_presence_markers_and_budget() {
-        let root = crate::tests::TestRepo::new("agents");
+        let root = dmb_gate_base::testing::TestRepo::new("agents");
         let markers = "<!-- deepmodebot:begin (managed) -->\n<!-- deepmodebot:end -->\n";
         fs::write(root.0.join("AGENTS.md"), markers).unwrap();
         fs::write(root.0.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
@@ -937,7 +937,7 @@ mod tests {
 
     #[test]
     fn builds_agents_claude_and_omp_rules_preserving_user_prose_and_backups() {
-        let root = crate::tests::TestRepo::new("agents-build");
+        let root = dmb_gate_base::testing::TestRepo::new("agents-build");
         fs::write(root.0.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
         fs::write(root.0.join("AGENTS.md"), "# Team Notes\n\nKeep commits small.\n").unwrap();
         let res = build(&root.0, false, false).unwrap();
@@ -955,7 +955,7 @@ mod tests {
         assert!(ov["backup"].as_str().is_some());
 
         // User command previews and writes into isolated fake home
-        let home = crate::tests::TestRepo::new("agents-user-home");
+        let home = dmb_gate_base::testing::TestRepo::new("agents-user-home");
         let prev = run_user_cmd(false, Some(&home.0)).unwrap();
         assert_eq!(prev["status"], "would change");
         assert!(!home.0.join(".claude/CLAUDE.md").exists());
@@ -968,7 +968,7 @@ mod tests {
     fn marker_regex_matches_crlf_managed_blocks() {
         let crlf = "# Notes\r\n<!-- deepmodebot:begin (managed) -->\r\nbody\r\n<!-- deepmodebot:end -->\r\n";
         assert!(block_re().is_match(crlf), "block_re must match CRLF managed blocks");
-        let root = crate::tests::TestRepo::new("agents-crlf");
+        let root = dmb_gate_base::testing::TestRepo::new("agents-crlf");
         fs::write(root.0.join("AGENTS.md"), crlf).unwrap();
         let res = build(&root.0, false, false).unwrap();
         assert_eq!(res["ok"], true);
@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn nested_duplicate_blocks_are_reported_and_healed() {
-        let root = crate::tests::TestRepo::new("agents-nested");
+        let root = dmb_gate_base::testing::TestRepo::new("agents-nested");
         let nested = format!("{BEGIN}\n{BEGIN}\nold\n{END}\n{END}\n");
         fs::write(root.0.join("CLAUDE.md"), &nested).unwrap();
         fs::write(root.0.join("AGENTS.md"), wrap_block("body")).unwrap();
@@ -1002,7 +1002,7 @@ mod tests {
 
     #[test]
     fn verify_skills_mirror_from_omp_to_agents() {
-        let root = crate::tests::TestRepo::new("agents-mirror");
+        let root = dmb_gate_base::testing::TestRepo::new("agents-mirror");
         let skill = |base: &str, name: &str, file: &str, body: &str| {
             let path = root.0.join(base).join(name).join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-new/SKILL.md")).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(root.0.join(".agents/skills/verify-demo/features/a.md")).unwrap(), "a\n");
 
-        let standalone = crate::tests::TestRepo::new("agents-standalone");
+        let standalone = dmb_gate_base::testing::TestRepo::new("agents-standalone");
         fs::create_dir_all(standalone.0.join(".agents/skills/verify-mine")).unwrap();
         fs::write(standalone.0.join(".agents/skills/verify-mine/SKILL.md"), "keep me\n").unwrap();
         build(&standalone.0, false, false).unwrap();

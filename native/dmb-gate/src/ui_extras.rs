@@ -1,4 +1,4 @@
-use crate::util::{normalize_rel, SKIP_DIRS};
+use dmb_gate_base::util::{normalize_rel, SKIP_DIRS};
 use dmb_core::crypto::sha256_hex;
 use dmb_core::process::{new_command, which};
 use dmb_core::time::now_iso8601;
@@ -275,7 +275,7 @@ pub fn check_taste(root: &Path) -> Vec<String> {
 
 pub fn run_taste_init(args: &[String]) -> ExitCode {
     let options = match args.split_first() { Some((cmd, rest)) if matches!(cmd.as_str(), "init" | "check") => rest, _ => args };
-    if let Some(code) = crate::util::gate_args("taste-init", options, "dmb gate taste-init [init|check] [--root DIR] [--project NAME] [--mode MODE] [--web-preset PRESET] [--mobile-pattern PATTERN] [--pov TEXT] [--accent COLOR] [--approved-on DATE] [--no-ux-rules] [--force] [--list-presets] [--json]", &["--no-ux-rules", "--force", "--list-presets", "--json"], &["--root", "--project", "--mode", "--web-preset", "--mobile-pattern", "--pov", "--accent", "--approved-on"], 0, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("taste-init", options, "dmb gate taste-init [init|check] [--root DIR] [--project NAME] [--mode MODE] [--web-preset PRESET] [--mobile-pattern PATTERN] [--pov TEXT] [--accent COLOR] [--approved-on DATE] [--no-ux-rules] [--force] [--list-presets] [--json]", &["--no-ux-rules", "--force", "--list-presets", "--json"], &["--root", "--project", "--mode", "--web-preset", "--mobile-pattern", "--pov", "--accent", "--approved-on"], 0, false, false) { return code; }
     let mut action = "init";
     let mut root = PathBuf::from(".");
     let mut project = String::new();
@@ -554,7 +554,7 @@ pub fn compute_local_file_hashes(target: &Path) -> (BTreeMap<String, String>, St
     let files = if target.is_file() {
         vec![target.to_path_buf()]
     } else {
-        crate::util::walk_files(target, Some(HASH_EXTS), SKIP_DIRS)
+        dmb_gate_base::util::walk_files(target, Some(HASH_EXTS), SKIP_DIRS)
     };
     let mut map = BTreeMap::new();
     let mut agg_buf = String::new();
@@ -1092,7 +1092,7 @@ fn validate_measured_probe(probe: &Value) -> Result<(Value, Value, Value, Vec<St
 }
 
 pub fn run_visual_gate(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("visual-gate", args, "dmb gate visual-gate [URL_OR_PATH] [--mode MODE] [--out-dir DIR] [--wait-ms MS] [--metrics-json FILE] [--verify-receipt FILE] [--no-screenshots] [--json]", &["--no-screenshots", "--json"], &["--mode", "--out-dir", "--wait-ms", "--metrics-json", "--verify-receipt"], 1, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("visual-gate", args, "dmb gate visual-gate [URL_OR_PATH] [--mode MODE] [--out-dir DIR] [--wait-ms MS] [--metrics-json FILE] [--verify-receipt FILE] [--no-screenshots] [--json]", &["--no-screenshots", "--json"], &["--mode", "--out-dir", "--wait-ms", "--metrics-json", "--verify-receipt"], 1, false, false) { return code; }
     let mut target: Option<String> = None;
     let mut mode = "persuade".to_string();
     let mut out_dir = PathBuf::from(".scratch/ui-gate");
@@ -1777,7 +1777,7 @@ fn decode_video_gray(path: &Path, fps: f64, width: usize, height: usize) -> Resu
 }
 
 pub fn run_motion_diff(args: &[String]) -> ExitCode {
-    if let Some(code) = crate::util::gate_args("motion-diff", args, "dmb gate motion-diff <REF> <CAND> [--fps FPS] [--mode motion|pixel] [--json]", &["--json"], &["--fps", "--mode"], 2, false, false) { return code; }
+    if let Some(code) = dmb_gate_base::util::gate_args("motion-diff", args, "dmb gate motion-diff <REF> <CAND> [--fps FPS] [--mode motion|pixel] [--json]", &["--json"], &["--fps", "--mode"], 2, false, false) { return code; }
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut fps: f64 = 25.0;
     let mut mode = "motion".to_string();
@@ -1887,7 +1887,7 @@ mod tests {
 
     #[test]
     fn taste_init_writes_and_validates_taste_and_ux_rules() {
-        let repo = crate::tests::TestRepo::new("taste");
+        let repo = dmb_gate_base::testing::TestRepo::new("taste");
         let code = run_taste_init(&[
             "--root".into(),
             repo.0.to_string_lossy().into_owned(),
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn visual_gate_fails_closed_without_metrics_json_and_verifies_real_metrics_json() {
-        let repo = crate::tests::TestRepo::new("visual-gate-fail-closed");
+        let repo = dmb_gate_base::testing::TestRepo::new("visual-gate-fail-closed");
         let html = repo.0.join("index.html");
         fs::write(&html, "<!doctype html><html><body><h1>Hello</h1></body></html>\n").unwrap();
         let out_dir = repo.0.join("out");
