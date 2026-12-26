@@ -1262,19 +1262,27 @@ fn rust_functions<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usi
     }).collect()
 }
 
-/// Functions without attributes whose name means one thing in the whole file, so a call is certain.
-fn plain_helpers<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
-    let functions = rust_functions(tokens);
-    functions.iter().filter(|(name, body)| {
-        let attributes = (0..body.start).rev().take_while(|at| tokens[*at].value != "}" && tokens[*at].value != ";")
-            .any(|at| tokens[at].value == "#");
-        let shadowed = (0..tokens.len()).any(|at| token_sequence(tokens, at, &["let", name]) || token_sequence(tokens, at, &["let", "mut", name]));
-        !attributes && !shadowed && functions.iter().filter(|(other, _)| other == name).count() == 1
-    }).cloned().collect()
+/// A call by name alone, without a receiver or a path.
+fn plain_call(tokens: &[Token<'_>], at: usize) -> bool {
+    token_sequence(tokens, at + 1, &["("]) && at.checked_sub(1).is_none_or(|before| !matches!(tokens[before].value, "." | "::" | "fn"))
 }
 
-/// Bodies of the Rust tests that run, and of the functions in the same file that they reach.
-fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<std::ops::Range<usize>> {
+/// Functions without attributes whose name the file uses only for one definition and plain calls, so
+/// that no variable, parameter or method can be meant instead.
+fn plain_helpers<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    let mut functions = rust_functions(tokens);
+    functions.retain(|(name, body)| {
+        let attributes = (0..body.start - 1).rev().take_while(|at| !matches!(tokens[*at].value, "{" | "}" | ";"))
+            .any(|at| tokens[at].value == "#");
+        let other_uses = (0..tokens.len()).filter(|at| tokens[*at].value == *name && !plain_call(tokens, *at)).count();
+        !attributes && other_uses == 1
+    });
+    functions
+}
+
+/// Tokens of the Rust tests that run, and of the functions in the same file that they reach. A
+/// function inside a test counts only when it is reached too.
+fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<usize> {
     let ranges: Vec<_> = rust_test_ranges(tokens).collect();
     let mut live: Vec<std::ops::Range<usize>> = (0..tokens.len()).filter_map(|at| {
         let (start, end, _) = test_body(tokens, at, "rs")?;
@@ -1283,18 +1291,22 @@ fn running_rust(tokens: &[Token<'_>], test_file: bool) -> Vec<std::ops::Range<us
         let compiled = test_file || ranges.iter().any(|&(from, to)| (from..=to).contains(&tokens[at].line));
         (compiled && !header.iter().any(|word| word.value == "ignore")).then_some(start..end)
     }).collect();
+    let functions = rust_functions(tokens);
+    let own = |body: &std::ops::Range<usize>| -> Vec<usize> {
+        body.clone().filter(|at| !functions.iter().any(|(_, inner)| inner != body && body.contains(&inner.start) && inner.contains(at))).collect()
+    };
     let mut others = plain_helpers(tokens);
     let mut next = 0;
     while let Some(caller) = live.get(next).cloned() {
         next += 1;
+        let caller = own(&caller);
         others.retain(|(name, body)| {
-            let called = caller.clone().any(|at| tokens[at].value == *name && token_sequence(tokens, at + 1, &["("])
-                && !matches!(tokens[at - 1].value, "." | "::"));
+            let called = caller.iter().any(|&at| tokens[at].value == *name && plain_call(tokens, at));
             if called { live.push(body.clone()); }
             !called
         });
     }
-    live
+    live.iter().flat_map(own).collect()
 }
 
 /// Lines of the tests that a test run reaches: no comments, text, ignored tests or functions that no
@@ -1310,12 +1322,12 @@ pub(crate) fn live_test_lines(rel: &str, text: &str) -> BTreeSet<usize> {
         return live_python_lines(text);
     }
     let tokens = source_tokens(text, &ext);
-    let live = if ext == "rs" {
+    let live: Vec<usize> = if ext == "rs" {
         running_rust(&tokens, is_test_file(rel))
     } else {
-        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).map(|(start, end, _)| start..end).collect()
+        (0..tokens.len()).filter_map(|at| test_body(&tokens, at, &ext)).flat_map(|(start, end, _)| start..end).collect()
     };
-    live.into_iter().flat_map(|body| &tokens[body]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
+    live.into_iter().map(|at| &tokens[at]).filter(|token| token.value != "<literal>").map(|token| token.line).collect()
 }
 
 /// How many of the lines belong to the statement they start with. An unclosed bracket takes them all.
@@ -1336,9 +1348,10 @@ pub(crate) fn statement_length(lines: &[&str], ext: &str) -> usize {
     length.min(lines.len())
 }
 
-/// Lines inside `def test…`, without the triple-quoted text.
+/// Lines inside `def test…`, without the triple-quoted text and the functions defined inside it.
 fn live_python_lines(text: &str) -> BTreeSet<usize> {
-    let (mut in_text, mut test) = (false, None);
+    let mut in_text = false;
+    let mut functions: Vec<(usize, bool)> = Vec::new();
     text.lines().enumerate().filter(|(_, line)| {
         let quotes = line.matches("\"\"\"").count() + line.matches("'''").count();
         let code = !in_text && quotes == 0;
@@ -1348,15 +1361,12 @@ fn live_python_lines(text: &str) -> BTreeSet<usize> {
             return false;
         }
         let depth = line.len() - body.len();
-        if test.is_some_and(|start| depth <= start) && !body.starts_with([')', ']', '}']) {
-            test = None;
-        }
-        let definition = body.strip_prefix("async ").unwrap_or(body).strip_prefix("def ");
-        if definition.is_some() && test.is_none() {
-            test = definition.filter(|name| name.starts_with("test")).map(|_| depth);
+        if !body.starts_with([')', ']', '}']) { functions.retain(|(start, _)| *start < depth); }
+        if let Some(name) = body.strip_prefix("async ").unwrap_or(body).strip_prefix("def ") {
+            functions.push((depth, name.starts_with("test")));
             return false;
         }
-        test.is_some()
+        matches!(functions.as_slice(), [(_, true)])
     }).map(|(at, _)| at + 1).collect()
 }
 

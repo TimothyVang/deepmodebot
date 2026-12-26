@@ -30,16 +30,19 @@ fn is_rust(rel: &str) -> bool {
 }
 
 /// The whole statement the lines start with, so that two different assertions never look the same.
-fn statement<'a>(rel: &str, lines: impl Iterator<Item = &'a str>) -> String {
-    let lines: Vec<&str> = lines.take(200).map(str::trim).collect();
+/// `None` for one too long to compare whole.
+fn statement<'a>(rel: &str, lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    const LONGEST: usize = 200;
+    let lines: Vec<&str> = lines.take(LONGEST).map(str::trim).collect();
     let ext = rel.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
-    lines[..statement_length(&lines, &ext)].join("\n")
+    let length = statement_length(&lines, &ext);
+    (length < LONGEST).then(|| lines[..length].join("\n"))
 }
 
 fn removed_assertions(rel: &str, removed: &[String]) -> Vec<(usize, String)> {
     let rust = is_rust(rel);
     (0..removed.len()).filter(|&at| is_real_assert_line(&removed[at], rust))
-        .map(|at| (at, statement(rel, removed[at..].iter().map(String::as_str)))).collect()
+        .filter_map(|at| Some((at, statement(rel, removed[at..].iter().map(String::as_str))?))).collect()
 }
 
 /// Assertions in the added lines that a test run reaches.
@@ -52,7 +55,7 @@ fn live_assertions(changes: &Changes, rel: &str, hunks: &[Hunk]) -> Vec<String> 
     let live = live_test_lines(rel, &text);
     hunks.iter().flat_map(|(_, added)| {
         (0..added.len()).filter(|&at| is_real_assert_line(&added[at].1, rust) && live.contains(&added[at].0))
-            .map(|at| statement(rel, added[at..].iter().map(|(_, line)| line.as_str()))).collect::<Vec<_>>()
+            .filter_map(|at| statement(rel, added[at..].iter().map(|(_, line)| line.as_str()))).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -207,6 +210,11 @@ mod tests {
             ("tests/new.rs", format!("{}#[test]\nfn calls() {{ fixture.adds(); other::adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/new.rs", format!("{}#[test]\nfn calls() {{ let adds = || (); adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
             ("tests/new.rs", format!("{0}mod other {{\n{0}}}\n#[test]\nfn calls() {{ adds(); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("{}#[test]\nfn calls() {{ with(|adds| adds()); }}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("#[test]\nfn calls() {{\n{}}}\n", TESTS.replace("#[test]\n", "")), 3),
+            ("tests/new.rs", format!("#[test]\nfn calls() {{\n{}adds();\n}}\n", TESTS.replace("#[test]\n", "")), 0),
+            ("tests/test_new.py", python.replace("def test_add():\n", "def test_add():\n    def inner():\n").replace("    assert", "        assert"), 2),
+            ("tests/test_new.py", python.replace("def test_add():\n", "def test_add():\n    def inner():\n        pass\n"), 0),
             ("tests/test_new.py", python.to_string(), 0),
             ("tests/test_new.py", python.replace("test_add", "helper"), 2),
             ("tests/test_new.py", format!("@pytest.mark.skip\n{python}"), 2),
@@ -230,9 +238,11 @@ mod tests {
             ("a.rs", "assert_eq!(\nr#\"a\")\"#,\n8,\n);"),
             ("a.rs", "assert_eq!(a, [\n1,\n2,\n]);"),
         ] {
-            assert_eq!(statement(rel, format!("{whole}\nnext();\n").lines()), whole);
+            assert_eq!(statement(rel, format!("{whole}\nnext();\n").lines()).as_deref(), Some(whole));
         }
-        assert_eq!(statement("a.rs", "assert!(a\nnext();".lines()), "assert!(a\nnext();", "an unclosed bracket takes the rest");
+        assert_eq!(statement("a.rs", "assert!(a\nnext();".lines()).as_deref(), Some("assert!(a\nnext();"), "an unclosed bracket takes the rest");
+        let long = format!("assert_eq!(a, [\n{}]);", "1,\n".repeat(300));
+        assert_eq!(statement("a.rs", long.lines()), None, "a statement cut short is never compared");
     }
 
     #[test]
