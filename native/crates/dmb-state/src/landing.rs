@@ -103,6 +103,36 @@ fn stdout(root: &Path, args: &[&str]) -> Result<String, String> {
 
 fn tree(root: &Path, commit: &str) -> Result<String, String> { stdout(root, &["rev-parse", &format!("{commit}^{{tree}}")]) }
 
+/// The parent of the squash commit when `head` merged into that parent gives exactly the tree of the squash commit.
+fn squashed_from(dir: &Path, squash: &str, head: &str) -> Option<String> {
+    let parents = stdout(dir, &["rev-list", "--parents", "-n1", squash]).ok()?;
+    let ids: Vec<&str> = parents.split(' ').collect();
+    let [_, parent] = ids[..] else { return None };
+    let merged = git(dir, &["merge-tree", "--write-tree", parent, head]);
+    let same = merged.code == 0 && merged.stdout.lines().next() == Some(tree(dir, squash).ok()?.as_str());
+    same.then(|| parent.to_string())
+}
+
+/// Merges a commit into the checked out branch of `dir`. A conflict is taken back and the error names its files.
+fn merge_in(dir: &Path, commit: &str, strategy: &[&str]) -> Result<(), String> {
+    let merged = git(dir, &[&["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "merge", "--no-edit", "-q"], strategy, &[commit]].concat());
+    if merged.code == 0 { return Ok(()); }
+    let files = git_stdout(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().trim().replace('\n', ", ");
+    git(dir, &["merge", "--abort"]);
+    Err(files)
+}
+
+/// Merges the parent of each squash commit and then the squash commit itself, which adds nothing, and then the trunk.
+/// A conflict puts the branch back where it was and names its files.
+fn merge_around(dir: &Path, around: &[(String, String)], trunk: &str) -> Result<Result<(), String>, String> {
+    let before = stdout(dir, &["rev-parse", "HEAD"])?;
+    let mut steps = around.iter().flat_map(|(squash, parent)| [(parent.as_str(), false), (squash.as_str(), true)]).chain([(trunk, false)]);
+    let failed = steps.find_map(|(commit, ours)| merge_in(dir, commit, if ours { &["-s", "ours"] } else { &[] }).err());
+    let Some(files) = failed else { return Ok(Ok(())) };
+    stdout(dir, &["reset", "--hard", "-q", &before])?;
+    Ok(Err(files))
+}
+
 /// The last part of a check's output, enough to act on without flooding the board.
 fn shortened(output: &str) -> String {
     const LONGEST: usize = 4000;
@@ -216,7 +246,7 @@ impl<'a> Queue<'a> {
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
                     Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
                     Verdict::Conflicts => self.merge_trunk_in(&job, &trunk, &mut report)?,
-                    Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &mut report)?,
+                    Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &trunk, &mut report)?,
                 },
                 Err(error) => report.waiting.push((job.id, error)),
             }
@@ -236,22 +266,64 @@ impl<'a> Queue<'a> {
         if git_stdout(dir, &["status", "--porcelain"]).is_none_or(|changes| !changes.trim().is_empty()) {
             return self.send_back(&job.id, &format!("conflicts with {}, and its worktree has uncommitted changes", trunk.name), report);
         }
-        let merged = git(dir, &["-c", "user.name=dmb", "-c", "user.email=dmb@localhost", "merge", "--no-edit", "-q", &trunk.commit]);
-        if merged.code == 0 {
+        let merge = |commit: &str, strategy: &[&str]| merge_in(dir, commit, strategy);
+        let Err(files) = merge(&trunk.commit, &[]) else {
             report.waiting.push((job.id.clone(), format!("{} was merged into it, so its checks start again", trunk.name)));
             return Ok(());
+        };
+        // The squash commits of landed jobs hide that the branch has their work already: merge around them.
+        let around = self.squashed_in(dir, trunk)?;
+        if !around.is_empty() {
+            match merge_around(dir, &around, &trunk.commit)? {
+                Ok(()) => {
+                    report.waiting.push((job.id.clone(), format!("{} was merged into it, so its checks start again", trunk.name)));
+                    return Ok(());
+                }
+                Err(found) if !found.is_empty() => return self.sent_back_for(job, trunk, &found, report),
+                Err(_) => {}
+            }
         }
-        let files = git_stdout(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().trim().replace('\n', ", ");
-        git(dir, &["merge", "--abort"]);
+        self.sent_back_for(job, trunk, &files, report)
+    }
+
+    fn sent_back_for(&mut self, job: &Job, trunk: &Trunk, files: &str, report: &mut Report) -> Result<(), String> {
         self.send_back(&job.id, &format!("conflicts with {} in {files}; merge {} into the branch and resolve it", trunk.name, trunk.name), report)
     }
 
+    /// The squash commits on the trunk, oldest first with their parents, of landed jobs whose commits the
+    /// branch in `dir` contains: a squash commit that holds exactly what its job's head adds to its parent.
+    fn squashed_in(&self, dir: &Path, trunk: &Trunk) -> Result<Vec<(String, String)>, String> {
+        let is_ancestor = |old: &str, new: &str| git(dir, &["merge-base", "--is-ancestor", old, new]).code == 0;
+        let mut found = Vec::new();
+        for job in self.board.jobs()?.iter().filter(|job| job.state == State::Landed && !job.head.is_empty() && !job.trunk_commit.is_empty()) {
+            let (head, squash) = (job.head.as_str(), job.trunk_commit.as_str());
+            if !is_ancestor(head, "HEAD") || is_ancestor(squash, "HEAD") || !is_ancestor(squash, &trunk.commit) { continue; }
+            let Some(parent) = squashed_from(dir, squash, head) else { continue };
+            let Ok(age) = stdout(dir, &["rev-list", "--count", squash]).and_then(|count| count.parse::<usize>().map_err(|error| error.to_string())) else { continue };
+            found.push((age, squash.to_string(), parent));
+        }
+        found.sort();
+        Ok(found.into_iter().map(|(_, squash, parent)| (squash, parent)).collect())
+    }
+
+    /// The recent trunk commit that is the squash of `head`, or nothing when none can be found.
+    fn became(&self, head: &str, trunk: &Trunk) -> String {
+        let listed = stdout(&self.root, &["rev-list", "--parents", "--first-parent", "-n", "200", &trunk.commit]).unwrap_or_default();
+        for line in listed.lines() {
+            let ids: Vec<&str> = line.split(' ').collect();
+            if ids.len() == 2 && squashed_from(&self.root, ids[0], head).is_some() { return ids[0].to_string(); }
+        }
+        String::new()
+    }
+
     /// Tells the board about a merge it never heard of.
-    fn catch_up(&mut self, one: Candidate, report: &mut Report) -> Result<(), String> {
+    fn catch_up(&mut self, one: Candidate, trunk: &Trunk, report: &mut Report) -> Result<(), String> {
         if one.job.undone == one.pull.head {
             return self.send_back(&one.job.id, "this commit was merged and undone before; commit a fix first", report);
         }
-        self.board.landed(&one.job.id)?;
+        // The commit is found again by its content, for the stacked jobs that come later.
+        let commit = self.became(&one.pull.head, trunk);
+        self.board.landed_as(&one.job.id, &one.pull.head, &commit)?;
         self.clear_away(&one);
         report.landed.push(one.job.id);
         Ok(())
@@ -313,8 +385,8 @@ impl<'a> Queue<'a> {
             let trial = self.trial(&after.commit)?;
             if let Err(failure) = trial.trunk_passes()? { return self.undo(&after, merged, &failure, report); }
         }
-        for (one, _) in merged {
-            self.board.landed(&one.job.id)?;
+        for (one, commit) in merged {
+            self.board.landed_as(&one.job.id, &one.pull.head, &commit)?;
             self.clear_away(&one);
             report.landed.push(one.job.id);
         }

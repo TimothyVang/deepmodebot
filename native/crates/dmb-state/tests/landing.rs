@@ -331,3 +331,102 @@ fn waiting_and_refused_pull_requests_hold_back_nobody_else() {
     assert_eq!(world.job("b").note, "a review comment");
     assert_eq!(world.host.merges.get(), 1);
 }
+
+impl World {
+    /// A job built on top of the work of another job that has not landed yet.
+    fn built_on(&mut self, id: &str, parent: &str, file: &str, text: &str) {
+        self.board.add(job(id, &[id])).unwrap();
+        self.board.claim(id, 1_000, 600).unwrap().unwrap();
+        run(Path::new(&self.job(id).worktree), &["merge", "-q", &format!("job/{parent}")]);
+        self.finish(id, file, text);
+    }
+
+    fn only(&self, ids: &[&str], verdict: Verdict) {
+        self.host.verdicts.borrow_mut().extend(ids.iter().map(|id| (id.to_string(), verdict.clone())));
+    }
+
+    /// A job `a` that changed the same line twice, and a job `b` on top of it that changes it a third time.
+    fn stacked(name: &str) -> Self {
+        let mut world = World::new(name);
+        world.built("a", "lines.txt", "1\none\n3\n");
+        let a = PathBuf::from(world.job("a").worktree);
+        fs::write(a.join("lines.txt"), "1\ntwo\n3\n").unwrap();
+        world.main.commit(&a);
+        world.built_on("b", "a", "lines.txt", "1\nthree\n3\n");
+        world.only(&["b"], Verdict::Pending("checks run".into()));
+        assert_eq!(world.pass().landed, ["a"]);
+        world
+    }
+
+    fn head(&self, id: &str) -> String { run(Path::new(&self.job(id).worktree), &["rev-parse", "HEAD"]) }
+
+    fn has_trunk(&self, id: &str) -> bool {
+        run(&self.main.0, &["fetch", "-q", "origin"]);
+        git(Path::new(&self.job(id).worktree), &["merge-base", "--is-ancestor", "origin/main", "HEAD"]).code == 0
+    }
+}
+
+#[test]
+fn a_job_built_on_a_landed_job_merges_the_trunk_without_false_conflicts() {
+    let mut world = World::stacked("stacked");
+    world.only(&["b"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (vec!["b"], Vec::<&str>::new()), "{report:?}");
+    let worktree = PathBuf::from(world.job("b").worktree);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n", "its own work is kept");
+    assert!(world.has_trunk("b"));
+    world.host.verdicts.borrow_mut().clear();
+    assert_eq!(world.pass().landed, ["b"]);
+}
+
+#[test]
+fn a_real_conflict_on_top_of_a_landed_job_goes_back_with_the_file_and_leaves_the_worktree_alone() {
+    let mut world = World::stacked("stacked-clash");
+    world.host.latest();
+    fs::write(world.host.clone.0.join("lines.txt"), "1\ntheirs\n3\n").unwrap();
+    run(&world.host.clone.0, &["add", "-A"]);
+    world.host.push("someone else's change");
+    let before = world.head("b");
+    world.only(&["b"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (Vec::<&str>::new(), vec!["b"]), "{report:?}");
+    assert!(world.job("b").note.contains("in lines.txt"), "{}", world.job("b").note);
+    let worktree = PathBuf::from(world.job("b").worktree);
+    assert_eq!(world.head("b"), before);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n");
+    assert_eq!(run(&worktree, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_chain_of_two_landed_jobs_is_merged_around() {
+    let mut world = World::new("chain");
+    world.built("a", "lines.txt", "1\none\n3\n");
+    let a = PathBuf::from(world.job("a").worktree);
+    fs::write(a.join("lines.txt"), "1\ntwo\n3\n").unwrap();
+    world.main.commit(&a);
+    world.built_on("b", "a", "b", "work");
+    world.built_on("c", "b", "lines.txt", "1\nthree\n3\n");
+    world.only(&["b", "c"], Verdict::Pending("checks run".into()));
+    assert_eq!(world.pass().landed, ["a"]);
+    world.host.verdicts.borrow_mut().remove("b");
+    assert_eq!(world.pass().landed, ["b"]);
+    world.only(&["c"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (vec!["c"], Vec::<&str>::new()), "{report:?}");
+    assert!(world.has_trunk("c"));
+    let worktree = PathBuf::from(world.job("c").worktree);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n");
+    assert!(worktree.join("b").is_file());
+}
+
+#[test]
+fn a_board_from_before_the_landed_heads_were_kept_still_loads() {
+    let mut world = World::new("old-board");
+    world.built("a", "a", "work");
+    let mut value = serde_json::to_value(world.job("a")).unwrap();
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("head");
+    fields.remove("trunk_commit");
+    let old: Job = serde_json::from_value(value).unwrap();
+    assert_eq!((old.head.as_str(), old.trunk_commit.as_str()), ("", ""));
+}

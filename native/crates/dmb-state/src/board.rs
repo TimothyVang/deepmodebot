@@ -331,11 +331,15 @@ impl Board {
         self.send_back(id, why)
     }
 
-    pub fn landed(&mut self, id: &str) -> Result<(), String> {
+    pub fn landed(&mut self, id: &str) -> Result<(), String> { self.landed_as(id, "", "") }
+
+    /// Like `landed`, and remembers the head the job had and the commit it became on the trunk.
+    pub fn landed_as(&mut self, id: &str, head: &str, trunk_commit: &str) -> Result<(), String> {
         self.change(|jobs| {
             let job = find(jobs, id)?;
             if job.state != State::Built { return Err(format!("job {id} is not finished, so it cannot have landed")); }
             job.state = State::Landed;
+            (job.head, job.trunk_commit) = (head.into(), trunk_commit.into());
             Ok(())
         })
     }

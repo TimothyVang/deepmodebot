@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A squash merge hides that a job built on a landed job holds the same work, so merging the trunk gave false conflicts",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/board/plan.rs",
+      "native/crates/dmb-state/tests/landing.rs"
+    ],
+    "fixed": [
+      "stacked-job-merges-clean"
+    ],
+    "missed": [],
+    "passed": 17,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "stacked-job-merges-clean"
+    ],
+    "proposal_sha256": "c807c0baf99fc817201b28701953cccc497572cc127baf4ebca9d7da69cd520b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 17,
+    "what": "Merge queue merges the trunk around landed squash commits whose work a stacked job already has; board remembers landed head and trunk commit"
+  },
+  "name": "A squash merge hides that a job built on a landed job holds the same work, so merging the trunk gave false conflicts",
+  "opened_round": 1,
+  "problem_id": "P-71896421",
+  "proposal_id": "r1-s1-c807c0baf9",
+  "schema_version": 1
+}

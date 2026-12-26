@@ -49,6 +49,12 @@ pub struct Job {
     /// How often it was given up or came back.
     #[serde(default)]
     pub failed: u32,
+    /// The head commit the job had when it landed.
+    #[serde(default)]
+    pub head: String,
+    /// The commit that put the job on the trunk, empty when unknown.
+    #[serde(default)]
+    pub trunk_commit: String,
 }
 
 impl Job {
