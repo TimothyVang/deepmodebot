@@ -47,6 +47,11 @@ struct Options {
     no_review: bool,
 }
 
+fn reviewer(given: &str) -> Result<Reviewer, String> {
+    let (login, ask) = given.split_once('=').map_or((given, None), |(login, ask)| (login, Some(ask.to_string())));
+    if login.is_empty() { Err("--reviewer needs a login".into()) } else { Ok(Reviewer { login: login.into(), ask }) }
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, rest: None, reviewers: Vec::new(), review_models: Vec::new(), no_review: false };
     let mut args = args.iter();
@@ -60,12 +65,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--check" => options.check = Some(value()?.clone()),
             "--rest" => options.rest = Some(value()?.clone()),
             "--review-model" => options.review_models.push(Worker::model(value()?)?),
-            "--reviewer" => {
-                let given = value()?;
-                let (login, ask) = given.split_once('=').map_or((given.as_str(), None), |(login, ask)| (login, Some(ask.to_string())));
-                if login.is_empty() { return Err("--reviewer needs a login".into()); }
-                options.reviewers.push(Reviewer { login: login.into(), ask });
-            }
+            "--reviewer" => options.reviewers.push(reviewer(value()?)?),
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }

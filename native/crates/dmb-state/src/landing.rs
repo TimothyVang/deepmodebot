@@ -257,13 +257,9 @@ impl<'a> Queue<'a> {
         for job in self.board.jobs()?.into_iter().filter(|job| job.state == State::Built) {
             let branch = format!("job/{}", job.id);
             let head = stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-            match self.host.pull(&job, &branch, &head, &trunk.name) {
+            match self.host.pull(&job, &branch, &head, &trunk.name).map(|pull| self.reviewed(&job, pull, &trunk)) {
                 Ok(pull) => match &pull.verdict {
-                    Verdict::Ready => match self.reviewed(&job, &pull, &trunk) {
-                        Ok(Ok(())) => ready.push(Candidate { job, branch, pull }),
-                        Ok(Err(findings)) => self.send_back(&job.id, &findings, &mut report)?,
-                        Err(what) => report.waiting.push((job.id, what)),
-                    },
+                    Verdict::Ready => ready.push(Candidate { job, branch, pull }),
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
                     Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
                     Verdict::Conflicts => self.merge_trunk_in(&job, &trunk, &mut report)?,
@@ -280,11 +276,17 @@ impl<'a> Queue<'a> {
         Ok(report)
     }
 
-    fn reviewed(&self, job: &Job, pull: &Pull, trunk: &Trunk) -> Result<Result<(), String>, String> {
-        let Some(review) = self.review else { return Ok(Ok(())) };
-        let decision = review(job, &pull.head, &trunk.commit)?;
-        if let Some(Err(error)) = decision.news.map(|news| self.host.comment(pull, &news)) { eprintln!("land: {}: {error}", job.id); }
-        Ok(decision.result)
+    /// Lets the review decide about a pull request that is ready in every other way.
+    fn reviewed(&self, job: &Job, pull: Pull, trunk: &Trunk) -> Pull {
+        let Some(review) = self.review.filter(|_| pull.verdict == Verdict::Ready) else { return pull };
+        let verdict = match review(job, &pull.head, &trunk.commit) {
+            Err(what) => Verdict::Pending(what),
+            Ok(decision) => {
+                if let Some(Err(error)) = decision.news.map(|news| self.host.comment(&pull, &news)) { eprintln!("land: {}: {error}", job.id); }
+                decision.result.map_or_else(Verdict::Rejected, |()| Verdict::Ready)
+            }
+        };
+        Pull { verdict, ..pull }
     }
 
     /// Merges the trunk into the job. Git follows moved files where the host does not, so many conflicts
