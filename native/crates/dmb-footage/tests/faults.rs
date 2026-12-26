@@ -103,6 +103,14 @@ fn sound_that_ends_before_the_picture_is_silence_and_an_empty_track_is_empty() {
     assert!((faults[0].start - 2.0).abs() < 0.05 && (faults[0].end - 5.0).abs() < 0.05, "{faults:?}");
 }
 
+#[test]
+fn what_sounds_after_the_picture_ended_is_no_fault() {
+    let mut sound = Sound::default();
+    sound.push((0..8 * RATE).map(|at| match at / RATE { 0..=1 => tone(at as f64 / RATE as f64, 0.5), 2..=5 => 0.0, _ => 1.0 }));
+    assert_eq!(kinds(&sound.faults(1.0, 2.0)), []);
+    assert_eq!(kinds(&sound.faults(1.0, 8.0)), [Kind::Silence, Kind::Clipping]);
+}
+
 fn tone(time: f64, loud: f64) -> f32 { ((time * 440.0 * std::f64::consts::TAU).sin() * loud) as f32 }
 
 #[test]

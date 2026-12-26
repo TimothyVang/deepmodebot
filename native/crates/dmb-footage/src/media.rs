@@ -9,8 +9,6 @@ use dmb_core::process::{new_command, run_cmd, which};
 use crate::picture::{Picture, HEIGHT, WIDTH};
 use crate::sound::{Sound, RATE};
 
-const FASTEST: f64 = 60.0;
-
 pub struct Recording {
     pub picture: Picture,
     /// `None` when the recording has no sound.
@@ -29,7 +27,7 @@ fn about(file: &str) -> Result<(f64, bool), String> {
         let (frames, seconds) = rate.trim().trim_end_matches(',').split_once('/')?;
         Some(frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?).filter(|rate| rate.is_finite() && *rate > 0.0)
     }).ok_or_else(|| format!("{file} has no moving picture"))?;
-    Ok((rate.min(FASTEST), result.stdout.lines().any(|line| line.starts_with("audio"))))
+    Ok((rate, result.stdout.lines().any(|line| line.starts_with("audio"))))
 }
 
 fn decode(args: &[&str]) -> Result<Child, String> {
