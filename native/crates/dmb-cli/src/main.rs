@@ -701,7 +701,7 @@ fn parse_init_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
 }
 
 fn seed_folder_structure(root: &str) -> ExitCode {
-    match dmb_gate::structure::seed_required(Path::new(root)) {
+    match dmb_gate_rules::structure::seed_required(Path::new(root)) {
         Ok(actions) if actions.is_empty() => ExitCode::SUCCESS,
         Ok(actions) => {
             eprintln!(

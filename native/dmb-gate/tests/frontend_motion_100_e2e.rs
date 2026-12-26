@@ -1,4 +1,4 @@
-#[path = "support/fm100_fixtures.rs"]
+#[path = "../../crates/dmb-gate-rules/tests/support/fm100_fixtures.rs"]
 mod fixtures;
 
 use serde_json::Value;

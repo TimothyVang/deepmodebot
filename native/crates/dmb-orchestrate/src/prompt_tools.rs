@@ -13,8 +13,8 @@ use crate::self_grill::{
 };
 use crate::tournament::classify_prompt;
 use dmb_core::walk::{walk_files, SKIP_DIRS};
-use dmb_gate::gap::scan_repo_gaps;
-use dmb_gate::perf::scan_text as perf_scan_text;
+use dmb_gate_gap::scan_repo_gaps;
+use dmb_gate_rules::perf::scan_text as perf_scan_text;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

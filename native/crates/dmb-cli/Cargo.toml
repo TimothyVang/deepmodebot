@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 dmb-core = { workspace = true }
 dmb-gate = { workspace = true }
+dmb-gate-quality = { workspace = true }
+dmb-gate-rules = { workspace = true }
 dmb-state = { workspace = true }
 dmb-hooks = { workspace = true }
 dmb-mcp = { workspace = true }
