@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus, Stdio};
+use std::slice::Iter;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,22 +56,25 @@ struct Options {
     minutes: u64,
 }
 
-fn number(flag: &str, text: &str, most: u32) -> Result<u32, String> {
-    text.parse().ok().filter(|number| (1..=most).contains(number)).ok_or(format!("{flag} needs a number from 1 to {most}"))
+fn value<'a>(flag: &str, args: &mut Iter<'a, String>) -> Result<&'a str, String> {
+    args.next().map(String::as_str).filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"))
+}
+
+fn number(flag: &str, args: &mut Iter<'_, String>, most: u32) -> Result<u32, String> {
+    value(flag, args)?.parse().ok().filter(|number| (1..=most).contains(number)).ok_or(format!("{flag} needs a number from 1 to {most}"))
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options { root: PathBuf::from("."), agents: Vec::new(), tokens: 3_000_000, workers: 3, tries: 8, minutes: 90 };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
-            "--root" => options.root = PathBuf::from(value()?),
-            "--agent" | "--model" => options.agents.push(Worker::given(flag, value()?)?),
-            "--tokens" => options.tokens = u64::from(number(flag, value()?, 1_000_000)?) * 1_000,
-            "--workers" => options.workers = number(flag, value()?, 1_000)? as usize,
-            "--tries" => options.tries = number(flag, value()?, 1_000)?,
-            "--minutes" => options.minutes = number(flag, value()?, 1_000)?.into(),
+            "--root" => options.root = PathBuf::from(value(flag, &mut args)?),
+            "--agent" | "--model" => options.agents.push(Worker::given(flag, value(flag, &mut args)?)?),
+            "--tokens" => options.tokens = u64::from(number(flag, &mut args, 1_000_000)?) * 1_000,
+            "--workers" => options.workers = number(flag, &mut args, 1_000)? as usize,
+            "--tries" => options.tries = number(flag, &mut args, 1_000)?,
+            "--minutes" => options.minutes = number(flag, &mut args, 1_000)?.into(),
             _ => return Err(format!("unexpected argument {flag}")),
         }
     }
