@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Tests that need the running app each started their own copy or shared one and met each other's state",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-state/src/spec_rubric.rs",
+      "native/crates/dmb-world/src/cli.rs",
+      "native/crates/dmb-world/src/copy.rs",
+      "native/crates/dmb-world/src/lib.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "8811bc1444893eaae16417bc84d6a1c5e8bdffd83683445dd8e12b3e0a79d79f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Lend warm, reset copies of the app to tests with dmb world"
+  },
+  "name": "Tests that need the running app each started their own copy or shared one and met each other's state",
+  "opened_round": 1,
+  "problem_id": "P-a2e354a9",
+  "proposal_id": "r1-s1-8811bc1444",
+  "schema_version": 1
+}

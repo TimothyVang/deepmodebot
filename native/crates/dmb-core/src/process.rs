@@ -499,6 +499,26 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     which_in_path(bin, &path_var, pathext_val.as_deref())
 }
 
+/// Keeps the output of this process from children that stay up after it. On Windows every child
+/// inherits it otherwise, and whoever reads it would wait until the last child ends.
+pub fn keep_own_output() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const INHERIT: u32 = 1;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> isize;
+            fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+        }
+        const INPUT_OUTPUT_ERROR: [u32; 3] = [-10i32 as u32, -11i32 as u32, -12i32 as u32];
+        for which in INPUT_OUTPUT_ERROR {
+            let handle = unsafe { GetStdHandle(which) };
+            if handle != 0 && handle != -1 && unsafe { SetHandleInformation(handle, INHERIT, 0) } == 0 { return Err(io::Error::last_os_error()); }
+        }
+    }
+    Ok(())
+}
+
 pub fn kill_process_tree(pid: u32) {
     #[cfg(windows)]
     {
