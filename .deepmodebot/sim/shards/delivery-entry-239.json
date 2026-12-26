@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "cli",
+    "cause_key": "Top-level dispatch mixes internal process startup and install flag validation with every command family, increasing path count on the delivery branch",
+    "domain": "delivery",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "cli-tests",
+      "branch-quality"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "openai-codex/gpt-6.3-astra",
+    "predicted": [
+      "cli-tests",
+      "branch-quality"
+    ],
+    "proposal_sha256": "9f71180053c3de0c8cdf477c51570cd82c5c471ed62bfe584e7fa0285b0f3627",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Keep internal leased startup with invocation routing and validate install options together with their selected command"
+  },
+  "name": "Top-level dispatch mixes internal process startup and install flag validation with every command family, increasing path count on the delivery branch",
+  "opened_round": 1,
+  "problem_id": "P-c39a47ec",
+  "proposal_id": "delivery-entry-239",
+  "schema_version": 1
+}

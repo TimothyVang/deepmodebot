@@ -4,6 +4,7 @@ pub mod env;
 pub mod git;
 pub mod github;
 pub mod json;
+pub mod leased;
 pub mod load;
 pub mod paths;
 pub mod process;

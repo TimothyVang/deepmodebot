@@ -8,6 +8,7 @@ members = [
     "crates/dmb-gate-ci",
     "crates/dmb-gate-gap",
     "crates/dmb-gate-rules",
+    "crates/dmb-world",
     "crates/dmb-core",
     "crates/dmb-state",
     "crates/dmb-hooks",
@@ -27,6 +28,7 @@ license = "MIT"
 
 [workspace.dependencies]
 dmb-core = { path = "crates/dmb-core" }
+dmb-world = { path = "crates/dmb-world" }
 dmb-gate = { path = "dmb-gate" }
 dmb-footage = { path = "crates/dmb-footage" }
 dmb-gate-base = { path = "crates/dmb-gate-base" }

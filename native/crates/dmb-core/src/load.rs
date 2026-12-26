@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -111,6 +112,31 @@ pub struct Held {
     lock: Option<File>,
 }
 
+/// The heavy command of this process, taken once, with what its children must be told.
+static OF_PROCESS: OnceLock<(Option<Held>, Vec<(&'static str, String)>)> = OnceLock::new();
+
+/// Waits, the first time, until this process may use a quarter of the machine, and returns the
+/// environment for its children. Inside another heavy command it returns at once with nothing.
+pub fn hold_for_process(who: &str) -> &'static [(&'static str, String)] {
+    &OF_PROCESS.get_or_init(|| {
+        if std::env::var_os(INSIDE).is_some() { return (None, Vec::new()); }
+        let machine = Machine::this();
+        let held = take(&directory(), &machine, Kind::Normal, (machine.cores / 4).max(1), who,
+            |entry| eprintln!("load: {} waits for {} cores (dmb load show)", entry.who, entry.cores))
+            .and_then(|held| held.outlive().map(|()| held));
+        match held {
+            Ok(held) => {
+                let mut told = vec![(INSIDE, held.entry.id.clone()), ("CARGO_BUILD_JOBS", held.entry.cores.to_string())];
+                told.extend(["RUST_TEST_THREADS", "RAYON_NUM_THREADS"].into_iter()
+                    .filter(|limit| std::env::var_os(limit).is_none()).map(|limit| (limit, held.entry.cores.to_string())));
+                (Some(held), told)
+            }
+            // Work that cannot be counted still has to be done.
+            Err(error) => { eprintln!("load: running uncounted: {error}"); (None, Vec::new()) }
+        }
+    }).1
+}
+
 impl Held {
     /// Limits `child` to these cores. The child also keeps them if this process is killed before it.
     pub fn give_to(&self, child: &mut Command) -> io::Result<()> {
@@ -118,6 +144,11 @@ impl Held {
         for limit in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS"] {
             if std::env::var_os(limit).is_none() { child.env(limit, self.entry.cores.to_string()); }
         }
+        self.outlive()
+    }
+
+    /// Lets every child inherit the lock, so that the cores stay taken until the last one ends.
+    fn outlive(&self) -> io::Result<()> {
         #[cfg(unix)]
         if let Some(lock) = &self.lock {
             use std::os::fd::AsRawFd;

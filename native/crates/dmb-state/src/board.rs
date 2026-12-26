@@ -282,11 +282,45 @@ impl Board {
         })
     }
 
+    /// Frees a job that its worker did not get to.
+    pub fn release(&mut self, id: &str, owner: &str) -> Result<(), String> {
+        self.change(|jobs| {
+            let job = held_by(jobs, id, owner)?;
+            (job.state, job.owner) = (State::Ready, String::new());
+            Ok(())
+        })
+    }
+
+    /// Takes back a job that its worker could not finish. The next one starts where it stopped, unless
+    /// this was the last of `tries` attempts: then the job is set aside in the same step, so no other
+    /// worker can claim it in between. Returns the reason it was set aside with, if it was.
+    pub fn give_back(&mut self, id: &str, owner: &str, why: &str, tries: u32) -> Result<Option<String>, String> {
+        let mut parked = None;
+        self.change(|jobs| {
+            let job = held_by(jobs, id, owner)?;
+            job.failed += 1;
+            job.owner = String::new();
+            if job.failed < tries {
+                (job.state, job.note) = (State::Ready, why.into());
+            } else {
+                let note = format!("failed {} times, last because: {why}", job.failed);
+                (job.state, job.note) = (State::Parked, note.clone());
+                parked = Some(note);
+            }
+            Ok(())
+        })?;
+        Ok(parked)
+    }
+
+    /// The newest commit of the default branch.
+    pub fn trunk(&self) -> Option<String> { trunk(&self.root) }
+
     pub fn send_back(&mut self, id: &str, why: &str) -> Result<(), String> {
         self.change(|jobs| {
             let job = find(jobs, id)?;
             if job.state != State::Built { return Err(format!("job {id} is not finished, so it cannot be sent back")); }
             (job.state, job.fix, job.owner, job.note) = (State::Ready, true, String::new(), why.into());
+            job.failed += 1;
             Ok(())
         })
     }
@@ -318,7 +352,7 @@ impl Board {
         self.change(|jobs| {
             let job = find(jobs, id)?;
             if job.state != State::Parked { return Err(format!("job {id} is not parked")); }
-            job.state = State::Ready;
+            (job.state, job.failed) = (State::Ready, 0);
             Ok(())
         })
     }
@@ -367,7 +401,7 @@ fn render(jobs: &[Job], now: i64) -> Result<String, String> {
 
 const USAGE: &str = "Usage: dmb board <command> [--root DIR] [--json]
   show                                     every job, what it waits for and what holds up the most
-  add ID --title TEXT [--files A,B] [--needs X,Y] [--minutes N]
+  add ID --title TEXT [--details TEXT] [--files A,B] [--needs X,Y] [--minutes N]
   claim --owner NAME                       take the best free job, in a worktree of its own
   beat ID --owner NAME                     still working, such as during a long test
   built ID --owner NAME                    finished and committed
@@ -421,7 +455,7 @@ impl Args {
 fn new_job(args: &Args) -> Result<Job, String> {
     let minutes = args.flags.get("minutes").map_or(Ok(30), |m| m.parse().map_err(|_| "--minutes must be a whole number"))?;
     Ok(Job {
-        id: args.id()?.into(), title: args.flag("title")?.into(), files: args.list("files"),
+        id: args.id()?.into(), title: args.flag("title")?.into(), details: args.flags.get("details").cloned().unwrap_or_default(), files: args.list("files"),
         needs: args.list("needs"), minutes, ..Job::default()
     })
 }
@@ -436,6 +470,7 @@ fn print_claim(board: &Board, claimed: Option<Job>, as_json: bool) -> Result<Exi
         println!("{}", serde_json::to_string_pretty(&job).map_err(text)?);
     } else {
         println!("{}: {}\nWork only in {}", job.id, job.title, job.worktree);
+        if !job.details.is_empty() { println!("{}", job.details); }
         if !job.note.is_empty() { println!("Sent back: {}", job.note); }
     }
     Ok(ExitCode::SUCCESS)
@@ -457,7 +492,7 @@ fn show(board: &mut Board, as_json: bool) -> Result<(), String> {
 fn known_flags(command: &str) -> Option<&'static [&'static str]> {
     Some(match command {
         "show" | "landed" | "unpark" => &[],
-        "add" => &["title", "files", "needs", "minutes"],
+        "add" => &["title", "details", "files", "needs", "minutes"],
         "claim" | "beat" | "built" => &["owner"],
         "back" | "park" => &["why"],
         _ => return None,

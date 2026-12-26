@@ -101,7 +101,7 @@ fn obstacle(pull: &Value, head: &str, trunk: &str) -> Option<Verdict> {
     // GitHub starts no checks on a conflicting pull request, so waiting for them would never end.
     match text(pull, "/mergeable") {
         "MERGEABLE" => None,
-        "CONFLICTING" => Some(Verdict::Rejected(format!("conflicts with {trunk}; merge {trunk} into the branch and resolve it"))),
+        "CONFLICTING" => Some(Verdict::Conflicts),
         _ => pending("GitHub is still working out whether it can be merged"),
     }
 }
@@ -314,7 +314,7 @@ mod tests {
         ] {
             assert!(matches!(seen(&changed(path, value)), Finding::Decided(Verdict::Pending(_))), "{path}");
         }
-        assert!(matches!(seen(&changed("/mergeable", json!("CONFLICTING"))), Finding::Decided(Verdict::Rejected(_))));
+        assert_eq!(seen(&changed("/mergeable", json!("CONFLICTING"))), Finding::Decided(Verdict::Conflicts));
         assert!(matches!(seen(&changed("/baseRefName", json!("release"))), Finding::Decided(Verdict::Rejected(_))));
         assert_eq!(seen(&changed("/reviews/nodes/0/commit/oid", json!("older"))), Finding::Unreviewed(0));
         let failed = seen(&changed("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion", json!("CANCELLED")));

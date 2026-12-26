@@ -251,6 +251,26 @@ fn a_merge_the_board_never_heard_of_counts_as_landed_unless_it_was_undone() {
 }
 
 #[test]
+fn a_job_the_host_cannot_merge_gets_the_trunk_merged_in_or_goes_back_with_the_files() {
+    let mut world = World::new("behind");
+    world.built("clean", "clean", "work");
+    world.built("clash", "lines.txt", "1\nmine\n3\n");
+    world.host.latest();
+    fs::write(world.host.clone.0.join("lines.txt"), "1\ntheirs\n3\n").unwrap();
+    run(&world.host.clone.0, &["add", "-A"]);
+    world.host.push("someone else's change");
+    world.host.verdicts.borrow_mut().extend(["clean", "clash"].map(|id| (id.to_string(), Verdict::Conflicts)));
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (vec!["clean"], vec!["clash"]), "{report:?}");
+    assert!(world.job("clash").note.contains("in lines.txt"), "{}", world.job("clash").note);
+    let worktree = |id: &str| PathBuf::from(world.job(id).worktree);
+    assert_eq!(fs::read_to_string(worktree("clean").join("lines.txt")).unwrap(), "1\ntheirs\n3\n");
+    assert_eq!(fs::read_to_string(worktree("clash").join("lines.txt")).unwrap(), "1\nmine\n3\n", "the failed merge is taken back");
+    world.host.verdicts.borrow_mut().clear();
+    assert_eq!(world.pass().landed, ["clean"]);
+}
+
+#[test]
 fn a_harmless_change_by_someone_else_is_checked_and_kept() {
     let mut world = World::new("meanwhile");
     world.built("a", "a", "work");

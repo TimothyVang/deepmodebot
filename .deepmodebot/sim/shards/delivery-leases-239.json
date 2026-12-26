@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Worker claims and world leases were held only by wrappers with no Unix owner for child cleanup; the verification map also needs its matching agent mirror",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-core/src/leased.rs",
+      "native/crates/dmb-core/src/lib.rs",
+      "native/crates/dmb-core/src/load.rs",
+      "native/crates/dmb-core/src/process.rs",
+      "native/crates/dmb-state/src/work/cli.rs",
+      "native/crates/dmb-world/src/cli.rs",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "worker-claim",
+      "world-lease"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "delivery",
+    "predicted": [
+      "worker-claim",
+      "world-lease"
+    ],
+    "proposal_sha256": "0bbd6a988e57db9110d80ac441877e6129183b11d31b713fa795e64a07f0fc3e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Tie child process groups to the test or worker lock and verify that killing the wrapper ends the descendants before reuse"
+  },
+  "name": "Worker claims and world leases were held only by wrappers with no Unix owner for child cleanup; the verification map also needs its matching agent mirror",
+  "opened_round": 1,
+  "problem_id": "P-5ee8e8ad",
+  "proposal_id": "delivery-leases-239",
+  "schema_version": 1
+}
