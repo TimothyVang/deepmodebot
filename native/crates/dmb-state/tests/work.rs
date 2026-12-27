@@ -9,7 +9,7 @@ use std::path::Path;
 use board_repo::{job, Repo};
 use dmb_state::board::plan::{Job, State};
 use dmb_state::board::Board;
-use dmb_state::work::{step, Failure, Step};
+use dmb_state::work::{step, Failure, Step, MAX_RETURNS};
 
 fn find(board: &Board, id: &str) -> Job { board.jobs().unwrap().into_iter().find(|job| job.id == id).unwrap() }
 
@@ -62,18 +62,60 @@ fn a_job_that_keeps_failing_is_set_aside_and_holds_up_nobody_else() {
 }
 
 #[test]
-fn a_job_that_landing_keeps_sending_back_is_set_aside_after_its_tries() {
+fn a_job_that_comes_back_from_the_merge_queue_is_progress_and_no_failed_try() {
     let repo = Repo::new("work-sent-back");
     let mut board = Board::open(&repo.0).unwrap();
     board.add(job("door", &["door"])).unwrap();
     let agent = |job: &Job, _: &str| { if !Path::new(&job.worktree).join(&job.id).exists() { commit_in(&repo, job); } Ok(()) };
     assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()));
-    board.send_back("door", "conflict").unwrap();
+    for round in 1..=5 {
+        board.send_back("door", &format!("conflict {round}")).unwrap();
+        assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()), "round {round}");
+    }
+    let door = find(&board, "door");
+    assert_eq!((door.state, door.failed, door.returned), (State::Built, 0, 5));
+}
+
+#[test]
+fn only_a_worker_without_a_result_counts_towards_the_tries_even_after_returns() {
+    let repo = Repo::new("work-returned-then-failing");
+    let mut board = Board::open(&repo.0).unwrap();
+    board.add(job("door", &["door"])).unwrap();
+    let good = |job: &Job, _: &str| { commit_in(&repo, job); Ok(()) };
+    assert_eq!(step(&mut board, "w", &good, 2).unwrap(), Step::Built("door".into()));
+    for _ in 0..3 { board.send_back("door", "conflict").unwrap(); step(&mut board, "w", &|_, _| Ok(()), 2).unwrap(); }
+    board.send_back("door", "review").unwrap();
+    let bad = |_: &Job, _: &str| Err(Failure::NotDone("no result".into()));
+    assert!(matches!(step(&mut board, "w", &bad, 2).unwrap(), Step::GaveBack(..)));
+    let done = step(&mut board, "w", &bad, 2).unwrap();
+    assert!(matches!(&done, Step::SetAside(id, why) if id == "door" && why.contains("failed 2 times") && why.contains("no result")), "{done:?}");
+}
+
+#[test]
+fn a_job_that_came_back_25_times_is_set_aside_and_gets_a_new_start_when_brought_back() {
+    let repo = Repo::new("work-back-and-forth");
+    let mut board = Board::open(&repo.0).unwrap();
+    board.add(job("door", &["door"])).unwrap();
+    let agent = |job: &Job, _: &str| { if !Path::new(&job.worktree).join(&job.id).exists() { commit_in(&repo, job); } Ok(()) };
     assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()));
-    board.send_back("door", "conflict again").unwrap();
+    for round in 1..MAX_RETURNS {
+        board.send_back("door", "conflict").unwrap();
+        assert_eq!(step(&mut board, "w", &agent, 2).unwrap(), Step::Built("door".into()), "round {round}");
+    }
+    board.send_back("door", "one more conflict").unwrap();
     let done = step(&mut board, "w", &agent, 2).unwrap();
-    assert!(matches!(&done, Step::SetAside(id, why) if id == "door" && why.contains("failed 2 times") && why.contains("conflict again")), "{done:?}");
+    assert!(matches!(&done, Step::SetAside(id, why) if id == "door" && why.contains("came back 25 times") && why.contains("one more conflict")), "{done:?}");
     assert_eq!(find(&board, "door").state, State::Parked);
+    board.unpark("door").unwrap();
+    assert_eq!(find(&board, "door").returned, 0);
+}
+
+#[test]
+fn boards_written_before_the_returned_count_still_load() {
+    let mut value = serde_json::to_value(job("old", &["old"])).unwrap();
+    value.as_object_mut().unwrap().remove("returned");
+    let old: Job = serde_json::from_value(value).unwrap();
+    assert_eq!(old.returned, 0);
 }
 
 #[test]
