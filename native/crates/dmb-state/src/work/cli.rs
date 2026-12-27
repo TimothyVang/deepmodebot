@@ -21,8 +21,10 @@ use crate::board::Board;
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 const COUNT_EVERY: Duration = Duration::from_secs(5);
 const BEAT_EVERY: Duration = Duration::from_secs(60);
-/// An agent that fails sooner did not get to work.
-const TOO_SHORT_TO_WORK: Duration = Duration::from_secs(5 * 60);
+/// An agent that fails sooner did not get to work. `DMB_WORK_TOO_SHORT_SECS` changes it for tests.
+fn too_short_to_work() -> Duration {
+    Duration::from_secs(std::env::var("DMB_WORK_TOO_SHORT_SECS").ok().and_then(|secs| secs.parse().ok()).unwrap_or(5 * 60))
+}
 const FIRST_PAUSE: Duration = Duration::from_secs(30);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15 * 60);
 
@@ -40,8 +42,11 @@ result to the merge queue (dmb land --watch). A job that comes back is done agai
                    the one before it cannot work, as at a usage limit
   --tokens N       Most tokens one try with --model may use, in thousands (default: 3000)
   --workers N      How many work at once (default: 3)
-  --tries N        How often a job may fail or come back before it is set aside (default: 8). An agent
-                   that cannot work, as at a usage limit, is tried again later and does not count
+  --tries N        How often a worker may end without a result before the job is set aside (default: 8).
+                   A job that comes back from the merge queue (review comments, conflict, failed check)
+                   is progress and does not count; after 25 times back it is set aside as well. An agent
+                   that cannot work, as at a usage limit, also does not count: the next one goes on
+                   from what is in the worktree
   --minutes N      How long one try may take (default: 90)
   --root DIR       Any folder of the repository (default: .)
 
@@ -83,6 +88,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 /// The last thing a worker said, which is its reason when it gave up.
+/// Whether the end of the log says that a usage limit stopped the agent.
+fn limit_reached(log: &Path) -> bool {
+    let bytes = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2_000)..]).to_lowercase();
+    ["usage_limit_reached", "usage limit", "rate limit", "quota", "at capacity"].iter().any(|word| text.contains(word))
+}
+
 fn last_line(log: &Path) -> String {
     let text = String::from_utf8_lossy(&fs::read(log).unwrap_or_default()).into_owned();
     text.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or_else(|| "it said nothing".into(), |line| line.chars().take(500).collect())
@@ -131,7 +143,7 @@ fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner
     if used.steps > 0 { println!("{}: {} used {} thousand tokens in {} steps", job.id, worker.name(), used.tokens / 1_000, used.steps); }
     if !status.success() {
         let why = format!("the agent failed ({status}): {}", last_line(&log));
-        return Err(if started.elapsed() < TOO_SHORT_TO_WORK { Failure::NoAgent(why) } else { Failure::NotDone(why) });
+        return Err(if started.elapsed() < too_short_to_work() || limit_reached(&log) { Failure::NoAgent(why) } else { Failure::NotDone(why) });
     }
     let clean = git_status_porcelain(Path::new(&job.worktree)).is_empty();
     if clean && has_work(&board, job) { return Ok(()); }
@@ -211,5 +223,28 @@ pub fn run_cli(args: &[String]) -> ExitCode {
     match parse(args) {
         Ok(options) => work(&options).unwrap_or_else(|error| { eprintln!("work: {error}"); ExitCode::from(2) }),
         Err(error) => { eprintln!("work: {error}\n{USAGE}"); ExitCode::from(2) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limit_reached;
+
+    fn says(text: &str) -> bool {
+        let log = std::env::temp_dir().join(format!("dmb-limit-{}.log", dmb_core::crypto::random_hex(6)));
+        std::fs::write(&log, text).unwrap();
+        let found = limit_reached(&log);
+        let _ = std::fs::remove_file(&log);
+        found
+    }
+
+    #[test]
+    fn a_usage_limit_at_the_end_of_the_log_is_found_in_any_letter_case() {
+        for word in ["usage_limit_reached", "Usage Limit reached", "RATE LIMIT", "Quota exceeded", "model is at capacity"] {
+            assert!(says(&format!("{}\n{word}\n", "x".repeat(5_000))), "{word}");
+        }
+        assert!(!says("the tests failed\n"));
+        assert!(!says(&format!("usage limit\n{}", "x".repeat(2_001))), "only the end counts");
+        assert!(!says(""));
     }
 }
