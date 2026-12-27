@@ -52,21 +52,30 @@ fn reviewer(given: &str) -> Result<Reviewer, String> {
     if login.is_empty() { Err("--reviewer needs a login".into()) } else { Ok(Reviewer { login: login.into(), ask }) }
 }
 
+impl Options {
+    fn set(&mut self, flag: &str, args: &mut std::slice::Iter<'_, String>) -> Result<(), String> {
+        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or_else(|| format!("{flag} needs a value"));
+        match flag {
+            "--root" => self.root = PathBuf::from(value()?),
+            "--check" => self.check = Some(value()?.clone()),
+            "--rest" => self.rest = Some(value()?.clone()),
+            "--review-model" => self.review_models.push(Worker::model(value()?)?),
+            "--reviewer" => self.reviewers.push(reviewer(value()?)?),
+            _ => return Err(format!("unexpected argument {flag}")),
+        }
+        Ok(())
+    }
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, rest: None, reviewers: Vec::new(), review_models: Vec::new(), no_review: false };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--watch" => options.watch = true,
             "--json" => options.json = true,
             "--no-review" => options.no_review = true,
-            "--root" => options.root = PathBuf::from(value()?),
-            "--check" => options.check = Some(value()?.clone()),
-            "--rest" => options.rest = Some(value()?.clone()),
-            "--review-model" => options.review_models.push(Worker::model(value()?)?),
-            "--reviewer" => options.reviewers.push(reviewer(value()?)?),
-            _ => return Err(format!("unexpected argument {flag}")),
+            _ => options.set(flag, &mut args)?,
         }
     }
     if (options.reviewers.is_empty() && options.review_models.is_empty()) != options.no_review { return Err("say who reviews with --reviewer or --review-model, or that nobody does with --no-review".into()); }
