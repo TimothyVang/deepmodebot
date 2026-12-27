@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Workers that hit a usage limit after a long time, and jobs sent back by the merge queue, used up the tries of a job",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/work.rs",
+      "native/crates/dmb-state/src/work/cli.rs",
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/board/plan.rs"
+    ],
+    "fixed": [
+      "limit-no-try"
+    ],
+    "missed": [],
+    "passed": 104,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "limit-no-try"
+    ],
+    "proposal_sha256": "d42a637af080ed362bc018083f47f30fc6cf43347d9cecf710aa4f27f8d9f944",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 104,
+    "what": "A usage limit or a review round is no failed try for a work job"
+  },
+  "name": "Workers that hit a usage limit after a long time, and jobs sent back by the merge queue, used up the tries of a job",
+  "opened_round": 1,
+  "problem_id": "P-1615eb09",
+  "proposal_id": "r1-s1-d42a637af0",
+  "schema_version": 1
+}

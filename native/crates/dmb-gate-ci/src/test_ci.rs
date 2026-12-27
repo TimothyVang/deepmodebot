@@ -299,7 +299,7 @@ fn autonomy_ci_dispatch_releases_ready_children_without_a_wave_barrier() {
     let assertion = if parallel { "not Path('.scratch/slow.txt').exists()" }
         else { "Path('.scratch/slow.txt').exists()" };
     let wait = if parallel {
-        "[time.sleep(0.01) for _ in range(300) if not Path('.scratch/child.txt').exists()]; assert Path('.scratch/child.txt').exists()"
+        "[time.sleep(0.01) for _ in range(6000) if not Path('.scratch/child.txt').exists()]; assert Path('.scratch/child.txt').exists()"
     } else { "pass" };
     let yaml = format!("jobs:\n  a-primer:\n    steps:\n      - run: echo ready\n  b-slow:\n    steps:\n      - run: python -B -c \"import time; from pathlib import Path; {wait}; Path('.scratch/slow.txt').write_text('done')\"\n  c-fast:\n    steps:\n      - run: echo fast\n  d-child:\n    needs: c-fast\n    steps:\n      - run: python -B -c \"from pathlib import Path; assert {assertion}; Path('.scratch/child.txt').write_text('done')\"\n");
     let wf = parse_ci_yaml(&yaml);

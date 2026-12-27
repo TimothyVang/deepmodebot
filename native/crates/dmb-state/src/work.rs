@@ -1,6 +1,7 @@
 //! Lets AI workers do the jobs of the work board. Each worker takes a job, does it in the job's own
 //! worktree and hands it to the merge queue. What fails goes back, and is set aside after a few tries.
 
+pub(crate) mod agent;
 pub mod cli;
 
 use std::path::Path;
@@ -12,6 +13,9 @@ use crate::board::plan::{settled, Job, State};
 use crate::board::{Board, STALL_AFTER_SECS};
 
 pub use cli::run_cli;
+
+/// How often the merge queue may send a job back before it is set aside.
+pub const MAX_RETURNS: u32 = 25;
 
 #[derive(Clone, Debug)]
 pub enum Failure {
@@ -46,7 +50,7 @@ pub fn brief(job: &Job) -> String {
     text + &format!("
 Rules:
 - Work only in {worktree}, on the branch that is checked out there. Read its AGENTS.md or CLAUDE.md first, if there is one, and follow it.
-- Look at the work that is already committed on this branch before you start.
+- Look at the work that is already committed on this branch before you start. If files in it are changed but not committed, an earlier worker left them: go on from there.
 - Prove the result with the project's own tests for what you changed. Start builds and test suites with: dmb load run --who {id} -- COMMAND
 - Never weaken a test, a threshold or a check to make it pass.
 - Commit everything on this branch. Do not push, open a pull request or merge. The merge queue does that.
@@ -62,14 +66,14 @@ fn has_work(board: &Board, job: &Job) -> bool {
     git_stdout(Path::new(&job.worktree), &["rev-list", "--count", &format!("{trunk}..HEAD")]).is_some_and(|count| count.trim() != "0")
 }
 
-/// Takes one job and brings it to an end. `tries` is how often a job may fail before it is set aside.
+/// Takes one job and brings it to an end. `tries` is how often a worker may end without a result before the job is set aside. A job that comes back from the merge queue is no failed try.
 pub fn step(board: &mut Board, owner: &str, agent: Agent<'_>, tries: u32) -> Result<Step, String> {
     let Some(job) = board.claim(owner, now_unix_secs(), STALL_AFTER_SECS)? else {
         return Ok(if settled(&board.jobs()?) { Step::Finished } else { Step::Idle });
     };
-    // Landing sends a job back without a failed agent pass, so the limit has to hold here as well.
-    if job.fix && job.failed >= tries {
-        let note = format!("failed {} times, last because: {}", job.failed, job.note);
+    // A job that keeps coming back from the merge queue is progress, but not for ever.
+    if job.returned >= MAX_RETURNS {
+        let note = format!("came back {} times, last because: {}", job.returned, job.note);
         board.park(&job.id, &note)?;
         return Ok(Step::SetAside(job.id, note));
     }

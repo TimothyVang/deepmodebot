@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "The queue took the note that a review had started for the review, and merged over findings that came during its own checks",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "f70c57b6f4dcb9e397a3cde1942e01ff65bf2834193e3076adbfd456c6595569",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Count a review only when it is completed, and judge a pull request again right before its merge"
+  },
+  "name": "The queue took the note that a review had started for the review, and merged over findings that came during its own checks",
+  "opened_round": 1,
+  "problem_id": "P-15dad1d3",
+  "proposal_id": "r1-s1-f70c57b6f4",
+  "schema_version": 1
+}

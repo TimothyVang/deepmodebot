@@ -46,9 +46,18 @@ pub struct Job {
     /// The commit whose merge was undone, so that it does not count as landed again.
     #[serde(default)]
     pub undone: String,
-    /// How often it was given up or came back.
+    /// How often a worker ended without a result.
     #[serde(default)]
     pub failed: u32,
+    /// How often the merge queue sent it back (review comments, conflict, failed check). That is progress.
+    #[serde(default)]
+    pub returned: u32,
+    /// The head commit the job had when it landed.
+    #[serde(default)]
+    pub head: String,
+    /// The commit that put the job on the trunk, empty when unknown.
+    #[serde(default)]
+    pub trunk_commit: String,
 }
 
 impl Job {

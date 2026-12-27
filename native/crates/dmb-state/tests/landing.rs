@@ -12,7 +12,7 @@ use dmb_core::crypto::random_hex;
 use dmb_core::git::git;
 use dmb_state::board::plan::{Job, State};
 use dmb_state::board::Board;
-use dmb_state::landing::{Host, Pull, Queue, Report, Verdict};
+use dmb_state::landing::{Decision, Host, Pull, Queue, Report, Verdict};
 
 fn run(dir: &Path, args: &[&str]) -> String {
     let result = git(dir, &[&["-c", "user.name=t", "-c", "user.email=t@example.com"], args].concat());
@@ -31,6 +31,7 @@ struct Hosting {
     undo_fails: Cell<bool>,
     /// The trunk that the last pull request was opened against.
     target: RefCell<String>,
+    comments: RefCell<Vec<String>>,
 }
 
 impl Hosting {
@@ -54,7 +55,8 @@ impl Host for Hosting {
         Ok(Pull { number: 1, head: head.into(), verdict })
     }
 
-    fn merge(&self, pull: &Pull) -> Result<String, String> {
+    fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String> {
+        assert_eq!(trunk, "main");
         self.latest();
         if let Some(file) = self.meanwhile.take() {
             fs::write(self.clone.0.join(file), "someone else").unwrap();
@@ -64,6 +66,11 @@ impl Host for Hosting {
         run(&self.clone.0, &["merge", "-q", if self.merge_commits.get() { "--no-ff" } else { "--squash" }, "--no-commit", &pull.head]);
         self.merges.set(self.merges.get() + 1);
         Ok(self.push("landed"))
+    }
+
+    fn comment(&self, _: &Pull, text: &str) -> Result<(), String> {
+        self.comments.borrow_mut().push(text.into());
+        Ok(())
     }
 
     fn undo(&self, branch: &str, _title: &str, _why: &str, trunk: &str) -> Result<(), String> {
@@ -80,6 +87,8 @@ struct World {
     host: Hosting,
     board: Board,
     checks: Cell<usize>,
+    /// What the reviewer says about a job. It accepts every other one.
+    findings: HashMap<String, Result<String, String>>,
 }
 
 impl World {
@@ -96,8 +105,8 @@ impl World {
         run(&main.0, &["clone", "-q", &origin.to_string_lossy(), &clone.0.to_string_lossy()]);
         fs::write(clone.0.with_extension("main"), main.0.to_string_lossy().as_bytes()).unwrap();
         let board = Board::open(&main.0).unwrap();
-        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0), undo_fails: Cell::new(false), target: RefCell::default() };
-        Self { origin, main, host, board, checks: Cell::new(0) }
+        let host = Hosting { clone, verdicts: RefCell::default(), meanwhile: RefCell::default(), merge_commits: Cell::new(false), merges: Cell::new(0), undo_fails: Cell::new(false), target: RefCell::default(), comments: RefCell::default() };
+        Self { origin, main, host, board, checks: Cell::new(0), findings: HashMap::new() }
     }
 
     /// A job whose work is one file with this text, committed and marked as built.
@@ -129,7 +138,13 @@ impl World {
             if names.iter().any(|name| name.starts_with("bad")) { return Err("a bad file".into()); }
             if has("x") && has("y") { Err("x and y do not work together".into()) } else { Ok(()) }
         };
-        Queue::open(&mut self.board, &self.host, &check)?.pass()
+        let findings = &self.findings;
+        let review = |job: &Job, _: &str, _: &str| match findings.get(&job.id) {
+            Some(Err(nobody)) => Err(nobody.clone()),
+            Some(Ok(found)) => Ok(Decision { result: Err(found.clone()), news: Some(format!("{}: {found}", job.id)) }),
+            None => Ok(Decision { result: Ok(()), news: None }),
+        };
+        Queue::open(&mut self.board, &self.host, &check)?.reviewed_by(Some(&review)).pass()
     }
 
     fn trunk_files(&self) -> Vec<String> {
@@ -158,6 +173,19 @@ fn good_jobs_land_together_after_one_check() {
     assert_eq!(world.job("a").state, State::Landed);
     assert!(!world.main.0.join(".worktrees/a").exists(), "a landed worktree is cleared away");
     assert_eq!(world.pass(), Report::default());
+}
+
+#[test]
+fn only_what_the_reviewer_accepts_lands() {
+    let mut world = World::new("reviewed");
+    for id in ["a", "b", "c"] { world.built(id, id, "work"); }
+    world.findings = HashMap::from([("b".into(), Ok("b:1 is wrong".into())), ("c".into(), Err("no model can review now".into()))]);
+    let report = world.pass();
+    assert_eq!(report.landed, ["a"], "{report:?}");
+    assert_eq!(report.sent_back, [("b".into(), "b:1 is wrong".into())]);
+    assert_eq!(report.waiting, [("c".into(), "no model can review now".into())]);
+    assert_eq!(world.host.comments.borrow().as_slice(), ["b: b:1 is wrong"]);
+    assert_eq!(world.job("c").state, State::Built);
 }
 
 #[test]
@@ -291,6 +319,36 @@ fn a_single_current_job_also_has_to_pass_the_checks_of_the_queue() {
 }
 
 #[test]
+fn what_the_host_already_tested_is_not_tested_again() {
+    let mut world = World::new("rest");
+    let full = Cell::new(0);
+    let quick = Cell::new(0);
+    let pass = |world: &mut World, verdict: Result<(), String>| {
+        let check = |_: &Path| { full.set(full.get() + 1); Ok(()) };
+        let rest = |_: &Path| { quick.set(quick.get() + 1); verdict.clone() };
+        let report = Queue::open(&mut world.board, &world.host, &check).unwrap().trusting_the_host(Some(&rest)).pass().unwrap();
+        (report.landed, full.replace(0), quick.replace(0))
+    };
+    world.built("alone", "alone", "work");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["alone".to_string()], 0, 1));
+
+    world.built("unsure", "unsure", "work");
+    assert_eq!(pass(&mut world, Err("no".into())), (vec!["unsure".to_string()], 1, 1), "a failure is looked into with the full check");
+
+    world.built("a", "a", "work");
+    world.built("b", "b", "work");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["a".to_string(), "b".to_string()], 1, 0), "nobody tested the two together yet");
+
+    world.built("late", "late", "work");
+    world.host.latest();
+    fs::write(world.host.clone.0.join("z"), "someone else").unwrap();
+    run(&world.host.clone.0, &["add", "-A"]);
+    world.host.push("someone else's change");
+    assert_eq!(pass(&mut world, Ok(())), (vec!["late".to_string()], 1, 0), "the pull request was tested on an older trunk");
+    assert_eq!(world.trunk_files().len(), 6);
+}
+
+#[test]
 fn a_new_default_branch_becomes_the_trunk() {
     let mut world = World::new("renamed");
     world.built("a", "a", "work");
@@ -330,4 +388,103 @@ fn waiting_and_refused_pull_requests_hold_back_nobody_else() {
     assert_eq!(world.job("a").state, State::Built);
     assert_eq!(world.job("b").note, "a review comment");
     assert_eq!(world.host.merges.get(), 1);
+}
+
+impl World {
+    /// A job built on top of the work of another job that has not landed yet.
+    fn built_on(&mut self, id: &str, parent: &str, file: &str, text: &str) {
+        self.board.add(job(id, &[id])).unwrap();
+        self.board.claim(id, 1_000, 600).unwrap().unwrap();
+        run(Path::new(&self.job(id).worktree), &["merge", "-q", &format!("job/{parent}")]);
+        self.finish(id, file, text);
+    }
+
+    fn only(&self, ids: &[&str], verdict: Verdict) {
+        self.host.verdicts.borrow_mut().extend(ids.iter().map(|id| (id.to_string(), verdict.clone())));
+    }
+
+    /// A job `a` that changed the same line twice, and a job `b` on top of it that changes it a third time.
+    fn stacked(name: &str) -> Self {
+        let mut world = World::new(name);
+        world.built("a", "lines.txt", "1\none\n3\n");
+        let a = PathBuf::from(world.job("a").worktree);
+        fs::write(a.join("lines.txt"), "1\ntwo\n3\n").unwrap();
+        world.main.commit(&a);
+        world.built_on("b", "a", "lines.txt", "1\nthree\n3\n");
+        world.only(&["b"], Verdict::Pending("checks run".into()));
+        assert_eq!(world.pass().landed, ["a"]);
+        world
+    }
+
+    fn head(&self, id: &str) -> String { run(Path::new(&self.job(id).worktree), &["rev-parse", "HEAD"]) }
+
+    fn has_trunk(&self, id: &str) -> bool {
+        run(&self.main.0, &["fetch", "-q", "origin"]);
+        git(Path::new(&self.job(id).worktree), &["merge-base", "--is-ancestor", "origin/main", "HEAD"]).code == 0
+    }
+}
+
+#[test]
+fn a_job_built_on_a_landed_job_merges_the_trunk_without_false_conflicts() {
+    let mut world = World::stacked("stacked");
+    world.only(&["b"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (vec!["b"], Vec::<&str>::new()), "{report:?}");
+    let worktree = PathBuf::from(world.job("b").worktree);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n", "its own work is kept");
+    assert!(world.has_trunk("b"));
+    world.host.verdicts.borrow_mut().clear();
+    assert_eq!(world.pass().landed, ["b"]);
+}
+
+#[test]
+fn a_real_conflict_on_top_of_a_landed_job_goes_back_with_the_file_and_leaves_the_worktree_alone() {
+    let mut world = World::stacked("stacked-clash");
+    world.host.latest();
+    fs::write(world.host.clone.0.join("lines.txt"), "1\ntheirs\n3\n").unwrap();
+    run(&world.host.clone.0, &["add", "-A"]);
+    world.host.push("someone else's change");
+    let before = world.head("b");
+    world.only(&["b"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (Vec::<&str>::new(), vec!["b"]), "{report:?}");
+    assert!(world.job("b").note.contains("in lines.txt"), "{}", world.job("b").note);
+    let worktree = PathBuf::from(world.job("b").worktree);
+    assert_eq!(world.head("b"), before);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n");
+    assert_eq!(run(&worktree, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_chain_of_two_landed_jobs_is_merged_around() {
+    let mut world = World::new("chain");
+    world.built("a", "lines.txt", "1\none\n3\n");
+    let a = PathBuf::from(world.job("a").worktree);
+    fs::write(a.join("lines.txt"), "1\ntwo\n3\n").unwrap();
+    world.main.commit(&a);
+    world.built_on("b", "a", "b", "work");
+    world.built_on("c", "b", "lines.txt", "1\nthree\n3\n");
+    world.only(&["b", "c"], Verdict::Pending("checks run".into()));
+    assert_eq!(world.pass().landed, ["a"]);
+    world.host.verdicts.borrow_mut().remove("b");
+    assert_eq!(world.pass().landed, ["b"]);
+    world.only(&["c"], Verdict::Conflicts);
+    let report = world.pass();
+    assert_eq!((ids(&report.waiting), ids(&report.sent_back)), (vec!["c"], Vec::<&str>::new()), "{report:?}");
+    assert!(world.has_trunk("c"));
+    let worktree = PathBuf::from(world.job("c").worktree);
+    assert_eq!(fs::read_to_string(worktree.join("lines.txt")).unwrap(), "1\nthree\n3\n");
+    assert!(worktree.join("b").is_file());
+}
+
+#[test]
+fn a_board_from_before_the_landed_heads_were_kept_still_loads() {
+    let mut world = World::new("old-board");
+    world.built("a", "a", "work");
+    let mut value = serde_json::to_value(world.job("a")).unwrap();
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("head");
+    fields.remove("trunk_commit");
+    let old: Job = serde_json::from_value(value).unwrap();
+    assert_eq!((old.head.as_str(), old.trunk_commit.as_str()), ("", ""));
 }

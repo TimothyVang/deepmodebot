@@ -7,9 +7,12 @@ use dmb_core::load::{directory, take, Kind, Machine};
 use dmb_core::process::shell;
 
 use super::github::{GitHub, Reviewer};
+use super::review::ModelReview;
 use super::{Queue, Report};
 use crate::board::plan::settled;
+use crate::board::plan::Job;
 use crate::board::Board;
+use crate::work::agent::Worker;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 
@@ -21,9 +24,15 @@ the trunk. Asks no one.
 
   --watch                 Keep going until every job has landed or is set aside
   --check COMMAND         What must pass before a merge (default: dmb gate ci run --cached)
+  --rest COMMAND          What to run instead of --check for a job that is alone and holds the newest
+                          trunk. The checks of its pull request already ran on the same files, so
+                          name only what they leave out. Without it everything is checked again
   --reviewer LOGIN[=ASK]  Wait for this account's review of the exact commit. ASK is a comment that
                           asks it to look again after a push. May be given more than once.
-  --no-review             Merge on passing checks alone. One of these two must be given
+  --review-model MODEL    Let this model, PROVIDER/MODEL, review each change through omp, and send the
+                          job back with what it finds. Needs no outside account. Given more than
+                          once, the next model takes over when one cannot answer
+  --no-review             Merge on passing checks alone. One of these three must be given
   --root DIR              Any folder of the repository (default: .)
   --json                  Print each pass as one line of JSON";
 
@@ -32,31 +41,44 @@ struct Options {
     watch: bool,
     json: bool,
     check: Option<String>,
+    rest: Option<String>,
     reviewers: Vec<Reviewer>,
+    review_models: Vec<Worker>,
     no_review: bool,
 }
 
+fn reviewer(given: &str) -> Result<Reviewer, String> {
+    let (login, ask) = given.split_once('=').map_or((given, None), |(login, ask)| (login, Some(ask.to_string())));
+    if login.is_empty() { Err("--reviewer needs a login".into()) } else { Ok(Reviewer { login: login.into(), ask }) }
+}
+
+impl Options {
+    fn set(&mut self, flag: &str, args: &mut std::slice::Iter<'_, String>) -> Result<(), String> {
+        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or_else(|| format!("{flag} needs a value"));
+        match flag {
+            "--root" => self.root = PathBuf::from(value()?),
+            "--check" => self.check = Some(value()?.clone()),
+            "--rest" => self.rest = Some(value()?.clone()),
+            "--review-model" => self.review_models.push(Worker::model(value()?)?),
+            "--reviewer" => self.reviewers.push(reviewer(value()?)?),
+            _ => return Err(format!("unexpected argument {flag}")),
+        }
+        Ok(())
+    }
+}
+
 fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, reviewers: Vec::new(), no_review: false };
+    let mut options = Options { root: PathBuf::from("."), watch: false, json: false, check: None, rest: None, reviewers: Vec::new(), review_models: Vec::new(), no_review: false };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let mut value = || args.next().filter(|value| !value.starts_with("--")).ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--watch" => options.watch = true,
             "--json" => options.json = true,
             "--no-review" => options.no_review = true,
-            "--root" => options.root = PathBuf::from(value()?),
-            "--check" => options.check = Some(value()?.clone()),
-            "--reviewer" => {
-                let given = value()?;
-                let (login, ask) = given.split_once('=').map_or((given.as_str(), None), |(login, ask)| (login, Some(ask.to_string())));
-                if login.is_empty() { return Err("--reviewer needs a login".into()); }
-                options.reviewers.push(Reviewer { login: login.into(), ask });
-            }
-            _ => return Err(format!("unexpected argument {flag}")),
+            _ => options.set(flag, &mut args)?,
         }
     }
-    if options.reviewers.is_empty() != options.no_review { return Err("say who reviews with --reviewer, or that nobody does with --no-review".into()); }
+    if (options.reviewers.is_empty() && options.review_models.is_empty()) != options.no_review { return Err("say who reviews with --reviewer or --review-model, or that nobody does with --no-review".into()); }
     Ok(options)
 }
 
@@ -97,9 +119,15 @@ fn tell(report: &Report, as_json: bool) -> Result<(), String> {
 
 fn land(options: &Options) -> Result<ExitCode, String> {
     let mut board = Board::open(&options.root)?;
+    // Later this would look like a trunk that fails its own checks.
+    check_command(options.check.as_deref(), board.root())?;
     let host = GitHub::open(board.root(), options.reviewers.clone())?;
     let check = |dir: &Path| run_check(options.check.as_deref(), dir);
-    let mut queue = Queue::open(&mut board, &host, &check)?;
+    let rest = |dir: &Path| run_check(options.rest.as_deref(), dir);
+    let models = ModelReview::new(board.root(), options.review_models.clone());
+    let review = |job: &Job, head: &str, trunk: &str| models.review(job, head, trunk);
+    let mut queue = Queue::open(&mut board, &host, &check)?.trusting_the_host(options.rest.is_some().then_some(&rest))
+        .reviewed_by((!options.review_models.is_empty()).then_some(&review));
     let mut last = None;
     loop {
         let report = queue.pass()?;
@@ -130,9 +158,23 @@ mod tests {
     fn given(args: &[&str]) -> Result<Options, String> { parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()) }
 
     #[test]
+    fn a_project_that_names_no_checks_is_told_at_once() {
+        let root = std::env::temp_dir().join(format!("dmb-land-{}", dmb_core::crypto::random_hex(6)));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(dmb_core::git::git(&root, &["init", "-q"]).code == 0);
+        let mut options = given(&["--no-review"]).unwrap_or_else(|error| panic!("{error}"));
+        options.root = root.clone();
+        assert!(land(&options).unwrap_err().contains("--check"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn merging_without_a_review_has_to_be_said() {
         assert!(given(&["--watch"]).is_err());
         assert!(given(&["--no-review", "--reviewer", "someone"]).is_err());
+        assert!(given(&["--no-review", "--review-model", "a/b"]).is_err());
+        assert!(given(&["--review-model", "b"]).is_err());
+        assert!(given(&["--review-model", "a/b", "--reviewer", "someone"]).is_ok_and(|options| options.review_models.len() == 1));
         assert!(given(&["--no-review"]).is_ok_and(|options| options.reviewers.is_empty()));
         let options = given(&["--reviewer", "bot=@bot review", "--reviewer", "other"]).unwrap_or_else(|error| panic!("{error}"));
         let asks: Vec<_> = options.reviewers.iter().map(|reviewer| (reviewer.login.as_str(), reviewer.ask.as_deref())).collect();

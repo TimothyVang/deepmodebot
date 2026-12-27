@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "every step resends the start text of 44 thousand tokens and the queue ran the full suite a second time on files GitHub had tested",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/cli.rs",
+      "native/crates/dmb-state/src/work.rs",
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/work/cli.rs",
+      "native/crates/dmb-state/tests/landing.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md",
+      "test/work-models.test.mjs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "b123b4e731d470fbc4b48fcdb32501dca15e130e64d5b9c995b9c19a0aaddb3f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "workers start small, a cheap model goes first, each try has a token limit, and the queue does not repeat what the pull request tested"
+  },
+  "name": "every step resends the start text of 44 thousand tokens and the queue ran the full suite a second time on files GitHub had tested",
+  "opened_round": 1,
+  "problem_id": "P-3edb08a3",
+  "proposal_id": "r1-s1-b123b4e731",
+  "schema_version": 1
+}

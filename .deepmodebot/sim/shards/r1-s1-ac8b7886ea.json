@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "a repository path with shell syntax would have been run as a command",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/work/agent.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "ac8b7886ea367b10ec82b7847b2f869f55ad945aa5be8b5702ad1e0ba3e0ce60",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "quote the paths of a worker's command for the shell"
+  },
+  "name": "a repository path with shell syntax would have been run as a command",
+  "opened_round": 1,
+  "problem_id": "P-e962c94f",
+  "proposal_id": "r1-s1-ac8b7886ea",
+  "schema_version": 1
+}

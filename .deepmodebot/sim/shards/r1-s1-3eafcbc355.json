@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "The review step made the pass of the queue and the reading of its options harder to follow than before.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/cli.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 97,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "3eafcbc355dc0d61c714ad63c94abc9cf9fd2ecb05a533f89bd59115506395f9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 97,
+    "what": "The review of a job became one step that turns a ready pull request into a final verdict."
+  },
+  "name": "The review step made the pass of the queue and the reading of its options harder to follow than before.",
+  "opened_round": 1,
+  "problem_id": "P-9a6150c6",
+  "proposal_id": "r1-s1-3eafcbc355",
+  "schema_version": 1
+}
