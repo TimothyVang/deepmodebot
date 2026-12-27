@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::stdout;
 use crate::board::plan::Job;
-use crate::work::agent::{used, Role, Worker};
+use crate::work::agent::{Meter, Role, Worker};
 
 const LONGEST: Duration = Duration::from_secs(20 * 60);
 /// A usage limit does not end within seconds, and every try may cost tokens.
@@ -146,7 +146,7 @@ impl ModelReview {
             thread::sleep(Duration::from_millis(250));
         };
         drop(agent);
-        let spent = used(&sessions);
+        let spent = Meter::default().read(&sessions);
         eprintln!("land: {} read {} with {} thousand tokens in {} steps", model.name(), job.id, spent.tokens / 1_000, spent.steps);
         let answer = String::from_utf8_lossy(&fs::read(&answer).map_err(text)?).into_owned();
         if status.success() { return Ok(answer); }

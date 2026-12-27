@@ -163,6 +163,18 @@ impl Drop for World {
 fn ids(pairs: &[(String, String)]) -> Vec<&str> { pairs.iter().map(|(id, _)| id.as_str()).collect() }
 
 #[test]
+fn an_idle_queue_does_not_need_the_remote_but_a_built_job_does() {
+    let mut world = World::new("idle");
+    world.board.add(job("a", &["a"])).unwrap();
+    world.board.claim("a", 1_000, 600).unwrap().unwrap();
+    run(&world.main.0, &["remote", "set-url", "origin", "missing.git"]);
+    assert_eq!(world.pass(), Report::default());
+    world.finish("a", "a", "work");
+    assert!(world.try_pass().is_err());
+    assert_eq!(world.job("a").state, State::Built);
+}
+
+#[test]
 fn good_jobs_land_together_after_one_check() {
     let mut world = World::new("together");
     for id in ["a", "b", "c"] { world.built(id, id, "work"); }

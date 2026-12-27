@@ -13,7 +13,7 @@ use dmb_core::paths::ensure_scratch_dir;
 use dmb_core::process::shell;
 use dmb_core::time::now_unix_secs;
 
-use super::agent::{choose, used, Role, Worker};
+use super::agent::{choose, Meter, Role, Worker};
 use super::{has_work, step, Failure, Step};
 use crate::board::plan::{Job, State};
 use crate::board::Board;
@@ -101,7 +101,7 @@ fn last_line(log: &Path) -> String {
 }
 
 /// Waits for the agent within its limits, and tells the board every minute that it is alive.
-fn watch(options: &Options, agent: &mut LeasedChild, board: &mut Board, job: &Job, owner: &str, sessions: &Path) -> Result<ExitStatus, Failure> {
+fn watch(options: &Options, agent: &mut LeasedChild, board: &mut Board, job: &Job, owner: &str, sessions: &Path, meter: &mut Meter) -> Result<ExitStatus, Failure> {
     let end = Instant::now() + Duration::from_secs(options.minutes * 60);
     let (mut beat, mut count) = (Instant::now(), Instant::now());
     loop {
@@ -109,7 +109,7 @@ fn watch(options: &Options, agent: &mut LeasedChild, board: &mut Board, job: &Jo
         if Instant::now() > end { return Err(Failure::NotDone(format!("it took longer than {} minutes", options.minutes))); }
         if count.elapsed() > COUNT_EVERY {
             count = Instant::now();
-            let tokens = used(sessions).tokens;
+            let tokens = meter.read(sessions).tokens;
             if tokens > options.tokens { return Err(Failure::NotDone(format!("it used {} thousand tokens, and {} are allowed", tokens / 1_000, options.tokens / 1_000))); }
         }
         if beat.elapsed() > BEAT_EVERY {
@@ -137,9 +137,10 @@ fn run_agent(options: &Options, worker: &Worker, logs: &Path, lock: &File, owner
         // An agent that ends at once closes its input. Its exit status says more than this error.
         let _ = stdin.write_all(brief.as_bytes());
     }
-    let status = watch(options, &mut agent, &mut board, job, owner, &sessions)?;
+    let mut meter = Meter::default();
+    let status = watch(options, &mut agent, &mut board, job, owner, &sessions, &mut meter)?;
     drop(agent);
-    let used = used(&sessions);
+    let used = meter.read(&sessions);
     if used.steps > 0 { println!("{}: {} used {} thousand tokens in {} steps", job.id, worker.name(), used.tokens / 1_000, used.steps); }
     if !status.success() {
         let why = format!("the agent failed ({status}): {}", last_line(&log));

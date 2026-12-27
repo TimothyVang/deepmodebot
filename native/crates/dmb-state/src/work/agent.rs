@@ -1,9 +1,11 @@
 //! The AI workers that `dmb work` can start, and what they use.
 
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde::Deserialize;
 
 /// How a worker is started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,7 +20,7 @@ pub enum Worker {
 pub enum Role { Build, Review }
 
 /// Every step sends the whole conversation again, so what a worker starts with is paid for at each one.
-const LEAN: &str = "--no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools";
+const LEAN: &str = "--offline --no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools";
 const PROMPT: &str = "You are a careful software engineer who works alone in a Git worktree. Every step sends the whole conversation again: do several things in one step, read only the lines you need and keep the output of commands short.";
 const REVIEW: &str = "You review one change before it is merged without any person looking at it. Look for what is really wrong: wrong results, lost data, security holes, races, broken callers, weakened tests, and parts of the job that are missing. Check a suspicion in the code before you report it, several places in one step. Leave out style, taste and what might matter one day. Write one line per finding: path:line, what goes wrong, and when. Write nothing about what is right. End with a line that says only VERDICT: PASS or, if there is a finding, VERDICT: CHANGES";
 /// Makes omp sum up its conversation early.
@@ -72,29 +74,100 @@ pub struct Use {
     pub steps: u64,
 }
 
-/// What the sessions in this folder have used so far. Text that was sent again counts each time.
-pub fn used(sessions: &Path) -> Use {
-    let mut sum = Use::default();
-    for entry in fs::read_dir(sessions).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let inner = used(&path);
-            sum = Use { tokens: sum.tokens + inner.tokens, steps: sum.steps + inner.steps };
-        } else if path.extension().is_some_and(|kind| kind == "jsonl") {
-            let text = fs::read(&path).unwrap_or_default();
-            for line in text.split(|byte| *byte == b'\n') {
-                let Some(spent) = serde_json::from_slice::<Value>(line).ok().and_then(|line| line.pointer("/message/usage").cloned()) else { continue };
-                sum.steps += 1;
-                sum.tokens += ["input", "cacheRead", "cacheWrite", "output"].iter().filter_map(|kind| spent[kind].as_u64()).sum::<u64>();
+#[derive(Deserialize)]
+struct Entry { message: Message }
+
+#[derive(Deserialize)]
+struct Message { usage: Usage }
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Usage { input: u64, output: u64, cache_read: u64, cache_write: u64 }
+
+#[derive(Default)]
+struct Transcript {
+    offset: u64,
+    spent: Use,
+}
+
+impl Transcript {
+    fn update(&mut self, path: &Path, size: u64, line: &mut Vec<u8>) -> std::io::Result<Use> {
+        if size < self.offset { *self = Self::default(); }
+        if size == self.offset { return Ok(self.spent); }
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut reader = BufReader::new(file);
+        loop {
+            line.clear();
+            let bytes = reader.read_until(b'\n', line)?;
+            if bytes == 0 { return Ok(self.spent); }
+            let mut total = self.spent;
+            if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
+                let u = entry.message.usage;
+                total.steps += 1;
+                total.tokens += u.input + u.output + u.cache_read + u.cache_write;
             }
+            // A writer can be halfway through a record. Only advance past a newline.
+            if !line.ends_with(b"\n") { return Ok(total); }
+            self.spent = total;
+            self.offset += bytes as u64;
         }
     }
-    sum
+}
+
+/// One try has its own directory of append-only omp sessions.
+#[derive(Default)]
+pub struct Meter {
+    files: HashMap<PathBuf, Transcript>,
+    line: Vec<u8>,
+}
+
+impl Meter {
+    pub fn read(&mut self, sessions: &Path) -> Use {
+        let mut sum = Use::default();
+        for entry in fs::read_dir(sessions).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            let spent = if meta.is_dir() {
+                self.read(&path)
+            } else if path.extension().is_some_and(|kind| kind == "jsonl") {
+                let mut file = self.files.remove(&path).unwrap_or_default();
+                let total = file.update(&path, meta.len(), &mut self.line).unwrap_or(file.spent);
+                self.files.insert(path, file);
+                total
+            } else { continue };
+            sum.steps += spent.steps;
+            sum.tokens += spent.tokens;
+        }
+        sum
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_record_is_counted_once_even_across_multiple_budget_checks() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("dmb-meter-{}", dmb_core::crypto::random_hex(6)));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let path = root.join("nested/a.jsonl");
+        let record = r#"{"message":{"usage":{"input":2,"output":3,"cacheRead":5,"cacheWrite":7}}}"#;
+        fs::write(&path, format!("{{}}\n{record}\n{}", &record[..20])).unwrap();
+        let mut meter = Meter::default();
+        assert_eq!(meter.read(&root), Use { steps: 1, tokens: 17 });
+        let append = |part: &str| fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(part.as_bytes()).unwrap();
+        append(&record[20..]);
+        assert_eq!(meter.read(&root), Use { steps: 2, tokens: 34 });
+        append("\n");
+        fs::write(root.join("b.jsonl"), format!("{record}\n")).unwrap();
+        assert_eq!(meter.read(&root), Use { steps: 3, tokens: 51 });
+        assert_eq!(meter.read(&root), Use { steps: 3, tokens: 51 });
+        fs::write(&path, "").unwrap();
+        assert_eq!(meter.read(&root), Use { steps: 1, tokens: 17 });
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_dearer_worker_comes_only_after_a_failure_or_when_the_cheap_one_cannot_work() {

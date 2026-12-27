@@ -252,28 +252,39 @@ impl<'a> Queue<'a> {
     /// Takes every finished job as far as it can go now.
     pub fn pass(&mut self) -> Result<Report, String> {
         let mut report = Report::default();
+        let mut built = self.board.jobs()?.into_iter().filter(|job| job.state == State::Built).peekable();
+        if built.peek().is_none() { return Ok(report); }
         let trunk = fetched_trunk(&self.root)?;
         let mut ready = Vec::new();
-        for job in self.board.jobs()?.into_iter().filter(|job| job.state == State::Built) {
-            let branch = format!("job/{}", job.id);
-            let head = stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-            match self.host.pull(&job, &branch, &head, &trunk.name).map(|pull| self.reviewed(&job, pull, &trunk)) {
-                Ok(pull) => match &pull.verdict {
-                    Verdict::Ready => ready.push(Candidate { job, branch, pull }),
-                    Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
-                    Verdict::Rejected(why) => self.send_back(&job.id, why, &mut report)?,
-                    Verdict::Conflicts => self.merge_trunk_in(&job, &trunk, &mut report)?,
-                    Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, &trunk, &mut report)?,
-                },
-                Err(error) => report.waiting.push((job.id, error)),
-            }
+        for job in built {
+            if let Some(one) = self.candidate(job, &trunk, &mut report)? { ready.push(one); }
         }
-        ready.sort_by_key(|one| (std::cmp::Reverse(one.job.passed_over), one.job.id.clone()));
+        ready.sort_by(|a, b| b.job.passed_over.cmp(&a.job.passed_over).then_with(|| a.job.id.cmp(&b.job.id)));
         if !ready.is_empty() {
             let (good, tested) = self.good_together(&trunk, ready, &mut report)?;
             if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
         }
         Ok(report)
+    }
+
+    fn candidate(&mut self, job: Job, trunk: &Trunk, report: &mut Report) -> Result<Option<Candidate>, String> {
+        let branch = format!("job/{}", job.id);
+        let head = stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
+        let pull = match self.host.pull(&job, &branch, &head, &trunk.name) {
+            Ok(pull) => self.reviewed(&job, pull, trunk),
+            Err(error) => {
+                report.waiting.push((job.id, error));
+                return Ok(None);
+            }
+        };
+        match pull.verdict {
+            Verdict::Ready => return Ok(Some(Candidate { job, branch, pull })),
+            Verdict::Pending(what) => report.waiting.push((job.id, what)),
+            Verdict::Rejected(why) => self.send_back(&job.id, &why, report)?,
+            Verdict::Conflicts => self.merge_trunk_in(&job, trunk, report)?,
+            Verdict::Merged => self.catch_up(Candidate { job, branch, pull }, trunk, report)?,
+        }
+        Ok(None)
     }
 
     /// Lets the review decide about a pull request that is ready in every other way.
