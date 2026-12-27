@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The whole PR diff adds too many branches to parse and forces the queue to repeat the full check suite.",
+    "domain": "deepmodebot",
+    "files": [
+      "native/crates/dmb-state/src/landing/cli.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "253be56c0996961844de7df7f317064039dccb57afd4828282f8442a2ca70d36",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Validate the choice of review method separately from reading the command arguments."
+  },
+  "name": "The whole PR diff adds too many branches to parse and forces the queue to repeat the full check suite.",
+  "opened_round": 1,
+  "problem_id": "P-b19e16de",
+  "proposal_id": "r1-s1-253be56c09",
+  "schema_version": 1
+}

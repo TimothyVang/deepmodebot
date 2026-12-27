@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Without checks a ready job made the queue say that the trunk was broken and ask for a repair that nobody can do.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/landing/cli.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 79,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "750a7293cfc775e2bece874b3111e1829e6a103e0c869ec9501dff987a23c4e4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 79,
+    "what": "dmb land stops at once when a project names no checks, and the reviewer writes only findings."
+  },
+  "name": "Without checks a ready job made the queue say that the trunk was broken and ask for a repair that nobody can do.",
+  "opened_round": 1,
+  "problem_id": "P-bb433684",
+  "proposal_id": "r1-s1-750a7293cf",
+  "schema_version": 1
+}

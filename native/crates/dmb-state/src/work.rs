@@ -1,7 +1,7 @@
 //! Lets AI workers do the jobs of the work board. Each worker takes a job, does it in the job's own
 //! worktree and hands it to the merge queue. What fails goes back, and is set aside after a few tries.
 
-mod agent;
+pub(crate) mod agent;
 pub mod cli;
 
 use std::path::Path;

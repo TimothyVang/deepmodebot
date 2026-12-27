@@ -3,6 +3,7 @@
 
 mod cli;
 mod github;
+mod review;
 
 use std::cell::OnceCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -15,6 +16,7 @@ use crate::board::plan::{Job, State};
 use crate::board::{fetched_trunk, Board, Trunk};
 use crate::warm::warm;
 pub use cli::run_cli;
+pub use review::Decision;
 
 /// A pull request as the host reports it for exactly this commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,12 +45,17 @@ pub trait Host {
     fn pull(&self, job: &Job, branch: &str, head: &str, trunk: &str) -> Result<Pull, String>;
     /// Merges exactly this commit and returns the commit that put it on the trunk.
     fn merge(&self, pull: &Pull, trunk: &str) -> Result<String, String>;
+    /// Leaves a comment for whoever reads the pull request later.
+    fn comment(&self, pull: &Pull, text: &str) -> Result<(), String>;
     /// Merges `branch`, which undoes a merge, without waiting for checks.
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String>;
 }
 
 /// Runs the project's checks in a folder. The error says what failed.
 pub type Check<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+/// Reviews the head of a job against the trunk. An error means that nobody can review it now.
+pub type Review<'a> = &'a dyn Fn(&Job, &str, &str) -> Result<Decision, String>;
 
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Report {
@@ -95,6 +102,7 @@ pub struct Queue<'a> {
     check: Check<'a>,
     /// What is left to check when the host has already tested exactly the result of a merge.
     rest: Option<Check<'a>>,
+    review: Option<Review<'a>>,
     _only: QueueLock,
 }
 
@@ -229,12 +237,15 @@ impl<'a> Queue<'a> {
     pub fn open(board: &'a mut Board, host: &'a dyn Host, check: Check<'a>) -> Result<Self, String> {
         let root = board.root().to_path_buf();
         let only = QueueLock::acquire(&root)?;
-        Ok(Self { root, board, host, check, rest: None, _only: only })
+        Ok(Self { root, board, host, check, rest: None, review: None, _only: only })
     }
 
     /// Runs only `rest` for a job that is alone and holds the newest trunk, because the checks of its
     /// pull request ran on the same files that the merge gives.
     pub fn trusting_the_host(self, rest: Option<Check<'a>>) -> Self { Self { rest, ..self } }
+
+    /// Merges only what `review` accepts, after everything else has passed.
+    pub fn reviewed_by(self, review: Option<Review<'a>>) -> Self { Self { review, ..self } }
 
     pub fn jobs(&self) -> Result<Vec<Job>, String> { self.board.jobs() }
 
@@ -246,7 +257,7 @@ impl<'a> Queue<'a> {
         for job in self.board.jobs()?.into_iter().filter(|job| job.state == State::Built) {
             let branch = format!("job/{}", job.id);
             let head = stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-            match self.host.pull(&job, &branch, &head, &trunk.name) {
+            match self.host.pull(&job, &branch, &head, &trunk.name).map(|pull| self.reviewed(&job, pull, &trunk)) {
                 Ok(pull) => match &pull.verdict {
                     Verdict::Ready => ready.push(Candidate { job, branch, pull }),
                     Verdict::Pending(what) => report.waiting.push((job.id, what.clone())),
@@ -263,6 +274,19 @@ impl<'a> Queue<'a> {
             if !good.is_empty() { self.land(&trunk, good, &tested, &mut report)?; }
         }
         Ok(report)
+    }
+
+    /// Lets the review decide about a pull request that is ready in every other way.
+    fn reviewed(&self, job: &Job, pull: Pull, trunk: &Trunk) -> Pull {
+        let Some(review) = self.review.filter(|_| pull.verdict == Verdict::Ready) else { return pull };
+        let verdict = match review(job, &pull.head, &trunk.commit) {
+            Err(what) => Verdict::Pending(what),
+            Ok(decision) => {
+                if let Some(Err(error)) = decision.news.map(|news| self.host.comment(&pull, &news)) { eprintln!("land: {}: {error}", job.id); }
+                decision.result.map_or_else(Verdict::Rejected, |()| Verdict::Ready)
+            }
+        };
+        Pull { verdict, ..pull }
     }
 
     /// Merges the trunk into the job. Git follows moved files where the host does not, so many conflicts

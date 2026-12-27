@@ -188,6 +188,19 @@ fn still_ready(finding: Finding) -> Result<(), String> {
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum Again { Now, Later, Never }
+
+/// When a workflow run, given as `ATTEMPT STATUS`, can start its checks again. GitHub refuses that while
+/// another check of the run still goes on.
+fn again(state: &str) -> Again {
+    const MOST_ATTEMPTS: u64 = 4;
+    match state.split_once(' ').and_then(|(attempt, status)| Some((attempt.parse::<u64>().ok()?, status))) {
+        Some((attempt, status)) if attempt < MOST_ATTEMPTS => if status == "completed" { Again::Now } else { Again::Later },
+        _ => Again::Never,
+    }
+}
+
 fn merge_method(about: &Value) -> Option<&'static str> {
     [("squashMergeAllowed", "--squash"), ("mergeCommitAllowed", "--merge")].into_iter().find(|(allowed, _)| about[allowed] == true).map(|(_, method)| method)
 }
@@ -233,11 +246,14 @@ impl GitHub {
 
     /// Whether the check never ran because no machine was free. Such a check is started again.
     fn restarted(&self, check: u64, run: u64) -> bool {
-        const MOST_ATTEMPTS: u64 = 4;
         let api = |path: String, jq: &str| self.gh(&["api", &format!("repos/{}/{}/{path}", self.owner, self.name), "--jq", jq]);
         let no_machine = api(format!("check-runs/{check}/annotations"), ".[].message").is_ok_and(|text| text.contains("not acquired by Runner"));
-        no_machine && api(format!("actions/runs/{run}"), ".run_attempt").is_ok_and(|attempt| attempt.parse::<u64>().is_ok_and(|attempt| attempt < MOST_ATTEMPTS))
-            && self.gh(&["run", "rerun", &run.to_string(), "--failed"]).is_ok()
+        if !no_machine { return false; }
+        match api(format!("actions/runs/{run}"), "\"\\(.run_attempt) \\(.status)\"").map_or(Again::Never, |state| again(&state)) {
+            Again::Now => self.gh(&["run", "rerun", &run.to_string(), "--failed"]).is_ok(),
+            Again::Later => true,
+            Again::Never => false,
+        }
     }
 
     fn settle(&self, finding: Finding, pull: &Value, number: u64, head: &str) -> Result<Verdict, String> {
@@ -245,7 +261,7 @@ impl GitHub {
             Finding::Decided(verdict) => Ok(verdict),
             Finding::Failed(failed) => {
                 let real: Vec<&str> = failed.iter().filter(|(check, run, _)| !self.restarted(*check, *run)).map(|(_, _, what)| what.as_str()).collect();
-                Ok(if real.is_empty() { Verdict::Pending("no machine was free for a check, which was started again".into()) } else { Verdict::Rejected(real.join("\n")) })
+                Ok(if real.is_empty() { Verdict::Pending("no machine was free for a check, which is started again".into()) } else { Verdict::Rejected(real.join("\n")) })
             }
             Finding::Unreviewed(at) => {
                 let reviewer = &self.reviewers[at];
@@ -306,6 +322,11 @@ impl Host for GitHub {
         self.merge_now(pull.number, &pull.head)
     }
 
+    fn comment(&self, pull: &Pull, words: &str) -> Result<(), String> {
+        let words: String = words.chars().take(LONGEST_TEXT).collect();
+        self.gh(&["pr", "comment", &pull.number.to_string(), "--body", &words]).map(|_| ())
+    }
+
     fn undo(&self, branch: &str, title: &str, why: &str, trunk: &str) -> Result<(), String> {
         let head = git_stdout(&self.root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).ok_or("the undo branch is missing")?;
         let head = head.trim();
@@ -344,6 +365,14 @@ mod tests {
 
     fn thread(resolved: bool, association: &str, kind: &str, login: &str) -> Value {
         json!([{ "id": "T1", "isResolved": resolved, "comments": { "nodes": [{ "path": "a.rs", "line": 3, "body": "broken", "authorAssociation": association, "author": { "login": login, "__typename": kind } }] } }])
+    }
+
+    #[test]
+    fn a_check_without_a_machine_waits_for_the_rest_of_its_run() {
+        assert_eq!(again("1 in_progress"), Again::Later);
+        assert_eq!(again("1 completed"), Again::Now);
+        assert_eq!(again("4 completed"), Again::Never);
+        assert_eq!(again(""), Again::Never);
     }
 
     #[test]

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Starting two Python processes took longer than three seconds on a busy macOS machine, and the job came back for no fault of its own.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-gate-ci/src/test_ci.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "a94fda64ae2ff05b687258cca2251f968d1a79a0c6e94acc7c6366ff2b4ee191",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "The test that a ready task starts beside a slow one waits up to a minute for it, not three seconds."
+  },
+  "name": "Starting two Python processes took longer than three seconds on a busy macOS machine, and the job came back for no fault of its own.",
+  "opened_round": 1,
+  "problem_id": "P-ef924543",
+  "proposal_id": "r1-s1-a94fda64ae",
+  "schema_version": 1
+}
