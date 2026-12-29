@@ -31,7 +31,7 @@ priv fn wft_inventory(repo:str,root:str) needs { std.sys.Fs } fails { UsageError
 priv fn wft_root() -> str needs { std.sys.Fs,std.sys.Random } fails { UsageError,std.sys.IoError } {
     let repo = local_repo_root("")?
     let nonce = std.sys.Random.bytes(12) ?? { fail UsageError {message:"missing workflow fixture nonce"} }
-    let root = workflow_inside(repo,".scratch/workflow-tests-${std.enc.hex_32(std.crypto.sha256(nonce))}")?
+    let root = workflow_inside(repo,".scratch/workflow-tests-${std.enc.hex_str(nonce.view_of())}")?
     std.sys.Fs.make_dir_all(native_join(repo,".scratch"))?
     std.sys.Fs.create_dir(root)?
     errdefer { std.sys.Fs.remove_tree(root) ?? () }
