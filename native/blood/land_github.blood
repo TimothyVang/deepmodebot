@@ -1,0 +1,379 @@
+namespace dmb
+
+/// The one GraphQL question that answers everything the queue wants to know about a branch.
+priv const LAND_QUERY: str = "query($$owner:String!,$$name:String!,$$branch:String!){repository(owner:$$owner,name:$$name){pullRequests(first:1,states:OPEN,headRefName:$$branch,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url headRefOid baseRefName mergeable isDraft body labels(first:50){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{workflowRun{databaseId}}} ... on StatusContext{context state targetUrl}}}}}}} reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved comments(first:1){nodes{path line body authorAssociation author{login __typename}}}}} comments(last:100){nodes{body author{login}}} reviews(last:100){nodes{state body authorAssociation author{login __typename} commit{oid}}}}}}}"
+/// GitHub refuses a pull request or comment text of more than 65536 characters.
+priv const LAND_LONGEST_TEXT: u64 = 20000
+priv const LAND_MOST_ATTEMPTS: u64 = 4
+priv const LAND_CHECKS: str = "commits/nodes/0/commit/statusCheckRollup/contexts"
+
+/// Someone who has to review a commit before it is merged, and the comment that asks them to.
+priv struct LandReviewer { login: str, ask: Option<str> }
+
+priv struct LandGitHub {
+    root: str,
+    owner: str,
+    name: str,
+    reviewers: Vec<LandReviewer>,
+    /// The `gh pr merge` flag that this repository allows.
+    method: str,
+    /// Whether the repository has workflows, so that no checks means "not started yet".
+    expects_checks: bool,
+}
+
+priv struct LandFailedCheck { check: u64, run: u64, what: str }
+
+priv enum LandFinding {
+    Decided { verdict: LandVerdict },
+    Failed { checks: Vec<LandFailedCheck> },
+    /// The position of the first reviewer who has not looked at this commit.
+    Unreviewed { at: u64 },
+}
+
+priv enum LandAgain { Now, Later, Never }
+
+/// The value at a `/`-separated path, or null.
+priv fn land_at(value: std.json.Value, path: str) -> std.json.Value {
+    let cur = value.clone()
+    for part in path.split("/") {
+        if cur is .List { items } {
+            let at = std.num.parse_u64(part) ?? { return .Null }
+            if at >= items.len() { return .Null }
+            cur = items[at].clone()
+        } else {
+            cur = cur.get(part) ?? { return .Null }
+        }
+    }
+    cur
+}
+
+priv fn land_nodes(value: std.json.Value, path: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if land_at(value,path) is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }
+    out
+}
+
+priv fn land_text(value: std.json.Value, path: str) -> str {
+    if land_at(value,path) is .Str { value } { value.clone() } else { "" }
+}
+
+priv fn land_true(value: std.json.Value, path: str) -> bool { land_at(value,path) == (.Bool { value:true }) }
+
+priv fn land_number(value: std.json.Value, path: str) -> Option<u64> {
+    let found = land_at(value,path)
+    if found is .Number { .. } { .Some(std.num.parse_u64(found.encode()) ?? { return .None }) } else { .None }
+}
+
+/// GitHub names the same bot with and without `[bot]`.
+priv fn land_same_login(a: str, b: str) -> bool { land_plain_login(a) == land_plain_login(b) }
+
+priv fn land_plain_login(login: str) -> str {
+    let plain = std.text.ascii_lower_str(login)
+    while plain.ends_with("[bot]") { plain = plain[0..plain.len()-5].clone() }
+    plain
+}
+
+/// The mark that shows that the reviewers were asked to look at a commit.
+priv fn land_asked(head: str) -> str { "<!-- dmb-land $head -->" }
+
+/// Whether the words of this author may stop a merge or reach a worker.
+priv fn land_trusted(entry: std.json.Value, reviewers: Vec<LandReviewer>) -> bool {
+    if ci_in(["OWNER","MEMBER","COLLABORATOR"],land_text(entry,"authorAssociation")) || land_text(entry,"author/__typename") == "Bot" { return true }
+    let login = land_text(entry,"author/login")
+    for reviewer in reviewers { if land_same_login(reviewer.login,login) { return true } }
+    false
+}
+
+/// The reviews that ask for changes on this commit and were not taken back.
+priv fn land_refusals(pull: std.json.Value, head: str, reviewers: Vec<LandReviewer>) -> Vec<str> {
+    let last = Map.new<str,std.json.Value>()
+    for review in land_nodes(pull,"reviews/nodes") {
+        let decides = ci_in(["APPROVED","CHANGES_REQUESTED","DISMISSED"],land_text(review,"state"))
+        if decides && land_text(review,"commit/oid") == head && land_trusted(review,reviewers) {
+            last.insert(land_text(review,"author/login"),review.clone())
+        }
+    }
+    let logins: Vec<str> = []
+    for login in last.keys() { logins.push(login.clone()) }
+    logins.sort()
+    let out: Vec<str> = []
+    for login in logins {
+        let review = last.get(login) ?? { continue }
+        if land_text(review,"state") == "CHANGES_REQUESTED" { out.push("$login asks for changes: ${land_text(review,"body")}") }
+    }
+    out
+}
+
+priv fn land_open_findings(pull: std.json.Value, reviewers: Vec<LandReviewer>) -> Vec<str> {
+    let out: Vec<str> = []
+    for thread in land_nodes(pull,"reviewThreads/nodes") {
+        if land_at(thread,"isResolved") != (.Bool { value:false }) { continue }
+        let comments = land_nodes(thread,"comments/nodes")
+        if comments.is_empty() || !land_trusted(comments[0],reviewers) { continue }
+        let line = land_at(comments[0],"line").encode()
+        out.push("Thread ${land_text(thread,"id")}, ${land_text(comments[0],"path")}:$line ${land_text(comments[0],"body")}")
+    }
+    out
+}
+
+priv fn land_how_to_answer(pull: std.json.Value, findings: Vec<str>) -> str {
+    let url = land_text(pull,"url")
+    let all = std.text.join(findings,"\n\n")
+    "open review comments on $url; fix or answer each one and resolve it. A comment that is already dealt with still has to be resolved, or the job comes back.\nAnswer a thread:  gh api graphql -f query='mutation($$id:ID!,$$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$$id,body:$$body}){comment{id}}}' -f id=THREAD -f body='TEXT'\nResolve a thread: gh api graphql -f query='mutation($$id:ID!){resolveReviewThread(input:{threadId:$$id}){thread{isResolved}}}' -f id=THREAD\n$all"
+}
+
+/// What keeps a pull request back before its checks and reviews matter.
+/// Just after another merge GitHub forgets for a while whether this one conflicts; `tested` says the queue knows.
+priv fn land_obstacle(pull: std.json.Value, head: str, trunk: str, tested: bool) -> Option<LandVerdict> {
+    if land_text(pull,"headRefOid") != head { return .Some(.Pending { what:"GitHub has not seen the newest commit yet" }) }
+    if land_true(pull,"isDraft") { return .Some(.Pending { what:"the pull request is a draft" }) }
+    for label in land_nodes(pull,"labels/nodes") {
+        if ci_in(["hold","on hold","do not merge","do-not-merge","needs-human"],std.text.ascii_lower_str(land_text(label,"name"))) {
+            return .Some(.Pending { what:"a label holds the pull request" })
+        }
+    }
+    let base = land_text(pull,"baseRefName")
+    if base != trunk { return .Some(.Rejected { why:"its pull request goes into $base instead of $trunk; change its base" }) }
+    let mergeable = land_text(pull,"mergeable")
+    if mergeable == "MERGEABLE" || (tested && mergeable == "UNKNOWN") { .None }
+    else if mergeable == "CONFLICTING" { .Some(.Conflicts) }
+    else { .Some(.Pending { what:"GitHub is still working out whether it can be merged" }) }
+}
+
+/// The failed checks, and the names of those that still run.
+priv fn land_check_results(checks: Vec<std.json.Value>) -> (Vec<LandFailedCheck>,Vec<str>) {
+    let failed: Vec<LandFailedCheck> = []
+    let running: Vec<str> = []
+    for check in checks {
+        let modern = land_at(check,"name") is .Str { .. }
+        let name = land_text(check,if modern { "name" } else { "context" })
+        let link = land_text(check,if modern { "detailsUrl" } else { "targetUrl" })
+        let result = if land_text(check,"status") == "COMPLETED" { land_text(check,"conclusion") } else if modern { "PENDING" } else { land_text(check,"state") }
+        if ci_in(["SUCCESS","NEUTRAL","SKIPPED"],result) { continue }
+        if ci_in(["PENDING","EXPECTED",""],result) { running.push(name) }
+        else {
+            failed.push(LandFailedCheck {
+                check:land_number(check,"databaseId") ?? 0,
+                run:land_number(check,"checkSuite/workflowRun/databaseId") ?? 0,
+                what:"the check $name failed: $link",
+            })
+        }
+    }
+    (failed,running)
+}
+
+/// Whether a reviewer's comment says that the review of `head` is finished.
+priv fn land_tells_of_review(body: str, head: str) -> bool {
+    let mark = "<!-- codex-review-state:v1 "
+    let at = body.find(mark) ?? { return body.contains(head[0..std.num.min<u64>(10,head.len())]) }
+    let rest = body[at+mark.len()..body.len()].clone()
+    let end = rest.find(" -->") ?? { return false }
+    let state = std.json.decode<std.json.Value>(rest[0..end].clone()) ?? { return false }
+    land_text(state,"code_review/commit_sha") == head && land_text(state,"code_review/status") == "completed"
+}
+
+priv fn land_has_reviewed(pull: std.json.Value, head: str, reviewer: LandReviewer) -> bool {
+    for review in land_nodes(pull,"reviews/nodes") {
+        if land_same_login(reviewer.login,land_text(review,"author/login")) && land_text(review,"commit/oid") == head { return true }
+    }
+    for comment in land_nodes(pull,"comments/nodes") {
+        if land_same_login(reviewer.login,land_text(comment,"author/login")) && land_tells_of_review(land_text(comment,"body"),head) { return true }
+    }
+    false
+}
+
+priv fn land_judge_pull(pull: std.json.Value, head: str, trunk: str, reviewers: Vec<LandReviewer>, expects_checks: bool, tested: bool = false) -> LandFinding {
+    if land_obstacle(pull,head,trunk,tested) is .Some(verdict) { return .Decided { verdict:verdict.clone() } }
+    let findings = land_open_findings(pull,reviewers)
+    for refusal in land_refusals(pull,head,reviewers) { findings.push(refusal.clone()) }
+    if !findings.is_empty() { return .Decided { verdict:.Rejected { why:land_how_to_answer(pull,findings) } } }
+    if land_true(pull,"reviewThreads/pageInfo/hasNextPage") || land_true(pull,"$LAND_CHECKS/pageInfo/hasNextPage") {
+        return .Decided { verdict:.Pending { what:"it has more than 100 checks or review threads, which is more than this queue reads" } }
+    }
+    let checks = land_nodes(pull,"$LAND_CHECKS/nodes")
+    if checks.is_empty() && expects_checks { return .Decided { verdict:.Pending { what:"no check has started yet" } } }
+    let (failed,running) = land_check_results(checks)
+    if !failed.is_empty() { return .Failed { checks:failed } }
+    if !running.is_empty() { return .Decided { verdict:.Pending { what:"checks still run: ${std.text.join(running,", ")}" } } }
+    let at: u64 = 0
+    for reviewer in reviewers {
+        if !land_has_reviewed(pull,head,reviewer) { return .Unreviewed { at } }
+        at += 1
+    }
+    .Decided { verdict:.Ready }
+}
+
+/// Why a pull request that was ready may no longer be merged, or nothing.
+priv fn land_no_longer_ready(finding: LandFinding) -> Option<str> {
+    match finding {
+        .Failed { checks } => {
+            let all: Vec<str> = []
+            for check in checks { all.push(check.what.clone()) }
+            .Some("not merged, because meanwhile: ${std.text.join(all,"\n")}")
+        }
+        .Unreviewed { .. } => .Some("not merged, because it is no longer ready: a review is missing")
+        .Decided { verdict } => match verdict {
+            .Ready => .None
+            .Pending { what } => .Some("not merged, because meanwhile: $what")
+            .Rejected { why } => .Some("not merged, because meanwhile: $why")
+            .Conflicts => .Some("not merged, because it is no longer ready: it conflicts with the trunk")
+            .Merged => .Some("not merged, because it is no longer ready: it was merged already")
+        }
+    }
+}
+
+/// Whether a run given as `ATTEMPT STATUS` may be started once more.
+priv fn land_again(state: str) -> LandAgain {
+    let at = state.find(" ") ?? { return .Never }
+    let attempt = std.num.parse_u64(state[0..at]) ?? { return .Never }
+    if attempt >= LAND_MOST_ATTEMPTS { .Never }
+    else if state[at+1..state.len()] == "completed" { .Now }
+    else { .Later }
+}
+
+priv fn land_merge_method(about: std.json.Value) -> Option<str> {
+    if land_true(about,"squashMergeAllowed") { .Some("--squash") }
+    else if land_true(about,"mergeCommitAllowed") { .Some("--merge") }
+    else { .None }
+}
+
+priv fn land_answer(text: str) -> std.json.Value fails { DbError } {
+    std.json.decode<std.json.Value>(text) ?? { fail DbError { message:"unreadable answer from GitHub" } }
+}
+
+priv fn land_gh(root: str, args: Vec<str>) -> str needs { std.sys.Process } fails { DbError } {
+    let cmd = std.sys.command("gh")
+    cmd.cwd = root.clone()
+    for arg in args { cmd.args.push(arg.clone()) }
+    let what = std.text.join(args.slice(0,std.num.min<u64>(2,args.len())),"\u{20}")
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { fail DbError { message:"gh $what: ${output.stderr.trim()}" } }
+        std.sys.IoError { kind,.. } => { fail DbError { message:"gh $what: ${gate_map_error(kind)}" } }
+    }
+    output.stdout.trim().clone()
+}
+
+/// Connects to the GitHub repository of `root` through the user's own `gh`.
+priv fn land_github(root: str, reviewers: Vec<LandReviewer>) -> LandGitHub needs { std.sys.Process } fails { DbError } {
+    let about = land_answer(land_gh(root,["repo","view","--json","nameWithOwner,squashMergeAllowed,mergeCommitAllowed"])?)?
+    let full = land_text(about,"nameWithOwner")
+    let at = full.find("/") ?? { fail DbError { message:"gh does not know this repository" } }
+    let method = land_merge_method(about) ?? { fail DbError { message:"this repository allows neither squash nor merge commits, and a rebased pull request cannot be undone as one" } }
+    let files = git_text(root,["ls-files","--",".github/workflows"]) ?? ""
+    LandGitHub {
+        root:root.clone(),
+        owner:full[0..at].clone(),
+        name:full[at+1..full.len()].clone(),
+        reviewers:reviewers.clone(),
+        method,
+        expects_checks:!files.trim().is_empty(),
+    }
+}
+
+priv fn land_push(hub: LandGitHub, commit: str, branch: str) needs { std.sys.Process } fails { DbError } {
+    let (ok,_,err) = coverage_git(hub.root,["push","-q","origin","$commit:refs/heads/$branch"])
+    if !ok { fail DbError { message:"cannot push $branch: ${err.trim()}" } }
+}
+
+priv fn land_open_pull(hub: LandGitHub, branch: str) -> Option<std.json.Value> needs { std.sys.Process } fails { DbError } {
+    let answer = land_answer(land_gh(hub.root,["api","graphql","-f","query=$LAND_QUERY","-F","owner=${hub.owner}","-F","name=${hub.name}","-f","branch=$branch"])?)?
+    let found = land_nodes(answer,"data/repository/pullRequests/nodes")
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// The merged pull request of a branch at exactly this commit.
+priv fn land_was_merged(hub: LandGitHub, branch: str, head: str, trunk: str) -> Option<u64> needs { std.sys.Process } fails { DbError } {
+    let answer = land_answer(land_gh(hub.root,["pr","list","--head",branch.clone(),"--base",trunk.clone(),"--state","merged","--limit","20","--json","number,headRefOid"])?)?
+    if answer is .List { items } {
+        for i in 0..items.len() { if land_text(items[i],"headRefOid") == head { return land_number(items[i],"number") } }
+    }
+    .None
+}
+
+priv fn land_create(hub: LandGitHub, branch: str, trunk: str, title: str, body: str) needs { std.sys.Process } fails { DbError } {
+    let _ = land_gh(hub.root,["pr","create","--head",branch.clone(),"--base",trunk.clone(),"--title",title.clone(),"--body",body.clone()])?
+}
+
+priv fn land_api(hub: LandGitHub, path: str, jq: str) -> str needs { std.sys.Process } {
+    land_gh(hub.root,["api","repos/${hub.owner}/${hub.name}/$path","--jq",jq.clone()]) catch { DbError { .. } => "" }
+}
+
+/// Starts a check again that failed only because no machine was free for it.
+priv fn land_restarted(hub: LandGitHub, check: u64, run: u64) -> bool needs { std.sys.Process } {
+    if !land_api(hub,"check-runs/$check/annotations",".[].message").contains("not acquired by Runner") { return false }
+    match land_again(land_api(hub,"actions/runs/$run","\"\\(.run_attempt) \\(.status)\"")) {
+        .Now => (try land_gh(hub.root,["run","rerun","$run","--failed"])) is .Ok(_)
+        .Later => true
+        .Never => false
+    }
+}
+
+priv fn land_settle(hub: LandGitHub, finding: LandFinding, pull: std.json.Value, number: u64, head: str) -> LandVerdict needs { std.sys.Process } fails { DbError } {
+    match finding {
+        .Decided { verdict } => verdict.clone()
+        .Failed { checks } => {
+            let real: Vec<str> = []
+            for failed in checks { if !land_restarted(hub,failed.check,failed.run) { real.push(failed.what.clone()) } }
+            if real.is_empty() { .Pending { what:"no machine was free for a check, which is started again" } }
+            else { .Rejected { why:std.text.join(real,"\n") } }
+        }
+        .Unreviewed { at } => {
+            let reviewer = hub.reviewers[at].clone()
+            let mark = land_asked(head)
+            let known = land_text(pull,"body").contains(mark)
+            for comment in land_nodes(pull,"comments/nodes") { if land_text(comment,"body").contains(mark) { known = true } }
+            if !known && reviewer.ask is .Some(ask) {
+                let _ = land_gh(hub.root,["pr","comment","$number","--body","$ask\n\n$mark"])?
+            }
+            .Pending { what:"${reviewer.login} has not reviewed this commit yet" }
+        }
+    }
+}
+
+/// Fails unless the pull request may still be merged this second.
+priv fn land_look_again(hub: LandGitHub, pull: LandPull, trunk: str) needs { std.sys.Process } fails { DbError } {
+    let branch = land_gh(hub.root,["pr","view","${pull.number}","--json","headRefName","--jq",".headRefName"])?
+    let now = land_open_pull(hub,branch)? ?? { fail DbError { message:"its pull request is no longer open" } }
+    let finding = land_judge_pull(now,pull.head,trunk,hub.reviewers,hub.expects_checks,true)
+    if land_no_longer_ready(finding) is .Some(why) { fail DbError { message:why.clone() } }
+}
+
+
+/// Merges, waiting for GitHub where it needs a moment. Returns the commit that is on the trunk now.
+priv fn land_merge_now(hub: LandGitHub, number: u64, head: str) -> str needs { std.sys.Process, std.sys.Clock } fails { DbError } {
+    let problem = ""
+    let waits: Vec<i64> = [0,2000,5000,10000,20000]
+    for wait in waits {
+        if wait > 0 { std.sys.Clock.sleep(std.time.millis(wait)) }
+        let _ = land_gh(hub.root,["pr","merge","$number",hub.method.clone(),"--match-head-commit",head.clone()]) catch {
+            DbError { message } => { problem = message.clone(); "" }
+        }
+        let state = land_gh(hub.root,["pr","view","$number","--json","state,mergeCommit","--jq",".state + \" \" + (.mergeCommit.oid // \"\")"])?
+        if state.starts_with("MERGED ") { return state[7..state.len()].clone() }
+    }
+    fail DbError { message:"GitHub did not merge it: $problem" }
+}
+
+priv fn land_hub_pull(hub: LandGitHub, job: WorkJob, branch: str, head: str, trunk: str) -> LandPull needs { std.sys.Process } fails { DbError } {
+    let there = git_text(hub.root,["rev-parse","-q","--verify","refs/remotes/origin/$branch"]) ?? ""
+    if there.trim() != head { land_push(hub,head,branch)? }
+    let pull = land_open_pull(hub,branch)? ?? {
+        if land_was_merged(hub,branch,head,trunk)? is .Some(number) { return LandPull { number,head:head.clone(),verdict:.Merged } }
+        let commits = git_text(hub.root,["log","--reverse","--no-merges","--format=%B","refs/remotes/origin/$trunk..$head"]) ?? ""
+        let body = "${first_chars(commits.trim(),LAND_LONGEST_TEXT)}\n\nJob `${job.id}` of the work board.\n\n${land_asked(head)}"
+        land_create(hub,branch,trunk,job.title,body)?
+        return LandPull { number:0,head:head.clone(),verdict:.Pending { what:"its pull request was opened now" } }
+    }
+    let number = land_number(pull,"number") ?? { fail DbError { message:"GitHub sent a pull request without a number" } }
+    let finding = land_judge_pull(pull,head,trunk,hub.reviewers,hub.expects_checks)
+    LandPull { number,head:head.clone(),verdict:land_settle(hub,finding,pull,number,head)? }
+}
+
+priv fn land_hub_undo(hub: LandGitHub, branch: str, title: str, why: str, trunk: str) needs { std.sys.Process, std.sys.Clock } fails { DbError } {
+    let found = git_text(hub.root,["rev-parse","--verify","refs/heads/$branch"]) ?? { fail DbError { message:"the undo branch is missing" } }
+    let head = found.trim().clone()
+    land_push(hub,head,branch)?
+    if land_open_pull(hub,branch)? is .None { land_create(hub,branch,trunk,title,why)? }
+    let pull = land_open_pull(hub,branch)? ?? { fail DbError { message:"GitHub did not open the undo pull request" } }
+    let _ = land_merge_now(hub,land_number(pull,"number") ?? 0,head)?
+}

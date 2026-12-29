@@ -1,0 +1,173 @@
+namespace dmb
+
+const LAND_LOOK_EVERY_MS: i64 = 30000
+const LAND_USAGE: str = "Usage: dmb land [OPTIONS]\n\nOpens a pull request for every finished job of the work board, tests the ready ones together, merges\nthose that pass, and sends the others back to the board with the reason. Undoes a merge that breaks\nthe trunk. Asks no one.\n\n  --watch                 Keep going until every job has landed or is set aside\n  --check COMMAND         What must pass before a merge (default: dmb gate ci run --cached)\n  --rest COMMAND          What to run instead of --check for a job that is alone and holds the newest\n                          trunk. The checks of its pull request already ran on the same files, so\n                          name only what they leave out. Without it everything is checked again\n  --reviewer LOGIN[=ASK]  Wait for this account's review of the exact commit. ASK is a comment that\n                          asks it to look again after a push. May be given more than once.\n  --review-model MODEL    Let this model, PROVIDER/MODEL, review each change through omp, and send the\n                          job back with what it finds. Needs no outside account. Given more than\n                          once, the next model takes over when one cannot answer\n  --no-review             Merge on passing checks alone. One of these three must be given\n  --root DIR              Any folder of the repository (default: .)\n  --json                  Print each pass as one line of JSON"
+
+struct LandOptions {
+    root: str,
+    watch: bool,
+    json: bool,
+    check: Option<str>,
+    rest: Option<str>,
+    reviewers: Vec<LandReviewer>,
+    models: Vec<Worker>,
+    no_review: bool,
+}
+
+priv fn land_reviewer(given: str) -> LandReviewer fails { UsageError } {
+    let split = given.find("=") ?? given.len()
+    if split == 0 { fail UsageError { message:"--reviewer needs a login" } }
+    let ask: Option<str> = if split == given.len() { .None } else { .Some(given[split+1..given.len()].clone()) }
+    LandReviewer { login:given[0..split].clone(),ask:ask }
+}
+
+priv fn land_options(args: Vec<str>) -> LandOptions fails { UsageError } {
+    let options = LandOptions { root:".",watch:false,json:false,check:.None,rest:.None,reviewers:[],models:[],no_review:false }
+    let known: Vec<str> = ["--root","--check","--rest","--review-model","--reviewer"]
+    let at: u64 = 0
+    while at < args.len() {
+        let flag = args[at].clone()
+        at += 1
+        match flag {
+            "--watch" => { options.watch = true; continue }
+            "--json" => { options.json = true; continue }
+            "--no-review" => { options.no_review = true; continue }
+            _ => {}
+        }
+        if !ci_in(known,flag) { fail UsageError { message:"unexpected argument $flag" } }
+        if at >= args.len() || args[at].starts_with("--") { fail UsageError { message:"$flag needs a value" } }
+        let value = args[at].clone()
+        at += 1
+        match flag {
+            "--root" => { options.root = value }
+            "--check" => { options.check = .Some(value) }
+            "--rest" => { options.rest = .Some(value) }
+            "--review-model" => { options.models.push(worker_model(value)?) }
+            _ => { options.reviewers.push(land_reviewer(value)?) }
+        }
+    }
+    if (options.reviewers.is_empty() && options.models.is_empty()) != options.no_review {
+        fail UsageError { message:"say who reviews with --reviewer or --review-model, or that nobody does with --no-review" }
+    }
+    options
+}
+
+priv fn land_check_command(custom: Option<str>, dir: str) -> std.sys.Command
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if custom is .Some(command) { return board_shell(dir,command) }
+    if !file_exists(native_join(dir,".deepmodebot/ci.yml")) {
+        fail DbError { message:"the project has no .deepmodebot/ci.yml, so name its checks with --check" }
+    }
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? { fail DbError { message:"cannot find this program" } })
+    cmd.args = ["gate","ci","run","--cached","--root","."]
+    cmd.cwd = dir.clone()
+    cmd
+}
+
+/// What went wrong, or `None` when the check passed.
+priv fn land_run_check(custom: Option<str>, dir: str) -> Option<str>
+    needs { LoadCpu,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
+    let cmd = land_check_command(custom,dir) catch {
+        DbError { message } => { return .Some(message) }
+    }
+    let machine = std.tasks.Tasks.width()
+    let held = load_take(load_directory(),machine,"landing",std.num.max<u64>(1,machine/4),"merge queue") catch {
+        std.sys.IoError { kind,.. } => { return .Some(gate_map_error(kind)) }
+    }
+    defer { load_release(move held) }
+    cmd.env = .Some(load_env(load_limits(held,false)))
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { return .Some("${output.stdout}${output.stderr}") }
+        std.sys.IoError { kind,.. } => { return .Some("cannot start the checks: ${gate_map_error(kind)}") }
+    }
+    .None
+}
+
+priv fn land_first_line(text: str) -> str { (text.lines().get(0) ?? "").clone() }
+
+priv fn land_tell(report: LandReport, as_json: bool) needs { std.sys.Stdio } {
+    if as_json { rules_print(std.json.encode(report)); return }
+    for id in report.landed { rules_print("$id: landed") }
+    for id in report.undone { rules_print("$id: undone, because it broke the trunk") }
+    for pair in report.sent_back { rules_print("${pair[0]}: sent back, ${land_first_line(pair[1])}") }
+    for pair in report.waiting { rules_print("${pair[0]}: waits, ${land_first_line(pair[1])}") }
+    if report.trunk_broken is .Some(broken) {
+        rules_print("The trunk fails its own checks. Its repair is now a job on the board.\n$broken")
+    }
+}
+
+priv layer LandOnGitHub(hub: view LandGitHub): LandHost needs { std.sys.Process,std.sys.Clock } {
+    fn pull(job: WorkJob, branch: str, head: str, trunk: str) -> LandPull fails { DbError } {
+        land_hub_pull(hub,job,branch,head,trunk)?
+    }
+    fn merge(pull: LandPull, trunk: str) -> str fails { DbError } {
+        land_look_again(hub,pull,trunk)?
+        land_merge_now(hub,pull.number,pull.head)?
+    }
+    fn comment(pull: LandPull, text: str) fails { DbError } {
+        let _ = land_gh(hub.root,["pr","comment","${pull.number}","--body",first_chars(text,LAND_LONGEST_TEXT)])?
+    }
+    fn undo(branch: str, title: str, why: str, trunk: str) fails { DbError } {
+        land_hub_undo(hub,branch,title,why,trunk)?
+    }
+}
+
+priv layer LandByCommand(options: view LandOptions, hub: view LandGitHub): LandJudge
+    needs { LoadCpu,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,LandReader } {
+    fn check(dir: str) -> Option<str> { land_run_check(options.check,dir) }
+    fn trusts_host() -> bool { options.rest.is_some() }
+    fn rest(dir: str) -> Option<str> { land_run_check(options.rest,dir) }
+    fn review(job: WorkJob, head: str, trunk: str) -> LandDecision fails { DbError } {
+        if options.models.is_empty() { return LandDecision { news:"",refusal:"" } }
+        land_review(hub.root,job,head,trunk)?
+    }
+}
+
+priv layer LandByModels(options: view LandOptions, hub: view LandGitHub): LandReader
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    fn read(job: WorkJob, folder: str, task: str) -> LandAnswer fails { DbError } {
+        land_ask_models(hub.root,options.models,job,folder,task)?
+    }
+}
+
+priv fn land_until_done(options: LandOptions, board: WorkBoard) -> u8
+    needs { LandHost,LandJudge,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio }
+    fails { DbError } {
+    let last = ""
+    while true {
+        let report = land_pass(board)?
+        let text = std.json.encode(report)
+        if text != last { land_tell(report,options.json) }
+        if !options.watch { return if report.trunk_broken.is_some() { 1 } else { 0 } }
+        if jobs_settled(jobs_read(board.db)?) { return 0 }
+        last = text
+        std.sys.Clock.sleep(std.time.millis(LAND_LOOK_EVERY_MS))
+    }
+    0
+}
+
+priv fn land_run(options: LandOptions) -> u8
+    needs { LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio }
+    fails { DbError } {
+    let board = jobs_open(options.root)?
+    defer { Sqlite.close(board.db) }
+    let _ = land_check_command(options.check,board.root)?
+    let hub = land_github(board.root,options.reviewers)?
+    let lock = land_lock(board.root)?
+    defer { land_unlock(move lock) }
+    std.sys.Fs.remove(land_rest_file(land_review_folder(board.root)?)) ?? ()
+    provide { LandOnGitHub(hub),LandByModels(options,hub),LandByCommand(options,hub) } {
+        land_until_done(options,board)?
+    }
+}
+
+priv fn land_cli(args: Vec<str>) -> u8
+    needs { LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
+    for arg in args { if arg == "--help" || arg == "-h" { rules_print(LAND_USAGE); return 0 } }
+    let options = land_options(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("land: $message\n$LAND_USAGE"); return 2 }
+    }
+    land_run(options) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("land: $message"); 1 }
+    }
+}
