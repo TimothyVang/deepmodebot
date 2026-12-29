@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dn
     let command = entry_command(stem,args)
     if stem == "dmb-net" { return provide { Sqlite,std.Unsafe,std.tasks.PoolTasks } { net_cli(args)? } }
     if stem == "dmb-gate" { return provide { Sqlite, std.Unsafe, std.tasks.PoolTasks,CiMemory,LoadCpu,std.sys.Random.Live,CiVolumes,HostCalendar,BenchHost } { gate_cli(args,true)? } }
-    provide { Sqlite,std.Unsafe,CiMemory,LoadCpu,CiVolumes,HostCalendar,BenchHost,LoopPid,std.sys.Random.Live,std.tasks.PoolTasks } {
+    provide { Sqlite,std.Unsafe,CiMemory,LoadCpu,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid,std.sys.Random.Live,std.tasks.PoolTasks } {
         if stem == "dmb-studio" { studio_entry(command,args)? }
         else { dispatch_cli(command,args,false)? }
     }

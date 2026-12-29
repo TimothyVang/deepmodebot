@@ -1,0 +1,199 @@
+namespace dmb
+
+/// `.deepmodebot/world.json`: how to start, probe and reset copies of the app.
+@derive(std.Json)
+struct WorldSettings {
+    slots: u16,
+    port: u16,
+    start: str,
+    ready: Option<str> = .None,
+    ready_seconds: u64 = 60,
+    reset: Option<str> = .None,
+    live: bool = false,
+}
+
+struct WorldPool { root: str, dir: str, settings: WorldSettings }
+
+struct WorldLease { copy: WorldCopy, lock: std.os.Fd }
+
+@derive(Copy)
+struct WorldSlot { slot: u16, port: u16, runs: bool, lent: bool }
+
+/// The path of an address on this machine, or None when it points elsewhere.
+priv fn world_address(url: str) -> Option<str> {
+    if !url.starts_with("http://") { return .None }
+    let rest = url[7..url.len()]
+    let slash = std.text.find(rest,"/") ?? rest.len()
+    let host = rest[0..slash]
+    let name = host[0..std.text.find(host,":") ?? host.len()]
+    if name != "127.0.0.1" && name != "localhost" { return .None }
+    .Some(if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" })
+}
+
+priv fn world_parse(text: str) -> WorldSettings fails { UsageError } {
+    let value = std.json.decode<std.json.Value>(text) ?? { fail UsageError { message:"the file is not valid JSON" } }
+    let .Object { keys,.. } = value else { fail UsageError { message:"expected a JSON object" } }
+    let known: Vec<str> = ["slots","port","start","ready","ready_seconds","reset","live"]
+    let needed: Vec<str> = ["slots","port","start"]
+    let given: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if !known.contains(key) { fail UsageError { message:"unknown field `$key`, expected one of `${std.text.join(known,"`, `")}`" } }
+        given.push(key)
+    }
+    for name in needed {
+        if !given.contains(name) { fail UsageError { message:"missing field `$name`" } }
+    }
+    let settings = std.json.decode<WorldSettings>(text) ?? { fail UsageError { message:"a field has the wrong type" } }
+    if settings.slots == 0 { fail UsageError { message:"slots must be at least 1" } }
+    if settings.port < 1024 || settings.port.to_u32() + settings.slots.to_u32() - 1 > 65535 {
+        fail UsageError { message:"the ports must be between 1024 and 65535" }
+    }
+    if settings.slots > 1 && !settings.start.contains("{port}") {
+        fail UsageError { message:"start must contain {port}, or all copies would use the same one" }
+    }
+    if settings.ready is .Some(ready) && world_address(ready).is_none() {
+        fail UsageError { message:"ready must be an http:// address on 127.0.0.1 or localhost" }
+    }
+    settings
+}
+
+priv fn world_open(at: str) -> WorldPool needs { std.sys.Fs } fails { UsageError } {
+    let root = real_path(at) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$at: ${gate_map_error(kind)}" } }
+    }
+    let path = native_join(native_join(root,".deepmodebot"),"world.json")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        _ => { fail UsageError { message:"$path: the file is not text" } }
+    }
+    let settings = world_parse(text) catch { UsageError { message } => { fail UsageError { message:"$path: $message" } } }
+    let scratch = scratch_dir(root) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        DbError { message } => { fail UsageError { message } }
+    }
+    let dir = native_join(scratch,"world")
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$dir: ${gate_map_error(kind)}" } }
+    }
+    WorldPool { root,dir,settings }
+}
+
+priv fn world_copy(pool: WorldPool, slot: u16) -> WorldCopy {
+    WorldCopy { root:pool.root.clone(),dir:pool.dir.clone(),settings:pool.settings.clone(),slot,port:pool.settings.port + slot }
+}
+
+/// The lock that lends a copy, or None while another command holds it.
+priv fn world_try_lock(copy: WorldCopy) -> Option<std.os.Fd> needs { std.sys.Fs } fails { UsageError } {
+    let path = world_file(copy,"lock")
+    let fd = std.sys.Fs.open(path,.ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+    match try std.sys.Fs.lock(fd,.ExclusiveNonBlocking) {
+        .Ok(_) => .Some(move fd)
+        .Err(err) => {
+            std.sys.Fs.close(move fd) ?? ()
+            if err.kind != .WouldBlock { fail UsageError { message:"$path: ${gate_map_error(err.kind)}" } }
+            .None
+        }
+    }
+}
+
+/// A copy nobody uses, one that already runs if possible.
+priv fn world_free(pool: WorldPool) -> Option<WorldLease> needs { std.sys.Fs,std.sys.Net } fails { UsageError } {
+    let order: Vec<u16> = []
+    let idle: Vec<u16> = []
+    for slot in 0..pool.settings.slots {
+        if world_answers(world_copy(pool,slot)) { order.push(slot) } else { idle.push(slot) }
+    }
+    for slot in idle { order.push(slot) }
+    for slot in order {
+        let copy = world_copy(pool,slot)
+        match world_try_lock(copy)? {
+            .Some(lock) => { return .Some(WorldLease { copy,lock:move lock }) }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Waits for a free copy and puts it into the wanted world. The copy is lent until the lock closes.
+priv fn world_lend(pool: WorldPool, world: str) -> WorldLease needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+    let told = false
+    loop {
+        match world_free(pool)? {
+            .Some(lease) => {
+                let WorldLease { copy,lock } = move lease
+                match try world_prepare(copy,world) {
+                    .Ok(_) => { return WorldLease { copy,lock:move lock } }
+                    .Err(error) => { std.sys.Fs.close(move lock) ?? (); fail error }
+                }
+            }
+            .None => {}
+        }
+        if !told { std.sys.Stdio.eprintln("world: all copies are lent, waiting for one"); told = true }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn world_slots(pool: WorldPool) -> Vec<WorldSlot> needs { std.sys.Fs,std.sys.Net } fails { UsageError } {
+    let out: Vec<WorldSlot> = []
+    for slot in 0..pool.settings.slots {
+        let copy = world_copy(pool,slot)
+        let lent = match world_try_lock(copy)? {
+            .Some(lock) => { std.sys.Fs.close(move lock) ?? (); false }
+            .None => true
+        }
+        out.push(WorldSlot { slot,port:copy.port,runs:world_answers(copy),lent })
+    }
+    out
+}
+
+/// Ends the copies no test uses: how many ended and how many are still lent.
+priv fn world_stop_all(pool: WorldPool) -> (u64,u64) needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Clock,std.sys.Process } fails { UsageError } {
+    let ended: u64 = 0
+    let lent: u64 = 0
+    for slot in 0..pool.settings.slots {
+        let copy = world_copy(pool,slot)
+        match world_try_lock(copy)? {
+            .Some(lock) => {
+                let stopped = try world_stop(copy)
+                std.sys.Fs.close(move lock) ?? ()
+                match stopped {
+                    .Ok(ran) => { if ran { ended += 1 } }
+                    .Err(error) => { fail error }
+                }
+            }
+            .None => { lent += 1 }
+        }
+    }
+    (ended,lent)
+}
+
+priv fn world_refusal(text: str) -> str {
+    match try world_parse(text) {
+        .Ok(_) => ""
+        .Err(error) => error.message
+    }
+}
+
+test "good settings are read and get their defaults" {
+    let settings = world_parse("{\"slots\":2,\"port\":4100,\"start\":\"serve {port}\",\"ready\":\"http://127.0.0.1:{port}/up\"}") ?? { assert false; return }
+    assert settings.slots == 2 && settings.port == 4100 && settings.ready_seconds == 60 && !settings.live && settings.reset.is_none()
+}
+
+test "settings that cannot work are refused with the reason" {
+    assert world_refusal("{\"slots\":0,\"port\":4100,\"start\":\"serve {port}\"}") == "slots must be at least 1"
+    assert world_refusal("{\"slots\":1,\"port\":80,\"start\":\"serve {port}\"}").starts_with("the ports")
+    assert world_refusal("{\"slots\":2,\"port\":65535,\"start\":\"serve {port}\"}").starts_with("the ports")
+    assert world_refusal("{\"slots\":2,\"port\":4100,\"start\":\"serve\"}").starts_with("start must contain")
+    assert world_refusal("{\"slots\":1,\"port\":4100,\"start\":\"serve\",\"ready\":\"http://example.com/\"}").starts_with("ready must be")
+    assert world_refusal("{\"slot\":1,\"port\":4100,\"start\":\"serve\"}").starts_with("unknown field `slot`")
+    assert world_refusal("{\"port\":4100,\"start\":\"serve\"}") == "missing field `slots`"
+}
+
+test "only addresses on this machine are probed" {
+    assert world_address("http://localhost:4100/up?x=1") is .Some(path) && path == "/up?x=1"
+    assert world_address("http://127.0.0.1:{port}") is .Some(path) && path == "/"
+    assert world_address("https://127.0.0.1/").is_none() && world_address("http://127.0.0.1.example.com/").is_none()
+}

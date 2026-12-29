@@ -1,0 +1,185 @@
+namespace dmb
+
+priv extern service WorldHost {
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn wait(handle: u64, timeout: u32) -> u32 = "WaitForSingleObject"
+    fn times(handle: u64, @ptr mut created: [u32], @ptr mut exited: [u32], @ptr mut kernel: [u32], @ptr mut user: [u32]) -> i32 = "GetProcessTimes"
+    fn exit_code(handle: u64, @ptr mut code: [u32]) -> i32 = "GetExitCodeProcess"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn file(@ptr name: [u16], access: u32, share: u32, @ptr attrs: [u64], mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn start(app: u64, @ptr mut cmd: [u16], sa: u64, ta: u64, inherit: i32, flags: u32, env: u64, @ptr dir: [u16], @ptr startup: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW"
+    fn std_handle(which: u32) -> u64 = "GetStdHandle"
+    fn handle_flags(handle: u64, @ptr mut flags: [u32]) -> i32 = "GetHandleInformation"
+    fn set_flags(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    fn wait4(pid: i32, @ptr mut status: [i32], options: i32, @ptr mut usage: [u64]) -> i32 = "wait4"
+    fn killpg(pid: i32, signal: i32) -> i32 = "killpg"
+    fn bsd_info(pid: i32, flavor: i32, arg: u64, @ptr mut info: [u32], size: i32) -> i32 = "proc_pidinfo"
+}
+
+/// A process whose creation time was read; on Windows the open handle keeps its pid from being reused.
+@derive(Copy)
+struct WorldProcess { pid: u32, handle: u64 }
+
+/// The shell of a copy this command started.
+@derive(Copy)
+struct WorldChild { pid: u32, handle: u64 }
+
+priv fn world_hex8(value: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let divisor: u32 = 268435456
+    while divisor > 0 {
+        let digit = (value / divisor % 16).to_u64()
+        out.push(digits[digit..digit + 1])
+        divisor /= 16
+    }
+    out
+}
+
+/// The start time from `/proc/PID/stat`, or None when the process ended or does not lead its group.
+priv fn world_linux_start(stat: str, pid: u32) -> Option<str> {
+    let end = std.text.rfind(stat,")") ?? { return .None }
+    let fields = std.text.split_whitespace(stat[end + 1..stat.len()])
+    if fields.len() < 20 || fields[0] == "Z" || fields[0] == "X" || fields[2] != "$pid" { return .None }
+    .Some(fields[19].clone())
+}
+
+priv fn world_close(process: WorldProcess) needs { WorldHost,std.Unsafe } {
+    if process.handle != 0 { let _ = WorldHost.close(process.handle) }
+}
+
+/// The live process behind a pid with its creation time, or None when it is gone.
+priv fn world_identify(pid: u32) -> Option<(WorldProcess,str)> needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Process } fails { UsageError } {
+    if std.os.target() == .Windows {
+        let handle = WorldHost.open(0x101000,0,pid)
+        if handle == 0 {
+            if (try std.sys.Process.kill(pid.to_u64(),0)).is_ok() { fail UsageError { message:"the process cannot be opened" } }
+            return .None
+        }
+        let process = WorldProcess { pid,handle }
+        let state = WorldHost.wait(handle,0)
+        if state == 0 { world_close(process); return .None }
+        let created: Vec<u32> = [0,0]
+        let exited: Vec<u32> = [0,0]
+        let kernel: Vec<u32> = [0,0]
+        let user: Vec<u32> = [0,0]
+        if state != 0x102 || WorldHost.times(handle,mut created,mut exited,mut kernel,mut user) == 0 {
+            world_close(process)
+            fail UsageError { message:"the process creation time cannot be read" }
+        }
+        return .Some((process,"${world_hex8(created[1])}${world_hex8(created[0])}"))
+    }
+    if std.os.target() == .MacOs {
+        let info = Vec.filled<u32>(34,0)
+        if WorldHost.bsd_info(pid.to_i32(),3,0,mut info,136) != 136 {
+            if (try std.sys.Process.kill(pid.to_u64(),0)).is_ok() { fail UsageError { message:"the process creation time cannot be read" } }
+            return .None
+        }
+        if info[1] == 5 || info[25] != pid { return .None }
+        return .Some((WorldProcess { pid,handle:0 },"${info[30]}:${info[32]}"))
+    }
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") catch {
+        std.sys.IoError { kind:.NotFound,.. } => { return .None }
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        _ => { fail UsageError { message:"the process state cannot be read" } }
+    }
+    let start = world_linux_start(stat,pid) ?? { return .None }
+    let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? { fail UsageError { message:"the boot id cannot be read" } }
+    .Some((WorldProcess { pid,handle:0 },"${boot.trim()}:$start"))
+}
+
+/// Ends a process and everything it started.
+priv fn world_kill_tree(pid: u32) needs { WorldHost,std.Unsafe,std.sys.Process } {
+    if pid < 2 { return }
+    if std.os.target() == .Windows {
+        let cmd = std.sys.command("taskkill")
+        cmd.args = ["/T","/F","/PID","$pid"]
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let _ = try std.sys.Process.run_status(cmd)
+        return
+    }
+    let _ = WorldHost.killpg(pid.to_i32(),9)
+}
+
+// The app outlives this command, so it must not keep our own output pipes open.
+priv fn world_spawn_windows(line: str, root: str, log: str) -> Option<WorldChild> needs { WorldHost,std.Unsafe,std.sys.Env } {
+    let attrs: Vec<u64> = [24,0,1]
+    let out = WorldHost.file(ci_wide(log),0x40000000,3,attrs,2,0x80,0)
+    if out == std.u64.MAX { return .None }
+    defer { let _ = WorldHost.close(out) }
+    let sink = WorldHost.file(ci_wide("NUL"),0x80000000,3,attrs,3,0,0)
+    if sink == std.u64.MAX { return .None }
+    defer { let _ = WorldHost.close(sink) }
+    let held: Vec<u64> = []
+    let which: Vec<u32> = [0xfffffff6,0xfffffff5,0xfffffff4]
+    for id in which {
+        let handle = WorldHost.std_handle(id)
+        let flags: Vec<u32> = [0]
+        if handle == 0 || handle == std.u64.MAX || WorldHost.handle_flags(handle,mut flags) == 0 || flags[0] % 2 == 0 { continue }
+        if WorldHost.set_flags(handle,1,0) != 0 { held.push(handle) }
+    }
+    defer { for i in 0..held.len() { let _ = WorldHost.set_flags(held[i],1,1) } }
+    let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let cmd = ci_wide("\"$system\\System32\\cmd.exe\" /d /s /c \"$line\"")
+    let startup = Vec.filled<u64>(13,0)
+    startup[0] = 104
+    startup[7] = 256 * 4294967296
+    startup[10] = sink
+    startup[11] = out
+    startup[12] = out
+    let info = Vec.filled<u64>(3,0)
+    if WorldHost.start(0,mut cmd,0,0,1,0x08000000,0,ci_wide(root),startup,mut info) == 0 { return .None }
+    let _ = WorldHost.close(info[1])
+    .Some(WorldChild { pid:(info[2] % 4294967296).to_u32(),handle:info[0] })
+}
+
+/// Starts a shell command that keeps running after this command ends, with its output in `log`.
+priv fn world_spawn(line: str, root: str, log: str) -> Option<WorldChild> needs { WorldHost,std.Unsafe,std.sys.Env,std.sys.Process } {
+    if std.os.target() == .Windows { return world_spawn_windows(line,root,log) }
+    let cmd = board_shell(root,line)
+    let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.File { path:log.clone() },stderr:.File { path:log.clone() },own_group:false,reset_sigpipe:true,detached:true }
+    let child = std.sys.spawn_io(cmd,opts) ?? { return .None }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => .Some(WorldChild { pid:pid,handle:0 })
+        .Err(error) => {
+            let std.sys.IoDetachError { child:failed,error:_ } = move error
+            std.sys.IoChild.abort(move failed)
+            .None
+        }
+    }
+}
+
+priv fn world_windows_status(code: u32) -> str {
+    if code >= 2147483648 { return "exit code: 0x${world_hex8(code)}" }
+    "exit code: $code"
+}
+
+/// How the started shell ended, or None while it runs.
+priv fn world_ended(child: WorldChild) -> Option<str> needs { WorldHost,std.Unsafe } {
+    if std.os.target() == .Windows {
+        if WorldHost.wait(child.handle,0) != 0 { return .None }
+        let code: Vec<u32> = [1]
+        let _ = WorldHost.exit_code(child.handle,mut code)
+        return .Some(world_windows_status(code[0]))
+    }
+    let status: Vec<i32> = [0]
+    let usage = Vec.filled<u64>(32,0)
+    if WorldHost.wait4(child.pid.to_i32(),mut status,1,mut usage) != child.pid.to_i32() { return .None }
+    let signal = status[0] % 128
+    if signal != 0 { return .Some("signal: $signal") }
+    .Some("exit status: ${status[0] / 256 % 256}")
+}
+
+test "a linux process counts only while it runs and leads its group" {
+    let rest = "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 777 5"
+    assert world_linux_start("42 (a b) c) S 1 42 $rest",42) is .Some(start) && start == "777"
+    assert world_linux_start("42 (app) Z 1 42 $rest",42).is_none()
+    assert world_linux_start("42 (app) S 1 7 $rest",42).is_none()
+}
+
+test "process times and exit codes print like the system does" {
+    assert world_hex8(0) == "00000000" && world_hex8(0x01db2f0a) == "01db2f0a"
+    assert world_windows_status(3) == "exit code: 3"
+    assert world_windows_status(3221225786) == "exit code: 0xc000013a"
+}
