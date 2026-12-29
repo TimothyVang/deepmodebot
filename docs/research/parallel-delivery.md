@@ -61,16 +61,16 @@ One model saying yes is therefore not a security gate. Independent reviewers, a 
 
 | Capability | State | Where |
 |---|---|---|
-| Dependency waves for CI jobs | Present, CI jobs only | `native/dmb-gate/src/ci.rs` |
+| Dependency waves for CI jobs | Present, CI jobs only | `native/blood/ci_scheduler.blood` |
 | Resource-aware proof scheduling | Present, proofs only | `native/crates/dmb-state/src/spec_rubric/execution.rs` |
-| Overlap between open pull requests | Present, reports only | `native/crates/dmb-net/src/pr_overlap.rs` |
-| Worker file ownership | Present, scope declared by hand | `native/dmb-gate/src/worker_gate.rs` |
-| Review, three verifiers, merge, revert | Present, one item at a time per repository | `native/crates/dmb-tools/src/github_app` |
+| Overlap between open pull requests | Present, reports only | `native/blood/overlap.blood` |
+| Worker file ownership | Present, scope declared by hand | `native/blood/worker_gate.blood` |
+| Review, three verifiers, merge, revert | Present, one item at a time per repository | `native/blood/github_app.blood` |
 | Release on a version change | Present | `.github/workflows/publish-npm.yml` |
-| Video comparison | Present, motion curves only | `native/dmb-gate/src/ui_extras.rs` |
-| Work board with clashes, order and longest chain | Added with this report | `native/crates/dmb-state/src/board.rs` |
+| Video comparison | Present, motion curves only | `native/blood/motion_diff.blood` |
+| Work board with clashes, order and longest chain | Added with this report | `native/blood/jobs_board.blood` |
 | Machine-wide load limiter | Missing | |
-| Stuck-worker detection in code | Added with the board | `native/crates/dmb-state/src/board/plan.rs` |
+| Stuck-worker detection in code | Added with the board | `native/blood/jobs_plan.blood` |
 | Merge queue with batches | Missing | |
 | Audio checks and faults over time | Missing | |
 | Shared test world with slots | Missing | |

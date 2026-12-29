@@ -25,7 +25,26 @@ priv fn ci_is_file(path: str) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs } 
     stat.kind == .File || ci_app_alias(path) is .Some(_)
 }
 
-priv fn ci_resolve_tool(root: str, token: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+/// Where steps look for programs. A step that calls `dmb` gets the program that runs the gate, not an
+/// older one that happens to be installed.
+priv fn ci_program_folders() -> Option<str> needs { std.sys.Env,std.sys.Process } {
+    let path = std.sys.Env.var("PATH") ?? { return .None }
+    let exe = std.sys.Process.self_path() ?? { return .Some(path) }
+    .Some(ci_folders_with(exe,path))
+}
+
+priv fn ci_folders_with(exe: str, path: str) -> str {
+    let windows = std.os.target() == .Windows
+    let parts = (if windows { exe.replace("\\","/") } else { exe.clone() }).split("/")
+    let name = parts[parts.len()-1]
+    if name != "dmb" && name != "dmb.exe" { return path.clone() }
+    let dir = exe[0..exe.len()-name.len()-1]
+    let sep = if windows { ";" } else { ":" }
+    if dir.contains(sep) { return path.clone() }
+    "$dir$sep$path"
+}
+
+priv fn ci_resolve_tool(root: str, token: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
     if token.contains("/") || token.contains("\\") {
         let candidate = native_join(root,token)
         if ci_is_file(candidate) { return .Some(candidate) }
@@ -36,7 +55,7 @@ priv fn ci_resolve_tool(root: str, token: str) -> Option<str> needs { CiVolumes,
     if windows {
         for ext in (std.sys.Env.var("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";") { suffixes.push(ext.clone()) }
     }
-    let paths = std.sys.Env.var("PATH") ?? { return .None }
+    let paths = ci_program_folders() ?? { return .None }
     for dir in paths.split(if windows { ";" } else { ":" }) {
         let base = if windows { dir.replace("\"","") } else { dir.clone() }
         for ext in suffixes {
@@ -138,7 +157,7 @@ priv struct CiTools {
     identities: Map<str,str>,
 }
 
-priv fn ci_tool_path(root:str,token:str,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+priv fn ci_tool_path(root:str,token:str,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
     if (try cache.paths.get(token)) is .Ok(path) { return path.clone() }
     let resolved = ci_resolve_tool(root,token)
     cache.paths.insert(token.clone(),resolved.clone())
@@ -152,7 +171,7 @@ priv fn ci_tool_identity(path:str,mut cache:CiTools) -> Option<str> needs { CiVo
     .Some(value)
 }
 
-priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiTools) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiTools) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
     for marker in ["$$","`","%",".scratch",".git"] { if run.contains(marker) { return false } }
     for part in run.replace(";","\n").replace("&","\n").replace("|","\n").split("\n") {
         let first = std.text.split_whitespace(part).get(0) ?? { continue }
@@ -174,7 +193,7 @@ priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiT
     true
 }
 
-priv fn ci_tool_signature(root: str, job: CiJob,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+priv fn ci_tool_signature(root: str, job: CiJob,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
     let shell = if std.os.target() == .Windows { "cmd" } else { "sh" }
     let tools = Map.new<str,str>()
     let exe = ci_tool_path(root,shell,mut cache) ?? { return .None }
@@ -257,7 +276,7 @@ priv fn ci_job_data(snapshot: CiSnapshot, shared: Option<CiShared>, id: str, too
     if shared is .Some(session) {
         if session.jobs.contains(id) {
             data = rules_bytes(snapshot.portable)
-            ci_frame(mut data,session.head)
+            ci_frame(mut data,session.tree)
         }
     }
     ci_frame(mut data,id)
@@ -296,6 +315,16 @@ priv fn ci_hashes(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>, shared: Optio
 }
 
 priv fn ci_in(values: Vec<str>, candidate: str) -> bool { values.contains(candidate) }
+
+test "CI steps look for dmb beside the program that runs the gate" {
+    if std.os.target() == .Windows {
+        assert ci_folders_with("C:\\new\\dmb.exe","C:\\old;C:\\x") == "C:\\new;C:\\old;C:\\x"
+        assert ci_folders_with("C:\\new\\dmb-gate.exe","C:\\old") == "C:\\old"
+    } else {
+        assert ci_folders_with("/new/dmb","/old:/x") == "/new:/old:/x"
+        assert ci_folders_with("/new/dmb-gate","/old") == "/old"
+    }
+}
 
 test "CI file identities use platform file modes and the current digest" {
     provide { CiVolumes,std.Unsafe,std.sys.MemFs } {

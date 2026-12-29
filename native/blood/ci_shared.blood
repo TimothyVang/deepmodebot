@@ -2,7 +2,8 @@ namespace dmb
 
 priv linear struct CiShared {
     jobs: Set<str>,
-    head: str,
+    /// The committed files, so a new commit of the same files keeps every result.
+    tree: str,
     common: str,
     path: str,
     lock: std.os.Fd,
@@ -51,16 +52,16 @@ priv fn ci_shared_repo(root: str) -> Option<(str,str)> needs { std.sys.Env, std.
     for key in ["GIT_DIR","GIT_COMMON_DIR","GIT_WORK_TREE","GIT_INDEX_FILE"] {
         if std.sys.Env.var(key).is_some() { return .None }
     }
-    let info = git_text(root,["rev-parse","--path-format=absolute","--show-toplevel","--git-common-dir","--absolute-git-dir","HEAD"]) ?? { return .None }
+    let info = git_text(root,["rev-parse","--path-format=absolute","--show-toplevel","--git-common-dir","--absolute-git-dir","HEAD^{tree}"]) ?? { return .None }
     let lines = info.replace("\r\n","\n").split("\n")
     if lines.len() != 4 { return .None }
     let common = ci_shared_path(lines[1])
     let admin = ci_shared_path(lines[2])
-    let head = lines[3]
+    let tree = lines[3]
     if (real_path(lines[0]) ?? "") != root || (real_path(common) ?? "") != common { return .None }
     if (std.path.file_name_in(std.path.host_flavor(),common) ?? "") != ".git" { return .None }
-    if head.len() != 40 && head.len() != 64 { return .None }
-    for b in std.bytes.of_str(head) {
+    if tree.len() != 40 && tree.len() != 64 { return .None }
+    for b in std.bytes.of_str(tree) {
         if !std.text.is_ascii_hexdigit(b) { return .None }
     }
     // Verify the administrative backlink before trusting a linked checkout.
@@ -74,27 +75,27 @@ priv fn ci_shared_repo(root: str) -> Option<(str,str)> needs { std.sys.Env, std.
         if ci_shared_path(back.trim_end()) != dotgit { return .None }
     }
     if git_text(root,["diff","--cached","--quiet","--no-ext-diff","HEAD","--"]).is_none() { return .None }
-    .Some((common,head.clone()))
+    .Some((common,tree.clone()))
 }
 
-priv fn ci_shared_current(expected: str, commit: str, root: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
-    let (common,head) = ci_shared_repo(root) ?? { return false }
-    common == expected && head == commit
+priv fn ci_shared_current(expected: str, files: str, root: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let (common,tree) = ci_shared_repo(root) ?? { return false }
+    common == expected && tree == files
 }
 
 priv fn ci_shared_open(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>) -> Option<CiShared>
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let jobs = ci_shared_jobs(wf,waves)
     if jobs.is_empty() { return .None }
-    let (common,head) = ci_shared_repo(root) ?? { return .None }
+    let (common,tree) = ci_shared_repo(root) ?? { return .None }
     let dir = ci_pool_directory(common,"dmb-test-cache-v1") ?? { return .None }
-    let path = native_join(dir,"$head.kv")
-    let lock_path = native_join(dir,"$head.lock")
+    let path = native_join(dir,"$tree.kv")
+    let lock_path = native_join(dir,"$tree.lock")
     if (try std.sys.Fs.lstat(lock_path)) is .Ok(info) {
         if info.kind != .File { return .None }
     }
     let lock = std.sys.Fs.open(lock_path,.ReadWriteCreateNoFollow) ?? { return .None }
-    // Bound the wait for recursive CI and check HEAD again under the lock.
+    // Bound the wait for recursive CI and check the files again under the lock.
     let start = std.sys.Clock.now()
     loop {
         match try std.sys.Fs.lock(lock,.ExclusiveNonBlocking) {
@@ -108,7 +109,7 @@ priv fn ci_shared_open(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>) -> Optio
             }
         }
     }
-    if ci_shared_current(common,head,root) { return .Some(CiShared { jobs,head,common,path,lock:move lock }) }
+    if ci_shared_current(common,tree,root) { return .Some(CiShared { jobs,tree,common,path,lock:move lock }) }
     std.sys.Fs.close(lock) ?? ()
     .None
 }
@@ -128,9 +129,9 @@ priv fn ci_shared_load(session: CiShared, mut cache: Map<str,str>) needs { std.s
 
 priv fn ci_shared_finish(move session: CiShared, root: str, cache: Map<str,str>)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
-    let CiShared { jobs,head,common,path,lock } = move session
+    let CiShared { jobs,tree,common,path,lock } = move session
     defer { std.sys.Fs.close(lock) ?? () }
-    if !ci_shared_current(common,head,root) { return }
+    if !ci_shared_current(common,tree,root) { return }
     if (try std.sys.Fs.lstat(path)) is .Ok(info) {
         if info.kind != .File { return }
     }

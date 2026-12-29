@@ -53,7 +53,7 @@ priv fn ci_pool_executable(path: str, root: str, selected: bool) -> str needs { 
     resolved
 }
 
-priv fn ci_pool_installed(root: str, name: str) -> str needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env } fails { UsageError } {
+priv fn ci_pool_installed(root: str, name: str) -> str needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process } fails { UsageError } {
     let exe = ci_resolve_tool(root,name) ?? { fail UsageError { message:"build worker requires $name on PATH" } }
     ci_pool_executable(exe,root,false)?
 }
@@ -121,7 +121,7 @@ priv fn ci_pool_conf(storage: str) needs { std.sys.Fs } fails { UsageError } {
 }
 
 priv fn ci_pool_env(pool: CiPool, root: str, targets: str, existing: Option<Vec<str>>) -> Vec<str>
-    needs { std.sys.Env } fails { UsageError } {
+    needs { std.sys.Env, std.sys.Process } fails { UsageError } {
     let inherited: Vec<str> = []
     if existing is .Some(entries) { inherited = entries.clone() }
     else {
@@ -146,7 +146,7 @@ priv fn ci_pool_env(pool: CiPool, root: str, targets: str, existing: Option<Vec<
         if std.os.target() != .Windows { fail UsageError { message:"path segment contains separator" } }
         "\"$dir\""
     } else { dir.clone() }
-    let path = std.sys.Env.var("PATH") ?? ""
+    let path = ci_program_folders() ?? ""
     out.push("PATH=$bin$sep$path")
     out.push("RUSTC=${pool.config.rustc}")
     out.push("RUSTC_WRAPPER=${pool.config.worker}")
@@ -162,7 +162,7 @@ priv fn ci_pool_env(pool: CiPool, root: str, targets: str, existing: Option<Vec<
 }
 
 priv fn ci_pool_configure(pool: CiPool, root: str, mut cmd: std.sys.Command)
-    needs { std.sys.Fs, std.sys.Env } fails { UsageError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { UsageError } {
     let base = ci_pool_path(root)?
     let key = std.enc.hex_32(std.crypto.sha256(base))
     let targets = ci_pool_directory(native_join(pool.storage,"targets"),key)?
@@ -173,7 +173,7 @@ priv fn ci_pool_configure(pool: CiPool, root: str, mut cmd: std.sys.Command)
 // Hold the ephemeral port through configuration. Release it immediately before
 // --start-server, which refuses a port claimed by another process.
 priv fn ci_pool_worker(config: CiPoolConfig, storage: str, root: str, mut cmd: std.sys.Command) -> CiPool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Net } fails { UsageError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net } fails { UsageError } {
     let address = std.sys.SocketAddr.parse("127.0.0.1:0") ?? { fail UsageError { message:"invalid loopback address" } }
     let listener = std.sys.Net.listen(address,std.sys.ListenOptions {}) catch {
         std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
@@ -221,7 +221,7 @@ priv fn ci_pool_stop(pool: CiPool) needs { std.sys.Fs, std.sys.Process, std.sys.
 }
 
 test "CI pool confines worker settings and retains unrelated command variables" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test,std.sys.Process.Test } {
         std.sys.Env.Test.set("PATH","original")
         let cfg = CiPoolConfig { worker:"worker",cargo:"/tools/cargo",rustc:"compiler",common:"common",identity:"test" }
         let pool = CiPool { config:cfg, storage:"store",port:3456 }

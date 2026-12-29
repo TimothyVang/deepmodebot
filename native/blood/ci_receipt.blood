@@ -39,7 +39,7 @@ priv fn ci_tool_tokens(wf: CiWorkflow) -> Vec<str> {
 
 priv fn ci_trim_quote(b: u8) -> bool { b == 39 || b == 34 || b == 40 || b == 41 }
 
-priv fn ci_receipt_tools(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Env,CiVolumes,std.Unsafe } fails { UsageError } {
+priv fn ci_receipt_tools(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
     let tools = Map.new<str,str>()
     let exe = studio_executable() ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
     let identity = ci_file_identity(exe) ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
