@@ -294,14 +294,16 @@ priv fn land_create(hub: LandGitHub, branch: str, trunk: str, title: str, body: 
     let _ = land_gh(hub.root,["pr","create","--head",branch.clone(),"--base",trunk.clone(),"--title",title.clone(),"--body",body.clone()])?
 }
 
-priv fn land_api(hub: LandGitHub, path: str, jq: str) -> str needs { std.sys.Process } {
-    land_gh(hub.root,["api","repos/${hub.owner}/${hub.name}/$path","--jq",jq.clone()]) catch { DbError { .. } => "" }
+priv fn land_api(hub: LandGitHub, path: str, jq: str) -> Option<str> needs { std.sys.Process } {
+    match try land_gh(hub.root,["api","repos/${hub.owner}/${hub.name}/$path","--jq",jq.clone()]) { .Ok(text) => .Some(text), .Err(_) => .None }
 }
 
 /// Starts a check again that failed only because no machine was free for it.
 priv fn land_restarted(hub: LandGitHub, check: u64, run: u64) -> bool needs { std.sys.Process } {
-    if !land_api(hub,"check-runs/$check/annotations",".[].message").contains("not acquired by Runner") { return false }
-    match land_again(land_api(hub,"actions/runs/$run","\"\\(.run_attempt) \\(.status)\"")) {
+    let notes = land_api(hub,"check-runs/$check/annotations",".[].message") ?? { return false }
+    if !notes.contains("not acquired by Runner") { return false }
+    let state = land_api(hub,"actions/runs/$run","\"\\(.run_attempt) \\(.status)\"") ?? { return false }
+    match land_again(state) {
         .Now => (try land_gh(hub.root,["run","rerun","$run","--failed"])) is .Ok(_)
         .Later => true
         .Never => false
